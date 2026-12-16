@@ -182,6 +182,9 @@ def _confirmed_candidate() -> FindingCandidate:
         status="confirmed",
         nonce="nonce-1",
         verifier_run_id="verify-1",
+        # The final re-check's own confirmation: a high candidate publishes only
+        # once it has one when AGENT_PUBLISH_RECHECK (ARTEX profile) is on.
+        recheck_run_id="verify-1",
         evidence_ids=["evidence-1"],
         verified_at="2026-09-23T00:00:00+00:00",
     )

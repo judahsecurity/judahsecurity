@@ -283,6 +283,9 @@ def test_lease_records_structured_evidence_ids():
             specialist=specialist,
             assigned_hypothesis_id=lease.hypothesis_id,
             lease_id=lease.id,
+            # Two receipts from two techniques: a strong negative, so it closes
+            # with AGENT_RECHECK_WEAK_NEGATIVES (ARTEX profile) on as well.
+            tools_run=["replay_http_request", "compare_requests"],
             hypothesis_results=[
                 {
                     "hypothesis_id": lease.hypothesis_id,

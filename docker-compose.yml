@@ -122,6 +122,9 @@ services:
       # memory | postgres. postgres keeps agent checkpoints in DATABASE_URL so
       # paused/interrupted runs survive a backend restart (DEPLOYMENT.md).
       - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-memory}
+      # ARTEX assessment profile (docs/parity/l1-artex-profile.md). Turning one
+      # of its features off needs that variable listed here as well.
+      - AGENT_ARTEX_PROFILE=${AGENT_ARTEX_PROFILE:-true}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
@@ -601,6 +604,9 @@ services:
       - AGENT_MAX_OUTPUT_TOKENS=${AGENT_MAX_OUTPUT_TOKENS:-4096}
       - AGENT_TOOL_OUTPUT_MAX_CHARS=${AGENT_TOOL_OUTPUT_MAX_CHARS:-20000}
       - AGENT_TOOL_HARD_TIMEOUT_SECONDS=${AGENT_TOOL_HARD_TIMEOUT_SECONDS:-600}
+      # ARTEX assessment profile (docs/parity/l1-artex-profile.md). Turning one
+      # of its features off needs that variable listed here as well.
+      - AGENT_ARTEX_PROFILE=${AGENT_ARTEX_PROFILE:-true}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}

@@ -15,7 +15,7 @@ from app.services.agent.engagement_brain import EngagementBrain
 from app.services.agent.coverage_cells import seed_parameter_coverage_cells
 from app.services.agent.fireteam_service import get_specialist
 from app.services.agent.independent_verify import (
-    FindingCandidate, _verify_scoped_sql_candidate, apply_verdict,
+    FindingCandidate, _mark_rechecked, _verify_scoped_sql_candidate, apply_verdict,
     check_verify_receipt, run_independent_verifiers,
     submit_candidate,
 )
@@ -31,6 +31,26 @@ from app.services.agent.tools import ASMToolsManager
 
 TARGET = "https://app.example.test/catalog"
 URL = TARGET + "?category=gin"
+
+
+def _receipt_after_final_recheck(monkeypatch, manager, candidate, run_id="verifier-run"):
+    """Publication receipt for a confirmed high candidate under AGENT_PUBLISH_RECHECK.
+
+    The ARTEX profile turns the final re-check on: one confirmation is not yet
+    publishable. run_independent_verifiers runs the second verifier session
+    (test_publish_recheck.py); here its confirmation is recorded directly.
+    """
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_PUBLISH_RECHECK", True)
+    ok, why = check_verify_receipt(
+        manager._verify_receipts, title=candidate.title, target=TARGET, tools_manager=manager,
+    )
+    assert not ok and "final re-check" in why, why
+    _mark_rechecked(manager, candidate.id, run_id)
+    return check_verify_receipt(
+        manager._verify_receipts, title=candidate.title, target=TARGET, tools_manager=manager,
+    )
 
 
 def test_base64_query_planner_mutates_decoded_value_and_preserves_other_fields():
@@ -310,10 +330,8 @@ def test_error_proof_issues_publication_receipt_after_fresh_verifier(monkeypatch
     finally:
         verification_run.reset(token)
     assert verdict.status == "confirmed", verdict.verifier_summary
-    assert check_verify_receipt(
-        manager._verify_receipts, title=candidate.title, target=TARGET,
-        tools_manager=manager,
-    )[0]
+    ok, why = _receipt_after_final_recheck(monkeypatch, manager, candidate)
+    assert ok, why
 
 
 @pytest.mark.asyncio
@@ -858,10 +876,8 @@ def test_string_proof_issues_publication_receipt_after_fresh_verifier(monkeypatc
     finally:
         verification_run.reset(token)
     assert verdict.status == "confirmed", verdict.verifier_summary
-    assert check_verify_receipt(
-        manager._verify_receipts, title=candidate.title, target=TARGET,
-        tools_manager=manager,
-    )[0]
+    ok, why = _receipt_after_final_recheck(monkeypatch, manager, candidate)
+    assert ok, why
 
 
 def test_malformed_verifier_proof_is_inconclusive_not_a_crash(monkeypatch):
@@ -998,12 +1014,14 @@ async def test_candidate_handoff_recovers_uncited_exact_sql_proof(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_uncited_sql_proof_is_not_borrowed_for_generic_claim(monkeypatch):
+@pytest.mark.parametrize("proof_packet", [False, True])
+async def test_uncited_sql_proof_is_not_borrowed_for_generic_claim(monkeypatch, proof_packet):
     # A generic claim with no receipts is not a pipeline handoff, so it would
     # need a self-challenge; this test is about proof borrowing only.
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", False)
+    monkeypatch.setattr(settings, "AGENT_PROOF_PACKET", proof_packet)
     manager = ASMToolsManager()
     brain = EngagementBrain(target="https://app.example.test")
     seed_parameter_coverage_cells(brain, [{
@@ -1017,10 +1035,19 @@ async def test_uncited_sql_proof_is_not_borrowed_for_generic_claim(monkeypatch):
         target=TARGET, identity="anonymous",
     )
 
-    await manager.submit_finding_candidate(
+    first = json.loads(await manager.submit_finding_candidate(
         title="Possible SQL injection in catalog", target=TARGET,
         vulnerability_class="sql_injection",
-    )
+    ))
+    if proof_packet:
+        # AGENT_PROOF_PACKET (ARTEX profile) refuses the uncited claim once by
+        # name; the repeat is accepted and still borrows nothing.
+        assert first["error"] == "proof_packet_incomplete"
+        assert not manager._engagement_brain.get("candidates")
+        await manager.submit_finding_candidate(
+            title="Possible SQL injection in catalog", target=TARGET,
+            vulnerability_class="sql_injection",
+        )
 
     candidate = manager._engagement_brain["candidates"][0]
     assert candidate["coverage_cell_id"] == ""

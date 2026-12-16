@@ -1,7 +1,7 @@
 """Application configuration settings."""
 
 from pydantic_settings import BaseSettings
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from functools import lru_cache
 from typing import Optional
 
@@ -25,8 +25,43 @@ def _strip_api_key(v: Optional[str]) -> Optional[str]:
     return v if v else None
 
 
+# The ARTEX assessment profile (docs/parity/l1-artex-profile.md): the
+# assessment-shaping features shipped off by the parity batches, turned on
+# together. Each one still yields to an explicit environment value, so
+# AGENT_WORKER_POOL=false keeps the pool off with the profile on, and
+# AGENT_ARTEX_PROFILE=false restores every one of their own defaults.
+# Nothing here widens what the agent may do to a target: writes, OOB
+# callbacks, the sandbox shell and private-address reach are not in it.
+ARTEX_PROFILE_FLAGS = (
+    # how work flows
+    "AGENT_WORKER_POOL", "AGENT_INTENT_LEASES", "AGENT_EARLY_ATTACK_WAVE",
+    "AGENT_HUNT_ENGINE", "AGENT_HUNT_DURING_CRAWL", "AGENT_HUNT_LIVE_TRAFFIC",
+    "AGENT_GOALS", "AGENT_HIERARCHICAL_BUDGET", "AGENT_PROVIDER_ROTATION",
+    # how it reasons
+    "AGENT_SPECIALIST_FACTS", "AGENT_PLANNER_MEMORY_BLOCK", "AGENT_HUNT_DISCIPLINE_PROMPT",
+    "AGENT_FIELD_DISCIPLINE_PACK", "AGENT_HYPOTHESIS_REOPEN_GATE",
+    "AGENT_RECHECK_WEAK_NEGATIVES", "AGENT_LESSONS_SPECIALISTS", "AGENT_CRAWL_NOVELTY_STOP",
+    # how bugs are proven
+    "AGENT_PROOF_PACKET", "AGENT_CONSTANT_RESPONSE_GATE", "AGENT_PROOF_INDICATOR_STRICT",
+    "AGENT_PUBLISH_RECHECK", "AGENT_VERIFY_LOW_FINDINGS",
+)
+# Non-boolean settings the profile needs (lessons must be injected for
+# AGENT_LESSONS_SPECIALISTS to change specialist prompts).
+ARTEX_PROFILE_VALUES = {"AGENT_FINDING_LESSONS": "inject"}
+# Never part of the profile: they change what the agent may do to a target.
+ARTEX_PROFILE_EXCLUDED = (
+    "AGENT_ALLOW_WRITES", "AGENT_ALLOW_OOB_CALLBACKS", "AGENT_SANDBOX_SHELL",
+    "AGENT_SANDBOX_PTY", "AGENT_SCOPE_REQUEST_ALLOW_PRIVATE", "AGENT_PROXY_CHECK_ALLOW_PRIVATE",
+    "AGENT_EGRESS_GUARD_ALLOW_PRIVATE", "AGENT_ADB_ACCESS", "AGENT_MCP_CONTAINERS",
+)
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
+
+    # On by default: the agent runs assessments the ARTEX way (see
+    # ARTEX_PROFILE_FLAGS above). Explicit per-flag values still win.
+    AGENT_ARTEX_PROFILE: bool = True
     
     # Application
     APP_NAME: str = "Judah Security ASM"
@@ -228,6 +263,19 @@ class Settings(BaseSettings):
     # bbot output import limits.
     BBOT_IMPORT_MAX_BYTES: int = 52428800
     BBOT_IMPORT_MAX_EVENTS: int = 200000
+
+    @model_validator(mode="after")
+    def _apply_artex_profile(self):
+        if not self.AGENT_ARTEX_PROFILE:
+            return self
+        explicit = self.model_fields_set
+        for name in ARTEX_PROFILE_FLAGS:
+            if name not in explicit:
+                object.__setattr__(self, name, True)
+        for name, value in ARTEX_PROFILE_VALUES.items():
+            if name not in explicit:
+                object.__setattr__(self, name, value)
+        return self
 
     @field_validator("AGENT_CHECKPOINTER")
     @classmethod

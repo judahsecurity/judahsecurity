@@ -312,6 +312,13 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # cut off mid-run resumes after a backend restart). Tables are created at startup.
 # AGENT_CHECKPOINTER=memory
 
+# ARTEX assessment profile (docs/parity/l1-artex-profile.md): on by default, it
+# turns on 22 assessment features (worker pool, hunt engine, goals, proof packet,
+# publish re-check, ...) plus AGENT_FINDING_LESSONS=inject. An explicit value for
+# any one of them wins; false restores each one's own default. It never turns
+# on writes, OOB callbacks, the sandbox shell or private-address reach.
+# AGENT_ARTEX_PROFILE=true
+
 # Prowl hunting behavior (on by default in docker-compose.yml; see
 # docs/AGENT_RELIABILITY_ROLLOUT.md). Roll back with strict / false.
 # AGENT_STEERING_MODE=advisory

@@ -60,12 +60,17 @@ def test_challenge_required_by_default():
 
 def test_challenge_not_required_when_disabled(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", False)
+    # These submissions cite no evidence. Isolates from AGENT_PROOF_PACKET
+    # (ARTEX profile), which refuses that once; test_verification_flow.py covers it.
+    monkeypatch.setattr(settings, "AGENT_PROOF_PACKET", False)
     out = _submit(_manager())
     assert "error" not in out
 
 
 def test_challenge_required_when_enabled(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", True)
+    # Isolates from AGENT_PROOF_PACKET (ARTEX profile); see above.
+    monkeypatch.setattr(settings, "AGENT_PROOF_PACKET", False)
     manager = _manager()
     out = _submit(manager)
     assert out["error"] == "self_challenge_required"

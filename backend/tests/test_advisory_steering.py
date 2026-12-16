@@ -88,6 +88,7 @@ def test_suggestion_names_the_step_and_the_deadline():
 def test_hunt_discipline_prompt_is_flagged(monkeypatch):
     from app.services.agent.prompts import render_system_prompt_parts
 
+    monkeypatch.setattr(settings, "AGENT_HUNT_DISCIPLINE_PROMPT", False)
     assert HUNT_DISCIPLINE_GUIDANCE not in render_system_prompt(mode="agent", **CONTEXT)
     assert HUNT_DISCIPLINE_GUIDANCE not in render_system_prompt_parts(mode="agent", **CONTEXT)[0]
     monkeypatch.setattr(settings, "AGENT_HUNT_DISCIPLINE_PROMPT", True)
@@ -98,6 +99,7 @@ def test_hunt_discipline_prompt_is_flagged(monkeypatch):
 
 
 def test_specialist_finish_rule_follows_flag(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_HUNT_DISCIPLINE_PROMPT", False)
     assert fireteam_service._specialist_finish_rule() == fireteam_service._STRICT_FINISH_RULE
     monkeypatch.setattr(settings, "AGENT_HUNT_DISCIPLINE_PROMPT", True)
     rule = fireteam_service._specialist_finish_rule()

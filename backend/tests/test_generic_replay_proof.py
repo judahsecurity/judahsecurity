@@ -124,7 +124,11 @@ def _business(manager, **kw):
 
 # --- positives -----------------------------------------------------------------
 
-def test_business_logic_is_confirmed_by_quoted_replay_and_capped_at_high():
+def test_business_logic_is_confirmed_by_quoted_replay_and_capped_at_high(monkeypatch):
+    # Capped at high, this candidate would also need the final re-check
+    # (AGENT_PUBLISH_RECHECK, ARTEX profile): a second verifier model session,
+    # which this model-free test has none of. test_publish_recheck.py covers it.
+    monkeypatch.setattr(settings, "AGENT_PUBLISH_RECHECK", False, raising=False)
     manager, sent = _manager()
     cid, _a, _c = _business(manager, severity="critical")
     result = _verify(manager, cid)

@@ -73,7 +73,13 @@ def test_pilot_exposes_safe_verification_chain_with_live_tool_contracts(manager)
 
 
 @pytest.mark.asyncio
-async def test_pilot_cannot_publish_low_severity_without_verifier(manager):
+@pytest.mark.parametrize("verify_low", [False, True])
+async def test_pilot_cannot_publish_low_severity_without_verifier(manager, monkeypatch, verify_low):
+    # With AGENT_VERIFY_LOW_FINDINGS (ARTEX profile) on, the general verify gate
+    # stops the low finding before the pilot rule runs; off, the pilot rule does.
+    from app.core.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "AGENT_VERIFY_LOW_FINDINGS", verify_low)
     policy = PilotPolicy(
         target="https://app.test:443", source_ip="1.1.1.1",
         organization_id=98765, session_id="pilot-publication",
@@ -85,7 +91,10 @@ async def test_pilot_cannot_publish_low_severity_without_verifier(manager):
             title="Unverified reflection", description="Marker was reflected",
             severity="low", target="https://app.test/catalog",
         )
-        assert "independently confirmed candidate receipt" in result
+        if verify_low:
+            assert "INDEPENDENT VERIFY GATE" in result and "require independent_verify" in result
+        else:
+            assert "independently confirmed candidate receipt" in result
     finally:
         reset_pilot(token)
 
@@ -982,11 +991,14 @@ def test_summary_does_not_close_unrelated_hypotheses():
             specialist="api_authz",
             verdict="killed",
             evidence="Checked A only",
+            # A strong negative for A (two receipts, two techniques), so A
+            # closes with AGENT_RECHECK_WEAK_NEGATIVES (ARTEX profile) on too.
+            tools_run=["replay_http_request", "compare_requests"],
             hypothesis_results=[
                 {
                     "hypothesis_id": "a",
                     "verdict": "killed",
-                    "evidence_ids": ["execution-A"],
+                    "evidence_ids": ["execution-A", "execution-A2"],
                     "evidence": "A denied",
                 }
             ],
@@ -1048,6 +1060,11 @@ async def test_fireteam_dispatch_executes_only_its_leased_hypothesis(
     )
     manager._engagement_brain = brain.to_dict()
     monkeypatch.setattr(manager, "_cheap_llm", lambda: object())
+    # The fake specialist kills with one receipt from one tool. Isolates from
+    # AGENT_RECHECK_WEAK_NEGATIVES (ARTEX profile), which would send that weak
+    # negative back once; test_weak_negative_recheck.py covers it.
+    from app.core.config import settings as _settings
+    monkeypatch.setattr(_settings, "AGENT_RECHECK_WEAK_NEGATIVES", False)
     checkpoints = []
 
     def record_checkpoint(_organization_id, _session_id, state):

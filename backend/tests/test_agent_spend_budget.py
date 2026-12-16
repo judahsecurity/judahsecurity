@@ -14,8 +14,12 @@ def _state(**usage):
     }
 
 
-def _settings(monkeypatch, *, tokens=0, cost=0.0):
+def _settings(monkeypatch, *, tokens=0, cost=0.0, hierarchical=False):
     s = orchestrator_module.settings
+    # The flat ceilings stop at the cap itself. AGENT_HIERARCHICAL_BUDGET (on
+    # in the ARTEX profile) stops the planner at cap minus the wrap-up
+    # reserve; test_hierarchical_budget_stops_the_loop_before_the_reserve covers it.
+    monkeypatch.setattr(s, "AGENT_HIERARCHICAL_BUDGET", hierarchical, raising=False)
     monkeypatch.setattr(s, "AGENT_RUN_TOKEN_BUDGET", tokens, raising=False)
     monkeypatch.setattr(s, "AGENT_RUN_COST_BUDGET_USD", cost, raising=False)
 
@@ -43,3 +47,18 @@ def test_cost_budget_stops_the_loop(monkeypatch):
     over = _state(cost_usd=2.5)
     assert "Cost budget" in AgentOrchestrator._spend_budget_reason(over)
     assert orch._route_after_analyze(over) == "generate_response"
+
+
+def test_hierarchical_budget_stops_the_loop_before_the_reserve(monkeypatch):
+    _settings(monkeypatch, tokens=100_000, cost=2.5, hierarchical=True)
+    monkeypatch.setattr(orchestrator_module.settings, "AGENT_BUDGET_WRAPUP_RESERVE", 0.1, raising=False)
+    orch = AgentOrchestrator()
+    assert orch._route_after_think(_state(total_tokens=89_999)) == "execute_tool"
+    assert orch._route_after_analyze(_state(cost_usd=2.24)) == "think"
+    tokens_over = _state(total_tokens=90_000)
+    assert "Token budget" in AgentOrchestrator._spend_budget_reason(tokens_over)
+    assert orch._route_after_think(tokens_over) == "generate_response"
+    assert orch._route_after_analyze(tokens_over) == "generate_response"
+    cost_over = _state(cost_usd=2.25)
+    assert "Cost budget" in AgentOrchestrator._spend_budget_reason(cost_over)
+    assert orch._route_after_analyze(cost_over) == "generate_response"

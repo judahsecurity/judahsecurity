@@ -141,10 +141,13 @@ def test_summary_closes_lease_and_frees_specialist():
         specialist="sqli_hunter",
         assigned_hypothesis_id=lease.hypothesis_id,
         lease_id=lease.id,
+        # A strong negative (two receipts, two techniques) closes the node with
+        # AGENT_RECHECK_WEAK_NEGATIVES (ARTEX profile) on; a weak one is re-queued.
+        tools_run=["replay_http_request", "compare_requests"],
         hypothesis_results=[{
             "hypothesis_id": lease.hypothesis_id,
             "verdict": "killed",
-            "evidence_ids": ["ev-1"],
+            "evidence_ids": ["ev-1", "ev-2"],
             "evidence": "parameter is bound server-side",
         }],
     ))

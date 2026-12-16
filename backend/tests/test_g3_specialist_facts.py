@@ -8,8 +8,9 @@ from app.services.agent import fact_store, fireteam_service
 from tests.test_engine_memory_tools import _ctx, factory  # noqa: F401  (fixture)
 
 
-def test_flag_off_by_default_adds_nothing():
-    assert settings.AGENT_SPECIALIST_FACTS is False
+def test_flag_off_adds_nothing(monkeypatch):
+    # On by default in the ARTEX profile (test_l1_artex_profile.py); off here.
+    monkeypatch.setattr(settings, "AGENT_SPECIALIST_FACTS", False)
     tools = ["execute_curl"]
     assert fireteam_service._with_specialist_facts(tools) == "" and tools == ["execute_curl"]
 

@@ -77,8 +77,10 @@ def test_restore_from_persisted_token_usage():
 
 
 def test_sync_attaches_to_manager_only_when_enabled(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_HIERARCHICAL_BUDGET", False, raising=False)
     manager = SimpleNamespace()
     assert sync_run_budget(manager, {"cost_usd": 1.0}) is None
+    assert not hasattr(manager, "_run_budget")
     _on(monkeypatch, cost=5.0)
     budget = sync_run_budget(manager, {"cost_usd": 1.0}, price_limit_usd=3.0)
     assert budget is manager._run_budget

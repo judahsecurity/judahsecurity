@@ -400,7 +400,43 @@ def test_confirmed_candidate_handoff_requires_matching_receipt_and_scope():
     assert forced_next_step(state) is None  # stale receipt cannot unlock another target
 
 
-def test_observed_input_hunt_starts_before_enrichment_join_and_js_pipeline():
+def _hunt_engine(monkeypatch, on):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_HUNT_ENGINE", on, raising=False)
+
+
+def test_observed_input_wave_follows_the_hunt_engine_when_it_is_on(monkeypatch):
+    _hunt_engine(monkeypatch, True)
+    target = "https://app.example.com"
+    state = {
+        "mode": "agent",
+        "target_info": {"primary_target": target},
+        "capability_map": {
+            "target": target, "scope": target, "pages_visited": [target + "/catalog"],
+            "forms": [{"method": "POST", "action": "/catalog/subscribe", "inputs": ["email", "csrf"]}],
+        },
+        "execution_trace": [
+            {"tool_name": "execute_deep_crawl", "success": True},
+            {"tool_name": "spawn_recon_workers", "success": True, "tool_args": {"pack": "enrich"}},
+            {"tool_name": "sync_engagement_brain", "success": True},
+        ],
+    }
+    signature = observed_input_signature(state)
+    hunt = forced_next_step(state)
+    assert hunt["tool_name"] == "run_hunt_engine"
+    state["execution_trace"].append({"tool_name": "run_hunt_engine", "success": True,
+                                     "tool_args": hunt["tool_args"]})
+    wave = forced_next_step(state)
+    assert wave["tool_name"] == "fireteam_dispatch"
+    assert wave["tool_args"]["surface_signature"] == signature
+
+
+def test_observed_input_hunt_starts_before_enrichment_join_and_js_pipeline(monkeypatch):
+    # The broad observed-input wave's order with AGENT_HUNT_ENGINE (ARTEX
+    # profile) off; the hunt engine goes first when it is on
+    # (test_observed_input_wave_follows_the_hunt_engine_when_it_is_on).
+    _hunt_engine(monkeypatch, False)
     target = "https://app.example.com"
     cmap = {
         "target": target,
@@ -442,7 +478,11 @@ def test_observed_input_hunt_starts_before_enrichment_join_and_js_pipeline():
     assert second["tool_args"]["surface_signature"] != signature
 
 
-def test_cms_followup_runs_with_observed_input_hunters_once():
+def test_cms_followup_runs_with_observed_input_hunters_once(monkeypatch):
+    # The broad observed-input wave's order with AGENT_HUNT_ENGINE (ARTEX
+    # profile) off; the hunt engine goes first when it is on
+    # (test_observed_input_wave_follows_the_hunt_engine_when_it_is_on).
+    _hunt_engine(monkeypatch, False)
     target = "https://cms.example.com"
     state = {
         "target_info": {"primary_target": target, "technologies": ["Drupal:10"]},
@@ -490,6 +530,10 @@ def test_cms_followup_runs_without_input_and_does_not_complete_full_wave():
 
 
 def test_observed_input_hunt_precedes_wordpress_followups(monkeypatch):
+    # The broad observed-input wave's order with AGENT_HUNT_ENGINE (ARTEX
+    # profile) off; the hunt engine goes first when it is on
+    # (test_observed_input_wave_follows_the_hunt_engine_when_it_is_on).
+    _hunt_engine(monkeypatch, False)
     monkeypatch.setattr(
         "app.services.agent.wordpress_surface.wordpress_forced_step",
         lambda _state: {"tool_name": "check_cve_applicability", "tool_args": {}},
@@ -562,7 +606,11 @@ def test_agent_inspects_javascript_after_observed_input_first_pass():
     assert step["tool_args"]["operation"] == "inspect_js"
 
 
-def test_observed_input_queue_batches_first_pass_before_specialist_wave():
+def test_observed_input_queue_batches_first_pass_before_specialist_wave(monkeypatch):
+    # The broad observed-input wave's order with AGENT_HUNT_ENGINE (ARTEX
+    # profile) off; the hunt engine goes first when it is on
+    # (test_observed_input_wave_follows_the_hunt_engine_when_it_is_on).
+    _hunt_engine(monkeypatch, False)
     target = "https://app.example.com"
     state = {
         "mode": "agent",

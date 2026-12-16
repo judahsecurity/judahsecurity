@@ -46,7 +46,8 @@ def test_weak_negative_reason():
     assert weak_negative_reason({"evidence_ids": ["e1", "e2"]}, strong) == ""
 
 
-def test_weak_kill_closes_immediately_when_flag_off():
+def test_weak_kill_closes_immediately_when_flag_off(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_RECHECK_WEAK_NEGATIVES", False)
     brain, graph, specialist, node, lease = _leased()
     apply_executor_summary(graph, brain, _killed(specialist, node, lease,
                                                  evidence_ids=["e1"], tools=["replay_http_request"]))
