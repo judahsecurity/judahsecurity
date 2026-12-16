@@ -335,7 +335,9 @@ def preview(raw_rules: Any, tool_name: str, tool_args: Dict[str, Any]) -> Dict[s
 # shells and interpreters, launchers and wrappers, package managers and build
 # tools, remote and file-transfer tools, orchestration, destructive system
 # tools, and the attack tools a person must always see. Owned by code on
-# purpose: there is no setting that shrinks it.
+# purpose: there is no setting that shrinks it. nmap and ffuf are left off on
+# purpose because orgs approve them constantly; an always-allow rule for
+# them covers every flag, including nmap --script and file output.
 ALWAYS_ALLOW_DENYLIST = frozenset("""
 sh bash zsh dash ksh fish csh tcsh ash mksh pwsh powershell python pypy ipython perl ruby irb
 node deno bun php lua luajit rscript tclsh expect awk gawk mawk nawk sed jshell osascript
@@ -350,7 +352,6 @@ rm dd mkfs mkswap wipefs fdisk parted shred truncate chmod chown chattr kill pki
 systemctl service iptables ip6tables nft ufw mount umount shutdown reboot poweroff halt crontab
 insmod rmmod modprobe
 sqlmap msfconsole msfvenom metasploit masscan hydra medusa ncrack crackmapexec netexec
-nmap ffuf
 """.split())
 
 # How many leading tokens name the program and its subcommand ("amass enum").

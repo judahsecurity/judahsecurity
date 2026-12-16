@@ -219,6 +219,8 @@ async def test_invalid_saved_rules_are_skipped_not_fatal(policy):
     ("execute_httpx", {}, ["httpx"]),
     ("sandbox_shell", {"command": "/usr/bin/whatweb https://a.test"}, ["whatweb"]),
     ("sandbox_shell", {"command": "amass enum -d a.test"}, ["amass", "enum"]),
+    ("execute_nmap", {"args": "-sV -p 80,443 a.test"}, ["nmap"]),
+    ("sandbox_shell", {"command": "ffuf -u https://a.test/FUZZ -w words.txt"}, ["ffuf"]),
     ("sandbox_shell", {"command": "amass -h"}, ["amass"]),
     ("sandbox_shell", {"command": "gh api repos/x/y/issues"}, ["gh", "api", "repos/x/y/issues"]),
 ])
@@ -235,7 +237,6 @@ def test_always_allow_prefix(tool, args, prefix):
     ("sandbox_shell", {"command": "/opt/x/recon.py a.test"}, "local script"),
     ("sandbox_shell", {"command": "mkfs.ext4 /dev/sda"}, "cannot be always allowed"),
     ("sandbox_shell", {"command": "rm -rf /tmp/x"}, "cannot be always allowed"),
-    ("execute_nmap", {"args": "--script vuln a.test"}, "cannot be always allowed"),
     ("execute_sqlmap", {"args": "-u https://a.test/?id=1"}, "always needs a person"),
     ("execute_metasploit_exploit", {}, "always needs a person"),
     ("scoped_http_request", {"url": "https://a.test"}, "runs no command"),

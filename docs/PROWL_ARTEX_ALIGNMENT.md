@@ -893,8 +893,11 @@ Two ideas from ARTEX's interception page, implemented independently:
   risky (governance) requests, `NEVER_AI_TOOLS`, and a code-owned denylist
   of programs that run arbitrary code or do damage whatever their flags
   (shells, interpreters, wrappers, package managers, remote tools,
-  orchestration, destructive system tools, sqlmap, nmap, ffuf and other
-  attack tools). An existing rule for the same tool and prefix is reused.
+  orchestration, destructive system tools, sqlmap, masscan, hydra and other
+  attack tools). nmap and ffuf may be always allowed, unlike in ARTEX,
+  because orgs approve them constantly; such a rule covers every flag,
+  including nmap `--script`. An existing rule for the same tool and prefix
+  is reused.
   The request stays pending; the approval page's "Approve & always allow"
   saves the rule, then approves. Deny rules, deny policy, RoE, pilots, login
   crawls, delete approvals and governance still win over the rule.
