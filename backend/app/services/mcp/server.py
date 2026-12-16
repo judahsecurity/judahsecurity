@@ -1348,7 +1348,13 @@ class MCPServer:
                 "maps. Prefer execute_interceptor when Mac/Ubuntu workers are online — this is "
                 "the server Playwright fallback. Can crawl AUTHENTICATED via cookies/"
                 "storage_state/headers or self-service login. Credentials may be env:/secret:/"
-                "file: refs. Read-only except the login form you explicitly provide."
+                "file: refs. Read-only except the login form you explicitly provide: with "
+                "AGENT_STUBBED_HARVEST on it fills and submits forms and write controls, but every "
+                "in-scope POST/PUT/PATCH/DELETE (and state-changing GET) is answered by a local "
+                "stub and recorded as a harvested, never-sent operation (stub_writes:false opts "
+                "out). stub_login:true (or {\"user\": {...}}) stubs /me, session, token-refresh and "
+                "permission calls with a synthetic user so guarded SPA views render; without a "
+                "real identity their API calls are recorded, not sent."
             ),
             tool_type=ToolType.SCAN,
             parameters={
@@ -1359,7 +1365,8 @@ class MCPServer:
                         '{"url": "https://target.com", "max_pages": 12, "depth": 3, '
                         '"interact": true, "scope": "target.com", "capture_js": true, '
                         '"headers": {"Authorization": "Bearer <jwt>"}, '
-                        '"login": {"url": "https://target.com/login", "username": "u", "password": "p"}}'
+                        '"login": {"url": "https://target.com/login", "username": "u", "password": "p"}, '
+                        '"stub_login": true}'
                     )
                 }
             },

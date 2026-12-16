@@ -162,6 +162,18 @@ def merge_operations(existing: list[dict], incoming: list[dict]) -> list[dict]:
         for key in ("status", "content_type", "request_content_type"):
             if item.get(key) is not None and not row.get(key):
                 row[key] = item[key]
+        if item.get("inferred_parameters"):
+            row["inferred_parameters"] = sorted(
+                set(row.get("inferred_parameters") or []) | set(item["inferred_parameters"])
+            )[:60]
+        if item.get("harvest_request") and not row.get("harvest_request"):
+            row["harvest_request"] = item["harvest_request"]
+        if row.get("harvested_unsent") or item.get("harvested_unsent"):
+            # k2: an operation known only from a request the crawler answered
+            # locally stays non-citable until a real response is observed.
+            unsent = row.get("status") is None and not row.get("capture_ids")
+            row["harvested_unsent"] = unsent
+            row["evidence_eligible"] = not unsent
     return list(rows.values())
 
 
@@ -279,5 +291,10 @@ def ingest_operations(
                 operation_id=op["id"],
             )
         )
+    # k2: harvested (never sent) writes get mass-assignment, write-authz and
+    # stored-XSS hypotheses so their coverage cells reach the right specialist.
+    from app.services.agent.stubbed_harvest import seed_harvest_hypotheses
+
+    seed_harvest_hypotheses(brain)
     brain.task_graph = sync_graph_from_brain(brain).to_dict()
     return incoming

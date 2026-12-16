@@ -12376,6 +12376,21 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         if map_traffic:
             await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
                                                identity=label, source="http_exchange")
+        if resp.status_code in (400, 422):
+            # k2: a real validation error names parameters the operation accepts.
+            from app.services.agent.stubbed_harvest import (
+                apply_error_inference as _infer_params, stubbed_harvest_enabled as _harvest_on)
+            if _harvest_on():
+                from app.services.agent.engagement_brain import (
+                    engagement_brain_from_dict as _brain_from_dict)
+                try:
+                    _brain = _brain_from_dict(getattr(self, "_engagement_brain", None))
+                    if _infer_params(_brain, method, url, resp.status_code, body_text[:262144],
+                                     str(resp.headers.get("content-type") or ""),
+                                     identity=str(label or "anonymous")):
+                        self._engagement_brain = _brain.to_dict()
+                except Exception:
+                    logger.debug("error-driven parameter inference failed", exc_info=True)
         if not trace.get("operation_id"):
             from app.services.agent.runtime_mapper import normalize_request
 

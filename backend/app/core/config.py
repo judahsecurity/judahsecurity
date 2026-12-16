@@ -726,6 +726,14 @@ class Settings(BaseSettings):
     AGENT_CRAWL_NOVELTY_STOP: bool = False
     AGENT_CRAWL_NOVELTY_PATIENCE: int = 3
     AGENT_CRAWL_NOVELTY_MIN_PAGES: int = 4
+    # k2: the deep crawl fills and submits forms and clicks write controls, but
+    # every in-scope non-safe request (POST/PUT/PATCH/DELETE, state-changing
+    # GETs) is answered locally by a stub and recorded as a harvested, never
+    # sent operation; non-safe requests to other origins are aborted. Needs no
+    # AGENT_ALLOW_WRITES. A per-call "stub_writes": false opts out.
+    AGENT_STUBBED_HARVEST: bool = True
+    AGENT_STUBBED_HARVEST_MAX_FORMS: int = 12
+    AGENT_STUBBED_HARVEST_MAX_STUBS: int = 150
     # Declining an approval refuses that exact action for the rest of the run;
     # the run continues (to verify and publish) and stops at this many declines.
     AGENT_PILOT_MAX_DECLINES: int = 3

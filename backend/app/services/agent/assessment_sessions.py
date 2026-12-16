@@ -279,6 +279,11 @@ async def configure_browser_origin(
             request = response.request
             if origin(request.url) != expected_origin:
                 return
+            # k2: a stubbed harvest answer never reached the target; it is not
+            # a write on record and not a lead.
+            from app.services.agent.stubbed_harvest import STUB_MARKER_HEADER
+            if STUB_MARKER_HEADER in (response.headers or {}):
+                return
             if request.method.upper() in WRITE_METHODS:
                 record_write(request.method, request.url, response.status,
                              headers=dict(response.headers or {}), source="browser",
