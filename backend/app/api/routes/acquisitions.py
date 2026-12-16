@@ -556,3 +556,297 @@ def get_acquisition_assets(
             for a in assets
         ]
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SEC 10-K / 10-Q review: find acquisitions disclosed in periodic reports
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SecFilingScanRequest(BaseModel):
+    """Scan a registrant's recent periodic reports for M&A disclosures."""
+    organization_id: int = 1
+    company: str = Field(..., min_length=1, max_length=255, description="Ticker, CIK or company name")
+    forms: List[str] = Field(default_factory=lambda: ["10-K", "10-Q"])
+    lookback_years: int = Field(3, ge=1, le=10)
+    max_filings: int = Field(8, ge=1, le=24)
+    use_llm: bool = True
+
+
+class SecCandidateAccept(BaseModel):
+    target_name: Optional[str] = Field(None, max_length=255)
+    target_domain: Optional[str] = Field(None, max_length=255)
+
+
+def _parse_iso_date(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+def _enum_or(enum_cls, value: Optional[str], default):
+    try:
+        return enum_cls(value) if value else default
+    except ValueError:
+        return default
+
+
+@router.get("/sec-filings/companies")
+async def search_sec_companies(
+    query: str = Query(..., min_length=1, description="Ticker, CIK or company name"),
+    limit: int = Query(10, ge=1, le=25),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Look up SEC registrants (CIK) by ticker, CIK or name."""
+    from app.services.sec_edgar_service import EdgarClient, SecEdgarError
+
+    try:
+        async with EdgarClient() as edgar:
+            matches = await edgar.search_companies(query, limit=limit)
+    except SecEdgarError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return [{"cik": c.cik, "name": c.name, "ticker": c.ticker} for c in matches]
+
+
+@router.post("/sec-filings/scan")
+async def scan_sec_filings(
+    data: SecFilingScanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """
+    Review a company's recent 10-K / 10-Q filings on SEC EDGAR for acquisitions,
+    mergers and divestitures, and queue each deal for analyst review.
+
+    Deals that match an acquisition already in the inventory are marked
+    ``tracked``; new ones are ``pending`` until accepted or dismissed.
+    """
+    from app.models.acquisition_filing_candidate import (
+        AcquisitionFilingCandidate,
+        CandidateReviewStatus,
+    )
+    from app.services.sec_edgar_service import (
+        SecEdgarError,
+        normalize_company_name,
+        review_company_filings,
+    )
+
+    org = db.query(Organization).filter(Organization.id == data.organization_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+
+    try:
+        result = await review_company_filings(
+            data.company,
+            forms=data.forms,
+            lookback_years=data.lookback_years,
+            max_filings=data.max_filings,
+            use_llm=data.use_llm,
+        )
+    except SecEdgarError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    tracked_by_name = {
+        normalize_company_name(a.target_name): a.id
+        for a in db.query(Acquisition).filter(Acquisition.organization_id == data.organization_id).all()
+    }
+    existing = {
+        c.normalized_name: c
+        for c in db.query(AcquisitionFilingCandidate).filter(
+            AcquisitionFilingCandidate.organization_id == data.organization_id
+        ).all()
+    }
+
+    now = datetime.utcnow()
+    counts = {"new": 0, "tracked": 0, "updated": 0}
+    touched: List[AcquisitionFilingCandidate] = []
+    for cand in result.candidates:
+        key = normalize_company_name(cand.target_name)[:255]
+        if not key:
+            continue
+        acq_id = tracked_by_name.get(key)
+        row = existing.get(key)
+        if row is None:
+            row = AcquisitionFilingCandidate(
+                organization_id=data.organization_id,
+                normalized_name=key,
+                first_seen_at=now,
+                filings=[],
+                review_status=CandidateReviewStatus.PENDING,
+            )
+            db.add(row)
+            existing[key] = row
+            counts["new" if acq_id is None else "tracked"] += 1
+        else:
+            counts["updated"] += 1
+
+        # Refresh deal facts with the latest extraction; keep analyst decisions.
+        row.target_name = row.target_name or cand.target_name[:255]
+        row.target_domain = row.target_domain or cand.target_domain
+        row.acquisition_type = cand.acquisition_type
+        row.deal_status = cand.status
+        row.announced_date = _parse_iso_date(cand.announced_date) or row.announced_date
+        row.closed_date = _parse_iso_date(cand.closed_date) or row.closed_date
+        row.deal_value = cand.deal_value if cand.deal_value is not None else row.deal_value
+        row.deal_currency = cand.deal_currency or "USD"
+        if cand.confidence >= (row.confidence or 0) or not row.evidence:
+            row.evidence = cand.evidence
+            row.confidence = cand.confidence
+            row.extraction_method = cand.extraction_method
+        seen_acc = {f.get("accession_number") for f in (row.filings or [])}
+        row.filings = (row.filings or []) + [f for f in cand.filings if f.get("accession_number") not in seen_acc]
+        row.filer_cik = result.company.cik
+        row.filer_name = result.company.name
+        row.last_seen_at = now
+        if acq_id is not None and row.review_status == CandidateReviewStatus.PENDING:
+            row.review_status = CandidateReviewStatus.TRACKED
+            row.acquisition_id = acq_id
+        touched.append(row)
+
+    db.commit()
+
+    return {
+        "company": {"cik": result.company.cik, "name": result.company.name, "ticker": result.company.ticker},
+        "extraction_method": result.extraction_method,
+        "filings_reviewed": result.filings_reviewed,
+        "candidates_found": len(result.candidates),
+        "new_candidates": counts["new"],
+        "already_tracked": counts["tracked"],
+        "updated_candidates": counts["updated"],
+        "errors": result.errors,
+        "candidates": [c.to_dict() for c in touched],
+    }
+
+
+@router.get("/sec-filings/candidates")
+def list_sec_filing_candidates(
+    organization_id: int = 1,
+    review_status: Optional[str] = Query(None, description="pending | tracked | accepted | dismissed"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """List acquisitions found in SEC filings, newest-first."""
+    from app.models.acquisition_filing_candidate import AcquisitionFilingCandidate
+
+    q = db.query(AcquisitionFilingCandidate).filter(AcquisitionFilingCandidate.organization_id == organization_id)
+    if review_status:
+        q = q.filter(AcquisitionFilingCandidate.review_status == review_status)
+    rows = q.order_by(
+        AcquisitionFilingCandidate.last_seen_at.desc(),
+        AcquisitionFilingCandidate.confidence.desc(),
+    ).all()
+    return [r.to_dict() for r in rows]
+
+
+def _get_candidate(db: Session, candidate_id: int):
+    from app.models.acquisition_filing_candidate import AcquisitionFilingCandidate
+
+    row = db.query(AcquisitionFilingCandidate).filter(AcquisitionFilingCandidate.id == candidate_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    return row
+
+
+@router.post("/sec-filings/candidates/{candidate_id}/accept")
+def accept_sec_filing_candidate(
+    candidate_id: int,
+    data: Optional[SecCandidateAccept] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Add a filing-sourced deal to the M&A inventory (or link it to an existing one)."""
+    from app.models.acquisition_filing_candidate import CandidateReviewStatus
+    from app.services.sec_edgar_service import normalize_company_name
+
+    row = _get_candidate(db, candidate_id)
+    data = data or SecCandidateAccept()
+    name = (data.target_name or row.target_name).strip()
+    domain = (data.target_domain or row.target_domain or "").strip().lower() or None
+    key = normalize_company_name(name)
+
+    acquisition = next(
+        (
+            a for a in db.query(Acquisition).filter(Acquisition.organization_id == row.organization_id).all()
+            if normalize_company_name(a.target_name) == key
+        ),
+        None,
+    )
+    created = acquisition is None
+    if created:
+        acquisition = Acquisition(
+            organization_id=row.organization_id,
+            target_name=name[:255],
+            target_domain=domain,
+            target_domains=[domain] if domain else [],
+            domains_discovered=1 if domain else 0,
+            acquisition_type=_enum_or(AcquisitionType, row.acquisition_type, AcquisitionType.ACQUISITION),
+            status=_enum_or(AcquisitionStatus, row.deal_status, AcquisitionStatus.UNKNOWN),
+            announced_date=row.announced_date,
+            closed_date=row.closed_date,
+            deal_value=row.deal_value,
+            deal_currency=row.deal_currency or "USD",
+            source="sec_edgar",
+            integration_notes=f"Disclosed in {row.filer_name or 'SEC'} filings. Evidence: {row.evidence or ''}"[:4000],
+            metadata_={
+                "sec_filings": row.filings or [],
+                "filer_cik": row.filer_cik,
+                "filer_name": row.filer_name,
+                "extraction_method": row.extraction_method,
+                "confidence": row.confidence,
+                "candidate_id": row.id,
+            },
+        )
+        db.add(acquisition)
+        db.flush()
+    elif domain and not acquisition.target_domain:
+        acquisition.target_domain = domain
+        acquisition.add_domain(domain)
+
+    row.target_name = name[:255]
+    row.target_domain = domain
+    row.review_status = CandidateReviewStatus.ACCEPTED
+    row.acquisition_id = acquisition.id
+    row.reviewed_by = current_user.username
+    row.reviewed_at = datetime.utcnow()
+    db.commit()
+    db.refresh(acquisition)
+
+    return {"created": created, "acquisition": acquisition.to_dict(), "candidate": row.to_dict()}
+
+
+@router.post("/sec-filings/candidates/{candidate_id}/dismiss")
+def dismiss_sec_filing_candidate(
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Reject a candidate; later scans keep it dismissed."""
+    from app.models.acquisition_filing_candidate import CandidateReviewStatus
+
+    row = _get_candidate(db, candidate_id)
+    row.review_status = CandidateReviewStatus.DISMISSED
+    row.reviewed_by = current_user.username
+    row.reviewed_at = datetime.utcnow()
+    db.commit()
+    return row.to_dict()
+
+
+@router.post("/sec-filings/candidates/{candidate_id}/reopen")
+def reopen_sec_filing_candidate(
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Put a dismissed candidate back in the review queue."""
+    from app.models.acquisition_filing_candidate import CandidateReviewStatus
+
+    row = _get_candidate(db, candidate_id)
+    row.review_status = (
+        CandidateReviewStatus.TRACKED if row.acquisition_id else CandidateReviewStatus.PENDING
+    )
+    row.reviewed_by = None
+    row.reviewed_at = None
+    db.commit()
+    return row.to_dict()

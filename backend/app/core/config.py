@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
 
+    # SEC EDGAR (10-K / 10-Q M&A review). SEC fair-access rules require a
+    # User-Agent naming the operator and a contact email, e.g.
+    # "Acme Security secops@acme.example". Requests without one may get 403.
+    SEC_EDGAR_USER_AGENT: str = ""
+
     # DeepSeek (OpenAI-compatible). Optional; per-org keys can also be set in the
     # encrypted API-config store. Provider string: "deepseek".
     DEEPSEEK_API_KEY: Optional[str] = None

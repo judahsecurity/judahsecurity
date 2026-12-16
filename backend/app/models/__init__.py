@@ -30,6 +30,7 @@ from app.models.scan_config import (
     seed_default_nmap_profiles,
 )
 from app.models.acquisition import Acquisition, AcquisitionStatus, AcquisitionType
+from app.models.acquisition_filing_candidate import AcquisitionFilingCandidate, CandidateReviewStatus
 from app.models.agent_note import AgentNote
 from app.models.agent_knowledge import AgentKnowledge
 from app.models.agent_palace import AgentPalaceDrawer
@@ -72,6 +73,8 @@ from app.models.exposure_evidence import FindingSourceEvidence, ExposurePath, Ex
 from app.models.netbrain_integration import NetBrainIntegration
 
 __all__ = [
+    "AcquisitionFilingCandidate",
+    "CandidateReviewStatus",
     "User",
     "UserRole",
     "Organization",

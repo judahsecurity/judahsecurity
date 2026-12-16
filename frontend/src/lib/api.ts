@@ -2261,6 +2261,49 @@ class ApiClient {
     return response.data;
   }
 
+  // SEC EDGAR 10-K / 10-Q M&A review
+  async searchSecCompanies(query: string) {
+    const response = await this.client.get('/acquisitions/sec-filings/companies', { params: { query } });
+    return response.data;
+  }
+
+  async scanSecFilings(data: {
+    company: string;
+    organization_id?: number;
+    forms?: string[];
+    lookback_years?: number;
+    max_filings?: number;
+    use_llm?: boolean;
+  }) {
+    // Fetching several filings and running extraction can take a few minutes.
+    const response = await this.client.post('/acquisitions/sec-filings/scan', { organization_id: 1, ...data }, {
+      timeout: 300000,
+    });
+    return response.data;
+  }
+
+  async getSecFilingCandidates(params?: { organization_id?: number; review_status?: string }) {
+    const response = await this.client.get('/acquisitions/sec-filings/candidates', {
+      params: { organization_id: 1, ...params },
+    });
+    return response.data;
+  }
+
+  async acceptSecFilingCandidate(candidateId: number, data?: { target_name?: string; target_domain?: string }) {
+    const response = await this.client.post(`/acquisitions/sec-filings/candidates/${candidateId}/accept`, data || {});
+    return response.data;
+  }
+
+  async dismissSecFilingCandidate(candidateId: number) {
+    const response = await this.client.post(`/acquisitions/sec-filings/candidates/${candidateId}/dismiss`);
+    return response.data;
+  }
+
+  async reopenSecFilingCandidate(candidateId: number) {
+    const response = await this.client.post(`/acquisitions/sec-filings/candidates/${candidateId}/reopen`);
+    return response.data;
+  }
+
   async discoverDomainsForAcquisition(acquisitionId: number) {
     const response = await this.client.post(`/acquisitions/${acquisitionId}/discover-domains`);
     return response.data;

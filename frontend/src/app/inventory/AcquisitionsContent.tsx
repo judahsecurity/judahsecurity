@@ -53,6 +53,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
+import SecFilingReview from './SecFilingReview';
 
 interface Acquisition {
   id: number;
@@ -381,7 +382,7 @@ export default function AcquisitionsContent() {
                 <Building2 className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                 <p className="text-muted-foreground">No acquisitions found</p>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Add an acquisition manually or import from Tracxn
+                  Add an acquisition manually, import from Tracxn, or review SEC filings below
                 </p>
               </div>
             ) : (
@@ -487,6 +488,8 @@ export default function AcquisitionsContent() {
             )}
           </CardContent>
         </Card>
+
+        <SecFilingReview onAcquisitionsChanged={fetchData} />
       </div>
 
       {/* Create Dialog */}

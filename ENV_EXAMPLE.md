@@ -164,6 +164,11 @@ OPENAI_MODEL=gpt-4o
 ANTHROPIC_API_KEY=
 ANTHROPIC_MODEL=claude-sonnet-4-6
 
+# SEC EDGAR (Inventory > M&A > SEC Filing Review of 10-K / 10-Q reports)
+# SEC requires a User-Agent naming your company and a contact email, or it may
+# answer 403. Needs outbound access to www.sec.gov and data.sec.gov.
+SEC_EDGAR_USER_AGENT="Your Company secops@yourcompany.com"
+
 # =============================================================================
 # Aegis Vanguard (autonomous pentest agent + on-demand finding validator)
 # Code lives in aegis-vanguard/. See aegis-vanguard/DEPLOYMENT.md.
