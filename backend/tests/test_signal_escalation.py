@@ -202,6 +202,18 @@ async def test_compare_requests_automatically_queues_proof(monkeypatch):
     try:
         manager = ASMToolsManager()
         manager._assessment_scope.add("app.test")
+        # This test is about the authorization differential, not timing: on a
+        # loaded test machine one mocked request can take 1.5 s longer than the
+        # other and trip the time-based-injection verdict, so pin the timing.
+        real_exchange = manager._http_exchange
+
+        async def steady_exchange(*args, **kwargs):
+            out = await real_exchange(*args, **kwargs)
+            if isinstance(out.get("response"), dict):
+                out["response"]["elapsed_s"] = 0.01
+            return out
+
+        manager._http_exchange = steady_exchange
         brain = _brain()
         cell = _parameter_cell(brain)
         manager._engagement_brain = brain.to_dict()

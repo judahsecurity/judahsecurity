@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -15,17 +15,17 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 75 | 14 | 59 | 0 | 0 | 2 |
+| Agent engine | 80 | 14 | 64 | 0 | 0 | 2 |
 | Traffic, evidence, control | 72 | 12 | 60 | 0 | 0 | 0 |
-| Platform, integrations | 74 | 9 | 65 | 0 | 0 | 0 |
-| **Total** | **221** | **35** | **184** | **0** | **0** | **2** |
+| Platform, integrations | 78 | 9 | 67 | 0 | 2 | 0 |
+| **Total** | **230** | **35** | **191** | **0** | **2** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-No rows are MISSING or PARTIAL. P57 (UI localisation) was closed in B2
+Two rows are MISSING: P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit, batch h1). P57 (UI localisation) was closed in B2
 (`docs/parity/b2-i18n-pages.md`): every page is localised in 7 locales; the
 six non-English catalogues are machine-drafted and not yet reviewed by native
 speakers.
@@ -208,6 +208,11 @@ accepts target approvals).
 | E73 | Operator goal CRUD (add/edit/withdraw goals of a run) | DONE | F4a: `POST/PATCH/DELETE /agent/sessions/{id}/goals`, in-scope goal scope, each change steers the planner; optional revive of an ended run (through the run queue); withdrawn goals never block completion |
 | E74 | Reporter agent: report draft per filed finding | DONE | F5: org setting (off); background Markdown draft on `create_finding` with three in-code read-only tools (no shell/HTTP/MCP), stored as `report_draft` for analyst review, read by the P56 review |
 | E75 | `ai-app-security` skill (RAG, MCP, indirect prompt injection) | DONE | g1: own-text pack `skill_packs/ai_app_security/SKILL.md`: map with `ai_surface`/`traffic_surface`, proof is a crossed boundary or an out-of-band canary callback, RAG tenancy, MCP and agent-tool authorization, output handling, a refusal is a result (scoped negative fact); `agent_tools` specialist gets `ai_surface`, `load_skill`, `record_fact` and a pointer in its lane pack |
+| E76 | Observation blind spots in the planner input | DONE | h1: `observation_blindspots.py`; deduped by host+path+method+actor, closed only by a newer verified/observed positive with no untested dimensions, redacted, capped (12 items, 1600 B), untrusted-data envelope; `AGENT_PLANNER_BLINDSPOTS` on |
+| E77 | Canonical coverage risk classes | DONE | h1: `coverage_classes.py` reviewed alias table in Prowl's own class names; applied at cell ids, seeding, writes and traffic matching; compound labels expand all-or-nothing within the cell cap |
+| E78 | Worker time floor; run deadline vs runner timeout | DONE | h1: already per-worker `AGENT_HUNT_WORKER_SECONDS` with a 60 s floor (`hunt_engine.worker_time_budget`); runner timeouts already reported as runner outages; a deadline cut-off now says so (`orchestrator.tool_timeout_error`) |
+| E79 | Compact planner control-state view | DONE | h1: `planner_view.py`, `AGENT_PLANNER_COMPACT_VIEW` (off); history lists become counts, failed checkpoint reads stay visible, tool doc and turn note built from the same constants |
+| E80 | Tool results ordered before text in a merged turn | DONE | h1: `bedrock_gateway.to_converse_messages` (latent: no tool-result messages produced today) |
 
 ## Inventory: traffic, evidence, control (T)
 
@@ -364,6 +369,10 @@ accepts target approvals).
 | P72 | Server-side findings export | DONE | g2: `GET /vulnerabilities/export?format=csv\|json` with the list filters plus search, KEV and needs-triage; one organization, streamed in batches, capped at 50,000 rows (`X-Export-Truncated`), formula cells quoted, audited; findings page Export uses it |
 | P73 | Backup tooling | DONE | g2: `scripts/backup.sh` (POSIX sh): rotating `pg_dump` sets plus evidence, run-archive and workspace tarballs, checksums, refuses without DB config, `--dry-run`; documented in `DEPLOYMENT.md` |
 | P74 | Finding ids in the findings list | DONE | g2: `#id` beside each title, click to copy; `#id` in the search matches it |
+| P75 | Refuse an unexpanded runner token | DONE | h1: `$(`, `${` or a backtick refused in settings (`AGENT_PROBE_RUNNER_TOKEN`, `AGENT_EGRESS_GUARD_FEED_TOKEN`, `SECRET_KEY`), `probe_sandbox/runner.py` and `egress.py`; secrets never echoed in errors |
+| P76 | Remove a run's time limit | DONE | h1: `DELETE /agent/sessions/{id}/deadline` (analyst, org-checked, audited, idempotent, refused after expiry); API only, no UI button |
+| P77 | Extra host mappings for sandbox containers | MISSING | ARTEX `310b9cd8`; Prowl sandbox egress resolves names in probe-egress, so a mapping needs a scope-checked resolver override there |
+| P78 | Landlock filesystem policy for workers | MISSING | ARTEX `3dcf05dc`/`e800bf40`/`4d1ce66b`; Prowl isolates with the container, per-job uid, read-only root and dropped capabilities, no Landlock layer |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in
