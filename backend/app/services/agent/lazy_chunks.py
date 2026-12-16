@@ -14,8 +14,11 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+# Chunks fetched per call (a page); call again with next_offset for the rest.
 MAX_CHUNKS = 60
-MAX_DISCOVER = 200
+# Hard cap on chunk paths kept from one bundle (pages stop there; the result
+# says how many were left out).
+MAX_DISCOVER = 600
 MAX_BYTES = 16_000_000
 
 _WEBPACK_FN = re.compile(
@@ -207,12 +210,15 @@ def discover_chunk_paths(body: str) -> Dict[str, Any]:
             seen_p.add(v)
             public_paths.append(v)
     chunks = _rank(find_webpack_templates(body or "") + find_fallbacks(body or ""))
-    chunks = [c for c in chunks if "node_modules" not in c][:MAX_DISCOVER]
+    chunks = [c for c in chunks if "node_modules" not in c]
+    total = len(chunks)
+    chunks = chunks[:MAX_DISCOVER]
     return {
         "public_paths": public_paths[:6],
-        "chunk_paths": chunks[:MAX_CHUNKS],
-        "count": min(len(chunks), MAX_CHUNKS),
-        "discovered_total": len(chunks),
+        "chunk_paths": chunks,
+        "count": len(chunks),
+        "discovered_total": total,
+        "truncated": total > MAX_DISCOVER,
     }
 
 
@@ -242,7 +248,7 @@ def resolve_chunk_urls(
             continue
         seen.add(url)
         out.append(url)
-    return out[:MAX_CHUNKS]
+    return out[:MAX_DISCOVER]
 
 
 async def fetch_lazy_chunks(
@@ -251,8 +257,15 @@ async def fetch_lazy_chunks(
     base_url: str = "",
     dry_run: bool = False,
     timeout: float = 60.0,
+    offset: int = 0,
+    limit: int = MAX_CHUNKS,
 ) -> Dict[str, Any]:
     bundle_url = (bundle_url or "").strip()
+    try:
+        offset = max(0, int(offset or 0))
+        limit = max(1, min(MAX_CHUNKS, int(limit or MAX_CHUNKS)))
+    except (TypeError, ValueError):
+        offset, limit = 0, MAX_CHUNKS
     if not bundle_url.startswith("http"):
         return {"ok": False, "error": "bundle_url must be https://..."}
     origin_host = _host(base_url or bundle_url)
@@ -268,18 +281,32 @@ async def fetch_lazy_chunks(
         public_paths=discovered["public_paths"],
         chunk_paths=discovered["chunk_paths"],
     )
-    urls = [u for u in urls if in_scope(u, origin_host)]
+    all_urls = [u for u in urls if in_scope(u, origin_host)]
+    urls = all_urls[offset:offset + limit]
+    end = offset + len(urls)
+    remaining = max(0, len(all_urls) - end)
     result: Dict[str, Any] = {
         "ok": True,
         "bundle_url": bundle_url,
         "public_paths": discovered["public_paths"],
         "discovered": discovered["discovered_total"],
+        "in_scope_total": len(all_urls),
+        "offset": offset,
         "in_scope_urls": urls,
+        "remaining": remaining,
+        "next_offset": end if remaining else None,
         "dry_run": dry_run,
         "fetched": [],
         "failed": [],
-        "next": "extract_js_endpoints on fetched URLs, then ingest_urls_into_map",
+        "next": ("extract_js_endpoints on fetched URLs, then ingest_urls_into_map"
+                 + (f"; {remaining} more chunk(s): call fetch_lazy_chunks again with "
+                    f"offset={end}" if remaining else "")),
     }
+    if discovered.get("truncated"):
+        result["truncation_note"] = (
+            f"The bundle lists {discovered['discovered_total']} chunks; only the first "
+            f"{MAX_DISCOVER} (priority names first) can be paged. The rest were not fetched: "
+            "review them by hand if the app is large.")
     if dry_run:
         return result
     async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:

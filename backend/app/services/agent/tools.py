@@ -9624,9 +9624,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         bundle_url: str = "",
         base_url: str = "",
         dry_run: bool = False,
+        offset: int = 0,
         **kwargs: Any,
     ) -> str:
-        """Reconstruct webpack/Vite/Next lazy-chunk URLs from a first-party bundle, then fetch in-scope."""
+        """Reconstruct webpack/Vite/Next lazy-chunk URLs from a first-party bundle, then fetch in-scope.
+        Pages of 60: when the result has next_offset, call again with offset=next_offset."""
         from app.services.agent.lazy_chunks import fetch_lazy_chunks as run_fetch
 
         url = (bundle_url or "").strip()
@@ -9645,7 +9647,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if isinstance(cmap, dict):
                 origin = str(cmap.get("target") or "")
             origin = origin or (getattr(self, "_fallback_target", None) or "") or url
-        result = await run_fetch(bundle_url=url, base_url=origin, dry_run=bool(dry_run))
+        result = await run_fetch(bundle_url=url, base_url=origin, dry_run=bool(dry_run),
+                                 offset=offset)
         fetched_urls = [
             str(row.get("url"))
             for row in (result.get("fetched") or [])

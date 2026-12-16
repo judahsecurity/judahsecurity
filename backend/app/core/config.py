@@ -525,6 +525,9 @@ class Settings(BaseSettings):
     # E18 discovery gate: refuse "route space exhausted" / "no more routes" /
     # coverage-complete fact claims until the run did real discovery.
     AGENT_DISCOVERY_GATE: bool = True
+    # Per-host gate with all five checks (wordlist >= 50, nested wordlist,
+    # parameters, method probe, complete JS/docs harvest); parity j1 G6.
+    AGENT_DISCOVERY_GATE_STRICT: bool = True
     # E28 task brief in each specialist's opening message (goals, teammates,
     # open hypotheses, newest facts/findings), framed as data and capped.
     AGENT_TASK_BRIEF: bool = True
