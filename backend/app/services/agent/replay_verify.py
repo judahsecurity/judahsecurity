@@ -115,10 +115,37 @@ def replayable(candidate: Any, store: Any) -> List[Tuple[str, Dict[str, Any], Di
         method = str(request.get("method") or "").upper()
         if not method or method == "DELETE" or not request.get("url"):
             continue
+        from app.services.agent.transport_variant import embedded_refusal
+
+        if embedded_refusal(request):
+            # A planted metadata / never-list URL is never sent again.
+            continue
         markers = proof_markers(candidate, request, response)
         if markers:
             rows.append((str(evidence_id), request, response, markers))
     return rows
+
+
+async def send_recorded(tools_manager: Any, request: Dict[str, Any], identity: str = "anonymous",
+                        *, follow_redirects: bool = True,
+                        anonymous_strict: bool = False) -> Dict[str, Any]:
+    """Send a recorded request again, fresh, without its stored credentials.
+
+    The normal request path applies (scope, method policy, request ceiling,
+    DELETE approval). ``anonymous_strict`` sends an anonymous request with no
+    session attached at all (the generic quoted-replay proof needs that).
+    """
+    headers = {str(k): str(v) for k, v in (request.get("headers") or {}).items()
+               if str(k).lower() not in _SKIP_HEADERS}
+    anonymous = identity in ("", "legacy", "anonymous")
+    kwargs: Dict[str, Any] = {}
+    if anonymous_strict and identity in ("", "anonymous"):
+        kwargs["use_auth_session"] = False
+    return await tools_manager._http_exchange(
+        method=str(request.get("method") or "GET").upper(), url=str(request["url"]),
+        headers=headers, body=request.get("body") or None,
+        identity=None if anonymous else identity,
+        follow_redirects=follow_redirects, map_traffic=False, **kwargs)
 
 
 async def reproduce_candidate(tools_manager: Any, candidate_id: str) -> Optional[Dict[str, Any]]:
@@ -145,18 +172,13 @@ async def reproduce_candidate(tools_manager: Any, candidate_id: str) -> Optional
             return None
         record: Dict[str, Any] = {}
         for evidence_id, request, _response, markers in rows[:MAX_REPLAYS_PER_CANDIDATE]:
-            headers = {str(k): str(v) for k, v in (request.get("headers") or {}).items()
-                       if str(k).lower() not in _SKIP_HEADERS}
-            identity = str(request.get("identity") or "anonymous")
             # A marker in a header (Location, Set-Cookie) is only visible on
             # the first response: do not follow the redirect.
             in_headers = any(m in _headers_text(_response) and m not in _text(
                 _response.get("body") or _response.get("body_preview")) for m in markers)
-            result = await tools_manager._http_exchange(
-                method=str(request.get("method") or "GET").upper(), url=str(request["url"]),
-                headers=headers, body=request.get("body") or None,
-                identity=None if identity in ("legacy", "anonymous") else identity,
-                follow_redirects=not in_headers, map_traffic=False)
+            result = await send_recorded(tools_manager, request,
+                                         str(request.get("identity") or "anonymous"),
+                                         follow_redirects=not in_headers)
             replay_body = (_text(result.get("_body_text")) + "\n"
                            + _headers_text((result.get("response") or {})))
             seen = [m for m in markers if m in replay_body]

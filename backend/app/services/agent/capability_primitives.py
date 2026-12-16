@@ -60,6 +60,12 @@ _CLASS_PRIMITIVES: Dict[str, Tuple[str, ...]] = {
     "command_injection": (COMMAND_EXEC,),
     "account_enumeration": (USER_LIST,),
     "exposure": (SOURCE_OR_CONFIG,),
+    # Quoted-replay classes (generic_replay_proof.py).
+    "pii_exposure": (READ_DATA,),
+    "host_header": (HOST_POISON,),
+    "oauth": (REDIRECT,),
+    "cache_poisoning": (VICTIM_BROWSER,),
+    "request_smuggling": (VICTIM_BROWSER,),
 }
 
 _KEYWORD_PRIMITIVES: Tuple[Tuple[str, str], ...] = (
@@ -183,6 +189,20 @@ def brain_primitives(brain) -> Dict[str, List[str]]:
             continue
         for primitive in primitives_from_text(f"{hyp.title} {hyp.evidence}"):
             held.setdefault(primitive, []).append(hyp.id)
+    # Confirmed candidates feed chains too, whether or not a hypothesis card
+    # led to them (e.g. generic quoted-replay confirmations of in-band SSRF,
+    # account enumeration or anonymous PII reads).
+    for raw in getattr(brain, "candidates", []) or []:
+        row = raw if isinstance(raw, dict) else getattr(raw, "__dict__", {})
+        if row.get("status") != "confirmed" or not row.get("id"):
+            continue
+        found = set(_CLASS_PRIMITIVES.get(str(row.get("vulnerability_class") or "").lower(), ()))
+        found |= primitives_from_text(f"{row.get('title') or ''} {row.get('verifier_evidence') or ''}")
+        for primitive in found:
+            ids = held.setdefault(primitive, [])
+            ref = f"candidate:{row['id']}"
+            if ref not in ids:
+                ids.append(ref)
     for index, cred in enumerate(getattr(brain, "credentials", []) or []):
         if getattr(cred, "valid_on", None):
             held.setdefault(CREDENTIAL, []).append(f"credential:{index}")

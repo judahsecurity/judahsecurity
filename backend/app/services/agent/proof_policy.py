@@ -32,8 +32,11 @@ PROOFS_BY_CLASS = {
     "sql_injection": frozenset({"receipt_differential", "numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
     "xss": frozenset({"receipt_differential", "browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
     "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow"}),
-    "ssrf": frozenset({"oob_callback"}),
-    "xxe": frozenset({"oob_callback"}),
+    # quoted_replay (generic_replay_proof.py, AGENT_GENERIC_REPLAY_PROOF): the
+    # in-band variant, a fresh replay whose response quotes internal content
+    # or a file that a control request does not get.
+    "ssrf": frozenset({"oob_callback", "quoted_replay"}),
+    "xxe": frozenset({"oob_callback", "quoted_replay"}),
     "crlf": frozenset({"scoped_response_crlf"}),
     "open_redirect": frozenset({"scoped_response_redirect"}),
     "cors": frozenset({"scoped_cors_credentialed"}),
@@ -56,7 +59,21 @@ PROOFS_BY_CLASS = {
     # A version banner in a fetched script with a known fixed version above
     # it (client_first_pass.py); the verifier re-fetches the script.
     "known_cve": frozenset({"library_version"}),
-    "account_enumeration": frozenset(),
+    # Controlled existing vs. nonexistent account, each replayed twice.
+    "account_enumeration": frozenset({"quoted_replay"}),
+    # Classes with no mechanism-specific validator: confirmable only by the
+    # generic quoted replay (recorded attack + control, fresh replays, quotes
+    # in the attack response only). Severity is capped at high.
+    "business_logic": frozenset({"quoted_replay"}),
+    "request_smuggling": frozenset({"quoted_replay"}),
+    "cache_poisoning": frozenset({"quoted_replay"}),
+    "host_header": frozenset({"quoted_replay"}),
+    "oauth": frozenset({"quoted_replay"}),
+    "deserialization": frozenset({"quoted_replay"}),
+    "llm_injection": frozenset({"quoted_replay"}),
+    # Anonymous read of personal data (no credentials at all). Cross-identity
+    # access stays under "authorization" and its own validator.
+    "pii_exposure": frozenset({"quoted_replay"}),
 }
 
 
@@ -104,6 +121,19 @@ _CLAIM_PATTERNS = (
     ("known_cve", r"\bCVE-\d{4}-\d{4,}\b|\bknown CVE\b"),
     ("exposure", r"\bexpos(?:ed|ure)\b|\bdisclos(?:ed|ure)\b|\bdirectory index\b|"
      r"\bdirectory listing\b|\bpublicly accessible\b"),
+    # Classes with only the generic quoted-replay proof. Listed last so a
+    # claim that already named an older class keeps inferring it.
+    ("business_logic", r"\bbusiness[ -]logic\b|\bprice manipulation\b|"
+     r"\bnegative (?:quantity|amount|price|total)\b|\bcoupon (?:reuse|stacking|abuse)\b|"
+     r"\bworkflow (?:skip|bypass)\b"),
+    ("request_smuggling", r"\brequest smuggling\b|\bHTTP desync\b|\bCL\.TE\b|\bTE\.CL\b"),
+    ("cache_poisoning", r"\b(?:web )?cache (?:poisoning|deception)\b"),
+    ("host_header", r"\bhost[ -]header (?:injection|poisoning)\b|\b(?:password[ -])?reset "
+     r"(?:link )?poisoning\b"),
+    ("oauth", r"\bredirect_uri\b|\bOAuth\b.{0,60}\b(?:code|token)\b.{0,20}\b(?:theft|leak|stolen)"),
+    ("deserialization", r"\b(?:insecure |unsafe )?deseriali[sz]ation\b"),
+    ("llm_injection", r"\bprompt injection\b|\bLLM\b.{0,40}\b(?:injection|tool abuse|jailbreak)\b"),
+    ("pii_exposure", r"\bPII\b|\bpersonally identifiable\b|\bpersonal (?:data|information)\b"),
 )
 
 
@@ -137,6 +167,11 @@ def proof_kind_allowed(candidate, kind: str) -> tuple[bool, str]:
     claim_class = explicit or inferred
     if not claim_class:
         return False, "Specify a supported vulnerability class or an unambiguous claim"
+    if kind == "quoted_replay":
+        from app.services.agent.generic_replay_proof import enabled as _generic_enabled
+
+        if not _generic_enabled():
+            return False, "Generic quoted-replay proof is disabled; keep this candidate inconclusive"
     if kind not in PROOFS_BY_CLASS[claim_class]:
         return False, f"{kind or 'Missing proof'} cannot confirm {claim_class}; use a class-specific validator"
     return True, ""
@@ -256,6 +291,10 @@ def validate_proof(
         if not hit or hit["library"] != str(proof.get("library") or ""):
             return False, "The banner does not show a version with a known advisory"
         return True, ""
+    if kind == "quoted_replay":
+        from app.services.agent.generic_replay_proof import quoted_replay_valid
+
+        return quoted_replay_valid(store, candidate, proof, evidence_ids)
     if kind == "receipt_differential":
         # The hunter's receipt replayed with a fresh value, checked again here
         # from the stored exchanges (receipt_verify.py).

@@ -63,6 +63,9 @@ KWARG_TOOLS: Dict[str, tuple] = {
     "check_test_identity": ("url",),
     "test_authorization_boundary": ("url",),
     "replay_http_request": ("url",),
+    # The URL the target server is made to fetch (transport_variant.py also
+    # refuses metadata and never-list addresses before anything is sent).
+    "inband_ssrf_probe": ("internal_url",),
     "run_hunt_engine": ("target",),
     "spawn_recon_workers": ("target",),
     "fireteam_dispatch": ("targets",),
