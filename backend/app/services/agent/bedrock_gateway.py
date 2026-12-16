@@ -221,6 +221,16 @@ def to_converse_messages(messages: Sequence[BaseMessage]) -> tuple[list, list]:
         else:
             text = _text_of(msg.content)
             push("user", [{"text": text or "(empty)"}])
+    # A text turn (a compaction summary, an operator note) sitting between an
+    # assistant tool call and its result merges into [text, toolResult], which
+    # Converse rejects: tool results must lead the next user turn. Keep every
+    # toolResult block first, in order (h1, idea from ARTEX 17c136ee).
+    for message in out:
+        if message["role"] == "user":
+            blocks = message["content"]
+            results = [b for b in blocks if "toolResult" in b]
+            if results and results != blocks[:len(results)]:
+                message["content"] = results + [b for b in blocks if "toolResult" not in b]
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": [{"text": "(continue)"}]})
     return system, out

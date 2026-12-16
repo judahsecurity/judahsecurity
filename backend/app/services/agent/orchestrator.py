@@ -101,6 +101,22 @@ _status_callback_var: ContextVar[StatusCallback] = ContextVar('_status_callback_
 _turn_deadline_var: ContextVar[Optional[float]] = ContextVar('_turn_deadline_var', default=None)
 
 
+def tool_timeout_error(tool_name: str, tool_timeout: float, tool_cap: float,
+                       remaining: Optional[float]) -> str:
+    """Why a tool call was cut off (h1).
+
+    A tool that ran past its own cap is a slow or stuck tool (or an
+    unreachable runner): another approach may work. A call cut short because
+    the turn's time ran out says nothing about the tool, so the model is told
+    that, not that the tool is slow."""
+    if remaining is not None and remaining < tool_cap and tool_timeout <= remaining + 1:
+        return (f"Tool '{tool_name}' was stopped after {int(tool_timeout)}s because this "
+                "run's time budget ran out (run deadline), not because the tool failed. "
+                "Wrap up with what you have.")
+    return (f"Tool '{tool_name}' exceeded its {int(tool_timeout)}s time "
+            "budget and was aborted. The backend stopped waiting.")
+
+
 def turn_deadline_value() -> Optional[float]:
     """The armed turn deadline (monotonic), moved out by time spent paused (f4b)."""
     deadline = _turn_deadline_var.get(None)
@@ -863,21 +879,45 @@ class AgentOrchestrator:
             logger.debug("exploration graph sync skipped", exc_info=True)
         if not getattr(settings, "AGENT_PLANNER_MEMORY_BLOCK", False):
             return ""
+        from app.services.agent import planner_view
+
+        compact = planner_view.compact_enabled()
 
         def _build() -> str:
             from app.services.agent import asset_frontier, capability_ledger
 
+            capabilities = capability_ledger.format_block(
+                capability_ledger.list_capabilities(int(org_id), str(session_id)))
+            frontier = asset_frontier.frontier_for_manager(
+                self.tool_manager, int(org_id), str(session_id))
+            if compact:
+                # h1: counts and guard state only; lists are pulled on demand.
+                return planner_view.compact_memory_block(
+                    int(org_id), str(session_id), frontier, capabilities)
             parts = [exploration_graph.planning_waits_block(int(org_id), str(session_id))]
-            parts.append(capability_ledger.format_block(
-                capability_ledger.list_capabilities(int(org_id), str(session_id))))
-            parts.append(asset_frontier.frontier_block(
-                asset_frontier.frontier_for_manager(self.tool_manager, int(org_id), str(session_id))))
+            parts.append(capabilities)
+            parts.append(asset_frontier.frontier_block(frontier))
             return "\n\n".join(p for p in parts if p)
 
         try:
             return await asyncio.to_thread(_build)
         except Exception:
             logger.debug("planner memory block skipped", exc_info=True)
+            return ""
+
+    async def _blindspot_block(self, org_id: Any, session_id: Any) -> str:
+        """Open observation blind spots for this turn; "" when off or on any error."""
+        if not org_id or not session_id:
+            return ""
+        try:
+            from app.services.agent import observation_blindspots
+
+            if not observation_blindspots.enabled():
+                return ""
+            return await asyncio.to_thread(
+                observation_blindspots.block_for_session, org_id, session_id)
+        except Exception:
+            logger.debug("observation blind spots skipped", exc_info=True)
             return ""
 
     def _unavailable_tools_note(self) -> str:
@@ -2467,6 +2507,10 @@ class AgentOrchestrator:
 
             docs_mode = str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "core")).lower()
             phase_docs = get_phase_tools(phase)
+            # h1: the graph_overview doc matches the turn view (compact or full).
+            from app.services.agent.planner_view import apply_tool_docs, compact_enabled
+            phase_docs = apply_tool_docs(
+                phase_docs, state.get("mode") != "pilot" and compact_enabled())
             try:
                 from app.services.agent import tool_rag
 
@@ -2628,6 +2672,16 @@ class AgentOrchestrator:
             memory_text = await self._engine_memory_block(state, org_id, session_id)
             if memory_text:
                 combined_knowledge = f"{combined_knowledge}\n\n{memory_text}"
+            # h1: open observation blind spots (AGENT_PLANNER_BLINDSPOTS), kept
+            # visible after their facts scroll out of the brain's fact list.
+            from app.services.agent import planner_view
+            compact_view = state.get("mode") != "pilot" and planner_view.compact_enabled()
+            blindspot_text = (await self._blindspot_block(org_id, session_id)
+                              if state.get("mode") != "pilot" else "")
+            if blindspot_text:
+                combined_knowledge = f"{combined_knowledge}\n\n{blindspot_text}"
+            if compact_view:
+                combined_knowledge = f"{combined_knowledge}\n\n{planner_view.turn_note(True)}"
 
             # Auto tool recommendations based on discovered state
             primary_target = target_info_raw.get("primary_target") or ""
@@ -2692,7 +2746,7 @@ class AgentOrchestrator:
                 recon_map_update or state.get("capability_map")
             )
             engagement_brain_formatted = format_engagement_brain_for_prompt(
-                state.get("engagement_brain")
+                state.get("engagement_brain"), compact=compact_view,
             )
 
             if pipeline_suggestion:
@@ -3758,10 +3812,7 @@ class AgentOrchestrator:
             result = {
                 "success": False,
                 "output": "",
-                "error": (
-                    f"Tool '{tool_name}' exceeded its {int(tool_timeout)}s time "
-                    "budget and was aborted. The backend stopped waiting."
-                ),
+                "error": tool_timeout_error(tool_name, tool_timeout, float(tool_cap), remaining),
             }
         except Exception as e:
             logger.error("[%s] Tool %s raised: %s", user_id, tool_name, e)

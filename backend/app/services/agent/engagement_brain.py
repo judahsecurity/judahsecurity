@@ -3179,7 +3179,11 @@ def format_engagement_brain_for_prompt(
     data: Optional[Dict[str, Any]],
     *,
     redact_secrets: bool = True,
+    compact: bool = False,
 ) -> str:
+    """The brain as planner text. ``compact`` (h1, AGENT_PLANNER_COMPACT_VIEW)
+    keeps control state and replaces historical lists (facts, proven titles,
+    tried approaches) with counts and the tool that returns them."""
     brain = engagement_brain_from_dict(data)
     if (
         not brain.hypotheses
@@ -3214,7 +3218,9 @@ def format_engagement_brain_for_prompt(
         if gates_text:
             lines.append(gates_text)
 
-    if brain.facts:
+    if brain.facts and compact:
+        lines.append(f"Facts: {len(brain.facts)} recent (omitted in compact view; list_facts).")
+    elif brain.facts:
         from app.services.agent.fact_store import format_facts_for_prompt
 
         facts_text = format_facts_for_prompt(brain.facts)
@@ -3287,7 +3293,9 @@ def format_engagement_brain_for_prompt(
         except Exception:
             pass
 
-    if proven:
+    if proven and compact:
+        lines.append(f"Proven: {len(proven)} (titles omitted in compact view; get_node hyp:<id>).")
+    elif proven:
         lines.append("Proven:")
         for h in proven[:6]:
             lines.append(f"  - {h.title} ({h.evidence[:120]})")
@@ -3326,7 +3334,10 @@ def format_engagement_brain_for_prompt(
         except Exception:
             pass
 
-    if brain.approaches:
+    if brain.approaches and compact:
+        lines.append(f"Approaches tried: {len(brain.approaches)} (omitted in compact view; "
+                     "get_engagement_brain before repeating one).")
+    elif brain.approaches:
         lines.append("Approaches tried (do not blindly repeat failures):")
         for a in brain.approaches[-8:]:
             lines.append(f"  - {a.technique} @ {a.target or '?'} → {a.result}")
@@ -4069,6 +4080,12 @@ def seed_coverage_from_surfaces(brain: EngagementBrain) -> EngagementBrain:
     return brain
 
 
+def _canonical_class(test_type: Any) -> str:
+    from app.services.agent.coverage_classes import canonical_test_type
+
+    return canonical_test_type((test_type or "").strip())
+
+
 def record_surface_coverage(
     brain: EngagementBrain,
     *,
@@ -4115,7 +4132,8 @@ def record_surface_coverage(
     check = {
         "identity": (identity or "").strip(),
         "tenant": (tenant or "").strip(),
-        "test_type": (test_type or "").strip().lower(),
+        # h1: reviewed labels map to canonical classes (coverage_classes).
+        "test_type": _canonical_class(test_type),
         "parameter": (parameter or "").strip(),
         "evidence_id": (evidence_id or "").strip(),
         "hypothesis_id": (hypothesis_id or "").strip(),

@@ -632,6 +632,18 @@ def _in_worker_thread(func):
 
     return wrapper
 
+def _hunt_blindspots(session_id: Any) -> Any:
+    """(items, omitted) open observation blind spots for the hunt planner (h1).
+
+    Blocking DB read: the hunt engine calls it in a worker thread."""
+    from app.services.agent import observation_blindspots
+
+    if not observation_blindspots.enabled():
+        return [], 0
+    _, org_id = get_tenant_context()
+    return observation_blindspots.collect_for_session(org_id, session_id)
+
+
 def _discovery_refusal(manager: Any, text: str) -> str:
     from app.services.agent.discovery_gate import refusal_for_claim
 
@@ -13804,7 +13816,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.hunt_engine import (
             DEFAULT_MAX_INTENTS, DEFAULT_MAX_ROUNDS, DEFAULT_WORKERS,
             HuntEngine, Intent, brain_overview, confirmed_inputs, format_summary,
-            worker_mission,
+            worker_mission, worker_time_budget,
         )
         from app.services.agent.pilot_policy import current_pilot
 
@@ -13911,7 +13923,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             try:
                 report = await _run_specialist(
                     profile, mission, [intent.target], self._cheap_llm(), self,
-                    time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
+                    time_budget_seconds=worker_time_budget(worker_seconds, remaining),
                     turn_budget=worker_turns,
                 )
             finally:
@@ -14000,6 +14012,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             worker_timeout=worker_seconds + 60,
             # E18 (f3): a "no more routes" negative needs real discovery.
             discovery_refusal=lambda text: _discovery_refusal(self, text),
+            # h1: open observation blind spots from record_fact scopes.
+            blindspots=lambda: _hunt_blindspots(session_id),
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -14721,6 +14735,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         """Record one surface/test/identity result; inconclusive needs a proof gap.
 
         Use tested_clean only with validated negative execution evidence.
+        test_type is a canonical class (sqli, xss, ssrf, authz, ...); reviewed
+        human labels are mapped to it and a compound label records one cell per
+        class (coverage_classes.py, h1).
         """
         from app.services.agent.engagement_brain import (
             coverage_progress,
@@ -14752,6 +14769,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 parameter = parameter or str(trace.get("parameter") or "")
                 operation_id = operation_id or str(trace.get("operation_id") or "")
                 hypothesis_id = hypothesis_id or str(trace.get("hypothesis_id") or "")
+            # h1: "SQL Injection" -> sqli before any class check below.
+            from app.services.agent.coverage_classes import canonical_test_type
+            test_type = canonical_test_type(test_type) if test_type else test_type
             if status == "tested_clean":
                 if not evidence_id or not test_type:
                     raise ValueError(

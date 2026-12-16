@@ -8,6 +8,13 @@ from typing import Optional
 from app.db.url import sqlalchemy_database_url
 
 
+def unexpanded_shell_text(value: Optional[str]) -> bool:
+    """True for a secret that still holds a shell substitution ("$(", "${", a
+    backtick): copied from documentation into .env without running it."""
+    text = str(value or "")
+    return "$(" in text or "${" in text or "`" in text
+
+
 def _strip_api_key(v: Optional[str]) -> Optional[str]:
     """Strip whitespace and optional surrounding quotes from API keys (avoids 401s)."""
     if v is None or not isinstance(v, str):
@@ -247,6 +254,20 @@ class Settings(BaseSettings):
     def strip_api_keys(cls, v: Optional[str]) -> Optional[str]:
         return _strip_api_key(v)
 
+    @field_validator("AGENT_PROBE_RUNNER_TOKEN", "AGENT_EGRESS_GUARD_FEED_TOKEN")
+    @classmethod
+    def refuse_unexpanded_token(cls, v: str, info) -> str:
+        """Refuse a token that is an unexpanded shell command or variable (h1).
+
+        ``TOKEN=$(openssl rand -hex 32)`` copied into .env is not run by
+        compose: the literal text becomes the token, the same on every
+        installation that copied the line. The value is never echoed."""
+        if unexpanded_shell_text(v):
+            raise ValueError(
+                f"{info.field_name} holds an unexpanded shell command or variable "
+                "(\"$(\" or \"${\"). Run `openssl rand -hex 32` in a shell and paste its output.")
+        return v
+
     @field_validator("SECRET_KEY")
     @classmethod
     def validate_secret_key(cls, v: str) -> str:
@@ -257,6 +278,10 @@ class Settings(BaseSettings):
         left to operator discipline.
         """
         value = (v or "").strip()
+        if unexpanded_shell_text(value):
+            raise ValueError(
+                "SECRET_KEY holds an unexpanded shell command or variable (\"$(\" or \"${\"). "
+                "Run `openssl rand -hex 32` in a shell and paste its output.")
         insecure = {
             "your-super-secret-key-change-in-production",
             "please-change-me-locally-only",
@@ -823,6 +848,19 @@ class Settings(BaseSettings):
     # Add facts, open planning checkpoints, the capability ledger and the
     # untested-asset frontier to the commander's context each turn.
     AGENT_PLANNER_MEMORY_BLOCK: bool = False
+    # h1: open observation blind spots (record_fact untested_dimensions,
+    # deduped by scope, redacted, framed, capped at 1600 bytes) in the
+    # commander's turn input and the hunt planner prompt. On by default: it
+    # is bounded, read-only and only appears when facts declare untested
+    # dimensions (observation_blindspots.py).
+    AGENT_PLANNER_BLINDSPOTS: bool = True
+    # h1: compact planner control-state view. The commander's turn keeps
+    # goals, queue state, frontier counts, findings, coverage, guard state and
+    # the blind-spot block, and drops historical lists (facts, proven
+    # hypotheses, tried approaches, planning checkpoints, untested-asset
+    # lists); it pulls them on demand with list_facts / graph_overview /
+    # get_node / list_planning_waits / list_untested_assets.
+    AGENT_PLANNER_COMPACT_VIEW: bool = False
     # Refuse a specialist directive that assumes a closed capability (shadow
     # logging only when off).
     AGENT_CAPABILITY_STRICT: bool = False
@@ -1154,6 +1192,8 @@ class Settings(BaseSettings):
         # bites, but running the app directly against the full .env must not crash
         # on those extras.
         extra = "ignore"
+        # A refused secret (SECRET_KEY, runner tokens) is named, never echoed.
+        hide_input_in_errors = True
 
 
 @lru_cache()

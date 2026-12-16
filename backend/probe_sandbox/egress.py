@@ -3258,7 +3258,17 @@ def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
         return {"ok": False, "error": f"runner failed: {type(exc).__name__}"}
 
 
+def unexpanded_shell_text(value: str) -> bool:
+    """True for a token that still holds "$(", "${" or a backtick: a line such as
+    TOKEN=$(openssl rand -hex 32) copied into .env, which compose never runs."""
+    return "$(" in value or "${" in value or "`" in value
+
+
 def main() -> None:
+    for name, value in (("PROBE_RELAY_TOKEN", RELAY_TOKEN), ("PROBE_RUNNER_TOKEN", RUNNER_TOKEN)):
+        if unexpanded_shell_text(value):
+            sys.exit(f"{name} holds an unexpanded shell command or variable; "
+                     "run `openssl rand -hex 32` in a shell and paste its output")
     if len(RELAY_TOKEN) < 24 or len(RUNNER_TOKEN) < 24:
         sys.exit("PROBE_RELAY_TOKEN and PROBE_RUNNER_TOKEN must each be at least 24 characters")
     certificate_authority()

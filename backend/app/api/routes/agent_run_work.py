@@ -11,6 +11,8 @@ See ``app/services/agent/run_work.py`` and ``docs/parity/n6-run-control.md``.
   item's ``not_before`` (analyst, audited).
 * ``POST /agent/sessions/{id}/extend`` adds seconds to the run deadline
   (analyst, audited, capped).
+* ``DELETE /agent/sessions/{id}/deadline`` removes a live run's deadline
+  (analyst, audited; idempotent; refused once it has passed; h1).
 * ``GET  /agent/sessions/{id}/pause`` reads the pause state (viewer);
   ``POST /agent/sessions/{id}/pause`` and ``/resume`` hold and release a
   live run at its next turn boundary (analyst, audited, f4b). A paused run
@@ -380,6 +382,25 @@ async def extend_run_deadline(session_id: str, body: ExtendRequest, request: Req
         raise _http(exc) from None
     _audit("agent.run.extend", current_user, org_id, session_id, request, seconds=body.seconds,
            extended_seconds=out.get("extended_seconds"), deadline_at=out.get("deadline_at"))
+    return {"ok": True, "session_id": session_id, **out}
+
+
+@router.delete("/sessions/{session_id}/deadline")
+async def remove_run_deadline(session_id: str, request: Request,
+                              current_user: User = Depends(require_analyst),
+                              db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Remove a live run's time limit (h1). Idempotent for an unbounded run."""
+    org_id = _guard(db, current_user, session_id, request, "agent.run.deadline_remove")
+    try:
+        out = await asyncio.to_thread(run_work.remove_deadline, session_id,
+                                      by=_by(current_user), organization_id=org_id)
+    except (LookupError, ValueError, PermissionError) as exc:
+        _audit("agent.run.deadline_remove_refused", current_user, org_id, session_id, request,
+               outcome="denied", reason=str(exc))
+        raise _http(exc) from None
+    if out.get("removed"):
+        _audit("agent.run.deadline_remove", current_user, org_id, session_id, request,
+               previous=out.get("previous"))
     return {"ok": True, "session_id": session_id, **out}
 
 
