@@ -1647,6 +1647,14 @@ class AgentOrchestrator:
         updates["idle_planning_turns"] = idle
         limit = int(getattr(settings, "AGENT_MAX_IDLE_PLANNING_TURNS", 4) or 0)
         if limit and idle >= limit:
+            recovery = self._stall_recovery(state, budget)
+            if recovery is not None:
+                # Open cells and budget remain: dispatch the top open cells
+                # (stall_recovery.py) instead of ending; bounded per run.
+                self._dispatch_stall_recovery(updates, recovery, idle)
+                updates["idle_planning_turns"] = 0
+                updates["stall_recoveries"] = int(state.get("stall_recoveries") or 0) + 1
+                return updates
             updates["task_complete"] = True
             updates["completion_reason"] = (
                 f"Planning stalled: {idle} planning steps in a row started no new check. "
@@ -1654,6 +1662,38 @@ class AgentOrchestrator:
             )
             logger.warning("Planning stalled after %d idle turns; ending the turn", idle)
         return updates
+
+    def _stall_recovery(self, state: AgentState, budget: Any) -> Optional[Dict[str, Any]]:
+        """fireteam_dispatch arguments for a stall-recovery wave, or None."""
+        if state.get("mode") == "pilot":
+            return None
+        try:
+            from app.services.agent.stall_recovery import recovery_args
+
+            brain = (getattr(getattr(self, "tool_manager", None), "_engagement_brain", None)
+                     or state.get("engagement_brain") or {})
+            return recovery_args(
+                dict(state), brain, waves_done=int(state.get("stall_recoveries") or 0),
+                max_waves=int(getattr(settings, "AGENT_STALL_RECOVERY_WAVES", 2) or 0),
+                budget_exhausted=bool(budget is not None and budget.exhausted))
+        except Exception:
+            logger.exception("stall recovery check failed")
+            return None
+
+    @staticmethod
+    def _dispatch_stall_recovery(updates: Dict[str, Any], args: Dict[str, Any], idle: int) -> None:
+        note = (f"{idle} planning steps in a row started no check while coverage cells are open; "
+                "dispatching the top open cells instead of ending.")
+        decision = dict(updates.get("_decision") or {})
+        decision.update({"action": "use_tool", "tool_name": "fireteam_dispatch",
+                         "tool_args": dict(args)})
+        updates["_decision"] = decision
+        step = dict(updates.get("_current_step") or {})
+        step.update({"tool_name": "fireteam_dispatch", "tool_args": dict(args),
+                     "decision_source": "forced",
+                     "thought": ((step.get("thought") or "") + " | " + note).strip(" |")})
+        updates["_current_step"] = step
+        logger.info("Stall recovery: %s", note)
 
     def _idle_hunt_handoff(self, state: AgentState, idle: int) -> Optional[Dict[str, Any]]:
         """run_hunt_engine arguments for an idle planning turn, or None.
@@ -3028,9 +3068,7 @@ class AgentOrchestrator:
                             "independent_verify pending candidates, "
                             "assess_finding_risk on published medium+ findings, and "
                             "record_surface_coverage for untested inventory "
-                            "(finding | tested_clean | skipped+reason), then complete. "
-                            "Or set completion_reason to include 'defer methodologies' / "
-                            "'force complete' if intentionally skipping."
+                            "(finding | tested_clean | skipped+reason), then complete."
                         ))]
                         return updates
                 except Exception:

@@ -597,6 +597,10 @@ class Settings(BaseSettings):
     # End a turn after this many planning steps in a row start no tool, instead
     # of letting the model re-plan until the iteration budget runs out. 0 = off.
     AGENT_MAX_IDLE_PLANNING_TURNS: int = 4
+    # When that stop fires while coverage cells are open and budget remains,
+    # dispatch the top open cells (stall_recovery.py) instead, at most this
+    # many times per run; 0 restores the plain stop.
+    AGENT_STALL_RECOVERY_WAVES: int = 2
     # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
     # most this often, in seconds; 0 turns it off.
     AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30
