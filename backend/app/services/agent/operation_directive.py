@@ -115,6 +115,16 @@ class OperationDirective:
                 f"{self.coverage_lease_id}."
             )
         if self.lead_packet:
+            matrix = self.lead_packet.get("identity_matrix")
+            if isinstance(matrix, dict) and matrix.get("steps"):
+                # k1: a ready differential plan for an identity x operation cell.
+                block += (
+                    f"\nIdentity matrix cell: test this operation as {matrix.get('actor')} "
+                    f"against {matrix.get('baseline_identity')}'s request "
+                    f"({', '.join(matrix.get('reasons') or [])}). Plan:\n"
+                    + "\n".join(f"  {i}. {step}" for i, step in
+                                 enumerate((matrix.get("steps") or [])[:6], 1))[:1600]
+                )
             proposed = self.lead_packet.get("llm_hypothesis")
             if isinstance(proposed, dict) and proposed:
                 block += (
@@ -125,7 +135,8 @@ class OperationDirective:
             block += (
                 "\nPrior evidence and follow-up context for this exact cell: "
                 + json.dumps({k: v for k, v in self.lead_packet.items()
-                              if k != "llm_hypothesis"}, separators=(",", ":"))[:1200]
+                              if k not in ("llm_hypothesis", "identity_matrix")},
+                             separators=(",", ":"))[:1200]
                 + ". Use only applicable next tests; do not repeat a failed probe without a new hypothesis."
             )
         if self.parameter_work and self.parameter_work.get("location") == "endpoint":

@@ -57,7 +57,7 @@ def lead_packet_for_cell(cell: dict[str, Any]) -> dict[str, Any]:
         *(cell.get("service_probe_artifact_ids") or []),
         *(cell.get("evidence_ids") or []),
     ] if value))[-6:]
-    return {
+    packet = {
         "capture_id": str(cell.get("capture_id") or ""),
         "observation_source": str(cell.get("observation_source") or ""),
         "attempts": int(cell.get("attempts") or 0),
@@ -76,6 +76,16 @@ def lead_packet_for_cell(cell: dict[str, Any]) -> dict[str, Any]:
             if (cell.get("followup") or {}).get(key)
         },
     }
+    plan = _matrix_plan(cell)
+    if plan:
+        packet["identity_matrix"] = plan
+    return packet
+
+
+def _matrix_plan(cell: dict[str, Any]) -> dict[str, Any]:
+    from app.services.agent.identity_matrix import plan_for_cell
+
+    return plan_for_cell(cell)
 
 
 def record_sqli_trace(cell: dict[str, Any], proof: dict[str, Any]) -> None:
@@ -590,6 +600,13 @@ def migrate_coverage_cells(
             source="surface_inventory",
         )
         put(cell)
+
+    # k1 (G3): anonymous plus every registered identity on each
+    # authorization-relevant operation, bounded, after every other cell so the
+    # matrix never displaces them.
+    from app.services.agent.identity_matrix import materialize as _materialize_matrix
+
+    _materialize_matrix(brain, cells, ledger_cap=MAX_COVERAGE_CELLS, specialists=specialists)
 
     # A finding can be committed before its best-effort coverage write finishes.
     # Recover only the exact cell named by an independently confirmed,

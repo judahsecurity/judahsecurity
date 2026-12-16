@@ -132,7 +132,37 @@ class IdentityRegistry:
                                                if origin(o.get('origin', '')) == expected_origin]
         self._sessions[(name, expected_origin)] = session
         self.identities[name] = session
+        self.sync_matrix()
         return self.describe(name, target)
+
+    def mark_login(self, name: str, ok: bool, reason: str = "") -> None:
+        """Record whether an identity can authenticate (k1 identity matrix).
+
+        A failed check marks it blocked: its matrix cells close with one
+        reason instead of staying open. A later success reopens them.
+        """
+        session = self.identities.get(name)
+        if session is None:
+            return
+        if ok:
+            session.pop("login_failed", None)
+        else:
+            session["login_failed"] = str(reason or "identity check failed")[:240]
+        self.sync_matrix()
+
+    def sync_matrix(self) -> None:
+        """Copy this roster onto the run's engagement brain (identity_matrix.py)."""
+        manager = getattr(self, "_manager", None)
+        if manager is None or not hasattr(manager, "_engagement_brain"):
+            return
+        try:
+            from app.services.agent.identity_matrix import sync_roster
+
+            sync_roster(manager)
+        except Exception:  # the matrix never blocks identity registration
+            import logging
+
+            logging.getLogger(__name__).debug("identity matrix sync failed", exc_info=True)
 
     def resolve(self, name: str, url: str) -> dict:
         if name == 'anonymous':

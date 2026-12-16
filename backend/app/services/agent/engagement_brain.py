@@ -140,6 +140,9 @@ class EngagementBrain:
     # Newest facts with provenance and observation scope (fact_store.py);
     # the full set lives in agent_facts.
     facts: List[Dict[str, Any]] = field(default_factory=list)
+    # The run's registered test identities and the identity x operation
+    # authorization matrix state (identity_matrix.py, k1).
+    identity_matrix: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -175,6 +178,7 @@ class EngagementBrain:
             "hunt_memory": dict(self.hunt_memory or {}),
             "gate_constants": list(self.gate_constants or [])[-200:],
             "facts": list(self.facts or [])[-60:],
+            "identity_matrix": dict(self.identity_matrix or {}),
         }
 
 
@@ -3334,6 +3338,15 @@ def format_engagement_brain_for_prompt(
         except Exception:
             pass
 
+    try:
+        from app.services.agent.identity_matrix import planner_line as _matrix_line
+
+        matrix_line = _matrix_line(brain)
+        if matrix_line:
+            lines.append(matrix_line[:1400])
+    except Exception:
+        pass
+
     if brain.approaches and compact:
         lines.append(f"Approaches tried: {len(brain.approaches)} (omitted in compact view; "
                      "get_engagement_brain before repeating one).")
@@ -4254,6 +4267,15 @@ def record_surface_coverage(
     return {**rec, "coverage_cell": cell}
 
 
+def _identity_matrix_summary(brain: EngagementBrain) -> Dict[str, Any]:
+    try:
+        from app.services.agent.identity_matrix import summary
+
+        return summary(brain)
+    except Exception:
+        return {}
+
+
 def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None,
                       device_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Coverage accounting. ``device_state`` (``device_gate``) says whether a
@@ -4350,6 +4372,7 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None,
         "skipped_rows": buckets["skipped"][:20],
         "finding_rows": buckets["finding"][:20],
         "ready_to_complete_coverage": ready,
+        "identity_matrix": _identity_matrix_summary(brain),
         "summary": (
             f"coverage {accounted}/{denom_n or 0} accounted "
             f"(finding={len(buckets['finding'])} clean={len(buckets['tested_clean'])} "

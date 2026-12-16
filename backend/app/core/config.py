@@ -629,6 +629,11 @@ class Settings(BaseSettings):
     # dispatch the top open cells (stall_recovery.py) instead, at most this
     # many times per run; 0 restores the plain stop.
     AGENT_STALL_RECOVERY_WAVES: int = 2
+    # k1 (G3): once a test identity is registered, every authorization-relevant
+    # operation gets an authz coverage cell for anonymous and for each
+    # registered identity (identity_matrix.py). Bounded by the cell cap below.
+    AGENT_IDENTITY_MATRIX: bool = True
+    AGENT_IDENTITY_MATRIX_MAX_CELLS: int = 400
     # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
     # most this often, in seconds; 0 turns it off.
     AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30
