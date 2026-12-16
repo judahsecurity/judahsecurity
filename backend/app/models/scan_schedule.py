@@ -63,6 +63,13 @@ class ScanSchedule(Base):
     consecutive_failures = Column(Integer, default=0)
     last_error = Column(Text, nullable=True)
     
+    # m3: organization-scope check of the targets (schedule_scope.py):
+    # ok | partial (some skipped at the last fire) | failed_scope (all refused
+    # at the last fire) | flagged (startup check found out-of-scope targets).
+    scope_status = Column(String(32), nullable=True)
+    scope_refusals = Column(JSON, default=list)  # [{"target", "reason"}]
+    scope_checked_at = Column(DateTime, nullable=True)
+
     # Notifications
     notify_on_completion = Column(Boolean, default=False)
     notify_on_findings = Column(Boolean, default=True)

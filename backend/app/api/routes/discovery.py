@@ -30,12 +30,13 @@ router = APIRouter(prefix="/discovery", tags=["Discovery"])
 
 
 def _require_in_scope(db: Session, user: User, org_id: Optional[int], targets: List[str],
-                      http_request: Request) -> None:
-    """s3: discovery only probes targets in the organization's approved scope."""
+                      http_request: Request):
+    """s3: discovery only probes targets in the organization's approved scope.
+    Returns the loaded scope (m3: redirect hops and pinned connections)."""
     from app.services.target_scope import refuse_unless_in_scope
 
-    refuse_unless_in_scope(db, organization_id=org_id, targets=targets, action="discovery",
-                           user=user, request=http_request)
+    return refuse_unless_in_scope(db, organization_id=org_id, targets=targets,
+                                  action="discovery", user=user, request=http_request)
 
 
 def check_org_access(user: User, org_id: int) -> bool:
@@ -124,7 +125,9 @@ async def start_full_discovery(
             summary={
                 "total_assets": len(result.assets),
                 "total_technologies": len(result.technologies),
-                "asset_types": _count_asset_types(result.assets)
+                "asset_types": _count_asset_types(result.assets),
+                # m3: found but outside the organization's scope, not probed
+                "discovered_not_probed": result.discovered_not_probed,
             }
         )
         
@@ -324,14 +327,14 @@ async def scan_technologies(
     """
     from app.api.tenancy import resolve_org_id
 
-    _require_in_scope(db, current_user, resolve_org_id(current_user, organization_id),
-                      list(request.urls), http_request)
+    scope = _require_in_scope(db, current_user, resolve_org_id(current_user, organization_id),
+                              list(request.urls), http_request)
     wappalyzer = WappalyzerService()
     results = []
     
     for url in request.urls:
         try:
-            technologies = await wappalyzer.analyze_url(url)
+            technologies = await wappalyzer.analyze_url(url, scope=scope)
             results.append(TechnologyScanResultResponse(
                 url=url,
                 technologies=[
@@ -454,13 +457,14 @@ async def detect_login_portals(
     org = db.query(Organization).filter(Organization.id == organization_id).first()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
-    _require_in_scope(db, current_user, organization_id, [domain], http_request)
+    scope = _require_in_scope(db, current_user, organization_id, [domain], http_request)
 
-    # Run the scan
+    # Run the scan (m3: subdomains and URLs outside the scope are not probed)
     result = await scan_domain_for_login_portals(
         domain=domain,
         include_subdomains=include_subdomains,
-        use_wayback=use_wayback
+        use_wayback=use_wayback,
+        scope=scope,
     )
     
     # Attach portals to host (subdomain/domain) assets only; do not create per-URL assets.

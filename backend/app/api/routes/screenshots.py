@@ -11,10 +11,10 @@ Provides endpoints to:
 import os
 from datetime import datetime, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import func, and_, or_
+from sqlalchemy import or_
 
 from app.api.deps import get_db, get_current_active_user, get_current_user_optional, require_analyst, require_admin
 from app.models.user import User
@@ -175,6 +175,13 @@ async def capture_asset_screenshot(
         url = f"https://{asset.value}"
     else:
         url = asset.value
+
+    # m3: the URL visited must be in the organization's approved scope (an
+    # out-of-scope asset, or a stored live_url on another host, is refused).
+    from app.services.target_scope import refuse_unless_in_scope
+
+    refuse_unless_in_scope(db, organization_id=asset.organization_id, targets=[url],
+                           action="screenshots.capture", user=current_user)
 
     service = get_eyewitness_service()
     result = None
@@ -370,13 +377,22 @@ async def capture_bulk_screenshots(
     db.commit()
     db.refresh(scan)
     
-    # Build URLs
+    # Build URLs (m3: only hosts in the organization's approved scope; fail
+    # closed when the scope cannot be read)
+    from app.services.target_scope import OrgTargetScope
+
+    try:
+        shot_scope = OrgTargetScope.load(db, int(request.organization_id))
+    except Exception:
+        shot_scope = None
     urls = []
     asset_url_map = {}
     for asset in assets:
         url = asset.value
         if asset.asset_type in [AssetType.DOMAIN, AssetType.SUBDOMAIN]:
             url = f"https://{asset.value}"
+        if shot_scope is None or not shot_scope.check(url)[0]:
+            continue  # outside the organization's scope: not visited
         urls.append(url)
         asset_url_map[url] = asset
         # Also map without protocol for matching

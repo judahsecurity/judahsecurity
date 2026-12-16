@@ -15,7 +15,7 @@ from typing import Optional
 
 import httpx
 
-from app.services.wappalyzer_service import DetectedTechnology, slugify
+from app.services.wappalyzer_service import DetectedTechnology
 
 logger = logging.getLogger(__name__)
 
@@ -120,14 +120,24 @@ class ChatbotDetectionService:
         self.timeout = timeout
         self.user_agent = user_agent
 
-    async def detect_url(self, url: str, render: bool = False) -> ChatbotDetectionResult:
+    async def detect_url(self, url: str, render: bool = False, scope=None) -> ChatbotDetectionResult:
+        """With ``scope`` (m3, ``target_scope.OrgTargetScope``) every hop must be
+        in the organization's scope and connections go to the checked address;
+        the headless-browser render is skipped then, because browser
+        connections cannot be pinned the same way."""
         result = ChatbotDetectionResult(url=url)
+        from app.services.target_scope import scoped_client_kwargs
+
+        client_kwargs = scoped_client_kwargs(scope)
+        if scope is not None:
+            render = False
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=True,
                 verify=False,
                 headers={"User-Agent": self.user_agent},
+                **client_kwargs,
             ) as client:
                 response = await client.get(url)
             result.detections.extend(self.detect_html(response.text, source="static_html"))

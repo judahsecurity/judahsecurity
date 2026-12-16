@@ -97,7 +97,7 @@ def test_target_gate_exemption_is_the_only_approval(t):
 # ---------------------------------------------------------------------------
 
 def _fake_discover(t):
-    async def fake(target_url, timeout=30, request_hook=None):
+    async def fake(target_url, timeout=30, request_hook=None, transport_factory=None):
         t.sent.append(target_url)
         return []
     return fake
@@ -186,14 +186,14 @@ def test_discovery_subdomains_scoped(t, monkeypatch):
 def test_discovery_login_portals_and_technology_scoped(t, monkeypatch):
     import app.services.login_portal_service as lps
 
-    async def fake_portals(domain, include_subdomains=True, use_wayback=True):
+    async def fake_portals(domain, include_subdomains=True, use_wayback=True, scope=None):
         t.sent.append(domain)
         return {"portals": []}
 
     monkeypatch.setattr(lps, "scan_domain_for_login_portals", fake_portals)
 
     class FakeWap:
-        async def analyze_url(self, url):
+        async def analyze_url(self, url, **kwargs):
             t.sent.append(url)
             return []
 

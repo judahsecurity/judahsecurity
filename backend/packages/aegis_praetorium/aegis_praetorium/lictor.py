@@ -433,6 +433,18 @@ class Lictor:
     def add_post_hook(self, hook: PostHook) -> None:
         self._post.append(hook)
 
+    def replace_pre_hook(self, old: PreHook, new: PreHook) -> bool:
+        """Swap a pre-hook in place (same position in the order). Hosts use
+        this to install their own form of a default hook, e.g. a platform
+        scope check instead of ``enforce_scope``. False when ``old`` is not
+        installed (``new`` is then appended)."""
+        for i, hook in enumerate(self._pre):
+            if hook is old or getattr(hook, "__name__", None) == getattr(old, "__name__", ""):
+                self._pre[i] = new
+                return True
+        self._pre.append(new)
+        return False
+
     def run_pre(self, ctx: HookContext) -> HookResult:
         """Run every pre-hook in order. First deny short-circuits."""
         accumulated_meta: Dict[str, Any] = {}

@@ -55,6 +55,9 @@ class DiscoveryResult:
     technologies: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     duration_seconds: float = 0
+    # m3: hosts found (tldfinder, enumeration) that are outside the
+    # organization's approved scope: recorded, never probed.
+    discovered_not_probed: list[dict] = field(default_factory=list)
 
 
 class DiscoveryService:
@@ -130,6 +133,27 @@ class DiscoveryService:
         if scan_id:
             self._update_scan_status(scan_id, ScanStatus.RUNNING, "Starting discovery")
         
+        # m3: every host is checked against the organization's approved scope
+        # before it is probed. Fails closed: without a readable scope nothing
+        # is probed.
+        from app.services.target_scope import OrgTargetScope
+
+        try:
+            scope = OrgTargetScope.load(self.db, int(organization_id))
+        except Exception as exc:
+            logger.warning("discovery: org scope could not be loaded (%s)", type(exc).__name__)
+            scope = None
+
+        def scope_ok(host: str) -> tuple:
+            if scope is None:
+                return False, "the organization's scope could not be checked"
+            return scope.check(host)
+
+        def not_probed(host: str, source: str, reason: str) -> None:
+            if not any(item["host"] == host for item in result.discovered_not_probed):
+                result.discovered_not_probed.append(
+                    {"host": host, "source": source, "reason": reason[:300]})
+
         try:
             # Define discovery steps
             steps = [
@@ -292,6 +316,7 @@ class DiscoveryService:
             self._report_progress(progress, progress_callback, scan_id)
             
             # Optional: TLD/domain discovery via tldfinder (better coverage for keywords/private TLDs)
+            tld_hosts: list[str] = []
             if use_tldfinder:
                 try:
                     from app.services.tldfinder_service import TLDFinderService, TLDFINDER_AVAILABLE
@@ -306,6 +331,16 @@ class DiscoveryService:
                                 d = (d or "").strip().lower()
                                 if not d or d == domain or d in subdomain_assets:
                                     continue
+                                # m3: a host under another TLD is in scope
+                                # only if the organization's scope covers it
+                                # (checked before the asset is added, so the
+                                # finding cannot put itself in scope).
+                                ok, why = scope_ok(d)
+                                if not ok:
+                                    not_probed(d, "tldfinder", why)
+                                    self._record_out_of_scope_host(
+                                        organization_id, d, root_asset.id, "tldfinder", why)
+                                    continue
                                 sub_asset = self._create_or_update_asset(
                                     organization_id=organization_id,
                                     asset_type=AssetType.SUBDOMAIN,
@@ -315,6 +350,7 @@ class DiscoveryService:
                                     discovery_source="tldfinder",
                                 )
                                 subdomain_assets[d] = sub_asset
+                                tld_hosts.append(d)
                                 result.assets.append(self._asset_to_dict(sub_asset))
                                 progress.assets_found += 1
                                 tld_added += 1
@@ -334,10 +370,19 @@ class DiscoveryService:
             
             logger.info(f"Probing HTTP endpoints for {domain}")
             
-            # Gather all hosts to probe
-            hosts_to_probe = [domain] + [s.subdomain for s in subdomains if s.is_alive]
+            # Gather all hosts to probe (m3: in-scope tldfinder hosts too; every
+            # host passes the organization's scope check first)
+            candidates = [domain] + [s.subdomain for s in subdomains if s.is_alive] + tld_hosts
+            hosts_to_probe = []
+            for candidate in dict.fromkeys(candidates):
+                ok, why = scope_ok(candidate)
+                if ok:
+                    hosts_to_probe.append(candidate)
+                else:
+                    not_probed(candidate, "discovery", why)
             
-            probe_results = await self.http.probe_hosts(hosts_to_probe)
+            probe_results = (await self.http.probe_hosts(hosts_to_probe, scope=scope)
+                             if hosts_to_probe else [])
             
             # Update assets with HTTP info
             for probe in probe_results:
@@ -382,10 +427,11 @@ class DiscoveryService:
                 
                 logger.info(f"Running technology fingerprinting for {domain}")
                 
-                # Get URLs to scan
+                # Get URLs to scan (in scope only)
                 urls_to_scan = []
                 for probe in probe_results:
-                    urls_to_scan.append(probe.url)
+                    if scope_ok(probe.url)[0]:
+                        urls_to_scan.append(probe.url)
                 
                 # Fan-out: analyse up to 50 URLs concurrently instead of
                 # one-after-another. Wappalyzer is network-bound so this is
@@ -396,7 +442,7 @@ class DiscoveryService:
                 async def _scan_url(url: str):
                     async with wappalyzer_semaphore:
                         try:
-                            return url, await self.wappalyzer.analyze_url(url), None
+                            return url, await self.wappalyzer.analyze_url(url, scope=scope), None
                         except Exception as exc:
                             return url, [], str(exc)
 
@@ -447,6 +493,9 @@ class DiscoveryService:
             # Calculate duration
             result.duration_seconds = (datetime.utcnow() - start_time).total_seconds()
             result.errors = progress.errors
+            if result.discovered_not_probed:
+                logger.info("Discovery for %s: %d host(s) outside the organization's scope "
+                            "recorded but not probed", domain, len(result.discovered_not_probed))
             
             # Update scan with final results
             if scan_id:
@@ -458,7 +507,8 @@ class DiscoveryService:
                         "domain": domain,
                         "subdomains_found": len(subdomains),
                         "urls_probed": len(probe_results),
-                        "technologies_detected": progress.technologies_found
+                        "technologies_detected": progress.technologies_found,
+                        "discovered_not_probed": result.discovered_not_probed[:500],
                     }
                 )
             
@@ -512,6 +562,7 @@ class DiscoveryService:
             "technologies_detected": len(result.technologies),
             "success": result.success,
             "errors": result.errors,
+            "discovered_not_probed": result.discovered_not_probed,
         }
     
     def _create_or_update_asset(
@@ -556,6 +607,24 @@ class DiscoveryService:
         
         return asset
     
+    def _record_out_of_scope_host(self, organization_id: int, host: str, parent_id: Optional[int],
+                                  source: str, reason: str) -> None:
+        """Keep a discovered host the organization's scope does not cover as
+        an out-of-scope asset (m3): visible for review, never auto-targeted.
+        An existing asset keeps its scope flag; only the note is added."""
+        note = {"scope_note": f"discovered by {source}, not probed: {reason}"[:500],
+                "discovered_not_probed": True}
+        existing = self.db.query(Asset).filter(
+            Asset.organization_id == organization_id, Asset.value == host).first()
+        if existing:
+            existing.metadata_ = {**(existing.metadata_ or {}), **note}
+            return
+        asset = Asset(organization_id=organization_id, asset_type=AssetType.SUBDOMAIN, name=host,
+                      value=host, parent_id=parent_id, discovery_source=source,
+                      status=AssetStatus.DISCOVERED, in_scope=False, metadata_=note)
+        self.db.add(asset)
+        self.db.flush()
+
     def _get_or_create_technology(self, tech) -> Technology:
         """Get or create a technology record."""
         from app.services.wappalyzer_service import slugify

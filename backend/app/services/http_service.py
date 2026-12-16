@@ -66,12 +66,14 @@ class HTTPService:
         self.max_concurrent = max_concurrent
         self.user_agent = user_agent
     
-    async def probe_url(self, url: str) -> HTTPProbeResult:
+    async def probe_url(self, url: str, scope=None) -> HTTPProbeResult:
         """
         Probe a URL for HTTP response.
         
         Args:
             url: URL to probe
+            scope: m3: ``target_scope.OrgTargetScope``; with it every hop must
+                be in scope and connections are pinned to the checked address.
             
         Returns:
             HTTPProbeResult with response details
@@ -79,10 +81,13 @@ class HTTPService:
         result = HTTPProbeResult(url=url)
         
         try:
+            from app.services.target_scope import scoped_client_kwargs
+
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=True,
-                verify=False  # Allow self-signed certs for discovery
+                verify=False,  # Allow self-signed certs for discovery
+                **scoped_client_kwargs(scope),
             ) as client:
                 start_time = asyncio.get_event_loop().time()
                 
@@ -153,7 +158,8 @@ class HTTPService:
         self,
         hosts: list[str],
         include_http: bool = True,
-        include_https: bool = True
+        include_https: bool = True,
+        scope=None,
     ) -> list[HTTPProbeResult]:
         """
         Probe multiple hosts concurrently.
@@ -177,6 +183,8 @@ class HTTPService:
         
         async def probe_with_limit(url: str):
             async with semaphore:
+                if scope is not None:
+                    return await self.probe_url(url, scope=scope)
                 return await self.probe_url(url)
         
         tasks = [probe_with_limit(url) for url in urls]

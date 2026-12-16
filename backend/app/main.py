@@ -444,6 +444,7 @@ _archive_schedule_task = None
 _run_queue_task = None
 _dreamer_task = None
 _scopesentry_sync_task = None
+_schedule_scope_check_task = None
 
 
 async def _stalled_run_loop():
@@ -503,6 +504,13 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
+    # m3: flag (never delete) scan schedules whose targets are outside their
+    # organization's approved scope; off the event loop.
+    if getattr(settings, "SCAN_SCHEDULE_SCOPE_STARTUP_CHECK", True):
+        from app.services.schedule_scope import run_startup_check
+
+        global _schedule_scope_check_task
+        _schedule_scope_check_task = asyncio.create_task(asyncio.to_thread(run_startup_check))
     # G1: cross-process coordination (Redis when configured; a no-op in memory mode).
     from app.services import coordination
 
@@ -990,6 +998,10 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",
         "ALTER TABLE agent_run_archives ADD COLUMN IF NOT EXISTS hold BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE agent_run_archive_schedules ADD COLUMN IF NOT EXISTS retention_days INTEGER NOT NULL DEFAULT 0",
+        # m3: scan schedules record the organization-scope check of their targets.
+        "ALTER TABLE scan_schedules ADD COLUMN IF NOT EXISTS scope_status VARCHAR(32)",
+        "ALTER TABLE scan_schedules ADD COLUMN IF NOT EXISTS scope_refusals JSON",
+        "ALTER TABLE scan_schedules ADD COLUMN IF NOT EXISTS scope_checked_at TIMESTAMP",
         # d2: run goals carry their asset scope and a decomposition warning.
         "ALTER TABLE agent_run_goals ADD COLUMN IF NOT EXISTS scope JSONB",
         "ALTER TABLE agent_run_goals ADD COLUMN IF NOT EXISTS warning TEXT",

@@ -1149,9 +1149,19 @@ class Settings(BaseSettings):
     # ---- Aegis Lictor / Censor / Augur (deterministic guard layer) ----
     # Lictor pre/post tool-execution hooks. Disabling skips ALL guards (not recommended).
     AGENT_LICTOR_ENABLED: bool = True
-    # Restrict tool targets to assets in the calling org. Off by default to keep
-    # ad-hoc recon usable; flip on for production multi-tenant deployments.
-    AGENT_ENFORCE_ORG_SCOPE: bool = False
+    # Lictor's scope pre-hook at the MCP chokepoint (every scanner call, also
+    # those that do not come through the agent gate). m3: on by default and
+    # backed by the shared org-scope check (tool_target_scope.lictor_hook);
+    # AGENT_RUN_ORG_SCOPE off also turns it off.
+    AGENT_ENFORCE_ORG_SCOPE: bool = True
+    # m3: target files (-l / -iL / -dL / sqlmap -r ...) the agent's scanner
+    # calls name are read (workspace only) and every target checked; a file
+    # over either cap refuses the call.
+    AGENT_TARGET_FILE_MAX_BYTES: int = 1024 * 1024
+    AGENT_TARGET_FILE_MAX_TARGETS: int = 20000
+    # m3: at API startup, re-check scan schedules' explicit targets against
+    # their organization's scope and flag (never delete) out-of-scope ones.
+    SCAN_SCHEDULE_SCOPE_STARTUP_CHECK: bool = True
     # s3: agent runs stay inside the organization's approved scope
     # (app/services/target_scope.py): a run's scope keeps only hosts the org
     # scope covers (approved scope requests and target-gate exemptions are the

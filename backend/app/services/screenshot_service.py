@@ -188,9 +188,31 @@ async def _capture_screenshots_async(
     otherwise EyeWitness.
     """
     hosts_to_scan = [h.strip() for h in hosts[:max_hosts] if h and h.strip()]
+    # m3: only hosts in the organization's approved scope are visited; the
+    # rest are reported, not contacted. Fails closed without a readable scope.
+    out_of_scope = []
+    if hosts_to_scan:
+        from app.services.target_scope import OrgTargetScope
+
+        try:
+            scope = OrgTargetScope.load(db, int(organization_id))
+        except Exception as exc:
+            logger.warning("screenshots: org scope could not be loaded (%s)", type(exc).__name__)
+            scope = None
+        kept = []
+        for host in hosts_to_scan:
+            ok, why = scope.check(host) if scope is not None else (
+                False, "the organization's scope could not be checked")
+            if ok:
+                kept.append(host)
+            else:
+                out_of_scope.append({"host": host, "reason": why})
+        hosts_to_scan = kept
     total_hosts = len(hosts_to_scan)
     if not hosts_to_scan:
-        return {"hosts_requested": 0, "screenshots_captured": 0, "screenshots_failed": 0, "assets_updated": 0}
+        return {"hosts_requested": 0, "screenshots_captured": 0, "screenshots_failed": 0,
+                "assets_updated": 0, "skipped_out_of_scope": len(out_of_scope),
+                "out_of_scope": out_of_scope[:200]}
 
     urls = []
     url_to_original = {}
@@ -239,6 +261,7 @@ async def _capture_screenshots_async(
                     "screenshots_captured": total_captured,
                     "screenshots_failed": total_failed,
                     "assets_updated": assets_updated,
+                    "skipped_out_of_scope": len(out_of_scope),
                 }
     except ImportError:
         pass
@@ -288,6 +311,7 @@ async def _capture_screenshots_async(
         "screenshots_captured": total_captured,
         "screenshots_failed": total_failed,
         "assets_updated": assets_updated,
+        "skipped_out_of_scope": len(out_of_scope),
     }
 
 

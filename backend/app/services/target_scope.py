@@ -103,6 +103,10 @@ class OrgTargetScope:
     roe: dict = field(default_factory=dict)
     exemptions: frozenset = frozenset()
     roe_problem: Optional[str] = None
+    # m3: hosts the asset inventory marks out of scope (an asset with
+    # ``in_scope`` false and no in-scope asset of the same value). Refused
+    # even under an in-scope parent domain: the person excluded that host.
+    excluded: frozenset = frozenset()
 
     @classmethod
     def load(cls, db, organization_id: int, session_id: Optional[str] = None) -> "OrgTargetScope":
@@ -130,6 +134,23 @@ class OrgTargetScope:
             host = normalize_host(text)
             if host:
                 (base.ips if is_ip(host) else base.roots).add(host)
+        excluded = set()
+        for (value,) in db.query(Asset.value).filter(
+                Asset.organization_id == org, Asset.in_scope.is_(False),
+                Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN, AssetType.IP_ADDRESS,
+                                      AssetType.URL, AssetType.API_ENDPOINT])).all():
+            host = normalize_host(str(value or ""))
+            if host:
+                excluded.add(host)
+        if excluded:
+            in_scope_values = set()
+            for (value,) in db.query(Asset.value).filter(
+                    Asset.organization_id == org, Asset.in_scope.is_(True),
+                    Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN,
+                                          AssetType.IP_ADDRESS, AssetType.URL,
+                                          AssetType.API_ENDPOINT])).all():
+                in_scope_values.add(normalize_host(str(value or "")))
+            excluded -= in_scope_values
         roe = roe_service.load_roe(db, org) or {}
         problem = None
         if roe_service.is_enabled(roe) and not roe.get("document_text") and not roe.get("document_hash"):
@@ -147,7 +168,7 @@ class OrgTargetScope:
         except Exception:  # the exemption table is optional context
             exemptions = frozenset()
         return cls(organization_id=org, base=base, roe=roe, exemptions=exemptions,
-                   roe_problem=problem)
+                   roe_problem=problem, excluded=frozenset(excluded))
 
     def _range_check(self, net) -> Tuple[bool, str]:
         from app.services.mcp_direct_guard import _roe_problem
@@ -196,6 +217,8 @@ class OrgTargetScope:
         for rule in self.base.scope_out:
             if _host_matches(host, rule):
                 return False, f"excluded by the Rules of Engagement rule {rule}"
+        if host in self.excluded:
+            return False, "the asset inventory marks this host out of scope (not an in-scope asset)"
         ok, reason = self.base.check(host)
         if ok:
             return True, reason
@@ -268,13 +291,20 @@ def refuse_unless_in_scope(db, *, organization_id: Optional[int], targets: Itera
     return scope
 
 
-def redirect_guard(scope: "OrgTargetScope"):
+def redirect_guard(scope: "OrgTargetScope", extra_hosts: Iterable[str] = ()):
     """An httpx ``request`` event hook refusing any hop outside ``scope``
     (redirects included). Raises ``httpx.RequestError`` so callers' error
-    handling treats it like a failed connection."""
+    handling treats it like a failed connection. ``extra_hosts`` are hosts a
+    person approved for an agent run (scope requests); the never-list still
+    applies to them."""
     import httpx
 
+    extra = {str(h).lower().rstrip(".") for h in extra_hosts if h}
+
     async def hook(request):
+        host = (request.url.host or "").lower().rstrip(".")
+        if host in extra and not never_refusal(host):
+            return
         ok, reason = scope.check(str(request.url))
         if not ok:
             raise httpx.ConnectError(
@@ -282,6 +312,72 @@ def redirect_guard(scope: "OrgTargetScope"):
                 request=request)
 
     return hook
+
+
+# ---------------------------------------------------------------------------
+# connect-time pinning (m3)
+# ---------------------------------------------------------------------------
+
+def scope_validator(scope: "OrgTargetScope"):
+    """``pinned_transport`` validator for scan traffic of one organization.
+
+    The pinner already refuses metadata, link-local, unspecified and multicast
+    addresses. On top of that: loopback is never a target, and a private or
+    reserved address is accepted only when the organization's scope covers
+    that address itself (an in-scope IP asset, netblock or IP range, an RoE
+    ``scope_in`` rule or a target-gate exemption). Public addresses of a host
+    that passed the scope check are accepted."""
+    from app.services import never_list
+
+    def validate(host: str, ip) -> Optional[str]:
+        candidates = never_list.effective_ips(ip)
+        for c in candidates:
+            if c.is_loopback:
+                return "loopback address is never a scan target"
+        if all(never_list.is_public(c) for c in candidates):
+            return None
+        for c in candidates:
+            ok, why = scope.check(str(c))
+            if not ok:
+                return (f"private or reserved address {c} is not covered by the "
+                        f"organization's scope ({why})")
+        return None
+
+    return validate
+
+
+def scope_pinner(scope: "OrgTargetScope", *, label: str = "scan target"):
+    """A ``pinned_transport.Pinner``: each host is resolved once, every address
+    judged with :func:`scope_validator`, and the connection made to a judged
+    address (SNI, certificate checks and ``Host`` keep the name), so DNS
+    rebinding cannot move the request elsewhere."""
+    from app.services.pinned_transport import Pinner
+
+    return Pinner(scope_validator(scope), label=label)
+
+
+def pinned_transport_factory(scope: "OrgTargetScope", *, verify: Any = False):
+    """A callable returning a fresh pinned ``httpx.AsyncHTTPTransport`` (one
+    per client; the pinner and its lookups are shared)."""
+    from app.services.pinned_transport import pinned_transport
+
+    pinner = scope_pinner(scope)
+
+    def factory():
+        return pinned_transport(pinner, asynchronous=True, verify=verify)
+
+    factory.pinner = pinner
+    return factory
+
+
+def scoped_client_kwargs(scope: Optional["OrgTargetScope"], extra_hosts: Iterable[str] = (),
+                         *, verify: Any = False) -> dict:
+    """``httpx.AsyncClient`` keyword arguments holding a client to ``scope``:
+    a pinned transport and the per-hop scope hook. ``{}`` without a scope."""
+    if scope is None:
+        return {}
+    return {"transport": pinned_transport_factory(scope, verify=verify)(),
+            "event_hooks": {"request": [redirect_guard(scope, extra_hosts)]}}
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +476,20 @@ def cached_scope(organization_id: Any) -> Tuple[Optional[OrgTargetScope], bool]:
     return (hit[0], True) if hit is not None else (None, False)
 
 
+async def ensure_loaded(organization_id: Any) -> None:
+    """Load the organization's scope off the event loop when the cache has
+    none yet, so the checks that follow on the loop do not answer "still
+    loading" (MCP chokepoint, m3)."""
+    import asyncio
+
+    if not agent_enforced() or organization_id in (None, ""):
+        return
+    with _cache_lock:
+        hit = _cache.get(int(organization_id))
+    if hit is None or time.monotonic() - hit[1] > CACHE_TTL_SECONDS:
+        await asyncio.to_thread(prime, organization_id)
+
+
 def agent_check(organization_id: Any, target: Any) -> Tuple[bool, str]:
     """The org-scope half of the agent's target checks. ``(True, ...)`` when
     enforcement is off or there is no organization context (CLI, tests)."""
@@ -399,6 +509,7 @@ def agent_check(organization_id: Any, target: Any) -> Tuple[bool, str]:
 
 __all__ = [
     "OrgTargetScope", "agent_check", "agent_enforced", "cached_scope",
-    "check_target_in_org_scope", "invalidate", "never_refusal", "prime",
-    "redirect_guard", "refusal_message", "refuse_unless_in_scope", "target_host",
+    "check_target_in_org_scope", "ensure_loaded", "invalidate", "never_refusal", "prime",
+    "pinned_transport_factory", "redirect_guard", "refusal_message", "scope_pinner",
+    "scope_validator", "scoped_client_kwargs", "refuse_unless_in_scope", "target_host",
 ]

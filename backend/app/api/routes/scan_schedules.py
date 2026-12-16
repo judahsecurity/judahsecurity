@@ -367,6 +367,9 @@ def create_scan_schedule(
         schedule.next_run_at = schedule.calculate_next_run()
     except (ValueError, ImportError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from app.services.schedule_scope import clear_after_update
+
+    clear_after_update(schedule)  # m3: the targets passed the scope check above
     
     db.add(schedule)
     db.commit()
@@ -429,6 +432,10 @@ def update_scan_schedule(
         raise HTTPException(status_code=400, detail="Custom schedules require a cron_expression")
     for field, value in update_data.items():
         setattr(schedule, field, value)
+    if "targets" in update_data or schedule.targets:
+        from app.services.schedule_scope import clear_after_update
+
+        clear_after_update(schedule)  # m3: the static targets passed the scope check
     
     # Recalculate next run if frequency changed
     if any(f in update_data for f in ['frequency', 'run_at_hour', 'run_on_day', 'timezone', 'cron_expression']):
