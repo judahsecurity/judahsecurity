@@ -43,8 +43,13 @@ _OPEN = frozenset({"untested", "in_focus", "inconclusive"})
 
 
 def _class(test_type: Any) -> str:
+    # h1: the same reviewed alias table the coverage writers use
+    # (coverage_classes), so a candidate's "SQL Injection" matches a sqli cell.
+    from app.services.agent.coverage_classes import canonical_test_type
+
     name = str(test_type or "").strip().lower()
-    return _ALIASES.get(name, name)
+    name = _ALIASES.get(name, name)
+    return canonical_test_type(name)
 
 
 def _values(record: Dict[str, Any], location: str, name: str) -> List[str]:

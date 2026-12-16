@@ -370,3 +370,39 @@ def test_route_extend_live_deadline(api, monkeypatch):
     assert api.audits[-1][0] == "agent.run.extend"
     r = api.client.post(f"/agent/sessions/{SID}/extend", json={"seconds": 301})
     assert r.status_code == 409 and api.audits[-1][0] == "agent.run.extend_refused"
+
+
+# ---------------------------------------------------------------- h1: remove the deadline
+
+
+def test_remove_deadline_is_idempotent_scoped_and_refused_after_expiry(clock):
+    assert run_work.remove_deadline(SID, organization_id=ORG)["removed"] is False
+    run_work.arm_deadline(SID, ORG, 600)
+    with pytest.raises(LookupError):
+        run_work.remove_deadline(SID, organization_id=99)
+    out = run_work.remove_deadline(SID, by="ana", organization_id=ORG)
+    assert out["removed"] is True and out["previous"]["base_seconds"] == 600
+    assert run_work.deadline_view(SID) is None
+    clock.t += 10_000
+    assert run_work.deadline_reason(SID) is None  # no longer expires
+    assert run_work.remove_deadline(SID, organization_id=ORG)["removed"] is False
+    run_work.arm_deadline(SID, ORG, 60)
+    clock.t += 61
+    with pytest.raises(ValueError, match="already reached"):
+        run_work.remove_deadline(SID, organization_id=ORG)
+    # A paused run's clock is stopped: its deadline can still be removed.
+    run_work.arm_deadline(SID, ORG, 60)
+    run_work.pause_deadline(SID)
+    clock.t += 120
+    assert run_work.remove_deadline(SID, organization_id=ORG)["removed"] is True
+
+
+def test_route_remove_deadline(api):
+    run_work.arm_deadline(SID, ORG, 300)
+    r = api.client.delete(f"/agent/sessions/{SID}/deadline")
+    assert r.status_code == 200 and r.json()["removed"] is True
+    assert api.audits[-1][0] == "agent.run.deadline_remove"
+    r = api.client.delete(f"/agent/sessions/{SID}/deadline")
+    assert r.status_code == 200 and r.json()["removed"] is False
+    r = api.client.post(f"/agent/sessions/{SID}/extend", json={"seconds": 60})
+    assert r.status_code == 404

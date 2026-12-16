@@ -56,6 +56,17 @@ PLANNER_RETRIES = 2
 PLANNER_BACKOFF_SECONDS = 2.0
 PLANNER_BACKOFF_MAX_SECONDS = 20.0
 WORKER_TIMEOUT_SECONDS = 600
+# A worker's soft budget is AGENT_HUNT_WORKER_SECONDS (default 540 s), not a
+# share of the hunt's own budget, so the first (seed) task of a short hunt is
+# never cut below one slow model completion by a percentage (h1; ARTEX
+# ba561626 fixed a 20 % seed share that did exactly that). It is clamped only
+# to the time the hunt has left, and never below this floor.
+MIN_WORKER_SECONDS = 60.0
+
+
+def worker_time_budget(configured: float, remaining: float) -> float:
+    """Soft time budget of one hunt worker."""
+    return max(MIN_WORKER_SECONDS, min(float(configured), float(remaining)))
 
 MAX_FACTS_IN_PROMPT = 40
 MAX_TODO_ITEMS = 12
@@ -638,6 +649,7 @@ class HuntEngine:
         planner_retries: int = PLANNER_RETRIES,
         planner_backoff: float = PLANNER_BACKOFF_SECONDS,
         discovery_refusal: Optional[Callable[[str], str]] = None,
+        blindspots: Optional[Callable[[], Any]] = None,
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -684,6 +696,10 @@ class HuntEngine:
         # E18 (f3): why a "route space exhausted" claim is not backed by a
         # discovery artifact in this run ("" when it is).
         self._discovery_refusal = discovery_refusal
+        # h1: open observation blind spots of the run's facts, read once per
+        # round in a worker thread (blocking DB read) and rendered as data.
+        self._blindspots = blindspots
+        self._blindspot_items: Any = ([], 0)
         self.facts: List[Fact] = []
         self._fact_keys: set = set()
         self.todo: List[Dict[str, Any]] = []
@@ -860,7 +876,7 @@ class HuntEngine:
         from app.services.agent.content_shield import DataEnvelope
 
         env = DataEnvelope()
-        return PLANNER_PROMPT.format(
+        prompt = PLANNER_PROMPT.format(
             max_intents=MAX_INTENTS_PER_ROUND, scope=self.scope_label,
             specialists=", ".join(self.specialists), objective=self.objective[:1500],
             data_intro=env.intro(),
@@ -869,6 +885,10 @@ class HuntEngine:
             next_id=f"T{len(self.intents) + 1}",
             overview=env.wrap(self._overview(self.prior_routes[-10:] + self.intents), "state"),
         )
+        blindspots = self._blindspot_view(env)
+        if blindspots:
+            prompt += "\n" + blindspots + "\n"
+        return prompt
 
     def _accept(self, row: Dict[str, Any]) -> Optional[Intent]:
         title = str(row.get("title") or "").strip()[:200]
@@ -1091,10 +1111,32 @@ class HuntEngine:
         self._planner_failed = True
         return None
 
+    async def _refresh_blindspots(self) -> None:
+        if self._blindspots is None:
+            return
+        try:
+            items = await asyncio.to_thread(self._blindspots)
+            if isinstance(items, tuple) and len(items) == 2:
+                self._blindspot_items = items
+        except Exception:
+            logger.debug("hunt blind spots skipped", exc_info=True)
+            self._blindspot_items = ([], 0)
+
+    def _blindspot_view(self, env: Any) -> str:
+        try:
+            from app.services.agent.observation_blindspots import render
+
+            items, omitted = self._blindspot_items
+            return render(list(items or []), int(omitted or 0), env)
+        except Exception:
+            logger.debug("hunt blind spot render skipped", exc_info=True)
+            return ""
+
     async def _plan_round(self) -> int:
         self.rounds += 1
         self._lead_event.clear()
         self._sync_facts()
+        await self._refresh_blindspots()
         text = await self._call_planner()
         if text is None:
             return 0

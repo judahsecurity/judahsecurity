@@ -1470,7 +1470,16 @@ def make_undumpable() -> bool:
         return False
 
 
+def unexpanded_shell_text(value: str) -> bool:
+    """True for a token that still holds "$(", "${" or a backtick: a line such as
+    TOKEN=$(openssl rand -hex 32) copied into .env, which compose never runs."""
+    return "$(" in value or "${" in value or "`" in value
+
+
 def main() -> None:
+    if unexpanded_shell_text(RUNNER_TOKEN):
+        sys.exit("PROBE_RUNNER_TOKEN holds an unexpanded shell command or variable; "
+                 "run `openssl rand -hex 32` in a shell and paste its output")
     if RUNNER_TOKEN_SHA256:
         if not re.fullmatch(r"[0-9a-f]{64}", RUNNER_TOKEN_SHA256):
             sys.exit("PROBE_RUNNER_TOKEN_SHA256 must be a hex SHA-256")

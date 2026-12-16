@@ -117,6 +117,36 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _canonical(test_type: Any) -> str:
+    """One canonical risk class (h1, coverage_classes); unknown labels unchanged."""
+    from app.services.agent.coverage_classes import canonical_test_type
+
+    return canonical_test_type(_text(test_type))
+
+
+def _expand_compound(brain: Any, cell: dict[str, Any],
+                     specialists: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """A cell whose test_type is a reviewed compound label, as one cell per class."""
+    from app.services.agent.coverage_classes import canonical_test_types
+
+    classes = canonical_test_types(cell.get("test_type"))
+    if len(classes) <= 1:
+        return [cell]
+    out = []
+    for cls in classes:
+        copy = dict(cell)
+        copy["test_type"] = cls
+        copy["id"] = coverage_cell_id(
+            method=cell.get("method", "GET"), path=cell.get("path", "/"),
+            host=cell.get("host", ""), operation_id=cell.get("operation_id", ""),
+            identity=cell.get("identity", ""), tenant=cell.get("tenant", ""),
+            parameter=cell.get("parameter", ""), test_type=cls, vector=cell.get("vector", ""))
+        copy["specialist"] = _specialist_for(cls, _text(cell.get("hypothesis_id")), brain,
+                                             specialists)
+        out.append(copy)
+    return out
+
+
 def _surface_parts(method: str, path: str, host: str = "") -> tuple[str, str, str, str]:
     method = (_text(method) or "GET").upper()
     raw_path = _text(path) or "/"
@@ -153,7 +183,7 @@ def coverage_cell_id(
         _text(identity) or "unspecified",
         _text(tenant),
         _text(parameter) or "endpoint",
-        _text(test_type).lower() or "surface_review",
+        _canonical(test_type) or "surface_review",
     )
     vector = cell_vector(vector)
     if vector != VECTOR_WEB:
@@ -247,7 +277,7 @@ def _new_cell(
     vector = cell_vector(vector)
     identity = _text(identity) or "unspecified"
     parameter = _text(parameter) or "endpoint"
-    test_type = _text(test_type).lower() or "surface_review"
+    test_type = _canonical(test_type) or "surface_review"
     hypothesis_id = _text(hypothesis_id)
     cell = {
         "id": coverage_cell_id(
@@ -351,7 +381,7 @@ def migrate_coverage_cells(
     surface_keys: set[str] = set()
     specialists = _hypothesis_specialists(brain)
 
-    def put(cell: dict[str, Any]) -> None:
+    def put_one(cell: dict[str, Any]) -> None:
         cell_id = cell["id"]
         if cell_id in cells:
             cells[cell_id] = _merge_cell(cells[cell_id], cell)
@@ -359,6 +389,12 @@ def migrate_coverage_cells(
         elif len(cells) < MAX_COVERAGE_CELLS:
             cells[cell_id] = cell
             surface_keys.add(cell.get("surface_key"))
+
+    def put(cell: dict[str, Any]) -> None:
+        # h1: a reviewed compound label ("IDOR / SSRF") becomes one cell per
+        # canonical class; every other cell passes through unchanged.
+        for item in _expand_compound(brain, cell, specialists):
+            put_one(item)
 
     for raw in getattr(brain, "coverage_cells", None) or []:
         if not isinstance(raw, dict):
@@ -1244,8 +1280,42 @@ def record_coverage_cell(
     coverage_lease_id: str = "",
     **trace: Any,
 ) -> dict[str, Any]:
-    """Upsert one exact cell and enforce lease ownership when a lease is cited."""
+    """Upsert one exact cell and enforce lease ownership when a lease is cited.
+
+    A reviewed compound class label (h1, coverage_classes) records one cell per
+    canonical class, all or nothing, within ``MAX_COVERAGE_CELLS``; the first
+    cell is returned with ``expanded_cell_ids`` naming all of them."""
     migrate_coverage_cells(brain)
+    from app.services.agent.coverage_classes import canonical_test_types
+
+    classes = canonical_test_types(test_type)
+    if len(classes) > 1 and not _text(coverage_cell_id_value):
+        known = {cell.get("id") for cell in brain.coverage_cells}
+        new_ids = {
+            coverage_cell_id(method=method, path=path, host=host, operation_id=operation_id,
+                             identity=identity, tenant=tenant, parameter=parameter,
+                             test_type=cls, vector=str(trace.get("vector") or ""))
+            for cls in classes
+        } - known
+        if new_ids and len(brain.coverage_cells) + len(new_ids) > MAX_COVERAGE_CELLS:
+            raise ValueError(f"coverage ledger full (max {MAX_COVERAGE_CELLS} cells): this "
+                             f"label expands to {len(classes)} classes; update existing cells")
+        snapshot = list(brain.coverage_cells)
+        results = []
+        try:
+            for cls in classes:
+                results.append(record_coverage_cell(
+                    brain, method=method, path=path, host=host, status=status,
+                    identity=identity, tenant=tenant, parameter=parameter, test_type=cls,
+                    operation_id=operation_id, hypothesis_id=hypothesis_id,
+                    evidence_id=evidence_id, reason=reason,
+                    coverage_lease_id=coverage_lease_id, **trace))
+        except Exception:
+            brain.coverage_cells = snapshot
+            raise
+        first = dict(results[0])
+        first["expanded_cell_ids"] = [row["id"] for row in results]
+        return first
     proposed = _new_cell(
         brain,
         method=method,
@@ -1344,6 +1414,9 @@ def record_coverage_cell(
         for cell in brain.coverage_cells
     ]
     if not any(cell.get("id") == updated["id"] for cell in brain.coverage_cells):
+        if len(brain.coverage_cells) >= MAX_COVERAGE_CELLS:
+            raise ValueError(f"coverage ledger full (max {MAX_COVERAGE_CELLS} cells); "
+                             "update an existing cell instead")
         brain.coverage_cells.append(updated)
     return updated
 

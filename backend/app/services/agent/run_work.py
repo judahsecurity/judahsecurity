@@ -653,6 +653,46 @@ def extend_deadline(session_id: str, seconds: int, *, by: str = "",
     return _extend_local(session_id, seconds, by, organization_id)
 
 
+def _remove_local(session_id: str, by: str = "",
+                  organization_id: Optional[int] = None) -> Dict[str, Any]:
+    with _lock:
+        dl = _deadlines.get(str(session_id))
+        if dl is None:
+            # Idempotent: an unbounded (or ended) run stays as it is.
+            return {"removed": False, "deadline": None}
+        if organization_id is not None and dl.organization_id not in (None, int(organization_id)):
+            raise LookupError("session not found")
+        if dl.paused_at is None and now() >= dl.deadline_at:
+            raise ValueError("the run deadline was already reached; the run is wrapping up. "
+                             "Start a follow-up run to continue")
+        _deadlines.pop(str(session_id), None)
+        removed = {"base_seconds": dl.base_seconds, "extended_seconds": dl.extended_seconds}
+    _mark_dirty(str(session_id))
+    return {"removed": True, "deadline": None, "previous": removed, "by": by,
+            # The process-level request limit still bounds the run.
+            "hard_limit_seconds": _hard_limit_seconds()}
+
+
+def remove_deadline(session_id: str, *, by: str = "",
+                    organization_id: Optional[int] = None) -> Dict[str, Any]:
+    """Drop a live run's deadline (h1, idea from ARTEX 29edb025).
+
+    Idempotent for a run without one; refused once the deadline has passed
+    (the run is already wrapping up). Routed to the run's owner process."""
+    owner = _remote_owner(session_id)
+    if owner:
+        from app.services import coordination
+
+        try:
+            return coordination.get().request(owner, "work.unbound", {
+                "session_id": session_id, "by": by, "organization_id": organization_id})
+        except coordination.RemoteError as exc:
+            exc.reraise()
+        except coordination.CoordinationError as exc:
+            raise LookupError(f"the process running this session did not answer ({exc})") from None
+    return _remove_local(session_id, by, organization_id)
+
+
 # ---------------------------------------------------------------- G1 wiring
 
 
@@ -683,6 +723,12 @@ def _register() -> None:
     def _on_command(payload: Dict[str, Any]) -> Dict[str, Any]:
         return _accept_command(str(payload.get("session_id") or ""),
                                dict(payload.get("command") or {}))
+
+    @handler("work.unbound")
+    def _on_unbound(payload: Dict[str, Any]) -> Dict[str, Any]:
+        org = payload.get("organization_id")
+        return _remove_local(str(payload.get("session_id") or ""), str(payload.get("by") or ""),
+                             int(org) if org is not None else None)
 
     @handler("work.extend")
     def _on_extend(payload: Dict[str, Any]) -> Dict[str, Any]:
