@@ -91,6 +91,7 @@ websockets>=15,<16
 # gRPC assessment tools: native HTTP/2 calls, server reflection, JSON mapping
 grpcio==1.76.0
 grpcio-reflection==1.76.0
+grpcio-tools==1.76.0
 protobuf>=6.31.1,<7
 
 # GitHub API for secret scanning

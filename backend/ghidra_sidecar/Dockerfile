@@ -9,7 +9,7 @@ ARG GHIDRA_VERSION=11.2.1
 ARG GHIDRA_BUILD=20241105
 ARG GHIDRA_SHA256=
 
-RUN test -n "${GHIDRA_SHA256}" || (echo "set GHIDRA_SHA256 (see the release page)" >&2; exit 1)
+RUN echo "${GHIDRA_SHA256}" | grep -Eqx '[0-9a-fA-F]{64}' || (echo "GHIDRA_SHA256 must be the 64-hex SHA-256 from the Ghidra release page" >&2; exit 1)
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip python3 \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL -o /tmp/ghidra.zip \

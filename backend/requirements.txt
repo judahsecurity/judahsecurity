@@ -149,7 +149,10 @@ grpcio==1.76.0
     # via
     #   -r requirements.in
     #   grpcio-reflection
+    #   grpcio-tools
 grpcio-reflection==1.76.0
+    # via -r requirements.in
+grpcio-tools==1.76.0
     # via -r requirements.in
 h11==0.16.0
     # via
@@ -364,6 +367,7 @@ protobuf==6.33.6
     # via
     #   -r requirements.in
     #   grpcio-reflection
+    #   grpcio-tools
 psycopg==3.3.9
     # via
     #   -r requirements.in
@@ -666,3 +670,6 @@ zopfli==0.4.3
     # via fonttools
 zstandard==0.25.0
     # via langsmith
+
+# The following packages are considered to be unsafe in a requirements file:
+# setuptools

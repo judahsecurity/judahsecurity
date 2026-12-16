@@ -43,7 +43,7 @@ ARTIFACT_READONLY_TOOLS = frozenset({
 
 ARTIFACT_TOOL_DOCS = """
 ### Operator artifacts and optional recon engines
-- **list_session_artifacts**: Files the operator uploaded to this conversation (POST /agent/sessions/{id}/artifacts): artifact_id, kind (har|apk|binary), name, size, sha256. Use the artifact_id with the tools below; never guess one.
+- **list_session_artifacts**: Files the operator uploaded to this conversation (POST /agent/sessions/{id}/artifacts): artifact_id, kind (har|apk|binary|proto), name, size, sha256. Use the artifact_id with the tools below (proto: grpc_list_services / grpc_invoke descriptor_artifact_id); never guess one.
 - **import_har**: Import an uploaded HAR. In-scope entries become searchable http_exchange evidence (source har_import), mapped operations and capability-map api_samples (list_captured_requests / mutate_captured_request, or sample_ref=<evidence_id>); out-of-scope entries are only listed as skipped. Args: **artifact_id**, identity (default anonymous; label for the traffic), register_session (default false; true registers the HAR's cookies/auth headers as that named identity). Imported traffic is a lead: replay it before relying on it.
 - **export_har**: Export this run's recorded (redacted) traffic as HAR 1.2 into a downloadable session artifact. Args: host (optional), limit (default 500, max 1000).
 - **replay_har_entry**: Resend one recorded exchange (an import_har evidence_id or any http_exchange) as a test identity through the scoped transport: credentials and routing headers are dropped and the identity's session is applied; scope, write rules and the request budget apply. Args: **evidence_id**, identity (default anonymous), allow_state_change (default false: GET/HEAD/OPTIONS only). Compare original vs replay status/length; a 2xx replay as a named identity becomes an execution-owned capture for the authorization tools.
@@ -100,7 +100,7 @@ class ArtifactTools:
     # -- tools ---------------------------------------------------------------
 
     async def list_session_artifacts(self, **kwargs: Any) -> str:
-        """List operator-uploaded artifacts (HAR/APK/binary) for this conversation."""
+        """List operator-uploaded artifacts (HAR/APK/binary/proto) for this conversation."""
         from app.services.agent import session_artifacts
 
         org, session = session_artifacts.current_owner()

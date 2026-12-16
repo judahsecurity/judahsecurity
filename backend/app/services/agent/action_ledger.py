@@ -185,6 +185,7 @@ _MAPPING_TOOLS = frozenset({
 _LOGIC_TOOLS = frozenset({
     "graphql_request", "graphql_authz_compare", "graphql_idor_probe",
     "graphql_injection_probe", "graphql_abuse_probe",
+    "graphql_subscribe", "graphql_subscription_authz_compare",
     "websocket_session", "websocket_replay", "websocket_authz_compare",
     "websocket_origin_check", "grpc_invoke", "grpc_authz_compare",
     "replay_har_entry",
