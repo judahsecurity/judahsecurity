@@ -4,7 +4,7 @@ httpx==0.25.2
 sqlalchemy==2.0.23
 pytest>=9.0.3
 pytest-asyncio>=0.23
-ruff>=0.9
+ruff>=0.17.6
 pydantic-settings>=2.1
 psycopg2-binary>=2.9
 langchain-openai>=0.2
