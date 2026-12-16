@@ -178,6 +178,13 @@ def test_lab_sqli_is_found_during_the_crawl_and_verified(vulnerable, tmp_path, m
     from harness.local_harness.benchmark.class_lab import handler_for
 
     monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
+    # This test is about the first pass alone. With the ARTEX profile, the
+    # hunt engine also opens a hunt during the crawl and keeps it open for its
+    # time budget; with no model here it only waits, so isolate from it
+    # (test_live_hunt.py covers hunting during the crawl).
+    from app.core.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "AGENT_HUNT_DURING_CRAWL", False)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for("sqli", vulnerable, ""))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
