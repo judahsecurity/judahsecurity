@@ -37,6 +37,46 @@ import sys as _sys
 import pytest as _pytest
 
 
+_kill_switch_factory = None
+
+
+@_pytest.fixture(autouse=True)
+def _kill_switch_off_the_app_database(tmp_path_factory):
+    """Point the emergency-stop reads at a local, empty table.
+
+    Any test that runs a specialist or a gate with an organization set reads
+    the kill switch. Without this it opened the app database (host "db"),
+    which does not exist here: the name lookup could take longer than the
+    test's own timeouts on a loaded machine. Tests of the kill switch itself
+    still set ``kill_switch._session`` with monkeypatch.
+    """
+    global _kill_switch_factory
+    try:
+        from app.services.agent import kill_switch
+    except Exception:  # harness-only runs without the backend importable
+        yield
+        return
+    if _kill_switch_factory is None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from app.models.sandbox_control import AgentEmergencyStop
+
+        path = tmp_path_factory.mktemp("kill_switch") / "kill_switch.db"
+        engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False,
+                                                                  "timeout": 30})
+        AgentEmergencyStop.__table__.create(engine, checkfirst=True)
+        _kill_switch_factory = sessionmaker(bind=engine)
+    previous = kill_switch._session
+    kill_switch._session = _kill_switch_factory
+    kill_switch._cache.clear()
+    try:
+        yield
+    finally:
+        kill_switch._session = previous
+        kill_switch._cache.clear()
+
+
 @_pytest.fixture(autouse=True)
 def _reset_agent_tenant_context():
     """Start each test without a tenant or ledger run left behind by an earlier test.
