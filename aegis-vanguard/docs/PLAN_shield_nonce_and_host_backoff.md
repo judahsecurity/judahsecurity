@@ -1,5 +1,10 @@
 # Plan: injection-shield nonce + per-host backoff
 
+**Status:** sections 1 and 2 are implemented (shield nonce, governor wired
+into `run_send_http_request`, ledger classification and hint, tests). The
+open decision in section 1, the remaining HTTP call sites and external tool
+rate flags, and the "Later" items are not done.
+
 Scope: two small fixes that came out of the ARTEX comparison for David (the
 injection lane). They improve evidence quality and client safety. No change to
 which classes are hunted or how.
@@ -47,7 +52,7 @@ than wrapping the whole blob.
 
 **Change**
 
-1. **New module `agent/host_governor.py`** (drafted, not wired in yet): a
+1. **New module `agent/host_governor.py`**: a
    process-wide, thread-safe governor keyed by `host[:port]`.
    - Minimum gap plus jitter between request starts to the same host
    - Per-host in-flight semaphore

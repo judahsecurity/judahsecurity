@@ -3762,81 +3762,134 @@ def run_send_http_request(
             logger.debug("request ledger record failed: %s", exc)
             return result
 
-    if not _tool_available("curl"):
-        # Fallback to httpx if available
-        try:
-            import httpx
-        except ImportError:
-            return _finish({"error": "neither curl nor httpx is available"})
-        try:
-            with httpx.Client(timeout=timeout, follow_redirects=follow_redirects, max_redirects=5) as client:
-                resp = client.request(
-                    method.upper(),
-                    url,
-                    headers=headers,
-                    content=body.encode() if body else None,
-                )
-            return _finish({
-                "status": resp.status_code,
-                "headers": dict(resp.headers),
-                "body": resp.text[:8000],
-                "elapsed_ms": round(resp.elapsed.total_seconds() * 1000) if resp.elapsed else None,
-                "redirect_history": [str(r.url) for r in resp.history],
-                "url": url,
-            })
-        except Exception as e:
-            return _finish({"error": str(e), "url": url})
+    def _send_once() -> dict:
+        """One attempt. Timing starts here, after any governor wait, so pacing
+        and backoff never show up as server-side delay in ``elapsed_ms``."""
+        if not _tool_available("curl"):
+            # Fallback to httpx if available
+            try:
+                import httpx
+            except ImportError:
+                return {"error": "neither curl nor httpx is available"}
+            try:
+                with httpx.Client(timeout=timeout, follow_redirects=follow_redirects, max_redirects=5) as client:
+                    resp = client.request(
+                        method.upper(),
+                        url,
+                        headers=headers,
+                        content=body.encode() if body else None,
+                    )
+                return {
+                    "status": resp.status_code,
+                    "headers": dict(resp.headers),
+                    "body": resp.text[:8000],
+                    "elapsed_ms": round(resp.elapsed.total_seconds() * 1000) if resp.elapsed else None,
+                    "redirect_history": [str(r.url) for r in resp.history],
+                    "url": url,
+                }
+            except Exception as e:
+                return {"error": str(e), "url": url}
 
-    # Build curl command
-    t0 = time.time()
-    cmd = ["curl", "-s", "-i", "-X", method.upper(), "--max-time", str(timeout)]
-    if not follow_redirects:
-        cmd.append("--no-location")
-    else:
-        cmd += ["-L", "--max-redirs", "5"]
-    for k, v in headers.items():
-        cmd += ["-H", f"{k}: {v}"]
-    if body:
-        cmd += ["-d", body]
-    cmd.append(url)
+        # Build curl command
+        t0 = time.time()
+        cmd = ["curl", "-s", "-i", "-X", method.upper(), "--max-time", str(timeout)]
+        if not follow_redirects:
+            cmd.append("--no-location")
+        else:
+            cmd += ["-L", "--max-redirs", "5"]
+        for k, v in headers.items():
+            cmd += ["-H", f"{k}: {v}"]
+        if body:
+            cmd += ["-d", body]
+        cmd.append(url)
 
-    raw_result = _run(cmd, timeout=timeout + 5)
-    elapsed_ms = round((time.time() - t0) * 1000)
-    raw = raw_result.stdout if hasattr(raw_result, "stdout") else (raw_result or "")
-    if not raw:
-        return _finish({"error": "empty response from curl", "elapsed_ms": elapsed_ms, "url": url})
+        raw_result = _run(cmd, timeout=timeout + 5)
+        elapsed_ms = round((time.time() - t0) * 1000)
+        raw = raw_result.stdout if hasattr(raw_result, "stdout") else (raw_result or "")
+        if not raw:
+            return {"error": "empty response from curl", "elapsed_ms": elapsed_ms, "url": url}
 
-    # curl -i -L emits one header block per redirect. Use the final block so
-    # baseline/candidate diffs compare the application response rather than the
-    # first 30x hop (or an HTTP CONNECT preface).
-    header_blocks = list(_re.finditer(
-        r"(?m)^HTTP/\S+\s+\d{3}[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n",
-        raw,
-    ))
-    status = None
-    raw_headers = ""
-    resp_body = ""
-    if header_blocks:
-        final_headers = header_blocks[-1]
-        raw_headers = final_headers.group(0).rstrip("\r\n")
-        try:
-            status = int(raw_headers.splitlines()[0].split()[1])
-        except (IndexError, ValueError):
-            pass
-        resp_body = raw[final_headers.end():][:8000]
-    else:
-        separator = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
-        parts = raw.split(separator, 1)
-        raw_headers = parts[0] if parts else ""
-        resp_body = parts[1][:8000] if len(parts) > 1 else ""
+        # curl -i -L emits one header block per redirect. Use the final block so
+        # baseline/candidate diffs compare the application response rather than the
+        # first 30x hop (or an HTTP CONNECT preface).
+        header_blocks = list(_re.finditer(
+            r"(?m)^HTTP/\S+\s+\d{3}[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n",
+            raw,
+        ))
+        status = None
+        raw_headers = ""
+        resp_body = ""
+        if header_blocks:
+            final_headers = header_blocks[-1]
+            raw_headers = final_headers.group(0).rstrip("\r\n")
+            try:
+                status = int(raw_headers.splitlines()[0].split()[1])
+            except (IndexError, ValueError):
+                pass
+            resp_body = raw[final_headers.end():][:8000]
+        else:
+            separator = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+            parts = raw.split(separator, 1)
+            raw_headers = parts[0] if parts else ""
+            resp_body = parts[1][:8000] if len(parts) > 1 else ""
 
-    return _finish({
-        "status": status,
-        "raw_headers": raw_headers,
-        "body": resp_body,
-        "url": url,
-        "elapsed_ms": elapsed_ms,
-    })
+        return {
+            "status": status,
+            "raw_headers": raw_headers,
+            "body": resp_body,
+            "url": url,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    # Shared per-host governor: pacing, in-flight cap and 429/503 backoff
+    # across every hunter thread (agent/host_governor.py, AEGIS_NOISE_PROFILE).
+    from agent.host_governor import THROTTLE_STATUSES, get_governor
+
+    governor = get_governor()
+    retries = 0
+    backoff_total = 0.0
+    while True:
+        with governor.slot(url):
+            result = _send_once()
+        status = result.get("status")
+        retry_after = _response_retry_after(result)
+        backoff_total += governor.report(url, status, retry_after)
+        if status not in THROTTLE_STATUSES:
+            break
+        # 429 means the request was refused, so any method may be retried.
+        # A 503 may have been processed: retry only safe methods.
+        retryable = status == 429 or method.upper() in ("GET", "HEAD", "OPTIONS")
+        if not retryable or retries >= governor.profile.max_retries:
+            # A 503 without Retry-After may be the probe's own effect (a
+            # server error), so only flag it as throttling with a hint.
+            if status == 429 or retry_after:
+                result["throttled"] = True
+            break
+        retries += 1
+    if retries:
+        result["throttle_retries"] = retries
+    if backoff_total:
+        result["backoff_s"] = round(backoff_total, 2)
+    return _finish(result)
+
+
+_RETRY_AFTER_RE = re.compile(r"(?im)^retry-after:[ \t]*([^\r\n]+?)[ \t]*\r?$")
+
+
+def _response_retry_after(result: dict) -> Optional[str]:
+    """Retry-After from either the httpx (``headers``) or curl
+    (``raw_headers``) result shape of ``run_send_http_request``."""
+    headers = result.get("headers")
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).lower() == "retry-after":
+                return str(value)
+    raw = result.get("raw_headers")
+    if raw:
+        m = _RETRY_AFTER_RE.search(str(raw))
+        if m:
+            return m.group(1)
+    return None
 
 
 # =============================================================================

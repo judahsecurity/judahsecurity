@@ -310,6 +310,7 @@ All configuration is environment-variable driven; no `.env` file is required.
 | `AEGIS_ENFORCE_SCOPE`   | `true`                              | Drop tool calls targeting out-of-scope hosts      |
 | `AEGIS_RATE_CAPACITY`   | `10`                                | Per-tool token-bucket capacity                    |
 | `AEGIS_RATE_PER_MINUTE` | `60`                                | Per-tool token-bucket refill rate                 |
+| `AEGIS_NOISE_PROFILE`   | `balanced`                          | Per-host pacing and 429/503 backoff for `send_http_request` probes: `quiet`, `balanced`, `aggressive` (see `agent/host_governor.py`) |
 | `AEGIS_TOOL_OUTPUT_MAX_CHARS` | `50000`                       | Hard clip for a single tool's output              |
 | `ASM_API_URL`           | — (optional)                        | ASM ingestion endpoint (e.g. `http://backend:8000`) |
 | `ASM_API_KEY`           | — (optional)                        | Agent API key (starts with `tfasm_`)              |
