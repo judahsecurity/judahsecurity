@@ -1185,7 +1185,9 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             priority="high",
             assumption="Authorize/callback mishandles redirect_uri, state, or signatures",
             test=(
-                "test_saml_sso + redirect_uri / state / Host / callback tampering on mapped SSO URLs"
+                "test_saml_sso + redirect_uri variants (path, subpath, extra/duplicate params), "
+                "state removal or swap, PKCE downgrade (no or wrong code_verifier), and "
+                "code/token leaking via Referer on the callback page"
             ),
             pass_criteria="Open redirect to token theft, unsigned assertion, or OIDC misconfig with impact",
             kill_criteria="Strict redirect allowlist and signature checks",
@@ -1810,7 +1812,10 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             specialist="graphql_api",
             priority="high",
             assumption="GraphQL exposes introspection or cross-user node access",
-            test="Introspection + dual-identity queries on node/viewer/mutations from the map",
+            test=("Introspection (or 'Did you mean' field suggestions when it is off) + "
+                  "dual-identity queries on node/viewer/mutations; batched and aliased "
+                  "operations against per-operation authz and rate limits; mutations sent "
+                  "as GET or simple form bodies (CSRF)"),
             pass_criteria="Cross-user data or unauth mutation/impact proven (introspection alone is not enough)",
             kill_criteria="Introspection disabled and object authz holds across identities",
             cwe_ids=["CWE-862", "CWE-200", "CWE-285"],
@@ -1831,7 +1836,9 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             assumption="Realtime channels lack auth on upgrade or accept injected messages",
             test=(
                 "Connect without/with weak auth; attempt cross-user subscription and "
-                "message injection. Socket.IO: also run the get_stream / url_key card."
+                "message injection; repeat the handshake with the victim's cookie and a "
+                "foreign Origin (cross-site WebSocket hijacking). Socket.IO: also run the "
+                "get_stream / url_key card."
             ),
             pass_criteria="Unauth channel data or cross-user message impact",
             kill_criteria="Upgrade requires auth; messages scoped to identity",

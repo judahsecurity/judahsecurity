@@ -1,0 +1,19 @@
+{
+  "id": "oauth_sso_misconfig",
+  "title": "OAuth / OIDC / SAML flow integrity",
+  "summary": "The authorization flow must bind the code to the right client, redirect target, browser and verifier.",
+  "steps": [
+    "Capture one full login with a test account: authorize request (client_id, redirect_uri, state, code_challenge, response_type), callback, and token exchange.",
+    "redirect_uri: try a different path under the registered one, an appended subpath (/callback/../x), extra query parameters, a second redirect_uri parameter, and a look-alike host you control; a code delivered there is code theft.",
+    "state: drop it, reuse an old one, and swap in one from another session; a callback that logs in without a matching state is login CSRF / account linking abuse.",
+    "PKCE: when the authorize request sends code_challenge, redeem the code without code_verifier or with a wrong one, and try code_challenge_method=plain; acceptance means PKCE is not enforced.",
+    "Token/code in Referer: after the callback, check whether the landing page loads third-party resources or links out while the code or token is still in the URL or fragment.",
+    "Implicit/hybrid: request response_type=token or id_token on a client registered for code; tokens in fragments widen leaks.",
+    "SAML: run test_saml_sso for unsigned or re-signed assertions and audience checks.",
+    "Use only your own test accounts; prove theft with a code that reaches a host you control (Interactsh) and redeem it once."
+  ],
+  "tools": ["test_saml_sso", "replay_http_request", "compare_requests", "execute_interactsh", "execute_browser"],
+  "pass_signals": ["Code or token delivered to a non-registered redirect", "Callback accepts missing or foreign state", "Token issued without a valid code_verifier", "Code/token reaches a third party via Referer"],
+  "kill_signals": ["Exact redirect_uri match", "state bound to session", "code_verifier required", "Landing page strips the code before loading third-party content"],
+  "references": ["CWE-601", "CWE-352", "CWE-287", "RFC 6749", "RFC 7636", "RFC 9700"]
+}

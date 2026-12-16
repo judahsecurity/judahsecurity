@@ -90,3 +90,83 @@ def test_stopped_run_saves_its_snapshot(monkeypatch):
     assert out["completion_reason"] == "Stopped by operator"
     assert saved["org"] == 7 and saved["sid"] == "stop-1"
     assert saved["state"]["engagement_brain"]["candidates"][0]["id"] == "c1"
+
+
+# --- stall recovery (parity j1, G5) -------------------------------------------
+
+def _open_brain():
+    return {"coverage_cells": [
+        {"id": "c-sqli", "status": "untested", "test_type": "sql_injection", "specialist": "sqli",
+         "method": "GET", "host": "shop.test", "path": "/s", "parameter": "query:q"},
+        {"id": "c-authz", "status": "untested", "test_type": "authorization",
+         "specialist": "api_authz", "method": "GET", "host": "shop.test", "path": "/u/1"},
+        {"id": "c-done", "status": "tested_clean", "test_type": "xss", "specialist": "xss"},
+        {"id": "c-disc", "status": "untested", "test_type": "surface_review",
+         "specialist": "app_mapper", "method": "GET", "host": "shop.test", "path": "/"},
+    ]}
+
+
+def _recovering(monkeypatch, brain, waves=2):
+    monkeypatch.setattr(orchestrator_module.settings, "AGENT_STALL_RECOVERY_WAVES", waves,
+                        raising=False)
+    orch = _orch(monkeypatch, IDLE)
+    from types import SimpleNamespace
+
+    orch.tool_manager = SimpleNamespace(_engagement_brain=brain)
+    return orch
+
+
+def test_stall_with_open_cells_dispatches_them_in_stage_order(monkeypatch):
+    orch = _recovering(monkeypatch, _open_brain())
+    state = _run(orch, 4)
+    assert not state.get("task_complete")
+    assert state["stall_recoveries"] == 1 and state["idle_planning_turns"] == 0
+    decision = state["_decision"]
+    assert decision["tool_name"] == "fireteam_dispatch"
+    assert decision["tool_args"]["specialists"] == ["app_mapper", "api_authz", "sqli"]
+    assert "c-done" not in decision["tool_args"]["mission"]
+    assert orch._route_after_think(state) != "think"
+
+
+def test_stall_recovery_is_bounded_then_the_run_ends(monkeypatch):
+    orch = _recovering(monkeypatch, _open_brain(), waves=2)
+    state = {"session_id": "stall-test", "max_iterations": 100}
+    for _ in range(12):
+        state = {**state, **asyncio.run(orch._guarded_think_node(state))}
+        if state.get("task_complete"):
+            break
+    assert state["task_complete"] is True and state["stall_recoveries"] == 2
+    assert state["completion_reason"].startswith("Planning stalled")
+
+
+def test_stall_with_nothing_open_ends_as_before(monkeypatch):
+    brain = {"coverage_cells": [{"id": "x", "status": "tested_clean", "test_type": "xss",
+                                 "specialist": "xss"}]}
+    orch = _recovering(monkeypatch, brain)
+    state = _run(orch, 4)
+    assert state["task_complete"] is True and not state.get("stall_recoveries")
+
+
+def test_stall_with_no_iterations_left_ends(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(orchestrator_module.settings, "AGENT_STALL_RECOVERY_WAVES", 2,
+                        raising=False)
+    orch = _orch(monkeypatch, {**IDLE, "current_iteration": 9})
+    orch.tool_manager = SimpleNamespace(_engagement_brain=_open_brain())
+    state = {"session_id": "stall-test", "max_iterations": 10}
+    for _ in range(4):
+        state = {**state, **asyncio.run(orch._guarded_think_node(state))}
+    assert state["task_complete"] is True
+
+
+def test_waves_zero_restores_the_plain_stop(monkeypatch):
+    orch = _recovering(monkeypatch, _open_brain(), waves=0)
+    assert _run(orch, 4)["task_complete"] is True
+
+
+def test_block_message_no_longer_advertises_override_phrases():
+    import inspect
+
+    source = inspect.getsource(orchestrator_module)
+    assert "'defer methodologies'" not in source and "'force complete' if" not in source

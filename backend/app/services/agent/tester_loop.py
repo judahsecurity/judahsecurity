@@ -1270,9 +1270,8 @@ def complete_blocked_reason(
             "probe_registry_anonymous must have run. "
             "Named CVE + URL: check_cve_applicability (homepage fingerprint) "
             "runs first — version-in-range is a finding. "
-            "Nuclei spray is leftover coverage, not a substitute for that observe pass.\n"
-            "Or set completion_reason to include 'defer methodologies' / "
-            "'force complete' if intentionally skipping."
+            "Nuclei spray is leftover coverage, not a substitute for that observe pass. "
+            "Only the operator can defer this gate."
         )
     return None
 

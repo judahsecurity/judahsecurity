@@ -1,18 +1,19 @@
 {
   "id": "graphql_authz",
-  "title": "GraphQL object authorization",
-  "summary": "Use two verified test identities to replay the same query for one owned object.",
+  "title": "GraphQL object authorization and protocol abuse",
+  "summary": "Two verified identities on one owned object, then the GraphQL-only paths around per-operation checks: batching, aliases, GET mutations and schema recovery.",
   "steps": [
-    "Map the observed GraphQL endpoint and capture a real object query or bounded mutation; introspection is discovery only.",
-    "Create or identify a private test object owned by identity A, and verify distinct principals A and B.",
-    "Replay the exact same endpoint, method, GraphQL query, variables, and object ID as A and B; only authentication may differ.",
-    "Compare nested data object ownership and private fields. A 200 with errors, null data, or public data is not a pass.",
-    "For a read, independent_verify can use authorization proof with field such as data.node.ownerId and both HTTP evidence IDs.",
-    "For a mutation, require a bounded canary write, owner readback, and cleanup under the state-change proof policy.",
-    "Submit a candidate only after foreign object data or a cross-identity change is reproduced; preserve both request evidence IDs."
+    "Map the GraphQL endpoint from captured traffic and pick a real object query and one bounded mutation; note whether GraphiQL/Playground is served to anonymous users.",
+    "Object authz: replay the same query, variables and object ID as verified identities A and B (only auth differs); foreign private fields or owner IDs for B are the finding. Mutations need a canary write, owner readback and cleanup.",
+    "Batching: send an array of operations (and one document with aliased copies of a protected field) where the first item is allowed and a later one is not; if the later item returns data the check runs once per request, not per operation.",
+    "Alias rate limits: put 20-50 aliased copies of a login, OTP or coupon check in one request and compare the server's counters with 20-50 separate requests.",
+    "Mutation over GET / simple content types: resend a state-changing mutation as GET ?query=... and as application/x-www-form-urlencoded or text/plain; acceptance without a CSRF token is a CSRF lead for csrf_state_changing.",
+    "Introspection off: send near-miss field and type names and collect 'Did you mean ...' suggestions to rebuild hidden fields and mutations; test the recovered admin fields with identity B.",
+    "Record evidence IDs for each request pair; introspection or suggestions alone are discovery, not a finding.",
+    "Submit only reproduced foreign data, a cross-identity change, or a protected operation succeeding inside a batch; cite both the allowed and the protected request."
   ],
-  "tools": ["list_test_identities", "check_test_identity", "replay_http_request", "compare_requests", "test_authorization_boundary", "independent_verify"],
-  "pass_signals": ["Identity B receives A's private object and owner field", "B's bounded mutation changes A's object with independent readback"],
-  "kill_signals": ["Foreign object is null or denied", "Only introspection or schema fields are exposed", "Query or variables differ between identity replays"],
-  "references": ["CWE-639", "OWASP API1:2023 BOLA"]
+  "tools": ["list_test_identities", "check_test_identity", "replay_http_request", "compare_requests", "mutate_captured_request", "test_authorization_boundary", "independent_verify"],
+  "pass_signals": ["Identity B receives A's private object and owner field", "A protected operation returns data only when batched or aliased", "A mutation changes state when sent as GET or a simple form", "Suggestions reveal a hidden admin field B can call"],
+  "kill_signals": ["Foreign object is null or denied", "Every batched item is authorized on its own", "GET and form mutations are rejected", "Only schema or suggestion text is exposed"],
+  "references": ["CWE-639", "CWE-352", "CWE-770", "OWASP API1:2023 BOLA"]
 }

@@ -78,6 +78,10 @@ class FindingCandidate:
     # Text in the hunter's response that shows the behaviour (a canary, an
     # error message). replay_verify.py looks for it when it replays the request.
     proof_marker: str = ""
+    # Generic quoted-replay proof (generic_replay_proof.py): text that must be
+    # in the attack response and not in the control's, and the cited control.
+    proof_quotes: List[str] = field(default_factory=list)
+    control_evidence_id: str = ""
     # replay_verify.py: {"status": "reproduced" | "not_reproduced", markers,
     # hunter/replay evidence ids, at}. Never sets status; only review_status.
     reproduction: Dict[str, Any] = field(default_factory=dict)
@@ -1009,6 +1013,13 @@ async def run_independent_verifiers(
             from app.services.agent.receipt_verify import verify_from_receipt
 
             replayed = await verify_from_receipt(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            # Classes with no validator (or in-band SSRF/XXE): a fresh replay
+            # of the cited attack and control with the hunter's quotes.
+            from app.services.agent.generic_replay_proof import verify_generic
+
+            replayed = await verify_generic(tools_manager, cand, run)
             if replayed is not None:
                 return replayed
             return await _llm_verify(cand, run, mission, recheck=False)
@@ -2674,9 +2685,18 @@ def submit_candidate(
     vulnerability_class: str = "",
     challenge: Optional[Dict[str, str]] = None,
     proof_marker: str = "",
+    proof_quotes: Optional[List[str]] = None,
+    control_evidence_id: str = "",
 ) -> FindingCandidate:
     vulnerability_class = str(vulnerability_class or "").strip().lower()
     proof_marker = str(proof_marker or "").strip()[:200]
+    if isinstance(proof_quotes, str):
+        proof_quotes = [proof_quotes]
+    proof_quotes = [" ".join(str(q).split())[:300] for q in (proof_quotes or [])
+                    if isinstance(q, str) and q.strip()][:5]
+    control_evidence_id = str(control_evidence_id or "").strip()[:80]
+    if control_evidence_id:
+        evidence_ids = list(dict.fromkeys([*(evidence_ids or []), control_evidence_id]))
     challenge = dict(challenge or {})
     if coverage_cell_id and not proof_escalation_id:
         proof_escalation_id = next(
@@ -2768,6 +2788,10 @@ def submit_candidate(
                     c.challenge = challenge
                 if proof_marker:
                     c.proof_marker = proof_marker
+                if proof_quotes:
+                    c.proof_quotes = proof_quotes
+                if control_evidence_id:
+                    c.control_evidence_id = control_evidence_id
                 if c.status == "pending":
                     c.review_status = ""
                 if c.coverage_cell_id:
@@ -2789,6 +2813,8 @@ def submit_candidate(
     cand = FindingCandidate(
         id=cid,
         proof_marker=proof_marker,
+        proof_quotes=proof_quotes,
+        control_evidence_id=control_evidence_id,
         title=title,
         description=description,
         severity=(severity or "medium").lower(),

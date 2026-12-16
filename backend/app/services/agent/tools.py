@@ -913,6 +913,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "prove_goal": self.prove_goal,
             "queue_finding_followups": self.queue_finding_followups,
             "suggest_capability_chains": self.suggest_capability_chains,
+            "transport_variant_probe": self.transport_variant_probe,
+            "inband_xxe_probe": self.inband_xxe_probe,
+            "inband_ssrf_probe": self.inband_ssrf_probe,
             "analyze_screenshot": self.analyze_screenshot,
             "describe_tools": self.describe_tools,
             "log_engagement_approach": self.log_engagement_approach,
@@ -9503,6 +9506,34 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         except Exception as exc:
             return json.dumps({"ok": False, "error": f"mutate send failed: {exc}"})
 
+    async def transport_variant_probe(self, sample_ref: str, formats: str = "xml,form,json",
+                                      identity: Optional[str] = None) -> str:
+        """Re-send a recorded POST/PUT/PATCH body as XML, form-urlencoded and JSON
+        (the formats it did not use) and report which the server accepted."""
+        from app.services.agent.transport_variant import run_transport_variants
+
+        wanted = [f.strip().lower() for f in str(formats or "").split(",") if f.strip()]
+        result = await run_transport_variants(self, sample_ref, wanted, identity)
+        return json.dumps(result, default=str)[:_tool_output_max_chars()]
+
+    async def inband_xxe_probe(self, sample_ref: str, file_path: str = "/etc/passwd",
+                               identity: Optional[str] = None) -> str:
+        """Send a recorded request's body as XML with an external entity reading one
+        allowlisted file, plus a missing-file and a no-DTD control; report quotes."""
+        from app.services.agent.transport_variant import run_inband_xxe
+
+        result = await run_inband_xxe(self, sample_ref, file_path, identity)
+        return json.dumps(result, default=str)[:_tool_output_max_chars()]
+
+    async def inband_ssrf_probe(self, sample_ref: str, parameter: str, internal_url: str,
+                                location: str = "query", identity: Optional[str] = None) -> str:
+        """Plant an in-scope internal URL in one parameter of a recorded request and a
+        .invalid control URL, twice each; report text only the internal fetch returns."""
+        from app.services.agent.transport_variant import run_inband_ssrf
+
+        result = await run_inband_ssrf(self, sample_ref, location, parameter, internal_url, identity)
+        return json.dumps(result, default=str)[:_tool_output_max_chars()]
+
     def _sample_from_evidence(self, reference: str) -> Optional[Dict[str, Any]]:
         """A recorded http_exchange (by evidence id) as a mutate sample."""
         from app.services.agent.evidence_store import evidence_store
@@ -9605,9 +9636,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         bundle_url: str = "",
         base_url: str = "",
         dry_run: bool = False,
+        offset: int = 0,
         **kwargs: Any,
     ) -> str:
-        """Reconstruct webpack/Vite/Next lazy-chunk URLs from a first-party bundle, then fetch in-scope."""
+        """Reconstruct webpack/Vite/Next lazy-chunk URLs from a first-party bundle, then fetch in-scope.
+        Pages of 60: when the result has next_offset, call again with offset=next_offset."""
         from app.services.agent.lazy_chunks import fetch_lazy_chunks as run_fetch
 
         url = (bundle_url or "").strip()
@@ -9626,7 +9659,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if isinstance(cmap, dict):
                 origin = str(cmap.get("target") or "")
             origin = origin or (getattr(self, "_fallback_target", None) or "") or url
-        result = await run_fetch(bundle_url=url, base_url=origin, dry_run=bool(dry_run))
+        result = await run_fetch(bundle_url=url, base_url=origin, dry_run=bool(dry_run),
+                                 offset=offset)
         fetched_urls = [
             str(row.get("url"))
             for row in (result.get("fetched") or [])
@@ -14238,8 +14272,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         vulnerability_class: str = "",
         challenge: Any = None,
         proof_marker: str = "",
+        proof_quotes: Any = None,
+        control_evidence_id: str = "",
     ) -> str:
         """Queue a medium+ finding for independent verification.
+
+        proof_quotes / control_evidence_id: for classes with no dedicated
+        validator (business_logic, request_smuggling, cache_poisoning,
+        host_header, oauth, deserialization, llm_injection, pii_exposure) and
+        for in-band ssrf, xxe and account_enumeration. Give 1-5 short verbatim
+        quotes from the attack response that are NOT in the request, and the
+        evidence id of a control exchange (benign value, nonexistent account,
+        no entity, .invalid URL) whose response lacks them. The verifier
+        replays both fresh (generic quoted replay); severity is capped at high.
 
         proof_marker: text in the cited response that shows the behaviour (the
         canary you injected, a database error, 49 for {{7*7}}). If the
@@ -14253,9 +14298,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         execution-owned coverage-cell proofs.
 
         Set vulnerability_class to exposure, sql_injection, xss, authorization,
-        ssrf, xxe, command_injection, path_traversal, csrf, known_cve, or
-        account_enumeration. Unsupported classes remain inconclusive until a
-        matching proof validator exists. Hunters must not create_finding.
+        ssrf, xxe, command_injection, path_traversal, csrf, known_cve,
+        account_enumeration, or one of the quoted-replay classes above.
+        Unsupported classes remain inconclusive. Hunters must not create_finding.
         """
         from app.services.agent.engagement_brain import engagement_brain_from_dict
         from app.services.agent.independent_verify import (
@@ -14470,7 +14515,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             vulnerability_class=vulnerability_class or "",
             challenge=clean_challenge,
             proof_marker=proof_marker or "",
+            proof_quotes=([proof_quotes] if isinstance(proof_quotes, str)
+                          else [q for q in (proof_quotes or []) if isinstance(q, str)]),
+            control_evidence_id=str(control_evidence_id or ""),
         )
+        if control_evidence_id:
+            try:
+                from app.services.agent.evidence_store import evidence_store as _pin_store
+
+                _pin_store(self).pin([str(control_evidence_id)])
+            except Exception:
+                logger.debug("control evidence pin failed", exc_info=True)
         if packet or receipt:
             for raw in brain.candidates or []:
                 if isinstance(raw, dict) and raw.get("id") == cand.id:

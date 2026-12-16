@@ -437,6 +437,8 @@ def test_list_facts_frames_model_written_text(factory):
 # ----------------------------------------------------------- discovery gate
 
 def test_discovery_gate_claims_and_artifacts(monkeypatch):
+    # Legacy (non-strict) semantics; strict per-host rules: test_discovery_gate_strict.py.
+    monkeypatch.setattr(settings, "AGENT_DISCOVERY_GATE_STRICT", False)
     manager = SimpleNamespace()
     claim = "No more API routes: route space exhausted after 404 on 12 root nouns"
     assert discovery_gate.is_exhaustion_claim(claim)
@@ -455,7 +457,8 @@ def test_discovery_gate_claims_and_artifacts(monkeypatch):
     assert discovery_gate.refusal_for_claim(SimpleNamespace(), claim) == ""
 
 
-def test_discovery_gate_four_part_artifact():
+def test_discovery_gate_four_part_artifact(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_DISCOVERY_GATE_STRICT", False)
     manager = SimpleNamespace()
     for tool, args in (("execute_katana", {"args": "-u https://a.test"}),
                        ("discover_parameters", {"url": "https://a.test/s"}),

@@ -293,6 +293,8 @@ class AgentState(TypedDict, total=False):
     idle_planning_turns: int
     # Idle planning turns handed to the hunt engine instead (orchestrator).
     hunt_handoffs: int
+    # Stall-stop recovery waves dispatched instead of ending (stall_recovery.py).
+    stall_recoveries: int
     # Operator-declined actions: exact signatures are never retried, and the
     # run stops only after AGENT_PILOT_MAX_DECLINES declines (declined_actions.py).
     declined_action_signatures: List[str]

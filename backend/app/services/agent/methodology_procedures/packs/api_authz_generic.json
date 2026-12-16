@@ -1,16 +1,19 @@
 {
   "id": "api_authz_generic",
-  "title": "API authorization / verb tampering",
-  "summary": "Test method/role/function-level authorization on mapped APIs.",
+  "title": "API authorization, verb tampering, limits and over-exposure",
+  "summary": "Test method/role/function-level authorization on mapped APIs, the limits around them, and what the API returns beyond what the UI shows.",
   "steps": [
     "From api_samples, try verb swaps (GET↔PUT/DELETE) on sensitive resources.",
     "compare_requests across anon/A/B roles for the same endpoint.",
     "Missing [Authorize] writes: compare_requests unauth POST a 401 sibling vs SaveSettings/Save*/Write* with one canary json body and use_auth_session=false. 200 Content-Length: 0 is ASP.NET void success.",
     "Mass-assignment: add role/is_admin/owner fields when serializers are exposed.",
-    "On PASS: unauthorized verb/role succeeds with state or data proof."
+    "Rate limits keyed on the path: once a limiter answers 429, resend the same call as /API/x, /api/x/, /api//x, /api/x;foo, /api/x%2f or under another version prefix; a fresh allowance on a variant is a bypass.",
+    "Over-fetch: raise limit/page_size/per_page/size (e.g. 10000) and drop paging filters; whole tables or other tenants' rows are an exposure.",
+    "API vs UI: diff the JSON an endpoint returns with the fields the rendered page shows, and v1 vs v2 of the same resource; hidden PII, hashes, tokens or internal flags are an exposure.",
+    "On PASS: unauthorized verb/role succeeds with state or data proof, or the extra rows/fields are quoted from the response (pii_exposure with proof_quotes and a control)."
   ],
-  "tools": ["compare_requests", "replay_http_request", "execute_curl"],
-  "pass_signals": ["Unauthorized method/role succeeds", "Privilege field accepted"],
-  "kill_signals": ["Methods/roles rejected consistently"],
-  "references": ["CWE-285", "OWASP API5:2023", "PortSwigger: Missing Function Level Access Control"]
+  "tools": ["compare_requests", "replay_http_request", "mutate_captured_request", "execute_curl", "transport_variant_probe"],
+  "pass_signals": ["Unauthorized method/role succeeds", "Privilege field accepted", "Limiter resets on a path variant", "Oversized page returns rows beyond the caller's", "API returns sensitive fields the UI hides"],
+  "kill_signals": ["Methods/roles rejected consistently", "Limiter keyed on the normalized route or the principal", "Page size capped server-side", "Responses carry only displayed fields"],
+  "references": ["CWE-285", "CWE-770", "CWE-213", "OWASP API3:2023", "OWASP API4:2023", "OWASP API5:2023"]
 }

@@ -1,0 +1,18 @@
+{
+  "id": "realtime_channel_auth",
+  "title": "WebSocket / SSE channel authorization and cross-site hijacking",
+  "summary": "Channels must authenticate the upgrade, scope subscriptions to the caller, and refuse handshakes from foreign origins that ride the victim's cookies.",
+  "steps": [
+    "From captured traffic, list WebSocket/SSE endpoints, how they authenticate (cookie, token in URL, first message) and which channel or room names they accept.",
+    "Unauthenticated: open the channel with no credentials and request the same subscriptions; any private frame is the finding.",
+    "Cross-user: as identity B subscribe to identity A's channel/room/object ID; compare frames for A's private data.",
+    "Cross-site hijacking (CSWH): repeat the handshake with A's session cookie and Origin: https://attacker.example (and Origin: null). If the upgrade succeeds and private frames arrive, any site A visits can read them.",
+    "Check for a CSRF-style token in the handshake (query or first message); its absence plus cookie auth plus a foreign Origin accepted is the full CSWH chain.",
+    "Message injection: send a client message that names another user's object or a privileged action and check readback over HTTP.",
+    "Record the handshake request/response and one private frame as evidence; a 101 alone is not impact."
+  ],
+  "tools": ["execute_browser", "sandbox_shell", "compare_requests", "replay_http_request"],
+  "pass_signals": ["Private frames to an anonymous socket", "B receives A's frames", "Foreign-Origin handshake with A's cookie gets private frames"],
+  "kill_signals": ["Upgrade rejected for foreign Origin or without auth", "Subscriptions scoped to the authenticated principal"],
+  "references": ["CWE-1385", "CWE-306", "CWE-284"]
+}

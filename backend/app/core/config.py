@@ -550,6 +550,9 @@ class Settings(BaseSettings):
     # E18 discovery gate: refuse "route space exhausted" / "no more routes" /
     # coverage-complete fact claims until the run did real discovery.
     AGENT_DISCOVERY_GATE: bool = True
+    # Per-host gate with all five checks (wordlist >= 50, nested wordlist,
+    # parameters, method probe, complete JS/docs harvest); parity j1 G6.
+    AGENT_DISCOVERY_GATE_STRICT: bool = True
     # E28 task brief in each specialist's opening message (goals, teammates,
     # open hypotheses, newest facts/findings), framed as data and capped.
     AGENT_TASK_BRIEF: bool = True
@@ -622,6 +625,10 @@ class Settings(BaseSettings):
     # End a turn after this many planning steps in a row start no tool, instead
     # of letting the model re-plan until the iteration budget runs out. 0 = off.
     AGENT_MAX_IDLE_PLANNING_TURNS: int = 4
+    # When that stop fires while coverage cells are open and budget remains,
+    # dispatch the top open cells (stall_recovery.py) instead, at most this
+    # many times per run; 0 restores the plain stop.
+    AGENT_STALL_RECOVERY_WAVES: int = 2
     # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
     # most this often, in seconds; 0 turns it off.
     AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30
@@ -659,6 +666,12 @@ class Settings(BaseSettings):
     # At submission, attach the exchange that showed the bug (proof_receipt.py)
     # from recorded traffic; replay and the verifier start from it.
     AGENT_PROOF_RECEIPT: bool = True
+    # Generic quoted-replay proof (generic_replay_proof.py, parity j1 G1):
+    # classes with no validator, in-band SSRF/XXE, account enumeration and
+    # anonymous PII exposure are confirmed only by fresh replays of a cited
+    # attack and control whose responses differ on hunter-declared quotes.
+    # Fails closed on any missing piece; severity capped at high.
+    AGENT_GENERIC_REPLAY_PROOF: bool = True
     # Tool results carry a digest of the engagement state instead of the whole
     # brain, and sandbox results stay valid JSON within the output limit with
     # large stdout spilled to evidence (compact_results.py).
