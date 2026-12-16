@@ -583,6 +583,9 @@ def update_project_settings_module(
         reviewer = body.config.get("tool_confirmation_reviewer")
         if reviewer is not None and reviewer not in ("human", "ai"):
             raise HTTPException(status_code=422, detail="tool_confirmation_reviewer must be 'human' or 'ai'")
+        policy_text = body.config.get("ai_reviewer_policy")
+        if policy_text is not None and (not isinstance(policy_text, str) or len(policy_text) > 4000):
+            raise HTTPException(status_code=422, detail="ai_reviewer_policy must be text of at most 4000 characters")
         if "tool_confirmation_rules" in body.config:
             from app.services.agent.approval_rules import RuleError, validate
 

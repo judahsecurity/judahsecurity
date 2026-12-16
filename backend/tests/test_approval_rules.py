@@ -210,3 +210,148 @@ async def test_invalid_saved_rules_are_skipped_not_fatal(policy):
                                                            "decision": "deny"}]
     assert (await _gate("scoped_http_request", {"method": "DELETE", "url": "https://a.test/"}))["decision"] == "deny"
     assert (await _gate("execute_curl", {"args": "-s https://a.test/"}))["decision"] == "auto"
+
+
+# -- always allow --------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool,args,prefix", [
+    ("execute_nuclei", {"args": "-tags cve -u https://a.test"}, ["nuclei"]),
+    ("execute_httpx", {}, ["httpx"]),
+    ("sandbox_shell", {"command": "/usr/bin/whatweb https://a.test"}, ["whatweb"]),
+    ("sandbox_shell", {"command": "amass enum -d a.test"}, ["amass", "enum"]),
+    ("sandbox_shell", {"command": "amass -h"}, ["amass"]),
+    ("sandbox_shell", {"command": "gh api repos/x/y/issues"}, ["gh", "api", "repos/x/y/issues"]),
+])
+def test_always_allow_prefix(tool, args, prefix):
+    assert ar.always_allow_prefix(tool, args) == prefix
+
+
+@pytest.mark.parametrize("tool,args,message", [
+    ("sandbox_shell", {"command": "bash -c 'id'"}, "not a single simple command"),
+    ("sandbox_shell", {"command": "whatweb a.test | tee out"}, "not a single simple command"),
+    ("sandbox_shell", {"command": "python3.11 exploit.py"}, "cannot be always allowed"),
+    ("sandbox_shell", {"command": "./run.sh"}, "local script"),
+    ("sandbox_shell", {"command": "tools/scan a.test"}, "local script"),
+    ("sandbox_shell", {"command": "/opt/x/recon.py a.test"}, "local script"),
+    ("sandbox_shell", {"command": "mkfs.ext4 /dev/sda"}, "cannot be always allowed"),
+    ("sandbox_shell", {"command": "rm -rf /tmp/x"}, "cannot be always allowed"),
+    ("execute_nmap", {"args": "--script vuln a.test"}, "cannot be always allowed"),
+    ("execute_sqlmap", {"args": "-u https://a.test/?id=1"}, "always needs a person"),
+    ("execute_metasploit_exploit", {}, "always needs a person"),
+    ("scoped_http_request", {"url": "https://a.test"}, "runs no command"),
+])
+def test_always_allow_refuses(tool, args, message):
+    with pytest.raises(ar.RuleError, match=message):
+        ar.always_allow_prefix(tool, args)
+
+
+def test_program_name_normalises():
+    assert ar.program_name("/usr/bin/Python3.11") == "python"
+    assert ar.program_name("sqlmap.py") == "sqlmap"
+    assert ar.program_name("mkfs.xfs") == "mkfs"
+    assert ar.program_name("2to3") == "2to"  # a version-like tail is still trimmed
+    assert ar.program_name("1234") == "1234"
+
+
+def test_always_allow_rule_is_new_then_reused():
+    existing = [{"id": "always-allow-nuclei", "tool": "*", "method": "DELETE", "decision": "deny"}]
+    rule, created = ar.always_allow_rule(existing, "execute_nuclei", {"args": "-u https://a.test"},
+                                         note="from approval abc by admin")
+    assert created and rule == {"id": "always-allow-nuclei-2", "tool": "execute_nuclei",
+                                "argv_prefix": ["nuclei"], "decision": "auto",
+                                "note": "from approval abc by admin"}
+    again, created = ar.always_allow_rule(existing + [rule], "execute_nuclei", {"args": "-tags tech"})
+    assert not created and again["id"] == "always-allow-nuclei-2"
+    ar.validate(existing + [rule])
+
+
+def test_always_allow_rule_respects_the_rule_limit():
+    full = [{"id": f"r{i}", "tool": "*", "method": "DELETE", "decision": "deny"} for i in range(ar.MAX_RULES)]
+    with pytest.raises(ar.RuleError, match="already"):
+        ar.always_allow_rule(full, "execute_nuclei", {})
+
+
+@pytest.mark.asyncio
+async def test_always_allow_rule_loses_to_deny(policy):
+    policy["tool_confirmation_policy"]["execute_whatweb"] = "deny"
+    rule, _ = ar.always_allow_rule(policy["tool_confirmation_rules"], "execute_whatweb", {"args": "a.test"})
+    policy["tool_confirmation_rules"].append(rule)
+    assert (await _gate("execute_whatweb", {"args": "a.test"}))["decision"] == "deny"
+    policy["tool_confirmation_policy"]["execute_whatweb"] = "confirm"
+    assert (await _gate("execute_whatweb", {"args": "a.test"}))["decision"] == "auto"
+
+
+# -- always-allow endpoint ---------------------------------------------------------
+
+class _FakeDB:
+    def __init__(self):
+        self.commits = self.rollbacks = 0
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+
+@pytest.fixture
+def endpoint(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api.routes import agent_confirmations as route
+    from app.models.user import UserRole
+    import app.services.platform_audit as platform_audit
+
+    saved = {"agent": {"tool_confirmation_rules": []}}
+    monkeypatch.setattr(route.ProjectSettings, "config_version", classmethod(lambda cls, *a, **k: '"v"'))
+    monkeypatch.setattr(route.ProjectSettings, "get_config",
+                        classmethod(lambda cls, db, org, module: dict(saved[module])))
+    monkeypatch.setattr(route.ProjectSettings, "set_config",
+                        classmethod(lambda cls, db, org, module, cfg: saved[module].update(cfg)))
+    audits = []
+    monkeypatch.setattr(platform_audit, "record", lambda action, **kw: audits.append((action, kw)))
+    store = confirmation.ConfirmationStore()
+    monkeypatch.setattr(route, "get_store", lambda: store)
+
+    def user(role=UserRole.ADMIN, org=7):
+        return SimpleNamespace(is_superuser=False, role=role, organization_id=org, id=1,
+                               email="admin@acme.test", username="admin")
+
+    return SimpleNamespace(route=route, saved=saved, audits=audits, store=store, user=user)
+
+
+def test_endpoint_saves_rule_from_the_stored_command(endpoint):
+    pc = endpoint.store.create(tool_name="execute_nuclei", tool_args={"args": "-u https://a.test"},
+                               organization_id=7, session_id="s")
+    db = _FakeDB()
+    out = endpoint.route.always_allow_confirmation(pc.token, db=db, current_user=endpoint.user())
+    assert out["created"] and out["rule"]["argv_prefix"] == ["nuclei"]
+    assert endpoint.saved["agent"]["tool_confirmation_rules"] == [out["rule"]]
+    assert db.commits == 1 and endpoint.audits[0][0] == "settings.update"
+    assert endpoint.store.get(pc.token).status == "pending"  # still needs its own decision
+    again = endpoint.route.always_allow_confirmation(pc.token, db=_FakeDB(), current_user=endpoint.user())
+    assert not again["created"] and len(endpoint.saved["agent"]["tool_confirmation_rules"]) == 1
+
+
+def test_endpoint_refusals(endpoint):
+    from fastapi import HTTPException
+    from app.models.user import UserRole
+
+    def status_of(token, user):
+        with pytest.raises(HTTPException) as exc:
+            endpoint.route.always_allow_confirmation(token, db=_FakeDB(), current_user=user)
+        return exc.value.status_code
+
+    pc = endpoint.store.create(tool_name="execute_nuclei", tool_args={}, organization_id=7, session_id="s")
+    assert status_of("nope", endpoint.user()) == 404
+    assert status_of(pc.token, endpoint.user(org=8)) == 403
+    assert status_of(pc.token, endpoint.user(role=UserRole.ANALYST)) == 403
+    shell = endpoint.store.create(tool_name="sandbox_shell", tool_args={"command": "bash -i"},
+                                  organization_id=7, session_id="s")
+    assert status_of(shell.token, endpoint.user()) == 422
+    risky = endpoint.store.create(tool_name="execute_nuclei", tool_args={}, organization_id=7, session_id="s")
+    risky.governance = {"required": True}
+    assert status_of(risky.token, endpoint.user()) == 422
+    endpoint.store.decide(pc.token, approved=True, decided_by="x", reason="")
+    assert status_of(pc.token, endpoint.user()) == 409
+    assert endpoint.saved["agent"]["tool_confirmation_rules"] == []

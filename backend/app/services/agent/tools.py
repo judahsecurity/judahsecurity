@@ -8051,23 +8051,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                          org_id: Optional[int]):
         """Ask the AI reviewer to approve a routine call; humans can still decide."""
         from app.services.agent.approval_reviewer import review_and_decide
-        from app.services.agent.confirmation_service import preview_tool_args
+        from app.services.agent.confirmation_service import _load_policy, preview_tool_args
         from app.services.agent.model_router import LLMTask, get_llm_for_task
 
         def llm_factory():
             db = SessionLocal()
             try:
                 return get_llm_for_task(db, org_id, LLMTask.RECON, temperature=0,
-                                        max_tokens=300, timeout=45, max_retries=1)
+                                        max_tokens=1200, timeout=45, max_retries=1)
             finally:
                 db.close()
 
+        try:
+            reviewer_policy = str((_load_policy(org_id) or {}).get("ai_reviewer_policy") or "")
+        except Exception:
+            # None makes the reviewer pass the call to a person.
+            logger.warning("Could not load the AI reviewer policy")
+            reviewer_policy = None
         return asyncio.create_task(review_and_decide(
             token, llm_factory=llm_factory, tool_name=tool_name,
             tool_args=preview_tool_args(tool_args or {}),
             scope=sorted(getattr(self, "_assessment_scope", set()) or []),
             objective=current_seed_target.get() or getattr(self, "_fallback_target", "") or "",
             organization_id=org_id,
+            policy=reviewer_policy,
         ))
 
     def _lookup_execution(self, execution_id: str):

@@ -8,6 +8,11 @@ Workflow:
     3. Frontend/operator calls ``POST /agent/confirmations/{token}/decide``
        with ``{"approved": true|false, "reason": "..."}``.
     4. The paused agent tool-call resumes (approved) or fails (denied).
+
+An org admin can also call ``POST /agent/confirmations/{token}/always-allow``
+to save an ``auto`` approval rule for the pending command's prefix. The
+command comes from the stored request, never from the caller, and the request
+itself stays pending until someone decides it.
 """
 
 from __future__ import annotations
@@ -16,9 +21,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from app.api.deps import require_analyst
-from app.models.user import User
+from app.db.database import get_db
+from app.models.project_settings import ProjectSettings
+from app.models.user import User, UserRole
 from app.services.agent.confirmation_service import get_store, preview_tool_args
 from app.services.agent.governance.approvals import check_approver, public_view, record_decision
 
@@ -96,3 +104,54 @@ def decide_confirmation(
         "reason": decided.reason,
         "decided_at": decided.decided_at,
     }
+
+
+@router.post("/{token}/always-allow", status_code=status.HTTP_200_OK)
+def always_allow_confirmation(
+    token: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Save an ``auto`` rule for this pending command's prefix (org admins).
+
+    Takes no body: the command is the one stored with the request. Programs
+    that can run arbitrary code, and tools that always need a person, are
+    refused. Deny rules, deny policy, Rules of Engagement, pilots and
+    governance still apply over the new rule. The request stays pending.
+    """
+    from app.services.agent.approval_rules import RuleError, always_allow_rule
+    from app.services.platform_audit import record as audit
+
+    pc = get_store().get(token)
+    if not pc:
+        raise HTTPException(status_code=404, detail="Unknown or expired confirmation token")
+    if not current_user.is_superuser and pc.organization_id and pc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Access denied to this confirmation")
+    if not (current_user.is_superuser or getattr(current_user, "role", None) == UserRole.ADMIN):
+        raise HTTPException(status_code=403, detail="Only organization admins can add approval rules")
+    if pc.organization_id is None:
+        raise HTTPException(status_code=422, detail="This request belongs to no organization")
+    if pc.status != "pending":
+        raise HTTPException(status_code=409, detail="Confirmation is no longer pending")
+    if getattr(pc, "governance", None):
+        raise HTTPException(status_code=422, detail="Risky actions always need a person; "
+                                                    "they cannot be always allowed")
+
+    org_id = pc.organization_id
+    ProjectSettings.config_version(db, org_id, "agent", lock=True)
+    rules = list((ProjectSettings.get_config(db, org_id, "agent") or {}).get("tool_confirmation_rules") or [])
+    who = current_user.email or current_user.username or ""
+    try:
+        rule, created = always_allow_rule(rules, pc.tool_name, pc.tool_args or {},
+                                          note=f"always allow from approval {token[:8]} by {who}")
+    except RuleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))
+    if created:
+        ProjectSettings.set_config(db, org_id, "agent", {"tool_confirmation_rules": rules + [rule]})
+        db.commit()
+        audit("settings.update", user=current_user, organization_id=org_id, target="agent",
+              detail={"always_allow": rule, "token": token[:8]})
+    else:
+        db.rollback()
+    return {"rule": rule, "created": created}

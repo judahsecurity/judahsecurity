@@ -329,6 +329,9 @@ def default_agent_config():
         "tool_confirmation_reviewer": "human",
         # Tools the AI reviewer may approve; empty uses its default list.
         "ai_reviewer_tools": [],
+        # Operator policy the AI reviewer checks each call against (plain
+        # text, e.g. "no writes to production"). Empty means no extra policy.
+        "ai_reviewer_policy": "",
     }
 
 

@@ -326,3 +326,107 @@ def preview(raw_rules: Any, tool_name: str, tool_args: Dict[str, Any]) -> Dict[s
         "urls": urls_of(tool_args or {}, command),
         "hit": hit.to_dict() if hit else None,
     }
+
+
+# -- "always allow" from a pending approval ----------------------------------------
+
+# Programs an always-allow rule may never name. With their flags left open they
+# run arbitrary code, reach other hosts freely, or do damage no prefix bounds:
+# shells and interpreters, launchers and wrappers, package managers and build
+# tools, remote and file-transfer tools, orchestration, destructive system
+# tools, and the attack tools a person must always see. Owned by code on
+# purpose: there is no setting that shrinks it.
+ALWAYS_ALLOW_DENYLIST = frozenset("""
+sh bash zsh dash ksh fish csh tcsh ash mksh pwsh powershell python pypy ipython perl ruby irb
+node deno bun php lua luajit rscript tclsh expect awk gawk mawk nawk sed jshell osascript
+env command builtin exec eval source nohup timeout nice ionice stdbuf setsid chroot unshare
+nsenter systemd-run su sudo doas pkexec runuser watch busybox toybox xargs parallel make find
+script ssh scp sftp rsync socat ncat nc netcat strace ltrace gdb unbuffer rlwrap proxychains
+torsocks tar zip unzip vim vi nvim emacs less more man tmux screen tee
+npm npx pnpm yarn pip pipx uv uvx poetry conda composer gem bundle cargo go mvn gradle dotnet
+apt apt-get dpkg dnf yum rpm apk brew snap git
+docker docker-compose podman kubectl helm ansible ansible-playbook terraform vagrant
+rm dd mkfs mkswap wipefs fdisk parted shred truncate chmod chown chattr kill pkill killall
+systemctl service iptables ip6tables nft ufw mount umount shutdown reboot poweroff halt crontab
+insmod rmmod modprobe
+sqlmap msfconsole msfvenom metasploit masscan hydra medusa ncrack crackmapexec netexec
+nmap ffuf
+""".split())
+
+# How many leading tokens name the program and its subcommand ("amass enum").
+# Programs not listed take one token.
+_ARITY = {"amass": 2, "gobuster": 2, "openssl": 2, "aws": 3, "gcloud": 3, "az": 3, "gh": 3}
+_SCRIPT_EXT = re.compile(r"\.(exe|cmd|bat|ps1|py|pl|rb|sh|bash|lua|php|js)$")
+_VERSION_TAIL = re.compile(r"[0-9.]+$")
+
+
+def program_name(token: str) -> str:
+    """Basename, lower case, without a script extension or trailing version."""
+    name = os.path.basename(token).lower()
+    if name.startswith("mkfs."):
+        return "mkfs"
+    name = _SCRIPT_EXT.sub("", name)
+    trimmed = _VERSION_TAIL.sub("", name)
+    return trimmed or name
+
+
+def always_allow_prefix(tool_name: str, tool_args: Dict[str, Any]) -> List[str]:
+    """The argv prefix an always-allow rule for this call would name.
+
+    Raises RuleError when the call is not a single simple command or names a
+    program that may never be always allowed.
+    """
+    from app.services.agent.approval_reviewer import NEVER_AI_TOOLS
+
+    if tool_name in NEVER_AI_TOOLS or tool_name.startswith("execute_metasploit"):
+        raise RuleError(f"'{tool_name}' always needs a person; it cannot be always allowed")
+    command = command_of(tool_name, tool_args or {})
+    if command is None:
+        raise RuleError("always allow applies to commands only; this call runs no command")
+    argv = simple_argv(command)
+    if argv is None:
+        raise RuleError("this is not a single simple command (it has pipes, chaining, "
+                        "substitution or a wrapper); write a rule by hand instead")
+    raw_program = shlex.split(command, posix=True)[0]
+    if ("/" in raw_program and not raw_program.startswith("/")) or _SCRIPT_EXT.search(argv[0].lower()):
+        raise RuleError(f"'{raw_program}' runs a local script, which can do anything, so it "
+                        "cannot be always allowed")
+    program = program_name(argv[0])
+    if program in ALWAYS_ALLOW_DENYLIST:
+        raise RuleError(f"'{argv[0]}' can run arbitrary code or cause damage whatever its "
+                        "arguments, so it cannot be always allowed")
+    size = min(_ARITY.get(program, 1), len(argv), MAX_PREFIX)
+    prefix = [argv[0]]
+    for token in argv[1:size]:
+        if token.startswith("-"):
+            break
+        prefix.append(token)
+    return prefix
+
+
+def always_allow_rule(raw_rules: Any, tool_name: str, tool_args: Dict[str, Any], *,
+                      note: str = "") -> Tuple[Dict[str, Any], bool]:
+    """An ``auto`` rule for this call's prefix, and whether it is new.
+
+    Returns the existing rule when one already allows the same tool and
+    prefix. The rule only relaxes ``confirm``: any deny rule or deny policy,
+    and every hard rule in the gate, still win over it.
+    """
+    existing = validate(raw_rules)
+    prefix = always_allow_prefix(tool_name, tool_args)
+    for rule, raw in zip(existing, raw_rules or []):
+        if rule.decision == "auto" and rule.tool == tool_name and list(rule.argv_prefix) == prefix:
+            return dict(raw), False
+    if len(existing) >= MAX_RULES:
+        raise RuleError(f"there are already {MAX_RULES} rules; remove one first")
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", "-".join(prefix)).strip("-.") or "cmd"
+    base = f"always-allow-{slug}"[:MAX_ID - 4].rstrip("-.")
+    taken = {rule.id for rule in existing}
+    rule_id, n = base, 2
+    while rule_id in taken:
+        rule_id, n = f"{base}-{n}", n + 1
+    rule = {"id": rule_id, "tool": tool_name, "argv_prefix": prefix, "decision": "auto"}
+    if note:
+        rule["note"] = note[:200]
+    parse_rule(rule, len(existing))  # never store a rule that would not load
+    return rule, True

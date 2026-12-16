@@ -45,6 +45,7 @@ import {
 import { api, getApiErrorMessage } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/store/auth';
 import { cn } from '@/lib/utils';
 
 type PendingToolConfirmation = {
@@ -53,7 +54,12 @@ type PendingToolConfirmation = {
   tool_args?: Record<string, unknown>;
   expires_at?: number;
   message?: string;
-  ai_review?: { decision: string; reason: string } | null;
+  ai_review?: {
+    decision: string;
+    reason: string;
+    trigger?: string;
+    answers?: Record<string, { answer: string; evidence: string }>;
+  } | null;
   // Set when Prowl governance requires a human (risky class / high risk score).
   governance?: {
     risk_classes: string[];
@@ -704,6 +710,8 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
 function AgentPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const authUser = useAuth((state) => state.user);
+  const isAdmin = authUser?.role === 'admin' || Boolean(authUser?.is_superuser);
 
   // ── Tab state ────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<'chat' | 'cve' | 'opes'>('chat');
@@ -2132,6 +2140,9 @@ function AgentPageContent() {
                 {pendingConfirmation.ai_review && (
                   <p className="mt-1 text-xs text-orange-200/90">
                     AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
+                    {pendingConfirmation.ai_review.trigger
+                      && pendingConfirmation.ai_review.answers?.[pendingConfirmation.ai_review.trigger]?.evidence
+                      && ` (${pendingConfirmation.ai_review.answers[pendingConfirmation.ai_review.trigger].evidence})`}
                   </p>
                 )}
                 {pendingConfirmation.governance && (
@@ -2194,6 +2205,40 @@ function AgentPageContent() {
                 >
                   <CheckCircle className="h-3.5 w-3.5" /> Approve tool
                 </Button>
+                {isAdmin && !pendingConfirmation.governance && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={confirmBusy}
+                    title="Approve this call and save a rule so future calls with the same command prefix run without asking. Deny rules, Rules of Engagement and pilots still apply."
+                    onClick={async () => {
+                      if (!pendingConfirmation.token) return;
+                      setConfirmBusy(true);
+                      try {
+                        const saved = await api.alwaysAllowAgentConfirmation(pendingConfirmation.token);
+                        await api.decideAgentConfirmation(pendingConfirmation.token, true,
+                          `Always allowed by rule ${saved.rule.id}`);
+                        setConfirmReason('');
+                        setPendingConfirmation(null);
+                        toast({
+                          title: saved.created ? 'Approved and rule saved' : 'Approved (rule already existed)',
+                          description: `Future "${saved.rule.argv_prefix.join(' ')}" calls run without asking.`,
+                        });
+                      } catch (e) {
+                        toast({
+                          variant: 'destructive',
+                          title: 'Always allow failed',
+                          description: getApiErrorMessage(e),
+                        });
+                      } finally {
+                        setConfirmBusy(false);
+                      }
+                    }}
+                    className="h-8 gap-1.5 border-green-500/40 text-green-400 hover:bg-green-500/10"
+                  >
+                    <CheckCircle className="h-3.5 w-3.5" /> Approve &amp; always allow
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="outline"

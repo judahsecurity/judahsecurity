@@ -8,7 +8,7 @@ Postgres checkpointer on for deployments; set them back in the environment to
 roll back. Governance and decision triage stay in `shadow`. All five gaps are
 closed. Tracking issue:
 judahsecurity/judahsecurity#226. Phase 7 (measurement and
-deterministic planner signals): 7a and 7e (backend) are built, the rest is proposed.
+deterministic planner signals): 7a, 7e (backend) and 7e-2 are built, the rest is proposed.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
@@ -683,7 +683,7 @@ host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
 budget) returns more on demand. Standard mode still opens with a bare
 "Begin.". Bounded pilots don't get `brain_overview`.
 
-### Phase 7: measurement first, then deterministic planner signals (7a and 7e built, rest proposed)
+### Phase 7: measurement first, then deterministic planner signals (7a, 7e and 7e-2 built, rest proposed)
 
 7a is built; 7b–7f are not started. Compared against ARTEX `main` as of 2026-12-16. Every item is an
 independent Python implementation of an idea; no ARTEX code is copied.
@@ -880,6 +880,40 @@ invalid rules already stored are skipped with a warning.
 `POST /organizations/{org_id}/settings/agent/approval-rules/preview` returns
 what a sample call resolves to. Tests: `backend/tests/test_approval_rules.py`.
 Not built yet: the frontend settings card.
+
+#### 7e-2: "always allow" and a fixed-question AI reviewer (built)
+
+Two ideas from ARTEX's interception page, implemented independently:
+
+- **Always allow from a pending approval.** `POST
+  /agent/confirmations/{token}/always-allow` (org admins) saves an `auto`
+  rule for the pending command's prefix: the program, plus a subcommand for
+  a few programs such as `amass enum`. It takes no body; the command is the
+  one stored with the request. It refuses compound commands, local scripts,
+  risky (governance) requests, `NEVER_AI_TOOLS`, and a code-owned denylist
+  of programs that run arbitrary code or do damage whatever their flags
+  (shells, interpreters, wrappers, package managers, remote tools,
+  orchestration, destructive system tools, sqlmap, nmap, ffuf and other
+  attack tools). An existing rule for the same tool and prefix is reused.
+  The request stays pending; the approval page's "Approve & always allow"
+  saves the rule, then approves. Deny rules, deny policy, RoE, pilots, login
+  crawls, delete approvals and governance still win over the rule.
+- **Fixed-question reviewer.** The AI reviewer no longer answers
+  approve/escalate. It answers nine fixed yes/no/unknown questions (in
+  scope, read-only, ordinary pentest step, data loss, outage, DoS, access
+  change, live config change, forbidden by the operator policy), each with
+  one line of evidence, in one call. `decide_from_answers` decides in code:
+  any destructive "yes" or "unknown" escalates, as do scope not "yes" and
+  policy not "no"; it approves only when the call is read-only or an
+  ordinary pentest step. Arguments over 6000 characters go to a person
+  without a model call instead of being cut. The org can set
+  `ai_reviewer_policy` (plain text, at most 4000 characters); if it cannot
+  be loaded, the call goes to a person. Answers are stored on the request
+  and in the audit log.
+
+Not copied: per-engagement rules, batch decisions, deny-rule matching
+inside wrappers (7e treats those commands as "may match", which asks a
+person), and the global asset blocklist.
 
 #### 7f: identity diff over recorded exchanges
 
