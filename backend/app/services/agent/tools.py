@@ -12049,6 +12049,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         session["authenticated"] = bool(ok)
         if ok:
             session["identity_check"] = {"url": url, "field": field, "expected": expected}
+        # k1: a failed check blocks the identity's matrix cells with one note.
+        registry.mark_login(identity, bool(ok), "" if ok else (
+            f"identity check at {str(url).split('?', 1)[0][:160]} returned status {exchange['response']['status']} "
+            f"without the expected {field}"))
         return json.dumps({"identity": identity, "authenticated": bool(ok), "evidence_id": exchange["evidence_id"]})
 
     async def test_authorization_boundary(self, url: str, owner_identity: str, other_identity: str,
@@ -14824,6 +14828,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 parameter = parameter or str(trace.get("parameter") or "")
                 operation_id = operation_id or str(trace.get("operation_id") or "")
                 hypothesis_id = hypothesis_id or str(trace.get("hypothesis_id") or "")
+            # k1: an identity-matrix cell closes as skipped only with a reason.
+            if coverage_cell_id:
+                from app.services.agent.identity_matrix import skip_reason_error
+
+                skip_error = skip_reason_error(brain, coverage_cell_id, status, reason)
+                if skip_error:
+                    raise ValueError(skip_error)
             # h1: "SQL Injection" -> sqli before any class check below.
             from app.services.agent.coverage_classes import canonical_test_type
             test_type = canonical_test_type(test_type) if test_type else test_type
@@ -15247,6 +15258,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         cmap_raw = capability_map or getattr(self, "_capability_map", None)
         cmap = build_capability_map_from_dict(cmap_raw) if cmap_raw else None
 
+        # k1: the run's registered identities are on the brain before cells
+        # are claimed, so identity x operation authz cells exist to lease.
+        if getattr(self, "_identity_registry", None) is not None:
+            try:
+                from app.services.agent.identity_matrix import sync_roster
+
+                sync_roster(self)
+            except Exception:
+                logger.debug("identity matrix sync failed", exc_info=True)
         # Keep engagement brain in sync with the map before specialist selection.
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         if cmap:
@@ -15886,6 +15906,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         pool_refill = None
         if (bool(getattr(settings, "AGENT_WORKER_POOL", False))
                 and mode == "attack" and task_leases and not autonomy_limits):
+            from app.services.agent.identity_matrix import (
+                SOURCE as IDENTITY_MATRIX_SOURCE,
+                enabled as identity_matrix_enabled,
+            )
             from app.services.agent.penetration_task_graph import (
                 claim_next, release_unstarted_lease,
             )
@@ -15916,14 +15940,46 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     if profile is None or name not in allowed:
                         release_unstarted_lease(graph, lease.id)
                         continue
+                    # k1: a refilled slot also takes an open identity-matrix
+                    # cell for its specialist, so differential authz work is
+                    # claimed in priority without the planner building it.
+                    refill_cells = {}
+                    if identity_matrix_enabled():
+                        refill_cells = claim_coverage_cell_leases(
+                            brain, [name], task_leases={name: lease},
+                            allowed_sources=frozenset({IDENTITY_MATRIX_SOURCE}),
+                        )
                     directive = directives_from_hypotheses(
                         brain=brain,
                         profiles_by_name={name: profile},
                         specialists=[name],
                         default_target=default_target or "",
                         task_leases={name: lease},
-                        coverage_leases={},
+                        coverage_leases=refill_cells,
                     ).get(name)
+                    if refill_cells.get(name) is not None:
+                        if directive is None:
+                            from app.services.agent.coverage_cells import (
+                                release_coverage_cell_lease as _release_cell,
+                            )
+
+                            _release_cell(brain, refill_cells[name],
+                                          reason="Refill slot did not start")
+                        else:
+                            coverage_leases[name] = refill_cells[name]
+                            # Put the lease on the live brain too, so the
+                            # post-wave release (which re-reads it) finds it.
+                            leased_id = refill_cells[name].coverage_cell_id
+                            leased = next((c for c in brain.coverage_cells
+                                           if c.get("id") == leased_id), None)
+                            live = engagement_brain_from_dict(
+                                getattr(self, "_engagement_brain", None))
+                            if leased is not None:
+                                live.coverage_cells = [
+                                    dict(leased) if c.get("id") == leased_id else c
+                                    for c in live.coverage_cells
+                                ]
+                                self._engagement_brain = live.to_dict()
                     if directive is None:
                         release_unstarted_lease(graph, lease.id)
                         continue

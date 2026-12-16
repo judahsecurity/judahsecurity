@@ -330,7 +330,7 @@ def refusal_for_claim(manager: Any, text: Any) -> str:
         return ""
     missing = missing_checks(manager, text)
     if not missing:
-        return ""
+        return _identity_matrix_refusal(manager, text)
     if strict():
         return ("discovery_gate: a 'route space exhausted' / 'no more routes' / coverage-complete "
                 "claim needs, for each host it covers, all of: " + "; ".join(missing)
@@ -343,6 +343,31 @@ def refusal_for_claim(manager: Any, text: Any) -> str:
             "or all of: " + "; ".join(missing) + ". A few 404s on guessed paths do not show "
             "the route space is exhausted. Run the discovery, or record what you tested as a "
             "scoped negative without the exhaustion claim.")
+
+
+def _identity_matrix_refusal(manager: Any, text: Any) -> str:
+    """k1: open identity x operation authz cells on the claimed hosts refuse the claim."""
+    try:
+        from app.services.agent import identity_matrix
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+        if not identity_matrix.enabled():
+            return ""
+        raw = getattr(manager, "_engagement_brain", None)
+        if not isinstance(raw, dict) or not raw.get("identity_matrix"):
+            return ""
+        brain = engagement_brain_from_dict(raw)
+        open_cells = identity_matrix.open_cells_for_hosts(brain, claim_hosts(manager, text))
+    except Exception:
+        return ""
+    if not open_cells:
+        return ""
+    sample = "; ".join(f"{c.get('method')} {c.get('path')} as {c.get('identity')}"
+                       for c in open_cells[:3])
+    return ("discovery_gate: the route space is not exhausted while "
+            f"{len(open_cells)} identity-matrix authorization cell(s) are open on it "
+            f"({sample}). Test each with compare_requests as that identity, or record it "
+            "skipped with a reason (e.g. the route needs a role no identity has).")
 
 
 def ledger_view(manager: Any) -> Dict[str, Any]:

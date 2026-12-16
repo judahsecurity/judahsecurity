@@ -53,11 +53,31 @@ def open_cells(brain: Any) -> List[Dict[str, Any]]:
     return out
 
 
+def _rank(cell: Dict[str, Any]) -> int:
+    try:
+        return int(cell.get("priority_rank", 2))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _line(cell: Dict[str, Any]) -> str:
+    line = (f"- {cell.get('method') or 'GET'} {cell.get('host') or ''}{cell.get('path') or ''} "
+            f"[{cell.get('parameter') or 'endpoint'} / {cell.get('test_type')}] cell {cell.get('id')}")
+    if cell.get("source") == "identity_matrix":
+        line += (f" (identity matrix: replay as {cell.get('identity')} against "
+                 f"{cell.get('matrix_baseline_identity') or 'the observed request'} with "
+                 "compare_requests)")
+    return line
+
+
 def top_cells(brain: Any, limit: int = MAX_CELLS) -> List[Dict[str, Any]]:
     cells = open_cells(brain)
     cells.sort(key=lambda c: (stage(c.get("test_type")),
                               0 if c.get("status") == "untested" else 1,
-                              int(c.get("attempts") or 0), str(c.get("id") or "")))
+                              int(c.get("attempts") or 0),
+                              # k1: writes and object-id identity-matrix cells first.
+                              _rank(c),
+                              str(c.get("id") or "")))
     return cells[:limit]
 
 
@@ -81,9 +101,7 @@ def recovery_args(state: Dict[str, Any], brain: Any, *, waves_done: int, max_wav
     if not specialists:
         return None
     target = str((state.get("target_info") or {}).get("primary_target") or "")
-    lines = [f"- {c.get('method') or 'GET'} {c.get('host') or ''}{c.get('path') or ''} "
-             f"[{c.get('parameter') or 'endpoint'} / {c.get('test_type')}] cell {c.get('id')}"
-             for c in cells]
+    lines = [_line(c) for c in cells]
     mission = ("Stall recovery: the planner stopped starting checks while these coverage cells "
                "are still open. Test each one and record its outcome (finding, tested_clean with "
                "evidence, or skipped with a reason):\n" + "\n".join(lines))
