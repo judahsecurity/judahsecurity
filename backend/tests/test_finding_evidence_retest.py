@@ -636,3 +636,30 @@ async def test_validate_button_does_not_replay_logged_in_proofs_or_leave_scope(m
     out = await revalidate_finding(_validate_payload(_bindings(PROOF)))
     assert [u for _, u, _ in seen] == ["https://app.test/orders/7"]
     assert out["retest"]["verdict"] != "reproduced"
+
+
+# --- Phase 4 (docs/PROWL_ARTEX_GAPS.md): proof indicators are quoted verbatim ---
+
+
+def test_proof_indicator_must_appear_in_recorded_response():
+    meta, added, errors = bind_evidence(
+        {"keep": 1}, RECORDS,
+        [{"evidence_id": "a" * 32, "role": "proof", "indicator": "order 7 of carol"}],
+    )
+    assert added == 0 and meta == {"keep": 1}
+    assert "does not appear verbatim" in errors[0]
+
+
+def test_indicator_only_checked_on_proof_role_and_is_trimmed():
+    refs, _ = normalize_refs([{"evidence_id": "a" * 32, "role": "proof", "indicator": "  of bob "},
+                              {"evidence_id": "b" * 32, "role": "supporting", "indicator": "zzz"}])
+    assert refs[0]["indicator"] == "of bob"
+    meta, added, errors = bind_evidence({}, RECORDS, refs)
+    assert added == 2 and not errors
+
+
+def test_truncated_body_hint():
+    big = {"c" * 32: _record("c" * 32, body="x" * (300 * 1024) + "SECRET-TAIL")}
+    _, added, errors = bind_evidence({}, big, [{"evidence_id": "c" * 32, "role": "proof",
+                                                "indicator": "SECRET-TAIL"}])
+    assert added == 0 and "truncated" in errors[0]

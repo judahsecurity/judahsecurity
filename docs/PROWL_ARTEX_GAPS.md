@@ -154,25 +154,42 @@ finding candidates, which carry an explicit `vulnerability_class`, were never co
 **Trade-off.** Each verified file read, SSRF, SQLi or upload now queues one escalation card.
 That is more follow-up work by design. Each card still needs its own receipts.
 
-## Phase 4: proof for findings outside the typed proof kinds
+## Phase 4: proof quotes are verbatim — done (shadow decisions wait on Phase 0)
 
-For the classes `proof_policy.validate_proof` covers (SQLi variants, browser XSS, CSRF, JWT,
-CORS, race and the others), Prowl's typed proofs are stricter than ARTEX's. Keep them.
+**What tracing showed.** The original concern, that findings outside the typed proof kinds
+could be published on model judgement, does not hold:
 
-**Confirm first.** Trace what happens to a medium+ candidate whose class has no typed proof
-kind: business logic, IDOR outside `authz_proof`, information disclosure.
+- **Medium+ publication needs a verified candidate.** `create_finding` calls
+  `finding_publish_allowed` → `check_verify_receipt`, which needs an independently
+  confirmed candidate. It publishes the verified description, not the model's rewording
+  (`verified_publication_claim`).
+- **The verifier can't confirm an unclassed or unsupported claim.** `proof_kind_allowed`
+  rejects a claim with no supported class or no proof kind for that class. Classes with no
+  validator, such as business logic, stay inconclusive.
+- **The generic kinds are already stricter than ARTEX's rule:**
+  - `response_match` needs a literal marker of 12+ characters in a successful anonymous GET
+    body.
+  - `authorization` needs two verified identities that both see the owner's field.
+  - `state_change` needs a canary that is written, read back and cleaned up.
 
-If such findings can be published on a receipt plus model judgement, add ARTEX's generic rule
-(`server/finding_verification.go`):
-- every evidence quote must appear verbatim in an attached response body, gzip decoded
-- a declared impact level, where "data extracted" or higher is needed for `verified`
+**Gap found.** A proof binding's `indicator` is stored on the finding as "text the proof
+response contains" and is never checked against that response. `finding_retest.judge_replay`
+reports **fixed** when the indicator is absent from the replay. So an indicator the proof
+response never contained would make a live issue retest as fixed.
 
-Below that bar, the status stays `unverified`.
+**Change.** `finding_evidence.bind_evidence` now refuses a proof binding whose indicator
+isn't in the recorded response body, verbatim. For non-HTTP snapshots it checks the
+snapshot's content. When the stored body was cut at 256 KiB, the error says so. Indicators
+are trimmed of surrounding whitespace. In `create_finding`, a refused explicit ref returns an
+error and nothing is filed. `bind_finding_evidence` behaves the same way. In both cases the
+model can retry with a real quote.
 
-In the same phase, decide on the three features still in shadow, using the Phase 0 logs:
-- decision triage: promote it if its duplicate calls matched the fingerprint result
-- risk scorer: enforce it if it caught nothing harmless
-- finding lessons: switch to inject only after the negative-twin false-positive rate is known
+**Not done.** ARTEX's declared proof-of-exploit level has a counterpart already: the
+verifier's assessed severity is a ceiling on publication (`publication_severity`). The
+decisions on the three shadow features (decision triage, risk scorer, finding lessons) need
+the Phase 0 run logs, so they wait.
+
+**Tests.** Three new tests in `tests/test_finding_evidence_retest.py`.
 
 ## Phase 5: passive traffic analysis and cross-identity diff
 
