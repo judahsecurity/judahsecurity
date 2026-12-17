@@ -1126,6 +1126,15 @@ def get_prioritization_funnel(
             "output_total": 0,
             "reduction_pct": 0,
             "deprioritized_total": 0,
+            "scored_total": 0,
+            "scored_critical": 0,
+            "scored_high": 0,
+            "scored_below_priority": 0,
+            "scored_reduction_pct": 0,
+            "scored_coverage_pct": 0,
+            "unscored_total": 0,
+            "unscored_critical": 0,
+            "unscored_high": 0,
         },
         "value_funnel": {
             "open_critical_high": 0, "likely_exploitable": 0, "not_scored": 0,
@@ -1166,6 +1175,17 @@ def get_prioritization_funnel(
     return build_prioritization_funnel(rows)
 
 
+def _reduction_pct(total: int, kept: int) -> float:
+    """Share removed, one decimal: 2 of 5,666 kept is 99.96%, which must not
+    read as "100%" while anything survives."""
+    if not total:
+        return 0
+    pct = round((1 - (kept / total)) * 100, 1)
+    if kept and pct >= 100:
+        pct = 99.9
+    return max(0, pct)
+
+
 def build_prioritization_funnel(rows) -> Dict[str, Any]:
     """Count open Critical/High findings through Delphi -> OPES -> Priority -> proof.
 
@@ -1183,6 +1203,8 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
     out_c = out_h = 0
 
     unscored = 0
+    judged_total = judged_c = judged_h = 0
+    unjudged_c = unjudged_h = 0
     agent_tested = 0
     proven = 0
     proven_elsewhere = 0
@@ -1201,7 +1223,8 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
         delphi = meta.get("delphi") if isinstance(meta, dict) else {}
         delphi = delphi if isinstance(delphi, dict) else {}
         d_bucket = _bucket_delphi(delphi.get("priority"))
-        if d_bucket == "unscored":
+        delphi_scored = d_bucket != "unscored"
+        if not delphi_scored:
             # Keep it at scanner severity (as the OPES stage already does for
             # unscored findings) so it is never counted as noise.
             unscored += 1
@@ -1214,8 +1237,32 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
             verification_level == "exploit_verified" or verdict_l == "confirmed"
         )
         was_tested = is_proven or bool(agent.get("chain")) or bool(verification_level) or bool(verdict_l)
-        o_bucket = _bucket_opes(opes_cat, scanner)
-        p_bucket = _bucket_priority(o_bucket, opes_score, on_kev)
+        opes_ran = bool((opes_cat or "").strip())
+        if opes_ran:
+            o_bucket = _bucket_opes(opes_cat, scanner)
+            p_bucket = _bucket_priority(o_bucket, opes_score, on_kev)
+        else:
+            # OPES has not scored it: carry the previous stage forward. Applying
+            # the "High needs KEV or OPES >= 7" rule to a missing score used to
+            # drop every unscored scanner High while keeping unscored Criticals.
+            o_bucket = d_bucket if d_bucket in ("critical", "high") else "filtered"
+            p_bucket = o_bucket
+
+        # Final Judah level, and whether Judah actually judged it: a Delphi
+        # tier, an OPES category, or proof. Anything else is "not yet scored",
+        # never "doesn't need urgent work".
+        final = p_bucket if d_bucket in ("critical", "high") else "filtered"
+        judged = delphi_scored or opes_ran or is_proven
+        if judged:
+            judged_total += 1
+            if final == "critical":
+                judged_c += 1
+            elif final == "high":
+                judged_h += 1
+        elif final == "critical":
+            unjudged_c += 1
+        elif final == "high":
+            unjudged_h += 1
 
         s_to_d[(scanner, d_bucket)] = s_to_d.get((scanner, d_bucket), 0) + 1
         if d_bucket == "critical":
@@ -1330,12 +1377,7 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
 
     input_total = input_c + input_h
     output_total = out_c + out_h
-    # One decimal: 2 of 5,666 kept is 99.96%, which must not read as "100%".
-    reduction_pct = (
-        round((1 - (output_total / input_total)) * 100, 1) if input_total else 0
-    )
-    if output_total and reduction_pct >= 100:
-        reduction_pct = 99.9
+    reduction_pct = _reduction_pct(input_total, output_total)
 
     columns = [
         {
@@ -1378,6 +1420,18 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
             "output_total": output_total,
             "reduction_pct": max(0, reduction_pct),
             "deprioritized_total": input_total - output_total,
+            # Split for "Scanner severity vs Judah priority": only findings
+            # Judah has judged (Delphi tier, OPES category or proof) can be
+            # called below priority; the rest are reported as not yet scored.
+            "scored_total": judged_total,
+            "scored_critical": judged_c,
+            "scored_high": judged_h,
+            "scored_below_priority": judged_total - judged_c - judged_h,
+            "scored_reduction_pct": _reduction_pct(judged_total, judged_c + judged_h),
+            "scored_coverage_pct": round(judged_total / input_total * 100, 1) if input_total else 0,
+            "unscored_total": input_total - judged_total,
+            "unscored_critical": unjudged_c,
+            "unscored_high": unjudged_h,
         },
         # Stepped value funnel, each stage nested in the one before:
         # open Critical/High -> likely exploitable (Delphi, unscored kept)

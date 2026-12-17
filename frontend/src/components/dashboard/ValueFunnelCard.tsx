@@ -23,6 +23,15 @@ export interface FunnelSummary {
   output_critical: number;
   output_high: number;
   input_total: number;
+  /** Judged by Judah: a Delphi tier, an OPES category, or proof. */
+  scored_total?: number;
+  scored_critical?: number;
+  scored_high?: number;
+  scored_below_priority?: number;
+  scored_reduction_pct?: number;
+  scored_coverage_pct?: number;
+  /** No Judah score yet; never counted as "below priority". */
+  unscored_total?: number;
 }
 
 function fmt(n: number): string {
@@ -301,28 +310,49 @@ function StackedLegend({ parts }: { parts: BarPart[] }) {
 }
 
 /**
- * Scanner severity vs Judah priority: the scanner bar narrows through a wedge
- * into the share Judah keeps as Critical/High, so the cut reads visually.
+ * Scanner severity vs Judah priority. Only findings Judah has judged (Delphi
+ * tier, OPES category or proof) can be "below priority"; the rest are shown as
+ * not yet scored. The scanner bar narrows through a wedge into what is still
+ * on the plate: Judah Critical/High plus everything not yet scored.
  */
 export function ReductionView({ summary }: { summary: FunnelSummary }) {
   const total = Math.max(0, summary.input_total);
-  const kept = summary.output_critical + summary.output_high;
-  const removed = Math.max(0, total - kept);
-  const keptPct = total ? Math.max(0.6, Math.min(100, (kept / total) * 100)) : 100;
+  const scored = summary.scored_total ?? 0;
+  const below = summary.scored_below_priority ?? 0;
+  const unscored = summary.unscored_total ?? Math.max(0, total - scored);
+  const critical = summary.scored_critical ?? 0;
+  const high = summary.scored_high ?? 0;
+  const remaining = Math.max(0, total - below);
+  const remainingPct = total ? Math.max(0.6, Math.min(100, (remaining / total) * 100)) : 100;
   const before: BarPart[] = [
     { key: 'sc', label: 'Critical', value: summary.input_critical, color: '#ef4444' },
     { key: 'sh', label: 'High', value: summary.input_high, color: '#f97316' },
   ];
   const after: BarPart[] = [
-    { key: 'jc', label: 'Critical', value: summary.output_critical, color: '#ef4444' },
-    { key: 'jh', label: 'High', value: summary.output_high, color: '#f97316' },
-    { key: 'jd', label: "Don't need urgent work", value: removed, color: '#334155' },
+    { key: 'jc', label: 'Critical', value: critical, color: '#ef4444' },
+    { key: 'jh', label: 'High', value: high, color: '#f97316' },
+    { key: 'ju', label: 'Not yet scored', value: unscored, color: '#64748b' },
+    { key: 'jd', label: 'Scored below priority', value: below, color: '#334155' },
   ];
   return (
     <div className="flex flex-col">
-      <p className="text-3xl font-semibold tabular-nums text-emerald-400">−{pct(removed, total)}</p>
-      <p className="mb-4 text-xs text-muted-foreground">
-        {fmt(removed)} of {fmt(total)} scanner Critical & High re-scored below priority
+      {scored ? (
+        <>
+          <p className="text-3xl font-semibold tabular-nums text-emerald-400">−{summary.scored_reduction_pct != null ? `${summary.scored_reduction_pct}%` : pct(below, scored)}</p>
+          <p className="text-xs text-muted-foreground">
+            {fmt(below)} of {fmt(scored)} scored scanner Critical & High re-scored below priority
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="text-3xl font-semibold text-muted-foreground">Not scored yet</p>
+          <p className="text-xs text-muted-foreground">Judah has not scored any open scanner Critical & High yet</p>
+        </>
+      )}
+      <p className={cn('mb-4 mt-1 text-xs', unscored ? 'text-amber-400' : 'text-muted-foreground')}>
+        {unscored
+          ? `${fmt(unscored)} of ${fmt(total)} (${pct(unscored, total)}) not yet scored by Judah`
+          : `All ${fmt(total)} scored by Judah`}
       </p>
       <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Scanner says</p>
       <ShareBar parts={before} total={total} height="h-6" />
@@ -333,7 +363,7 @@ export function ReductionView({ summary }: { summary: FunnelSummary }) {
             <stop offset="100%" stopColor="#ef4444" stopOpacity={0.45} />
           </linearGradient>
         </defs>
-        <path d={`M0,0 L100,0 C100,20 ${keptPct},20 ${keptPct},40 L0,40 Z`} fill="url(#reduction-wedge-r)" />
+        <path d={`M0,0 L100,0 C100,20 ${remainingPct},20 ${remainingPct},40 L0,40 Z`} fill="url(#reduction-wedge-r)" />
       </svg>
       <ShareBar parts={after} total={total} height="h-6" />
       <p className="mt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Judah says</p>

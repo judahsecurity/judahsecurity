@@ -72,3 +72,53 @@ def test_empty_rows():
     out = build_prioritization_funnel([])
     assert out["value_funnel"]["open_critical_high"] == 0
     assert out["summary"]["reduction_pct"] == 0
+
+
+def test_unscored_findings_are_not_yet_scored_not_below_priority():
+    # Nothing has scored these: no Delphi tier, no OPES category, no proof.
+    rows = [_row("critical", vid=i) for i in range(100)]
+    rows += [_row("high", vid=1000 + i) for i in range(1000)]
+    summary = build_prioritization_funnel(rows)["summary"]
+
+    assert summary["scored_total"] == 0
+    assert summary["unscored_total"] == 1100
+    assert summary["unscored_critical"] == 100
+    assert summary["unscored_high"] == 1000  # used to be silently dropped
+    assert summary["scored_below_priority"] == 0
+    assert summary["scored_reduction_pct"] == 0
+    assert summary["scored_coverage_pct"] == 0
+    # Kept at scanner severity, so the overall number claims no reduction.
+    assert summary["output_high"] == 1000
+    assert summary["reduction_pct"] == 0
+
+
+def test_high_without_opes_keeps_its_delphi_level():
+    rows = [
+        _row("high", delphi={"priority": "high"}, vid=1),       # OPES never ran
+        _row("critical", delphi={"priority": "high"}, vid=2),   # Delphi lowered it to high
+        _row("high", delphi={"priority": "high"}, opes_cat="high", opes_score=5.0, vid=3),  # OPES ran, below 7
+    ]
+    summary = build_prioritization_funnel(rows)["summary"]
+
+    assert summary["output_critical"] == 0
+    assert summary["output_high"] == 2
+    assert summary["scored_below_priority"] == 1  # only the one OPES actually scored down
+
+
+def test_scored_reduction_only_counts_judged_findings():
+    rows = [_row("high", delphi={"priority": "low"}, vid=i) for i in range(8)]             # judged, removed
+    rows += [_row("critical", delphi={"priority": "critical"}, opes_cat="critical", vid=100 + i)
+             for i in range(2)]                                                           # judged, kept
+    rows += [_row("high", vid=200 + i) for i in range(10)]                                 # not yet scored
+    rows += [_row("critical", agent_chain=True, level="exploit_verified", vid=300)]        # judged by proof
+    summary = build_prioritization_funnel(rows)["summary"]
+
+    assert summary["input_total"] == 21
+    assert summary["scored_total"] == 11
+    assert summary["scored_critical"] == 3
+    assert summary["scored_high"] == 0
+    assert summary["scored_below_priority"] == 8
+    assert summary["scored_reduction_pct"] == 72.7
+    assert summary["scored_coverage_pct"] == 52.4
+    assert summary["unscored_total"] == 10
+    assert (summary["scored_total"] + summary["unscored_total"]) == summary["input_total"]
