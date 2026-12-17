@@ -239,6 +239,7 @@ async def _capture_screenshots_async(
                 organization_id,
                 timeout_ms=timeout * 1000,
                 screenshots_dir=SCREENSHOTS_DIR,
+                scope=scope,  # n2: pinned to scope-checked addresses
             )
             try:
                 total_captured, total_failed, assets_updated = _process_capture_results(
@@ -267,6 +268,17 @@ async def _capture_screenshots_async(
         pass
     except Exception as e:
         logger.warning(f"Playwright screenshot failed: {e}")
+
+    # n2: EyeWitness resolves names itself and cannot be pinned; with
+    # browser pinning on it is not used for these scoped captures.
+    from app.services.playwright_screenshot import pinning_enabled
+
+    if pinning_enabled():
+        err = capture_error or ("Screenshot capture needs Playwright: EyeWitness cannot be pinned "
+                                "to scope-checked addresses (SCREENSHOT_PIN_BROWSER)")
+        logger.warning(err)
+        return {"error": err, "hosts_requested": total_hosts, "screenshots_captured": 0,
+                "screenshots_failed": total_hosts, "skipped_out_of_scope": len(out_of_scope)}
 
     # Fallback to EyeWitness
     service = get_eyewitness_service()

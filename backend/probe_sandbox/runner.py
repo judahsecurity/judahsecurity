@@ -444,6 +444,107 @@ def start_transparent() -> bool:
     return True
 
 
+# n2: scope-checked, pinned DNS for tools that resolve names themselves
+# (dns_pin.py). Off unless PROBE_DNS_PIN=1; then /etc/resolv.conf must name the
+# stub (the deployment bind-mounts resolv-pinned.conf) and probe-egress must
+# run its resolver (PROBE_DNS_RESOLVER=true). While on, a job is refused when
+# the stub is not serving, resolv.conf does not point at it, or the job has no
+# SOCKS credential to resolve through.
+DNS_PIN = os.environ.get("PROBE_DNS_PIN", "").strip().lower() in ("1", "true", "yes", "on")
+DNS_PIN_LISTEN = os.environ.get("PROBE_DNS_PIN_LISTEN", "127.0.0.1:53")
+_dns_state: dict = {"active": False, "error": "", "resolv_conf": False}
+_dns_jobs: dict = {}  # uid -> [(job tag, SOCKS credential parts), ...]
+_dns_lock = threading.Lock()
+_dns_stub = None
+
+
+def _listen_address(value: str) -> tuple:
+    host, _, port = str(value or "").rpartition(":")
+    return (host or "127.0.0.1", int(port or 53))
+
+
+def dns_register(uid, tag: str, creds: dict) -> None:
+    with _dns_lock:
+        _dns_jobs.setdefault(uid, []).append((tag, creds))
+
+
+def dns_unregister(uid, tag: str) -> None:
+    with _dns_lock:
+        entries = [e for e in _dns_jobs.get(uid, []) if e[0] != tag]
+        if entries:
+            _dns_jobs[uid] = entries
+        else:
+            _dns_jobs.pop(uid, None)
+
+
+def dns_creds_for(uid) -> dict | None:
+    """The SOCKS credential a query from ``uid`` resolves through, or None (refused).
+
+    A per-session worker runs every job as its own uid and serves one
+    session, so the most recent job answers. Elsewhere a uid shared by two
+    running jobs is ambiguous and refused.
+    """
+    if uid is None:
+        return None
+    with _dns_lock:
+        entries = list(_dns_jobs.get(uid) or [])
+    if not entries:
+        return None
+    if len(entries) > 1 and not WORKER_MODE:
+        return None
+    return entries[-1][1] or None
+
+
+def start_dns_pin(listen: str = "", resolv_text=None) -> bool:
+    """Start the stub when PROBE_DNS_PIN is on; the state feeds dns_pin_refusal."""
+    global _dns_stub
+    if not DNS_PIN:
+        return False
+    mod = _sibling("dns_pin")
+    transparent_mod = _sibling("transparent")
+    try:
+        address = _listen_address(listen or DNS_PIN_LISTEN)
+        passthrough = [n for n in os.environ.get(
+            "PROBE_DNS_PASSTHROUGH", os.environ.get("PROBE_EGRESS_HOST", "probe-egress")).split(",")]
+        upstream = _listen_address(os.environ.get("PROBE_DNS_UPSTREAM", "127.0.0.11:53"))
+        stub = mod.PinStub(dns_creds_for, passthrough, upstream,
+                           query=transparent_mod.socks_udp_query,
+                           uid_for=lambda ip, port, table: transparent_mod.uid_for_local_endpoint(
+                               ip, port, table=table))
+        stub.serve(address)
+    except (OSError, ValueError) as exc:
+        _dns_state.update(active=False, error=f"stub not started: {exc}"[:200])
+        print(f"probe-runner: DNS pinning stub failed: {exc}; jobs are refused",
+              file=sys.stderr, flush=True)
+        return False
+    _dns_stub = stub
+    ok = mod.resolv_conf_points_at(address[0], resolv_text)
+    _dns_state.update(active=True, resolv_conf=ok, listen=f"{address[0]}:{address[1]}",
+                      error="" if ok else "/etc/resolv.conf does not point at the stub")
+    if not ok:
+        print("probe-runner: /etc/resolv.conf does not name the DNS pinning stub; jobs are refused",
+              file=sys.stderr, flush=True)
+    return ok
+
+
+def dns_pin_refusal() -> str:
+    if not DNS_PIN:
+        return ""
+    if not _dns_state.get("active"):
+        return "DNS pinning is on (PROBE_DNS_PIN) but its stub is not serving: " + \
+            str(_dns_state.get("error") or "not started")
+    if not _dns_state.get("resolv_conf"):
+        return "DNS pinning is on (PROBE_DNS_PIN) but /etc/resolv.conf does not point at its stub"
+    return ""
+
+
+def dns_pin_status() -> dict:
+    out = {"enabled": DNS_PIN, **{k: v for k, v in _dns_state.items()}}
+    if _dns_stub is not None:
+        out["stats"] = dict(_dns_stub.stats)
+    return out
+
+
 def _pipe(a, b, idle: float = 60.0) -> None:
     import select
 
@@ -862,6 +963,49 @@ def adb_job_env(adb: dict | None, socks_url: str) -> dict:
     return env
 
 
+def job_landlock(write_dirs: list, read_dirs: list = ()):
+    """n2 (P78): the job's Landlock ruleset (landlock.py); .refusal refuses the job."""
+    try:
+        module = _sibling("landlock")
+    except Exception as exc:  # noqa: BLE001 - a missing module must not open the gate
+        mode = os.environ.get("PROBE_LANDLOCK", "best_effort").strip().lower().replace("-", "_")
+
+        class _None:
+            fd = None
+            report = {"mode": mode, "abi": 0, "applied": False,
+                      "reason": f"landlock module unavailable: {type(exc).__name__}"}
+            refusal = "" if mode in ("off", "best_effort") else "Landlock is required but unavailable"
+
+            def close(self) -> None:
+                return None
+
+        return _None()
+    return module.prepare(write_dirs, read_dirs)
+
+
+def _enforce_landlock(fence) -> None:
+    """In the job's preexec_fn. best_effort swallows a failure; required raises."""
+    if fence.fd is None:
+        return
+    try:
+        _sibling("landlock").enforce(fence.fd)
+    except OSError:
+        if fence.report.get("mode") == "required":
+            raise
+
+
+def _landlock_summary(report: dict) -> dict:
+    return {k: report[k] for k in ("mode", "abi", "applied", "reason", "read_write")
+            if k in report}
+
+
+def landlock_status() -> dict:
+    try:
+        return _sibling("landlock").status()
+    except Exception as exc:  # noqa: BLE001 - report, never crash the self-report
+        return {"mode": "unknown", "error": type(exc).__name__}
+
+
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
                browser: bool = False, job_id: str = "", session_key: str = "",
@@ -897,6 +1041,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         if uid is None:
             run_uid = run_gid = claimed
     job_tag = os.urandom(8).hex()
+    dns_registered = False
     try:
         path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
@@ -952,12 +1097,39 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         # else by tag (workers run every job as their own uid).
         own_uid = run_uid if (os.getuid() == 0 and run_uid != os.getuid()) else None
         reap_by = (own_uid, job_tag)
-        process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
-            argv, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
-                                                cwd=workdir),
-        )
+        # n2: resolve through the pinning stub as this job (or refuse).
+        if DNS_PIN:
+            why = dns_pin_refusal()
+            creds = _socks_parts(socks_url) if not why else {}
+            if not why and not creds:
+                why = "DNS pinning needs the job's SOCKS credential"
+            if why:
+                return {"ok": False, "error": why, "dns_pin": dns_pin_status(),
+                        "runner_identity": RUNNER_IDENTITY}
+            dns_register(run_uid, job_tag, creds)
+            dns_registered = True
+        # n2 (P78): Landlock, built here so a failure is known before the job
+        # starts; the job may write only its own workspace.
+        fence = job_landlock([workdir], [] if jobdir == workdir else [jobdir])
+        if fence.refusal:
+            return {"ok": False, "error": fence.refusal, "landlock": fence.report,
+                    "runner_identity": RUNNER_IDENTITY}
+        if fence.fd is not None:
+            env["TMPDIR"] = workdir
+        try:
+            process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
+                argv, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                pass_fds=(fence.fd,) if fence.fd is not None else (),
+                preexec_fn=lambda: (_drop_privileges(run_uid, run_gid, browser and not command,
+                                                     cwd=workdir),
+                                    _enforce_landlock(fence)),
+            )
+        except subprocess.SubprocessError as exc:
+            return {"ok": False, "error": f"job could not start: {exc}"[:300],
+                    "landlock": fence.report, "runner_identity": RUNNER_IDENTITY}
+        finally:
+            fence.close()
         if not _register_proc(job_id, session_key, process, reap_by):
             _kill(process, reap_by)
         # Leftovers of a finished job (nohup'd / daemonized children): a job
@@ -1019,6 +1191,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         return {
             "ok": process.returncode == 0 and not reaped["error"],
             "exit_code": process.returncode,
+            "landlock": _landlock_summary(fence.report),
             "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
             "stderr": stderr.decode("utf-8", "replace")[:2000],
             "runner_identity": RUNNER_IDENTITY,
@@ -1029,6 +1202,8 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                if workspace else {}),
         }
     finally:
+        if dns_registered:
+            dns_unregister(run_uid, job_tag)
         if claimed is not None and claimed != uid:
             _release_uid(claimed)
         _remove(jobdir)  # the workspace (if any) stays; the per-job files do not
@@ -1098,14 +1273,31 @@ def _spawn_pty_shell(req: dict):
         if os.getuid() == 0:
             os.fchown(slave, run_uid, -1)  # /dev/tty must be usable by the job uid
 
+        if DNS_PIN:
+            why = dns_pin_refusal()
+            creds = _socks_parts(socks_url) if not why else {}
+            if not why and not creds:
+                why = "DNS pinning needs the job's SOCKS credential"
+            if why:
+                raise OSError(why)
+        fence = job_landlock([workdir])
+        if fence.refusal:
+            raise OSError(fence.refusal)
+        if fence.fd is not None:
+            env["TMPDIR"] = workdir
+
         def preexec() -> None:
             _drop_privileges(run_uid, run_gid, cwd=workdir)
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            _enforce_landlock(fence)
 
         argv = [SHELL, "--noprofile", "--norc", "-i"] if SHELL.endswith("bash") else [SHELL, "-i"]
-        process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
-            argv, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            preexec_fn=preexec)
+        try:
+            process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
+                argv, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+                pass_fds=(fence.fd,) if fence.fd is not None else (), preexec_fn=preexec)
+        finally:
+            fence.close()
     except BaseException:
         for fd in (master, slave):
             if fd >= 0:
@@ -1115,6 +1307,8 @@ def _spawn_pty_shell(req: dict):
         _remove(workdir)
         raise
     os.close(slave)
+    if DNS_PIN:
+        dns_register(run_uid, job_tag, creds)
     own_uid = run_uid if (os.getuid() == 0 and run_uid != os.getuid()) else None
     reap_by = (own_uid, job_tag)
     if not _register_proc(job_id, session_key, process, reap_by):
@@ -1144,6 +1338,7 @@ def _spawn_pty_shell(req: dict):
         except OSError:
             pass
         _forget_proc(job_id)
+        dns_unregister(run_uid, job_tag)
         if claimed is not None:
             _release_uid(claimed)  # kept reserved if the reap failed (s2)
         _remove(workdir)
@@ -1215,7 +1410,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/identity":
-            self._json(200, {"ok": True, "runner_identity": RUNNER_IDENTITY})
+            self._json(200, {"ok": True, "runner_identity": RUNNER_IDENTITY,
+                             "landlock": landlock_status(), "dns_pin": dns_pin_status()})
             return
         if self.path == "/backend":
             if not self._authorized():
@@ -1224,7 +1420,8 @@ class Handler(BaseHTTPRequestHandler):
             with _procs_lock:
                 running = len(_procs)
             self._json(200, {"ok": True, "backend": SANDBOX_BACKEND, "worker_mode": WORKER_MODE,
-                             "running_jobs": running,
+                             "running_jobs": running, "landlock": landlock_status(),
+                             "dns_pin": dns_pin_status(),
                              **({"containers": manager.status()} if manager else {}),
                              "mcp_bridges": sorted("/".join(k) for k in _mcp_bridges)})
             return
@@ -1491,6 +1688,7 @@ def main() -> None:
         # Jobs get a constructed env; nothing secret stays in ours either.
         os.environ.pop("PROBE_RUNNER_TOKEN", None)
         os.environ.pop("PROBE_RUNNER_TOKEN_SHA256", None)
+    start_dns_pin()
     start_transparent()
     manager = containers()
     if manager is not None:

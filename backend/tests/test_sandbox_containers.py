@@ -78,6 +78,7 @@ def _settings(**over):
     s.network = "probe_net"
     s.idle_seconds = 100
     s.max_workers = 2
+    s.session_networks = False  # the shared-network path; n2 tests cover per-session networks
     for k, v in over.items():
         setattr(s, k, v)
     return s
