@@ -663,6 +663,8 @@
   "agent.ownerOnlyResourceUrlOwner": "仅所有者资源：URL | 所有者身份 | 其他身份",
   "agent.storedXssCleanupPaths": "存储型 XSS 清理路径",
   "agent.approvedDeleteCleanupPathsFor": "用于存储型 XSS 金丝雀的已批准 DELETE 清理路径，每行一个",
+  "agent.allowUploadExecution": "允许上传执行测试",
+  "agent.allowUploadExecutionHelp": "允许上传专员按本次运行的写入规则上传一个仅输出计算数字的无害金丝雀文件。默认关闭。上传的文件会记录以便清理。",
   "agent.compactOlderStepsCaiCompact": "压缩较早步骤（CAI /compact）",
   "agent.cveQuickLookup": "CVE 快速查询",
   "agent.getExploitabilityIntelligenceForAny": "获取任意 CVE 的可利用性情报——分析师简报、攻击路径分类、利用证据和前置条件。",

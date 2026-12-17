@@ -663,6 +663,8 @@
   "agent.ownerOnlyResourceUrlOwner": "所有者限定リソース: URL | 所有者 ID | 他の ID",
   "agent.storedXssCleanupPaths": "Stored XSS クリーンアップパス",
   "agent.approvedDeleteCleanupPathsFor": "Stored XSS カナリア用の承認済み DELETE クリーンアップパス（1 行に 1 つ）",
+  "agent.allowUploadExecution": "アップロード実行テストを許可",
+  "agent.allowUploadExecutionHelp": "アップロード担当が、計算した数値を表示するだけの無害なカナリアを、この実行の書き込みルールに従ってアップロードできるようにします。既定ではオフです。アップロードしたファイルはクリーンアップ用に記録されます。",
   "agent.compactOlderStepsCaiCompact": "以前のステップを圧縮（CAI /compact）",
   "agent.cveQuickLookup": "CVE クイック検索",
   "agent.getExploitabilityIntelligenceForAny": "任意の CVE の悪用可能性インテリジェンスを取得します — アナリスト概要、攻撃経路の分類、悪用の証拠、前提条件。",

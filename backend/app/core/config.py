@@ -800,6 +800,13 @@ class Settings(BaseSettings):
     AGENT_STUBBED_HARVEST: bool = True
     AGENT_STUBBED_HARVEST_MAX_FORMS: int = 12
     AGENT_STUBBED_HARVEST_MAX_STUBS: int = 150
+    # n1: unscoped runs (assist mode without a policy) keep browser writes open
+    # under the existing rules. With this on, every unscoped execute_browser
+    # call holds its writes: same-origin non-safe requests are answered by the
+    # harvest stub and recorded, other origins' are aborted; a per-call
+    # "stub_writes": false is ignored. Off by default; a per-call
+    # "stub_writes": true holds one call's writes either way.
+    AGENT_STUBBED_HARVEST_UNSCOPED: bool = False
     # m2: while the harvest is on, the deep crawl reads client-side routes from
     # the bundles it loaded and opens unlinked views with history.pushState
     # (bounded per crawl and per route). Their requests go through the same

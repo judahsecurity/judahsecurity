@@ -37,7 +37,7 @@ CALLBACK = frozenset({"oob_poll"})
 RESPONSE_PROBE = frozenset({"scoped_response_probe"})
 CLASS_RECEIPTS = frozenset({"scoped_browser_check_client", "scoped_injection_probe", "scoped_csrf_probe",
                             "scoped_jwt_probe", "scoped_race_probe", "scoped_owner_only",
-                            "scoped_http_get", "scoped_xml_xxe"}) | SQLI_RECEIPTS | BROWSER_XSS | RESPONSE_PROBE
+                            "scoped_http_get", "scoped_xml_xxe", "upload_exec_probe"}) | SQLI_RECEIPTS | BROWSER_XSS | RESPONSE_PROBE
 
 
 def _records(store: Any, evidence_ids: List[str]) -> List[Dict[str, Any]]:
@@ -117,6 +117,11 @@ def assess(store: Any, *, vulnerability_class: str, evidence_ids: List[str],
                            and 200 <= int(_response(r).get("status") or 0) < 300 for r in exchanges)
         if not anonymous_ok:
             missing.append("an anonymous GET (no cookies) whose 2xx response shows the exposed content")
+    elif cls == "upload_execution":
+        if not any(r.get("kind") == "upload_exec_probe"
+                   and (r.get("payload") or {}).get("proof_confirmed") is True for r in rows):
+            missing.append("a confirmed test_upload_execution receipt (canary computed the result "
+                           "and the .txt control came back as source)")
     else:
         if not (set(kinds) & CLASS_RECEIPTS or _marker_in_body(exchanges, marker)
                 or _marker_in_headers(exchanges, marker)):

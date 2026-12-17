@@ -663,6 +663,8 @@
   "agent.ownerOnlyResourceUrlOwner": "Recurso somente do proprietário: URL | identidade do proprietário | outra identidade",
   "agent.storedXssCleanupPaths": "Caminhos de limpeza de XSS armazenado",
   "agent.approvedDeleteCleanupPathsFor": "Caminhos DELETE de limpeza aprovados para canários de XSS armazenado, um por linha",
+  "agent.allowUploadExecution": "Permitir teste de execução de upload",
+  "agent.allowUploadExecutionHelp": "Permite que o especialista de upload envie um canário inofensivo que apenas imprime um número calculado, conforme as regras de escrita desta execução. Desativado por padrão. Os arquivos enviados são registrados para limpeza.",
   "agent.compactOlderStepsCaiCompact": "Compactar etapas anteriores (CAI /compact)",
   "agent.cveQuickLookup": "Consulta rápida de CVE",
   "agent.getExploitabilityIntelligenceForAny": "Obtenha inteligência de explorabilidade para qualquer CVE — resumo do analista, classificação do caminho de ataque, evidências de exploração e pré-condições.",
