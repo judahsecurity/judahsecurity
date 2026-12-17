@@ -749,6 +749,7 @@ function AgentPageContent() {
   const handleWsMessageRef = useRef<(data: Record<string, unknown>, sid: string) => void>(() => {});
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [showHistory, setShowHistory] = useState(true);
+  const [historyQuery, setHistoryQuery] = useState('');
   const [chainData, setChainData] = useState<ChainData | null>(null);
   const [engagementReplay, setEngagementReplay] = useState<ReplayStep[]>([]);
   const [runLedger, setRunLedger] = useState<AgentRunLedger | null>(null);
@@ -957,9 +958,9 @@ function AgentPageContent() {
   }, [mode]);
 
   useEffect(() => {
+    loadConversations();
     if (agentAvailable) {
       api.getAgentPlaybooks().then(setPlaybooks).catch(() => setPlaybooks([]));
-      loadConversations();
       if (!sessionId) setSessionId(crypto.randomUUID());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1956,11 +1957,14 @@ function AgentPageContent() {
               </Button>
             </div>
             <div className="flex items-center gap-1.5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              <History className="h-3 w-3" /> History
+              <History className="h-3 w-3" /> Conversations
+            </div>
+            <div className="px-3 pb-2">
+              <Input aria-label="Search conversations" placeholder="Search conversations" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} className="h-8 text-xs" />
             </div>
             <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
   {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">No conversations yet.</p>}
-  {conversations.map((c) => (
+  {conversations.filter((conversation) => (conversation.title || conversation.session_id).toLowerCase().includes(historyQuery.toLowerCase())).map((c) => (
     <div
       key={c.session_id}
       className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer text-sm hover:bg-muted/60 transition-colors ${c.session_id === sessionId ? 'bg-muted' : ''}`}
@@ -1982,6 +1986,7 @@ function AgentPageContent() {
       </Button>
     </div>
   ))}
+  {conversations.length > 0 && !conversations.some((conversation) => (conversation.title || conversation.session_id).toLowerCase().includes(historyQuery.toLowerCase())) && <p className="p-2 text-xs text-muted-foreground">No matching conversations.</p>}
             </div>
           </aside>
         )}
@@ -2057,15 +2062,14 @@ function AgentPageContent() {
                 <MessageSquare className="h-7 w-7 text-primary/50" />
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground/80">Ask anything about your attack surface</p>
-                <p className="text-xs text-muted-foreground">Run scans, analyze CVEs, query assets, or chain attack scenarios</p>
+                <p className="text-lg font-semibold">Ask Judah AI</p>
+                <p className="text-sm text-muted-foreground">Investigate exposure, prioritize vulnerabilities, or start an assessment.</p>
               </div>
               <div className="flex flex-wrap gap-2 justify-center max-w-lg">
                 {[
-                  'Run a full recon on our primary domain',
-                  'What are our highest risk open ports?',
-                  'Scan for critical vulnerabilities',
-                  'Show exposed subdomains',
+                  'Which critical vulnerabilities are reachable?',
+                  'What changed in our attack surface this week?',
+                  'Summarize our highest risk assets',
                 ].map((prompt) => (
                   <button
                     key={prompt}

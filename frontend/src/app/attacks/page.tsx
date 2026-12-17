@@ -447,7 +447,7 @@ function FindingList({
       {rows.map((row) => (
         <Link
           key={row.finding_id}
-          href="/findings"
+          href="/vulnerabilities"
           className={cn(
             'flex items-center justify-between rounded-md border border-border/60 bg-card/30 px-3 py-2 hover:bg-muted/40'
           )}

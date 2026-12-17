@@ -142,6 +142,9 @@ def build_vuln_response(
     d["name"] = vuln.title
     d["host"] = vuln.asset.value if vuln.asset else None
     d["organization_id"] = vuln.asset.organization_id if vuln.asset else None
+    if (vuln.detected_by or "").lower() == "wiz" and isinstance(vuln.metadata_, dict):
+        fixed_version = vuln.metadata_.get("fixed_version")
+        d["wiz_fixed_version"] = str(fixed_version)[:500] if fixed_version is not None else None
     if include_detection_dumps:
         d["analyst_triage"] = triage_state(vuln)
         d["source_evidence"] = vuln.source_evidence
@@ -284,12 +287,14 @@ def _effective_opes_category_expr():
 @router.get("/", response_model=List[VulnerabilityResponse])
 def list_vulnerabilities(
     severity: Optional[Severity] = None,
+    search: Optional[str] = Query(None, max_length=200, description="Search title, CVE, template, or asset name"),
     opes_category: Optional[str] = Query(
         None,
         description="Filter by OPES priority category (urgent/critical/high/medium/low/informational). "
         "Falls back to scanner severity when a finding is not yet Oracle-enriched.",
     ),
     status: Optional[VulnerabilityStatus] = None,
+    demonstrated: bool = Query(False, description="Only vulnerabilities with a confirmed validation verdict"),
     asset_id: Optional[int] = None,
     cve_id: Optional[str] = None,
     include_out_of_scope: bool = Query(
@@ -343,14 +348,25 @@ def list_vulnerabilities(
         query = query.filter(Vulnerability.severity == severity)
     if status:
         query = query.filter(Vulnerability.status == status)
+    if demonstrated:
+        query = query.filter(Vulnerability.last_validation_verdict == "confirmed")
     if asset_id:
         query = query.filter(Vulnerability.asset_id == asset_id)
     if cve_id:
         query = query.filter(Vulnerability.cve_id == cve_id)
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        query = query.filter(or_(
+            Vulnerability.title.ilike(pattern),
+            Vulnerability.cve_id.ilike(pattern),
+            Vulnerability.template_id.ilike(pattern),
+            Asset.name.ilike(pattern),
+            Asset.value.ilike(pattern),
+        ))
     if detected_by:
         detector = detected_by.strip()
         query = query.filter(Vulnerability.detected_by.in_(("agent", "PROWL"))
-                             if detector == "agent_family" else Vulnerability.detected_by == detector)
+                             if detector == "agent_family" else func.lower(Vulnerability.detected_by) == detector.lower())
     if risk_level:
         query = query.filter(Vulnerability.sev_level == risk_level.strip().lower())
     if triage:

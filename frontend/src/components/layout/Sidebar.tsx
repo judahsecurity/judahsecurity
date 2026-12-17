@@ -51,7 +51,7 @@ const navigationGroups = [
   {
     name: 'Exposure',
     items: [
-      { name: 'Findings', href: '/findings', icon: Shield },
+      { name: 'Vulnerabilities', href: '/vulnerabilities', icon: Shield },
       { name: 'Attacks', href: '/attacks', icon: GitFork },
       { name: 'Vulnerability Intel', href: '/vulnerability-intel', icon: Radio },
       { name: 'Detection Coverage', href: '/nuclei-templates', icon: FileCode },
@@ -69,7 +69,7 @@ const navigationGroups = [
       { name: 'Schedules', href: '/schedules', icon: CalendarClock },
       { name: 'Ports', href: '/ports', icon: Network },
       { name: 'Discovery', href: '/discovery', icon: Search },
-      { name: 'Agents', href: '/agent', icon: MessageSquare },
+      { name: 'AI', href: '/agent', icon: MessageSquare },
       { name: 'Pentest', href: '/pentest', icon: Crosshair },
       { name: 'Integrations', href: '/integrations', icon: Plug },
     ],

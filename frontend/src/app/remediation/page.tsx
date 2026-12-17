@@ -398,7 +398,7 @@ export default function RemediationPage() {
                   {workload?.quick_wins?.slice(0, 10).map((item) => (
                     <Link 
                       key={item.id}
-                      href={`/findings?id=${item.id}`}
+                      href={`/vulnerabilities?id=${item.id}`}
                       className="flex items-center justify-between p-2 rounded-lg hover:bg-muted/50 transition-colors"
                     >
                       <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -441,7 +441,7 @@ export default function RemediationPage() {
                   {workload?.high_priority?.slice(0, 10).map((item) => (
                     <Link 
                       key={item.id}
-                      href={`/findings?id=${item.id}`}
+                      href={`/vulnerabilities?id=${item.id}`}
                       className="flex items-center justify-between p-2 rounded-lg hover:bg-muted/50 transition-colors"
                     >
                       <div className="flex items-center gap-3 flex-1 min-w-0">

@@ -22,6 +22,11 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        source: '/findings',
+        destination: '/vulnerabilities',
+        permanent: false,
+      },
+      {
         source: '/prowl',
         destination: '/agent',
         permanent: false,
