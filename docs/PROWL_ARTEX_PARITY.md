@@ -17,15 +17,15 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 |---|---|---|---|---|---|---|
 | Agent engine | 88 | 14 | 72 | 0 | 0 | 2 |
 | Traffic, evidence, control | 74 | 12 | 61 | 1 | 0 | 0 |
-| Platform, integrations | 78 | 9 | 67 | 0 | 2 | 0 |
-| **Total** | **240** | **35** | **200** | **1** | **2** | **2** |
+| Platform, integrations | 78 | 9 | 69 | 0 | 0 | 0 |
+| **Total** | **240** | **35** | **202** | **1** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-One row is PARTIAL: T74 (stubbed harvest, k2 and m2). Two rows are MISSING: P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit, batch h1). P57 (UI localisation) was closed in B2
+One row is PARTIAL: T74 (stubbed harvest, k2 and m2). P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit) were closed by batch n2 (`docs/parity/n2-sandbox-hardening.md`). P57 (UI localisation) was closed in B2
 (`docs/parity/b2-i18n-pages.md`): every page is localised in 7 locales; the
 six non-English catalogues are machine-drafted and not yet reviewed by native
 speakers.
@@ -381,8 +381,8 @@ accepts target approvals).
 | P74 | Finding ids in the findings list | DONE | g2: `#id` beside each title, click to copy; `#id` in the search matches it |
 | P75 | Refuse an unexpanded runner token | DONE | h1: `$(`, `${` or a backtick refused in settings (`AGENT_PROBE_RUNNER_TOKEN`, `AGENT_EGRESS_GUARD_FEED_TOKEN`, `SECRET_KEY`), `probe_sandbox/runner.py` and `egress.py`; secrets never echoed in errors |
 | P76 | Remove a run's time limit | DONE | h1: `DELETE /agent/sessions/{id}/deadline` (analyst, org-checked, audited, idempotent, refused after expiry); API only, no UI button |
-| P77 | Extra host mappings for sandbox containers | MISSING | ARTEX `310b9cd8`; Prowl sandbox egress resolves names in probe-egress, so a mapping needs a scope-checked resolver override there |
-| P78 | Landlock filesystem policy for workers | MISSING | ARTEX `3dcf05dc`/`e800bf40`/`4d1ce66b`; Prowl isolates with the container, per-job uid, read-only root and dropped capabilities, no Landlock layer |
+| P77 | Extra host mappings for sandbox containers | DONE | n2: `sandbox_host_mappings` table and admin API (`/agent/sandbox/host-mappings`, audited, org or session scope); host must be in the org scope, every address passes the never-list, private only where the org scope covers it; re-checked per job and in probe-egress's resolver. API only, no settings card |
+| P78 | Landlock filesystem policy for workers | DONE | n2: `probe_sandbox/landlock.py` (ctypes) on one-shot jobs and PTY shells: read/execute system paths, write only the job workspace and standard devices; `PROBE_LANDLOCK` best_effort (default) / required / off; mode, ABI and rights in `/identity` and each job result. Verified with real syscalls on the host kernel; not verified inside Docker's seccomp profile |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in
