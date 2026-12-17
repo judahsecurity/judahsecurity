@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1, k2, m1 and m2, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`, `m1-depth-finish.md`, `m2-browser-harvest.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1, k2, m1, m2 and n1, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`, `m1-depth-finish.md`, `m2-browser-harvest.md`, `n1-upload-exec.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 87 | 14 | 71 | 0 | 0 | 2 |
+| Agent engine | 88 | 14 | 72 | 0 | 0 | 2 |
 | Traffic, evidence, control | 74 | 12 | 61 | 1 | 0 | 0 |
 | Platform, integrations | 78 | 9 | 67 | 0 | 2 | 0 |
-| **Total** | **239** | **35** | **199** | **1** | **2** | **2** |
+| **Total** | **240** | **35** | **200** | **1** | **2** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -219,6 +219,7 @@ accepts target approvals).
 | E84 | Protocol checklist depth (GraphQL, WebSocket, OAuth, API limits/exposure) | DONE | j1 (G7): `graphql_authz` rewritten, new `realtime_channel_auth` and `oauth_sso_misconfig` packs, `api_authz_generic` and `api_test` additions, own text |
 | E86 | Target fingerprint and vhost warnings | DONE | m1: `target_fingerprint.py`, `AGENT_TARGET_FINGERPRINT` on; default vhost, CDN/WAF block, parking, shared error page, off-host redirect; one planner warning per host, route-exhaustion refused until the real app answers; agent HTTP traffic only |
 | E87 | External-surface methodology cards | DONE | m1: four own-text cards (error-layer attribution, redirect internal-host leak, handler file-existence oracle, unauthenticated monitoring console config) |
+| E88 | Upload-to-execution test (operator grant) | DONE | n1 (depth audit G8): `upload_exec.py` `test_upload_execution`, off unless the run's `assessment_policy.upload_exec_allowed` grant is set (audited; not in the ARTEX profile); fixed arithmetic-only canaries for PHP/JSP/ASP/ASPX/SSI, result never in the uploaded bytes, proof needs the computed value plus a `.txt` source control, verifier repeats with fresh numbers; every canary in the cleanup ledger, residuals reported. Left: multipart POST only, DELETE-route cleanup only |
 | E85 | Automatic identity authorization matrix | DONE | k1 (depth audit G3): `identity_matrix.py`, `AGENT_IDENTITY_MATRIX` on (inert without registered identities), cap `AGENT_IDENTITY_MATRIX_MAX_CELLS`=400; anonymous plus every registered identity on writes, object-id, tenant and admin-like operations; backfills both ways; keeps completion and route-exhaustion open; failed logins close cells with one reason. m1: auto replay of recorded baselines as each actor (`identity_matrix_replay.py`, 60 per run, 8 per wave; writes only where `AGENT_ALLOW_WRITES` and write rules allow, never DELETE; differentials become pending candidates, never published) and automatic `no_identity_with_role:<role>` skips. No UI |
 
 ## Inventory: traffic, evidence, control (T)
