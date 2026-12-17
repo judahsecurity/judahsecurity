@@ -418,6 +418,10 @@ services:
       # Recorded in each job's provenance receipt as the toolbox the job ran
       # against. Set to the pinned image digest in production.
       - PROBE_IMAGE_REF=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
+      # n2 (P78): Landlock per job (read-only system paths, its own workspace
+      # read-write): best_effort (default: skipped on kernels without it),
+      # required (refuse jobs without it) or off.
+      - PROBE_LANDLOCK=${PROBE_LANDLOCK:-best_effort}
     networks:
       - probe_net
 

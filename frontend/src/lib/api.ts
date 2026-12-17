@@ -555,6 +555,28 @@ export interface AdbEndpointInput {
   enabled?: boolean;
 }
 
+/** n2 (P77): operator host mapping for sandbox name resolution (admin, audited). */
+export interface SandboxHostMapping {
+  id: number;
+  organization_id: number;
+  session_id: string | null;
+  hostname: string;
+  addresses: string[];
+  reason: string;
+  enabled: boolean;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface SandboxHostMappingInput {
+  hostname: string;
+  addresses: string[];
+  reason?: string;
+  enabled?: boolean;
+  session_id?: string | null;
+}
+
 /** f6: asset block/allow rule (org-wide, or one agent run when session_id is set). */
 export interface AssetScopeRule {
   id: number;
@@ -4033,6 +4055,30 @@ class ApiClient {
 
   async deleteAdbEndpoint(id: number): Promise<void> {
     await this.client.delete(`/agent/adb/endpoints/${id}`);
+  }
+
+  async getSandboxHostMappings(): Promise<{ enabled: boolean; mappings: SandboxHostMapping[] }> {
+    const response = await this.client.get('/agent/sandbox/host-mappings');
+    return response.data;
+  }
+
+  async validateSandboxHostMapping(body: SandboxHostMappingInput): Promise<{ ok: boolean; error?: string; hostname?: string; addresses?: { address: string; private: boolean }[] }> {
+    const response = await this.client.post('/agent/sandbox/host-mappings/validate', body);
+    return response.data;
+  }
+
+  async createSandboxHostMapping(body: SandboxHostMappingInput): Promise<SandboxHostMapping> {
+    const response = await this.client.post('/agent/sandbox/host-mappings', body);
+    return response.data;
+  }
+
+  async updateSandboxHostMapping(id: number, body: SandboxHostMappingInput): Promise<SandboxHostMapping> {
+    const response = await this.client.put(`/agent/sandbox/host-mappings/${id}`, body);
+    return response.data;
+  }
+
+  async deleteSandboxHostMapping(id: number): Promise<void> {
+    await this.client.delete(`/agent/sandbox/host-mappings/${id}`);
   }
 
   async getTargetGateHistory(limit = 200): Promise<{ changes: TargetGateExemptionChange[] }> {

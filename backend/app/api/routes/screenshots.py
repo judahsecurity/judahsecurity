@@ -182,6 +182,18 @@ async def capture_asset_screenshot(
 
     refuse_unless_in_scope(db, organization_id=asset.organization_id, targets=[url],
                            action="screenshots.capture", user=current_user)
+    # n2: the browser connects only to addresses this scope accepts.
+    from app.services.playwright_screenshot import pinning_enabled
+    from app.services.target_scope import OrgTargetScope
+
+    pin = pinning_enabled()
+    scope = None
+    if pin:
+        try:
+            scope = OrgTargetScope.load(db, int(asset.organization_id))
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="The organization's scope could not be "
+                                f"checked ({type(exc).__name__})") from None
 
     service = get_eyewitness_service()
     result = None
@@ -198,15 +210,23 @@ async def capture_asset_screenshot(
                 [url],
                 asset.organization_id,
                 timeout_ms=timeout * 1000,
+                scope=scope,
             )
             if pw_results and pw_results[0].success:
                 result = pw_results[0]
             elif pw_results:
                 capture_error = pw_results[0].error_message or "Playwright capture failed"
+                if pin:
+                    result = pw_results[0]  # n2: recorded as failed, no unpinned retry
     except Exception as e:
         capture_error = str(e)
 
-    # Fall back to EyeWitness when Playwright is unavailable or failed
+    # Fall back to EyeWitness when Playwright is unavailable or failed (not
+    # while browser pinning is on: EyeWitness resolves names itself).
+    if result is None and pin:
+        raise HTTPException(status_code=503, detail=capture_error or (
+            "Screenshot capture needs Playwright: EyeWitness cannot be pinned to "
+            "scope-checked addresses (SCREENSHOT_PIN_BROWSER)"))
     if result is None:
         install_status = service.check_installation()
         if not install_status.get("installed"):

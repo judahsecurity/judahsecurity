@@ -275,6 +275,16 @@ async def open_shell(*, hosts: List[str], name: str = "", method_policy: Optiona
         payload.update(await asyncio.to_thread(job_fields, org))
     except Exception:
         pass
+    # n2 (P77): operator host mappings; unreadable scope with mappings refuses.
+    try:
+        from app.services.agent import sandbox_host_mappings
+
+        mapped = await asyncio.to_thread(sandbox_host_mappings.job_fields, org, hosts, session_id)
+    except Exception as exc:
+        return {"ok": False, "error": "host_mappings_unverified",
+                "detail": f"Sandbox host mappings could not be checked: {str(exc)[:200]}"}
+    if mapped.get("host_map"):
+        payload["host_map"] = mapped["host_map"]
     try:
         from app.services.agent import traffic_shaping
 

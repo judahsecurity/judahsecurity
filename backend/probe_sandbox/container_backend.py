@@ -38,6 +38,13 @@ LABEL_SESSION = "prowl.session_key"
 LABEL_OWNER = "prowl.owner"
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, str(default)))
@@ -75,6 +82,21 @@ class Settings:
         # f1: operator read-only binds for every worker (see extra_binds()).
         self.extra_binds_raw = os.environ.get("PROBE_WORKER_EXTRA_BINDS", "")
         self.extra_bind_roots_raw = os.environ.get("PROBE_WORKER_EXTRA_BIND_ROOTS", "")
+        # n2: one internal network per session (on by default). The worker
+        # joins only its session's network; probe-egress (the single exit,
+        # under its usual alias) and this dispatcher (to reach the worker's
+        # API) are connected to it and disconnected when the session ends.
+        self.session_networks = _env_flag("PROBE_SESSION_NETWORKS", True)
+        self.egress_container = os.environ.get("PROBE_EGRESS_CONTAINER", "").strip()
+        self.egress_alias = os.environ.get("PROBE_EGRESS_HOST", "probe-egress").strip() or "probe-egress"
+        self.dispatcher_container = os.environ.get("PROBE_DISPATCHER_CONTAINER", "").strip()
+        # n2: DNS pinning in workers (dns_pin.py). A host path to a resolv.conf
+        # naming the stub (nameserver 127.0.0.1), bind-mounted read-only over
+        # /etc/resolv.conf; required while PROBE_DNS_PIN is on.
+        self.dns_pin = _env_flag("PROBE_DNS_PIN", False)
+        self.resolv_conf = os.environ.get("PROBE_WORKER_RESOLV_CONF", "").strip()
+        # n2 (P78): the workers' Landlock mode (landlock.py).
+        self.landlock = os.environ.get("PROBE_LANDLOCK", "best_effort").strip() or "best_effort"
 
 
 class DockerError(RuntimeError):
@@ -450,7 +472,7 @@ def _note_bind_problems(settings: Any, problems: List[str]) -> None:
 
 
 def worker_spec(settings: Settings, session_key: str, token: str,
-                kvm_check=kvm_device_check) -> Dict[str, Any]:
+                kvm_check=kvm_device_check, network: str = "") -> Dict[str, Any]:
     """The container create body for one session worker (pure, tested)."""
     memory = max(128, settings.memory_mb) * 1024 * 1024
     spec = {
@@ -481,10 +503,22 @@ def worker_spec(settings: Settings, session_key: str, token: str,
             "RestartPolicy": {"Name": "no"},
         },
     }
+    spec["Env"].append(f"PROBE_LANDLOCK={settings.landlock}")
+    spec["Env"].append(f"PROBE_EGRESS_HOST={settings.egress_alias}")
+    if network:
+        spec["HostConfig"]["NetworkMode"] = network
     binds, problems = resolve_extra_binds(settings.extra_binds_raw, settings.extra_bind_roots_raw)
     _note_bind_problems(settings, problems)
     if binds:
         spec["HostConfig"]["Binds"] = [f"{h}:{t}:ro" for h, t in binds]
+    if settings.dns_pin:
+        # n2: fail closed: a pinned worker without its resolv.conf would ask
+        # Docker's resolver, which the scope never sees.
+        if not settings.resolv_conf or not settings.resolv_conf.startswith("/"):
+            raise DockerError("PROBE_DNS_PIN is on but PROBE_WORKER_RESOLV_CONF (an absolute "
+                              "host path to resolv-pinned.conf) is not set")
+        spec["HostConfig"].setdefault("Binds", []).append(f"{settings.resolv_conf}:/etc/resolv.conf:ro")
+        spec["Env"].append("PROBE_DNS_PIN=1")
     kvm = kvm_host_config(settings, kvm_check)
     if kvm:
         spec["HostConfig"].update(kvm)
@@ -521,6 +555,32 @@ def mcp_spec(settings: Settings, session_key: str, profile: Dict[str, Any]) -> D
     if command:
         body["Cmd"] = command
     return body
+
+
+# -- n2: per-session internal networks -----------------------------------------
+
+
+def session_network_name(settings: Any, session_key: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(f"{settings.owner}\0{session_key}".encode()).hexdigest()[:24]
+    return f"prowl-sbx-{digest}"
+
+
+def network_spec(settings: Any, session_key: str) -> Dict[str, Any]:
+    """Body of POST /networks/create: internal, labelled, no IPv6, not attachable."""
+    return {"Name": session_network_name(settings, session_key), "Driver": "bridge",
+            "Internal": True, "Attachable": False, "EnableIPv6": False, "CheckDuplicate": True,
+            "Labels": {LABEL: "network", LABEL_SESSION: session_key, LABEL_OWNER: settings.owner}}
+
+
+def _aliases(info: Dict[str, Any], network: str) -> List[str]:
+    networks = ((info or {}).get("NetworkSettings") or {}).get("Networks") or {}
+    out: List[str] = []
+    for name, net in networks.items():
+        if name == network or name.endswith("_" + network):
+            out += list((net or {}).get("Aliases") or []) + list((net or {}).get("DNSNames") or [])
+    return out
 
 
 class Worker:
@@ -560,6 +620,7 @@ class SessionContainers:
         self._http_post = http_post or _http_post
         self._http_ready = http_ready or _http_ready
         self._clock = clock
+        self._hubs: Optional[Tuple[str, str]] = None  # (egress id, dispatcher id)
 
     # -- lifecycle -------------------------------------------------------
     def _check(self, status: int, data: Any, what: str) -> Any:
@@ -573,16 +634,25 @@ class SessionContainers:
             raise DockerError("PROBE_WORKER_IMAGE (or PROBE_IMAGE_REF) is not set")
         token = secrets.token_urlsafe(24)
         name = f"prowl-sbx-{session_key}"[:63]
-        spec = worker_spec(self.settings, session_key, token)
-        # s2: never attach a worker to a network with a route out.
+        planned = session_network_name(self.settings, session_key) if self._per_session() else ""
+        spec = worker_spec(self.settings, session_key, token, network=planned)
+        # s2: never attach a worker to a network with a route out (the shared
+        # probe network is still where probe-egress and this dispatcher live).
         why = network_refusal(self.engine, self.settings.network)
         if why:
             raise DockerError(why)
-        # A leftover with the same name (crash) is removed first.
-        self.engine.request("DELETE", f"/containers/{name}?force=1")
-        status, data = self.engine.request("POST", f"/containers/create?name={name}", spec)
-        data = self._check(status, data, "create worker")
+        network = self._session_network(session_key) if planned else ""
+        try:
+            # A leftover with the same name (crash) is removed first.
+            self.engine.request("DELETE", f"/containers/{name}?force=1")
+            status, data = self.engine.request("POST", f"/containers/create?name={name}", spec)
+            data = self._check(status, data, "create worker")
+        except Exception:
+            if network:
+                self._drop_network(network)
+            raise
         container_id = data["Id"]
+        worker_net = network or self.settings.network
         try:
             self._check(*self.engine.request("POST", f"/containers/{container_id}/start"), "start worker")
             status, info = self.engine.request("GET", f"/containers/{container_id}/json")
@@ -590,9 +660,11 @@ class SessionContainers:
             networks = ((info or {}).get("NetworkSettings") or {}).get("Networks") or {}
             address = ""
             for net_name, net in networks.items():
-                if net_name == self.settings.network or net_name.endswith("_" + self.settings.network):
+                if net_name == worker_net or net_name.endswith("_" + worker_net):
                     address = (net or {}).get("IPAddress") or ""
-            if not address:
+            if network and set(networks) - {network}:
+                raise DockerError("worker is attached to more than its session network")
+            if not address and not network:
                 address = next((n.get("IPAddress") for n in networks.values() if n.get("IPAddress")), "")
             if not address:
                 raise DockerError("worker has no address on the probe network")
@@ -604,8 +676,89 @@ class SessionContainers:
                 time.sleep(0.5)
         except Exception:
             self.engine.request("DELETE", f"/containers/{container_id}?force=1")
+            if network:
+                self._drop_network(network)
             raise
         return Worker(session_key, container_id, base, token)
+
+    # -- n2: per-session networks -------------------------------------------
+    def _per_session(self) -> bool:
+        return self.backend_name == "docker" and bool(getattr(self.settings, "session_networks", False))
+
+    def _hub_ids(self) -> Tuple[str, str]:
+        """(probe-egress container, this dispatcher's container); raises DockerError."""
+        if self._hubs is not None:
+            return self._hubs
+        from urllib.parse import quote
+
+        egress = self.settings.egress_container
+        if not egress:
+            status, net = self.engine.request(
+                "GET", f"/networks/{quote(self.settings.network, safe='')}")
+            if status >= 300 or not isinstance(net, dict):
+                raise DockerError("cannot inspect the probe network to find probe-egress")
+            found = []
+            for cid in (net.get("Containers") or {}):
+                status, info = self.engine.request("GET", f"/containers/{cid}/json")
+                if status < 300 and self.settings.egress_alias in _aliases(info, self.settings.network):
+                    found.append(cid)
+            if len(found) != 1:
+                raise DockerError(f"found {len(found)} containers with the alias "
+                                  f"{self.settings.egress_alias} on {self.settings.network}; set "
+                                  "PROBE_EGRESS_CONTAINER")
+            egress = found[0]
+        dispatcher = self.settings.dispatcher_container or socket.gethostname()
+        ids = []
+        for ref, what in ((egress, "probe-egress"), (dispatcher, "dispatcher")):
+            status, info = self.engine.request("GET", f"/containers/{ref}/json")
+            if status >= 300 or not isinstance(info, dict) or not info.get("Id"):
+                raise DockerError(f"cannot find the {what} container ({ref}); set "
+                                  + ("PROBE_EGRESS_CONTAINER" if what == "probe-egress"
+                                     else "PROBE_DISPATCHER_CONTAINER"))
+            ids.append(str(info["Id"]))
+        self._hubs = (ids[0], ids[1])
+        return self._hubs
+
+    def _session_network(self, session_key: str) -> str:
+        """Create the session's internal network and attach the hubs; fails closed."""
+        egress, dispatcher = self._hub_ids()
+        body = network_spec(self.settings, session_key)
+        name = body["Name"]
+        self._drop_network(name)  # a leftover from a crash
+        status, data = self.engine.request("POST", "/networks/create", body)
+        self._check(status, data, "create session network")
+        try:
+            # s2's check, on the network just made: internal or nothing.
+            why = network_refusal(self.engine, name)
+            if why:
+                raise DockerError(why)
+            self._check(*self.engine.request(
+                "POST", f"/networks/{name}/connect",
+                {"Container": egress, "EndpointConfig": {"Aliases": [self.settings.egress_alias]}}),
+                "connect probe-egress to the session network")
+            self._check(*self.engine.request(
+                "POST", f"/networks/{name}/connect", {"Container": dispatcher}),
+                "connect the dispatcher to the session network")
+        except Exception:
+            self._drop_network(name)
+            raise
+        return name
+
+    def _drop_network(self, name: str) -> bool:
+        """Disconnect the hubs and delete the network; True when it is gone."""
+        hubs = self._hubs or ()
+        for container in hubs:
+            self.engine.request("POST", f"/networks/{name}/disconnect",
+                                {"Container": container, "Force": True})
+        status, _data = self.engine.request("DELETE", f"/networks/{name}")
+        return status < 300 or status == 404
+
+    def _session_networks(self) -> List[Dict[str, Any]]:
+        from urllib.parse import quote
+
+        query = json.dumps({"label": [f"{LABEL}=network", f"{LABEL_OWNER}={self.settings.owner}"]})
+        status, data = self.engine.request("GET", f"/networks?filters={quote(query)}")
+        return data if status < 300 and isinstance(data, list) else []
 
     def ensure(self, session_key: str) -> Worker:
         while True:
@@ -681,6 +834,9 @@ class SessionContainers:
         for container in self._labelled(session_key=session_key, kind="mcp"):
             self._remove(container["Id"])
             removed = True
+        if self._per_session():
+            name = session_network_name(self.settings, session_key)
+            self._drop_network(name)  # a failure is retried by the reaper
         return removed
 
     def _remove(self, container_id: str) -> None:
@@ -763,6 +919,22 @@ class SessionContainers:
                 self._remove(container["Id"])
                 removed.append((container.get("Labels") or {}).get(LABEL_SESSION, "")
                                or container.get("Id", "")[:12])
+        # n2: a session network without a live worker (session ended while the
+        # delete failed, or a previous dispatcher) is removed.
+        if self._per_session():
+            with self._lock:
+                live = set(self._workers) | set(self._starting)
+            for network in self._session_networks():
+                key = (network.get("Labels") or {}).get(LABEL_SESSION, "")
+                if key in live:
+                    continue
+                if self._hubs is None:
+                    try:
+                        self._hub_ids()
+                    except DockerError:
+                        pass  # delete without disconnecting; Docker refuses while attached
+                if self._drop_network(network.get("Name") or network.get("Id") or ""):
+                    removed.append(f"network:{key or network.get('Name', '')}")
         return removed
 
     def status(self) -> Dict[str, Any]:
@@ -772,6 +944,7 @@ class SessionContainers:
                  "idle_seconds": round(self._clock() - w.last_used, 1)}
                 for w in self._workers.values()], "max_workers": self.settings.max_workers,
                 "image": self.settings.image, "network": self.settings.network,
+                "session_networks": self._per_session(),
                 "mcp_allowed_images": list(self.settings.mcp_allowed_images),
                 "extra_bind_problems": list(getattr(self.settings, "extra_bind_problems", []) or []),
                 "mcp_containers": [{"session_key": k, "name": n, "container": v[0][:12],

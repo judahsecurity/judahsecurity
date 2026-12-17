@@ -1051,6 +1051,15 @@ class Settings(BaseSettings):
     # recorder with caps, one record per SSE event; idle/lifetime limits like
     # the WebSocket tunnel). False: the relay buffers every response whole.
     AGENT_SANDBOX_HTTP_STREAMING: bool = True
+    # n2 (P77): admin host mappings (host -> addresses) sent with sandbox jobs
+    # for hosts in the job's scope and applied by probe-egress's resolver and
+    # admission. Additive: no mappings, no change. Off ignores every mapping.
+    AGENT_SANDBOX_HOST_MAPPINGS: bool = True
+    # n2: backend Playwright screenshots resolve each host once through the
+    # scope pinner and Chromium connects only to those addresses
+    # (--host-resolver-rules); EyeWitness, which cannot be pinned, is not used
+    # as a fallback for scoped captures. EGRESS_PINNING=false also turns it off.
+    SCREENSHOT_PIN_BROWSER: bool = True
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.

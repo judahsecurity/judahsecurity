@@ -15,6 +15,15 @@ from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
+_BROWSER_ARGS = (
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--single-process",
+    "--no-zygote",
+)
+
 # Reuse result type from eyewitness_service for compatibility
 try:
     from app.services.eyewitness_service import ScreenshotResult
@@ -50,6 +59,64 @@ def _sanitize_filename(url: str) -> str:
     return name
 
 
+def pinning_enabled() -> bool:
+    """n2: pin browser screenshots to scope-checked addresses (on unless switched off)."""
+    from app.core.config import settings
+
+    return bool(getattr(settings, "EGRESS_PINNING", True)) and bool(
+        getattr(settings, "SCREENSHOT_PIN_BROWSER", True))
+
+
+def pinned_resolver_rules(scope, url: str, *, resolve=None) -> tuple:
+    """``(chromium_args, "")`` that pin ``url``'s host, or ``([], reason)`` (n2).
+
+    The host is resolved once here; every address is judged by the
+    organization's scope (``target_scope.scope_validator``: never-list,
+    loopback, private addresses only where the scope covers them). Chromium
+    then gets ``--host-resolver-rules`` mapping the host to the first passing
+    address and every other name to NOTFOUND, so the page, its subresources
+    and redirects cannot reach a name the check did not see. An address
+    literal in the URL is judged as is and every name is NOTFOUND.
+    """
+    import socket
+    from urllib.parse import urlsplit
+
+    from app.services import never_list
+    from app.services.target_scope import scope_validator
+
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        host = ""
+    if not host:
+        return [], "no host in the URL"
+    validate = scope_validator(scope)
+    literal = never_list.parse_ip(host)
+    if literal is not None:
+        why = never_list.never_reason(literal) or validate(host, literal)
+        if why:
+            return [], f"{host}: {why}"
+        return ["--host-resolver-rules=MAP * ~NOTFOUND"], ""
+    if never_list.is_metadata_name(host):
+        return [], "cloud metadata name is never a scan target"
+    try:
+        infos = (resolve or socket.getaddrinfo)(host, None, 0, socket.SOCK_STREAM)
+    except OSError:
+        return [], f"{host}: DNS resolution failed"
+    reasons = []
+    for info in infos:
+        ip = never_list.parse_ip(str(info[4][0]).split("%", 1)[0])
+        if ip is None:
+            continue
+        why = never_list.never_reason(ip) or validate(host, ip)
+        if why:
+            reasons.append(why)
+            continue
+        target = f"[{ip}]" if ip.version == 6 else str(ip)
+        return [f"--host-resolver-rules=MAP {host} {target}, MAP * ~NOTFOUND"], ""
+    return [], f"{host}: no address passed the scope check" + (f" ({reasons[0]})" if reasons else "")
+
+
 def _check_playwright_available() -> bool:
     """Return True if Playwright and Chromium are usable."""
     try:
@@ -67,6 +134,7 @@ async def capture_screenshots_playwright(
     viewport_width: int = 1280,
     viewport_height: int = 720,
     screenshots_dir: Optional[str] = None,
+    scope=None,
 ) -> List[ScreenshotResult]:
     """
     Capture screenshots using Playwright (Chromium). Works in Docker without display.
@@ -101,22 +169,29 @@ async def capture_screenshots_playwright(
     Path(session_dir).mkdir(parents=True, exist_ok=True)
 
     results: List[ScreenshotResult] = []
+    if scope is not None and pinning_enabled():
+        # n2: one pinned browser per URL; a URL whose host fails is not visited.
+        for url in urls:
+            normalized = url if url.startswith(("http://", "https://")) else f"https://{url}"
+            rules, why = await asyncio.to_thread(pinned_resolver_rules, scope, normalized)
+            if not rules:
+                results.append(ScreenshotResult(url=normalized, success=False,
+                                                error_message=f"not pinned, not visited: {why}"[:500]))
+                continue
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True, args=[*_BROWSER_ARGS, *rules])
+                try:
+                    results.append(await _capture_one(browser, normalized, session_dir, base_dir,
+                                                      timeout_ms, viewport_width, viewport_height))
+                finally:
+                    await browser.close()
+        return results
     # Process in small batches to avoid too many concurrent pages
     batch_size = 5
     for i in range(0, len(urls), batch_size):
         batch = urls[i : i + batch_size]
         async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-gpu",
-                    "--single-process",
-                    "--no-zygote",
-                ],
-            )
+            browser = await p.chromium.launch(headless=True, args=list(_BROWSER_ARGS))
             try:
                 for url in batch:
                     normalized = url if url.startswith(("http://", "https://")) else f"https://{url}"

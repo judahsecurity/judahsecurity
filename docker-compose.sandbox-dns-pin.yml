@@ -1,0 +1,32 @@
+# Pinned, scope-checked DNS for sandbox tools that resolve names themselves (n2), opt-in.
+# =============================================================================
+# CLI scanners (nmap, nuclei, httpx, dnsx, ...) ask /etc/resolv.conf before they
+# connect. With this overlay the runner (and every per-session worker) answers
+# those queries itself: infrastructure names (probe-egress) from Docker's
+# resolver, everything else through the job's own SOCKS lane to probe-egress's
+# resolver, which answers only for names in the job's scope (or an admin host
+# mapping) with addresses that pass the never-list, and pins each address to
+# its name. probe-egress then admits a connection to such an address only as
+# that name, re-checks the scope and connects to exactly that address.
+# Jobs are refused while the stub is not serving or resolv.conf does not name it.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox-dns-pin.yml up -d
+#   (with the docker backend, add -f docker-compose.sandbox-docker.yml and set
+#   PROBE_WORKER_RESOLV_CONF to the absolute host path of resolv-pinned.conf)
+#
+# Not verified against a live Docker daemon in n2: see docs/parity/n2-sandbox-hardening.md.
+# =============================================================================
+
+services:
+  probe-egress:
+    environment:
+      - PROBE_DNS_RESOLVER=true
+
+  probe-runner:
+    volumes:
+      - ./backend/probe_sandbox/resolv-pinned.conf:/etc/resolv.conf:ro
+    environment:
+      - PROBE_DNS_PIN=1
+      - PROBE_DNS_UPSTREAM=${PROBE_DNS_UPSTREAM:-127.0.0.11:53}
+      - PROBE_DNS_PASSTHROUGH=${PROBE_DNS_PASSTHROUGH:-probe-egress}
+      - PROBE_WORKER_RESOLV_CONF=${PROBE_WORKER_RESOLV_CONF:-}

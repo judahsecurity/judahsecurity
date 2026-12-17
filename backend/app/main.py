@@ -48,6 +48,7 @@ from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
 from app.api.routes import agent_run_insights as agent_run_insights_router
+from app.api.routes import sandbox_host_mappings as sandbox_host_mappings_router
 from app.api.routes import agent_run_queue as agent_run_queue_router
 from app.api.routes import asset_scope_rules as asset_scope_rules_router
 from app.api.routes import agent_integrations as agent_integrations_router
@@ -104,6 +105,7 @@ from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-s
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_run_queue import AgentRunConcurrency, AgentRunQueueEntry  # noqa: F401 — f4a run queue
 from app.models.agent_interception import AgentApprovalDecision, AgentJudgeUsage, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts, judge usage
+from app.models.sandbox_host_mapping import SandboxHostMapping  # noqa: F401 — operator sandbox host mappings (n2, P77)
 from app.models.auth_session_revocation import AuthSessionRevocation  # noqa: F401 — revoked login sessions (s1, logout)
 from app.models.agent_run_asset import AgentRunAsset  # noqa: F401 — per-run asset set (E17, f7)
 from app.models.asset_scope_rule import AssetScopeRule, AgentIntegrationSettings  # noqa: F401 — asset block/allow rules, OOB pin + enrichment settings (f6)
@@ -303,6 +305,7 @@ app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_insights_router.router, prefix=settings.API_PREFIX)
+app.include_router(sandbox_host_mappings_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_queue_router.router, prefix=settings.API_PREFIX)
 app.include_router(asset_scope_rules_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_integrations_router.router, prefix=settings.API_PREFIX)

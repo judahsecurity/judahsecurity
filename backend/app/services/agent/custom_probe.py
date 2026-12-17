@@ -664,6 +664,21 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         payload.update(await asyncio.to_thread(job_fields, org))
     except Exception:
         pass
+    # n2 (P77): operator host mappings for hosts in this job's scope, applied
+    # by probe-egress's resolver. Unreadable scope with mappings: refused.
+    mapping_note = None
+    try:
+        from app.services.agent import sandbox_host_mappings
+
+        mapped = await asyncio.to_thread(sandbox_host_mappings.job_fields, org, hosts, session_id)
+    except Exception as exc:
+        sandbox_jobs.unregister(job_id)
+        return {"ok": False, "requests_sent": 0, "error": "host_mappings_unverified",
+                "detail": f"Sandbox host mappings could not be checked: {str(exc)[:200]}"}
+    if mapped.get("host_map"):
+        payload["host_map"] = mapped["host_map"]
+    if mapped.get("host_map_dropped"):
+        mapping_note = mapped["host_map_dropped"]
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(
@@ -733,4 +748,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         # "docker" when the job ran in the session's own worker container.
         **({"sandbox_backend": str(result["sandbox_backend"])[:16]}
            if result.get("sandbox_backend") else {}),
+        # n2: the job's Landlock policy (mode, kernel ABI, applied) and DNS pinning.
+        **({"landlock": result["landlock"]} if isinstance(result.get("landlock"), dict) else {}),
+        **({"host_map": sorted(payload["host_map"])} if payload.get("host_map") else {}),
+        **({"host_map_dropped": mapping_note} if mapping_note else {}),
     }

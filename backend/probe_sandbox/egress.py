@@ -309,6 +309,161 @@ def connect_checked(addresses: list[str], port: int, timeout: float) -> tuple[so
 
 
 # --------------------------------------------------------------------------
+# n2: DNS pins and operator host mappings (P77)
+# --------------------------------------------------------------------------
+# Every address the scope-checking resolver (scoped_dns_answer) hands a job is
+# pinned to the name it answered for: per session (all jobs of one agent
+# session share a worker and its resolver) or, without a session, per job.
+# A later connection to that address (SOCKS, HTTP CONNECT, absolute-URI
+# proxying, UDP) is admitted as that name: the name must be in the
+# connecting job's scope, the address passes the address policy again, and
+# the connection goes to exactly that address. A connection by name for which
+# pins exist goes to the pinned addresses instead of a fresh lookup, so the
+# job and the relay agree on the destination (no rebinding in between).
+#
+# A host mapping (``host_map`` in the job, set by an admin per organization,
+# validated by the backend) replaces DNS for that name: the resolver answers
+# with the mapped addresses and connections by name go there. Mapped private
+# addresses are allowed only where the backend marked the entry
+# ``private_ok`` (the organization's scope covers that address); the
+# never-list applies whatever the entry says.
+DNS_PIN_TTL = max(float(DNS_TTL), min(float(os.environ.get("PROBE_DNS_PIN_TTL", "600") or 600), 3600.0))
+MAX_PINS_PER_KEY = 4096
+MAX_HOST_MAP = 64
+MAX_HOST_MAP_ADDRESSES = 8
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$")
+_session_pins: dict[str, dict[str, tuple[str, float]]] = {}  # session key -> ip -> (name, expiry)
+_pins_lock = threading.Lock()
+
+
+def parse_host_map(raw) -> dict:
+    """``{name: {"addresses": [ip, ...], "private_ok": bool}}``; raises ValueError."""
+    if raw in (None, {}, []):
+        return {}
+    if not isinstance(raw, dict) or len(raw) > MAX_HOST_MAP:
+        raise ValueError("host_map must be a small object")
+    out: dict = {}
+    for name, entry in raw.items():
+        host = _norm_host(str(name))
+        if not _HOSTNAME.match(host) or never_list.parse_ip(host) is not None:
+            raise ValueError(f"invalid mapped host name {str(name)[:80]!r}")
+        if never_list.is_metadata_name(host) or host == "localhost" or host.endswith(".localhost"):
+            raise ValueError(f"{host} can never be mapped")
+        if not isinstance(entry, dict):
+            raise ValueError("host_map entries must be objects")
+        addresses = entry.get("addresses")
+        if not isinstance(addresses, list) or not 0 < len(addresses) <= MAX_HOST_MAP_ADDRESSES:
+            raise ValueError(f"{host}: 1 to {MAX_HOST_MAP_ADDRESSES} addresses")
+        private_ok = entry.get("private_ok") is True
+        checked = []
+        for value in addresses:
+            ip = never_list.parse_ip(str(value))
+            if ip is None:
+                raise ValueError(f"{host}: {str(value)[:60]!r} is not an IP address")
+            why = never_list.refusal(ip, allow_private=ALLOW_PRIVATE or private_ok,
+                                     loopback=not ALLOW_LOOPBACK_FOR_TESTS)
+            if why:
+                raise ValueError(f"{host} -> {ip}: {why}")
+            if str(ip) not in checked:
+                checked.append(str(ip))
+        out[host] = {"addresses": checked, "private_ok": private_ok}
+    return out
+
+
+def _mapped(job: dict, name: str) -> dict | None:
+    host_map = job.get("host_map") or {}
+    return host_map.get(_norm_host(name)) if host_map else None
+
+
+def _refusal_for(job: dict, name: str, ip) -> str:
+    """Address policy for ``ip`` reached as ``name`` (a mapping may allow private)."""
+    entry = _mapped(job, name)
+    if entry is not None and str(ip) in entry["addresses"]:
+        return never_list.refusal(ip, allow_private=ALLOW_PRIVATE or entry["private_ok"],
+                                  loopback=not ALLOW_LOOPBACK_FOR_TESTS) or ""
+    return address_refusal(ip)
+
+
+def _pin_table(job: dict, create: bool = False) -> dict | None:
+    key = job.get("session_key") or ""
+    if not key:
+        if create:
+            job.setdefault("pins", {})
+        return job.get("pins")
+    table = _session_pins.get(key)
+    if table is None and create:
+        table = _session_pins[key] = {}
+    return table
+
+
+def record_pins(job: dict, name: str, addresses: list) -> None:
+    name = _norm_host(name)
+    expiry = time.monotonic() + DNS_PIN_TTL
+    with _pins_lock:
+        table = _pin_table(job, create=True)
+        now = time.monotonic()
+        if len(table) >= MAX_PINS_PER_KEY:
+            for ip in [ip for ip, (_n, exp) in table.items() if exp < now]:
+                table.pop(ip, None)
+        for address in addresses:
+            if len(table) < MAX_PINS_PER_KEY or str(address) in table:
+                table[str(address)] = (name, expiry)
+
+
+def pinned_name(job: dict, ip: str) -> str:
+    with _pins_lock:
+        table = _pin_table(job) or {}
+        hit = table.get(str(ip))
+    if hit is None or hit[1] < time.monotonic():
+        return ""
+    return hit[0]
+
+
+def pinned_addresses(job: dict, name: str) -> list[str]:
+    name, now = _norm_host(name), time.monotonic()
+    with _pins_lock:
+        table = _pin_table(job) or {}
+        return [ip for ip, (pinned, exp) in table.items() if pinned == name and exp >= now]
+
+
+def forget_session_pins(session_keys: list) -> None:
+    with _pins_lock:
+        for key in session_keys or []:
+            _session_pins.pop(key, None)
+
+
+def admit_destination(job: dict, host: str, port: int) -> tuple[list[str], str, str]:
+    """Scope check plus the addresses to connect to: ``(addresses, reason, name)``.
+
+    ``name`` is what the scope check saw: the host itself, or for an address
+    the job's resolver handed out, the name it was pinned to. ``addresses``
+    is empty when refused, with ``reason``.
+    """
+    host = _norm_host(host)
+    name = host
+    literal = never_list.parse_ip(host) if host else None
+    if literal is not None and host not in {_norm_host(item) for item in job["allowed"]}:
+        name = pinned_name(job, str(literal)) or host
+    if not host_in_scope(name, job["allowed"], job["oob"]):
+        return [], "host not in scope", name
+    if name != host:  # an address handed out by the scoped resolver
+        why = _refusal_for(job, name, literal)
+        return ([], why, name) if why else ([str(literal)], "", name)
+    if literal is None and never_list.is_metadata_name(host):
+        return [], "cloud metadata name is never reachable", name
+    entry = _mapped(job, host)
+    if entry is not None:
+        addresses = [ip for ip in entry["addresses"] if not _refusal_for(job, host, ip)]
+        return (addresses, "", name) if addresses else ([], "mapped addresses are not reachable", name)
+    if literal is None:
+        pinned = [ip for ip in pinned_addresses(job, host) if not address_refusal(ip)]
+        if pinned:
+            return pinned, "", name
+    addresses, reason = resolve_checked_all(host, port, job["allowed"])
+    return addresses, reason, name
+
+
+# --------------------------------------------------------------------------
 # per-host pacing (d4): the backend sends the org's egress profile with each
 # job ("pace"); every job of the org (same pace key) shares one bucket per
 # host in this relay, so parallel sandbox jobs cannot multiply the load.
@@ -1180,11 +1335,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             entry.update(allowed=False, reason="request budget exhausted")
             self._deny(429, entry["reason"])
             return None, None, None
-        if not host_in_scope(host, job["allowed"], job["oob"]):
-            entry.update(allowed=False, reason="host not in scope")
+        addresses, reason, name = admit_destination(job, host, port)
+        if name != entry["host"]:
+            entry["pinned_name"] = name  # n2: an address the job's resolver handed out
+        if reason == "host not in scope":
+            entry.update(allowed=False, reason=reason)
             self._deny(403, "host not in engagement scope")
             return None, None, None
-        addresses, reason = resolve_checked_all(host, port, job["allowed"])
         if not addresses:
             entry.update(allowed=False, reason=reason)
             self._deny(403, reason)
@@ -1202,6 +1359,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         job, addresses, entry = self._admit(host, port)
         if job is None:
             return
+        # n2: CONNECT to a pinned address is served (certificate, upstream
+        # SNI and verification, recording) as the name it was pinned to.
+        host = entry.get("pinned_name") or host
         self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         self.wfile.flush()
         self.close_connection = True
@@ -1246,6 +1406,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         job, addresses, entry = self._admit(parts.hostname, port)
         if job is None:
             return
+        hostname = entry.get("pinned_name") or parts.hostname
         length = int(self.headers.get("Content-Length") or 0)
         if length < 0 or length > MAX_MESSAGE_BODY:
             self._deny(413, "request body too large")
@@ -1257,7 +1418,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         request = Message(f"{self.command} {target} HTTP/1.1", list(self.headers.items()), body, body)
         self.close_connection = True
         self._client_sock = self.connection
-        self._exchange(job, entry, "http", parts.hostname, port, addresses, self.command, target,
+        self._exchange(job, entry, "http", hostname, port, addresses, self.command, target,
                        request, self.wfile)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
@@ -2456,15 +2617,12 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, False, tcp_reason)
                 client.sendall(_socks_reply(2))
                 return
-            if not host_in_scope(host, job["allowed"], job["oob"]):
-                _tcp_note(job, host, port, False, "host not in scope")
-                client.sendall(_socks_reply(2))
-                return
-            addresses, reason = resolve_checked_all(host, port, job["allowed"])
+            addresses, reason, name = admit_destination(job, host, port)
             if not addresses:
                 _tcp_note(job, host, port, False, reason)
                 client.sendall(_socks_reply(2))
                 return
+            host = name  # n2: a pinned address is paced and logged as its name
             if port in PACED_TCP_PORTS and not pace_acquire(job, host, concurrent=False)[0]:
                 _tcp_note(job, host, port, False, "egress pacing: host cooling down")
                 client.sendall(_socks_reply(2))
@@ -2655,9 +2813,7 @@ def udp_check(job: dict, host: str, port: int) -> tuple:
     ok, why = tcp_allowed(job.get("policy"), port)
     if not ok:
         return [], why.replace("raw TCP", "UDP")
-    if not host_in_scope(host, job["allowed"], job["oob"]):
-        return [], "host not in scope"
-    addresses, reason = resolve_checked_all(host, port, job["allowed"])
+    addresses, reason, _name = admit_destination(job, host, port)
     if not addresses:
         return [], reason
     if not _reserve_sent(job):
@@ -2714,6 +2870,13 @@ def scoped_dns_answer(job: dict, query: bytes) -> tuple:
         return build(5), qname, False, "cloud metadata name is never reachable"
     if qclass != 1 or qtype not in (1, 28):
         return build(0), qname, True, "no data for this type"
+    entry = _mapped(job, qname)
+    if entry is not None:  # n2 (P77): an operator mapping replaces DNS for this name
+        version = 4 if qtype == 1 else 6
+        mapped = [ipaddress.ip_address(ip) for ip in entry["addresses"]
+                  if ipaddress.ip_address(ip).version == version and not _refusal_for(job, qname, ip)]
+        record_pins(job, qname, [str(ip) for ip in mapped])
+        return build(0, [ip.packed for ip in mapped][:16]), qname, True, "mapped by the operator"
     family = socket.AF_INET if qtype == 1 else socket.AF_INET6
     try:
         infos = socket.getaddrinfo(qname, None, family, socket.SOCK_STREAM)
@@ -2731,6 +2894,8 @@ def scoped_dns_answer(job: dict, query: bytes) -> tuple:
             records.append(ip.packed)
     if infos and not records:
         return build(5), qname, False, "resolves only to non-public addresses"
+    # n2: the job may now connect to these addresses, and only as this name.
+    record_pins(job, qname, [str(ipaddress.ip_address(raw)) for raw in records[:16]])
     return build(0, records[:16]), qname, True, "resolved"
 
 
@@ -2888,6 +3053,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid cancel"})
             return
         revoked = revoke_jobs(job_ids, keys)
+        forget_session_pins(keys)  # n2: a stopped session's pins go with it
         runner = _runner_call("POST", "/cancel", {"job_ids": job_ids, "session_keys": keys,
                                                  "end_session": bool(req.get("end_session"))}, 20)
         self._json(200, {"ok": True, "revoked": revoked, "runner": runner})
@@ -2996,6 +3162,12 @@ class RelayHandler(BaseHTTPRequestHandler):
             except adb_proto.PolicyError as exc:
                 self._json(400, {"error": f"invalid adb policy: {exc}"})
                 return
+            # n2 (P77): operator host mappings; a bad entry refuses the job.
+            try:
+                host_map = parse_host_map(req.get("host_map"))
+            except ValueError as exc:
+                self._json(400, {"error": f"invalid host_map: {exc}"[:300]})
+                return
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
@@ -3011,7 +3183,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                "pace": pace, "checkpoints": [], "paced_wait": 0.0,
                "adb": adb, "adb_log": [], "websocket": websocket, "websockets": [],
                "tcp_capture": tcp_capture, "udp_capture": udp_capture,
-               "http_streaming": req.get("http_streaming") is not False}
+               "http_streaming": req.get("http_streaming") is not False,
+               "host_map": host_map}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -3125,6 +3298,7 @@ def shell_request(op: str, req: dict) -> tuple:
                             else max(0, min(int(max_requests), PTY_MAX_REQUESTS)))
             tcp_capture = max(0, min(int(req.get("tcp_capture") or 0), TCP_CAPTURE_MAX))
             udp_capture = max(0, min(int(req.get("udp_capture") or 0), UDP_CAPTURE_MAX))
+            host_map = parse_host_map(req.get("host_map"))
         except (ValueError, TypeError):
             return 400, {"error": "invalid shell request"}
         if not allowed:
@@ -3141,7 +3315,8 @@ def shell_request(op: str, req: dict) -> tuple:
                "pace": pace, "checkpoints": [], "paced_wait": 0.0, "shell": True,
                "websocket": req.get("websocket") is not False, "websockets": [],
                "tcp_capture": tcp_capture, "udp_capture": udp_capture,
-               "http_streaming": req.get("http_streaming") is not False}
+               "http_streaming": req.get("http_streaming") is not False,
+               "host_map": host_map}
         with _jobs_lock:
             _jobs[token] = job
             _shells[job_id] = token

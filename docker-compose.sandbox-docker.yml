@@ -55,6 +55,16 @@ services:
       #   - /srv/prowl:/srv/prowl:ro
       - PROBE_WORKER_EXTRA_BINDS=${PROBE_WORKER_EXTRA_BINDS:-}
       - PROBE_WORKER_EXTRA_BIND_ROOTS=${PROBE_WORKER_EXTRA_BIND_ROOTS:-}
+      # n2: each session's worker gets its own internal network (on by
+      # default), with probe-egress (found by its alias on the probe network,
+      # or PROBE_EGRESS_CONTAINER) and this dispatcher (its hostname, or
+      # PROBE_DISPATCHER_CONTAINER) attached; removed when the session ends or
+      # by the reaper. 0 puts every worker on the shared probe network.
+      - PROBE_SESSION_NETWORKS=${PROBE_SESSION_NETWORKS:-1}
+      - PROBE_EGRESS_CONTAINER=${PROBE_EGRESS_CONTAINER:-}
+      - PROBE_DISPATCHER_CONTAINER=${PROBE_DISPATCHER_CONTAINER:-}
+      # n2 (P78): Landlock in workers: best_effort | required | off.
+      - PROBE_LANDLOCK=${PROBE_LANDLOCK:-best_effort}
 
 networks:
   probe_net:

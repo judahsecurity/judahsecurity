@@ -17,7 +17,8 @@ WORKDIR /app
 COPY probe_sandbox/egress.py probe_sandbox/runner.py probe_sandbox/container_backend.py \
      probe_sandbox/safe_regex.py probe_sandbox/traffic_rules_core.py \
      probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py probe_sandbox/kube_backend.py \
-     probe_sandbox/adb_proto.py probe_sandbox/adb_shim.py probe_sandbox/never_list.py /app/
+     probe_sandbox/adb_proto.py probe_sandbox/adb_shim.py probe_sandbox/never_list.py \
+     probe_sandbox/landlock.py probe_sandbox/dns_pin.py probe_sandbox/resolv-pinned.conf /app/
 
 # --- probe-egress: holds the interception CA key; no tools ---------------
 FROM base AS egress
