@@ -185,6 +185,8 @@ interface Finding {
   validation_status?: string;
   last_validation_verdict?: string;
   last_validated_at?: string;
+  proof_state?: string;
+  proof_basis?: string;
   // Latest asset screenshot for analyst visual context
   screenshot_id?: number | null;
   screenshot_page_title?: string | null;
@@ -903,6 +905,29 @@ const statusConfig: Record<string, { label: string; color: string }> = {
   false_positive: { label: 'False Positive', color: 'bg-gray-600/20 text-gray-400 border-gray-600/30' },
 };
 
+const proofConfig: Record<string, { label: string; color: string }> = {
+  demonstrated: { label: 'Demonstrated', color: 'border-green-500/40 bg-green-500/10 text-green-400' },
+  refuted: { label: 'Refuted', color: 'border-gray-500/40 bg-gray-500/10 text-gray-400' },
+  needs_evidence: { label: 'Needs evidence', color: 'border-amber-500/40 bg-amber-500/10 text-amber-400' },
+  validating: { label: 'Validating', color: 'border-blue-500/40 bg-blue-500/10 text-blue-400' },
+  source_verified: { label: 'Source verified', color: 'border-violet-500/40 bg-violet-500/10 text-violet-400' },
+  endpoint_confirmed: { label: 'Endpoint confirmed', color: 'border-sky-500/40 bg-sky-500/10 text-sky-400' },
+  detected: { label: 'Detected only', color: 'border-border bg-muted/40 text-muted-foreground' },
+  unknown: { label: 'Unclassified', color: 'border-border bg-muted/40 text-muted-foreground' },
+};
+
+const originLabel = (origin?: string) => {
+  if (!origin) return 'Unknown';
+  const normalized = origin.trim().toLowerCase();
+  if (normalized === 'wiz') return 'Wiz';
+  if (normalized === 'crowdstrike') return 'CrowdStrike';
+  if (normalized === 'tenable_vm') return 'Tenable VM';
+  if (normalized === 'tenable_agent') return 'Tenable Agent';
+  if (normalized === 'tenable_credentialed') return 'Tenable Credentialed';
+  if (normalized === 'prowl') return 'Prowl';
+  return normalized.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+};
+
 const formatTableDate = (value?: string) => {
   if (!value) return '—';
   const date = new Date(value);
@@ -932,7 +957,7 @@ export default function FindingsPage() {
   const [assignee, setAssignee] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('opes');
   const [onlyKev, setOnlyKev] = useState(false);
-  const [onlyDemonstrated, setOnlyDemonstrated] = useState(false);
+  const [selectedProof, setSelectedProof] = useState<'all' | 'demonstrated' | 'not_demonstrated'>('all');
   const [onlyNeedsTriage, setOnlyNeedsTriage] = useState(false);
   const [severityEvalBusy, setSeverityEvalBusy] = useState(false);
   const [oracleBatchBusy, setOracleBatchBusy] = useState(false);
@@ -1758,7 +1783,7 @@ export default function FindingsPage() {
           status: selectedStatus === 'all' ? undefined : selectedStatus,
           search: debouncedSearch || undefined,
           detected_by: selectedOrigin === 'all' ? undefined : selectedOrigin,
-          demonstrated: onlyDemonstrated || undefined,
+          demonstrated: selectedProof === 'all' ? undefined : selectedProof === 'demonstrated',
           limit: 100,
         }),
         api.getFindingsSummary(),
@@ -1789,7 +1814,7 @@ export default function FindingsPage() {
     api.getOrganizations().then((orgs: any[]) => {
       if (orgs?.length) setFirstOrgId(orgs[0].id);
     }).catch(() => {});
-  }, [selectedSeverity, selectedStatus, selectedOrigin, onlyDemonstrated, debouncedSearch]);
+  }, [selectedSeverity, selectedStatus, selectedOrigin, selectedProof, debouncedSearch]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
@@ -1867,6 +1892,8 @@ export default function FindingsPage() {
         fixed_version: f.wiz_fixed_version || '',
         status: f.status || 'open',
         detected_by: f.detected_by || '',
+        proof_state: f.proof_state || '',
+        proof_basis: f.proof_basis || '',
         matched_at: f.matched_at || '',
         first_detected: f.first_detected || f.created_at,
         description: f.description || '',
@@ -1981,7 +2008,7 @@ export default function FindingsPage() {
 
   const totalCount = stats?.total || findings.length;
   const origins = Array.from(new Set(findings.map((finding) => finding.detected_by?.trim().toLowerCase()).filter((origin): origin is string => Boolean(origin)))).sort();
-  const visibleColumnCount = 7 + extraColumns.length;
+  const visibleColumnCount = 8 + extraColumns.length;
   const toggleExtraColumn = (column: string) => setExtraColumns((current) => current.includes(column) ? current.filter((item) => item !== column) : [...current, column]);
   const clearFilters = () => {
     setSearchQuery('');
@@ -1989,7 +2016,7 @@ export default function FindingsPage() {
     setSelectedStatus('all');
     setSelectedOrigin('all');
     setOnlyKev(false);
-    setOnlyDemonstrated(false);
+    setSelectedProof('all');
     setOnlyNeedsTriage(false);
     setMinimumCvss('all');
     setMinimumEpss('all');
@@ -2033,10 +2060,17 @@ export default function FindingsPage() {
               </Select>
               <Select value={selectedOrigin} onValueChange={setSelectedOrigin}>
                 <SelectTrigger aria-label="Filter by origin" className="w-[150px]"><SelectValue placeholder="Origin" /></SelectTrigger>
-                <SelectContent><SelectItem value="all">All origins</SelectItem>{Array.from(new Set([...origins, 'wiz', 'nuclei', 'agent', 'port_scanner'])).sort().map((origin) => <SelectItem key={origin} value={origin}>{origin}</SelectItem>)}</SelectContent>
+                <SelectContent><SelectItem value="all">All origins</SelectItem>{Array.from(new Set([...origins, 'wiz', 'crowdstrike', 'tenable_vm', 'tenable_agent', 'tenable_credentialed', 'nuclei', 'agent', 'prowl', 'port_scanner'])).sort().map((origin) => <SelectItem key={origin} value={origin}>{originLabel(origin)}</SelectItem>)}</SelectContent>
               </Select>
               <Button variant={onlyKev ? 'default' : 'outline'} size="sm" onClick={() => setOnlyKev((value) => !value)} aria-pressed={onlyKev}>CISA KEV</Button>
-              <Button variant={onlyDemonstrated ? 'default' : 'outline'} size="sm" onClick={() => setOnlyDemonstrated((value) => !value)} aria-pressed={onlyDemonstrated}>Demonstrated</Button>
+              <Select value={selectedProof} onValueChange={(value) => setSelectedProof(value as 'all' | 'demonstrated' | 'not_demonstrated')}>
+                <SelectTrigger aria-label="Filter by exploit proof" className="w-[190px]"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All proof states</SelectItem>
+                  <SelectItem value="demonstrated">Demonstrated</SelectItem>
+                  <SelectItem value="not_demonstrated">No exploit proof</SelectItem>
+                </SelectContent>
+              </Select>
               <Button variant={onlyNeedsTriage ? 'default' : 'outline'} size="sm" onClick={() => setOnlyNeedsTriage((value) => !value)} aria-pressed={onlyNeedsTriage}>Needs triage</Button>
               <Button variant="outline" size="sm" onClick={() => setShowAdvancedFilters((value) => !value)} aria-expanded={showAdvancedFilters}><Filter className="mr-2 h-4 w-4" />More filters</Button>
               <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>
@@ -2194,7 +2228,7 @@ export default function FindingsPage() {
           <div className="flex items-center justify-between border-b px-4 py-3">
             <div>
               <h2 className="font-semibold">Vulnerabilities</h2>
-              <p className="text-xs text-muted-foreground">Select a row to review evidence and remediation.</p>
+              <p className="text-xs text-muted-foreground">Proof on this asset is separate from sensor reports, severity, and CISA KEV status.</p>
             </div>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -2212,6 +2246,7 @@ export default function FindingsPage() {
               <TableRow>
                 <TableHead className="w-[40px]"><Checkbox checked={filteredFindings.length > 0 && selectedFindingIds.size === filteredFindings.length} onCheckedChange={toggleAllFindings} aria-label="Select all" /></TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Exploit proof</TableHead>
                 <TableHead>Severity</TableHead>
                 <TableHead className="min-w-[340px]">Vulnerability</TableHead>
                 <TableHead>Origin</TableHead>
@@ -2237,17 +2272,19 @@ export default function FindingsPage() {
                 const title = finding.title || finding.name || finding.template_id;
                 const primary = isWiz && finding.cve_id ? finding.cve_id : title;
                 const packageName = isWiz && finding.cve_id && title !== finding.cve_id ? title : null;
+                const proof = proofConfig[finding.proof_state || ''] || proofConfig.unknown;
                 return (
                   <TableRow key={finding.id} className={cn('cursor-pointer hover:bg-muted/50', selectedFindingIds.has(finding.id) && 'bg-primary/5')} onClick={() => handleSelectFinding(finding)}>
                     <TableCell onClick={(event) => event.stopPropagation()}><Checkbox checked={selectedFindingIds.has(finding.id)} onCheckedChange={() => toggleFindingSelection(finding.id)} aria-label={`Select vulnerability ${finding.id}`} /></TableCell>
                     <TableCell onClick={(event) => event.stopPropagation()}>
-                      <div className="flex flex-col items-start gap-1">
-                        {finding.last_validation_verdict === 'confirmed' && <Badge variant="outline" className="border-green-500/40 text-green-400">Demonstrated</Badge>}
-                        <Select value={finding.status || 'open'} onValueChange={(value) => handleInlineStatusChange(finding.id, value)}>
-                          <SelectTrigger aria-label={`Status for ${primary}`} className="h-8 min-w-[118px] text-xs"><SelectValue /></SelectTrigger>
-                          <SelectContent>{Object.entries(statusConfig).map(([status, config]) => <SelectItem key={status} value={status}>{config.label}</SelectItem>)}</SelectContent>
-                        </Select>
-                      </div>
+                      <Select value={finding.status || 'open'} onValueChange={(value) => handleInlineStatusChange(finding.id, value)}>
+                        <SelectTrigger aria-label={`Status for ${primary}`} className="h-8 min-w-[118px] text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>{Object.entries(statusConfig).map(([status, config]) => <SelectItem key={status} value={status}>{config.label}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </TableCell>
+                    <TableCell title={finding.proof_basis || undefined}>
+                      <Badge variant="outline" className={proof.color}>{proof.label}</Badge>
+                      {finding.proof_basis && <p className="mt-1 max-w-[210px] truncate text-xs text-muted-foreground">{finding.proof_basis}</p>}
                     </TableCell>
                     <TableCell><Badge className={getSeverityBadgeClass(finding.severity || 'info')}>{finding.severity || 'Unknown'}</Badge></TableCell>
                     <TableCell>
@@ -2258,7 +2295,7 @@ export default function FindingsPage() {
                         <div className="truncate text-xs text-muted-foreground" title={finding.host || ''}>{finding.host || 'Asset unavailable'}{!isWiz && finding.cve_id ? ` · ${finding.cve_id}` : ''}</div>
                       </div>
                     </TableCell>
-                    <TableCell><Badge variant="outline" className="capitalize">{finding.detected_by || 'Unknown'}</Badge></TableCell>
+                    <TableCell><Badge variant="outline">{originLabel(finding.detected_by)}</Badge></TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatTableDate(finding.first_detected || finding.created_at)}</TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatTableDate(finding.last_detected || finding.updated_at || finding.first_detected || finding.created_at)}</TableCell>
                     {extraColumns.includes('CVSS') && <TableCell className="font-mono text-xs">{finding.cvss_score != null ? finding.cvss_score.toFixed(1) : '—'}</TableCell>}
@@ -2317,6 +2354,11 @@ export default function FindingsPage() {
                     </Badge>
                   )}
                 {selectedFinding?.status && getStatusBadge(selectedFinding.status)}
+                {selectedFinding?.proof_state && (
+                  <Badge variant="outline" className={(proofConfig[selectedFinding.proof_state] || proofConfig.unknown).color} title={selectedFinding.proof_basis}>
+                    {(proofConfig[selectedFinding.proof_state] || proofConfig.unknown).label}
+                  </Badge>
+                )}
                 {selectedFinding?.cvss_score != null && (
                   <Badge variant="outline" className="font-mono">
                     CVSS: {selectedFinding.cvss_score.toFixed(1)}
