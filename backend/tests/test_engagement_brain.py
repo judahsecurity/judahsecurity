@@ -699,3 +699,97 @@ def test_ml_pipeline_rbac_queues_train_delete_without_destroying_models():
     tests = " ".join(h.test.lower() for h in created)
     assert "train" in tests or "celery" in tests
     assert "do not delete" in tests or "production" in tests
+
+# --- Phase 1 (docs/PROWL_ARTEX_GAPS.md): a kill is scoped, never clean coverage ---
+
+
+def _kill_brain():
+    from app.services.agent.engagement_brain import EngagementBrain, Hypothesis
+
+    brain = EngagementBrain(
+        target="https://app.test",
+        identities=["anonymous", "alice", "admin"],
+        surfaces=[
+            {"method": "GET", "path": "/api/orders", "host": "app.test"},
+            {"method": "POST", "path": "/api/orders", "host": "app.test"},
+        ],
+    )
+    brain.hypotheses.append(Hypothesis(
+        id="h-idor", title="IDOR on orders", assumption="", test="",
+        pass_criteria="", kill_criteria="", specialist="api_authz",
+        target="https://app.test/api/orders", identity="alice",
+    ))
+    return brain
+
+
+def _surface_row(brain, method="GET"):
+    return next(
+        r for r in brain.coverage
+        if r.get("path") == "/api/orders" and r.get("method") == method
+    )
+
+
+def test_killed_hypothesis_does_not_mark_surface_clean():
+    from app.services.agent.engagement_brain import coverage_progress
+
+    brain = _kill_brain()
+    update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403 as alice",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    row = _surface_row(brain)
+    assert row["status"] == "inconclusive"
+    assert "killed as alice" in row["reason"]
+    assert not [c for c in brain.coverage_cells if c.get("status") == "tested_clean"]
+    cell = next(c for c in brain.coverage_cells if c.get("hypothesis_id") == "h-idor")
+    assert cell["identity"] == "alice"
+    assert "ev-1" in cell["evidence_ids"]
+    progress = coverage_progress(brain)
+    assert progress["open_cell_count"] >= 1
+    assert progress["ready_to_complete_coverage"] is False
+
+
+def test_kill_records_untested_dimensions_and_prompt_shows_blindspots():
+    brain = _kill_brain()
+    hyp = update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    assert "identity:admin" in hyp.untested_dimensions
+    assert "identity:anonymous" in hyp.untested_dimensions
+    assert "identity:alice" not in hyp.untested_dimensions
+    assert "method:POST" in hyp.untested_dimensions
+    text = format_engagement_brain_for_prompt(brain.to_dict())
+    assert "Blindspots" in text and "identity:admin" in text
+    reopened = update_hypothesis(brain, "h-idor", status="open")
+    assert reopened.untested_dimensions == []
+
+
+def test_kill_does_not_reopen_validated_clean_or_leased_cells():
+    from app.services.agent.engagement_brain import record_surface_coverage
+
+    brain = _kill_brain()
+    record_surface_coverage(
+        brain, method="GET", path="https://app.test/api/orders",
+        status="tested_clean", reason="validated", identity="alice", evidence_id="ev-0",
+    )
+    update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    assert _surface_row(brain)["status"] == "tested_clean"
+    clean = [c for c in brain.coverage_cells if c.get("identity") == "alice"
+             and c.get("path") == "/api/orders"]
+    assert clean and all(c["status"] == "tested_clean" for c in clean)
+    assert any("ev-1" in c["evidence_ids"] for c in clean)
+
+
+def test_advisory_write_cannot_settle():
+    import pytest
+
+    from app.services.agent.engagement_brain import record_surface_coverage
+
+    with pytest.raises(ValueError):
+        record_surface_coverage(
+            _kill_brain(), path="/api/orders", status="tested_clean", advisory=True,
+        )

@@ -48,6 +48,9 @@ class Hypothesis:
     cwe_ids: List[str] = field(default_factory=list)
     capec_ids: List[str] = field(default_factory=list)
     owasp: str = ""
+    # Scopes a kill did not exercise (identity:x, method:Y): a negative under one
+    # scope says nothing about the others, so the planner sees them as blindspots.
+    untested_dimensions: List[str] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -2853,12 +2856,46 @@ def queue_followups_for_finding(
     return created
 
 
+def untested_dimensions_for_kill(
+    brain: EngagementBrain, hyp: Hypothesis, method: str = ""
+) -> List[str]:
+    """Scopes on this hypothesis's surface that its kill did not exercise.
+
+    The kill was observed as one identity and one method. Other identities the
+    engagement knows and other methods seen on the same path stay unexamined.
+    """
+    tested_identity = (hyp.identity or "anonymous").strip()
+    identities = {"anonymous", *[(i or "").strip() for i in (brain.identities or [])]}
+    out = [f"identity:{i}" for i in sorted(identities - {tested_identity, ""})]
+    target = hyp.target or brain.target or ""
+    if target:
+        from urllib.parse import urlparse
+
+        path = urlparse(target).path if "://" in target else target
+        path = "/" + path.lstrip("/") if path else "/"
+        tested_method = (method or "GET").upper()
+        methods = {
+            str(c.get("method") or "").upper()
+            for c in (brain.coverage_cells or [])
+            if isinstance(c, dict) and (c.get("path") or "") == path
+        }
+        methods |= {
+            str(s.get("method") or "").upper()
+            for s in (brain.surfaces or [])
+            if isinstance(s, dict) and (s.get("path") or "") == path
+        }
+        out += [f"method:{m}" for m in sorted(methods - {tested_method, ""})]
+    return out[:8]
+
+
 def update_hypothesis(
     brain: EngagementBrain,
     hypothesis_id: str,
     *,
     status: Optional[str] = None,
     evidence: Optional[str] = None,
+    evidence_ids: Optional[Iterable[str]] = None,
+    method: str = "",
 ) -> Optional[Hypothesis]:
     for h in brain.hypotheses:
         if h.id == hypothesis_id or h.title == hypothesis_id:
@@ -2867,15 +2904,45 @@ def update_hypothesis(
             if evidence is not None:
                 h.evidence = evidence[:2000]
             h.updated_at = datetime.now(timezone.utc).isoformat()
-            if status in ("proven", "killed"):
-                cov_status = "finding" if status == "proven" else "tested_clean"
+            if status == "proven":
                 record_surface_coverage(
                     brain,
                     path=h.target or brain.target,
-                    status=cov_status,
-                    reason=f"hypothesis {h.id} {status}",
+                    status="finding",
+                    reason=f"hypothesis {h.id} proven",
                     hypothesis_id=h.id,
                 )
+            elif status == "killed":
+                # A kill is the executor's verdict, not a validated negative
+                # receipt: only record_surface_coverage with checked evidence
+                # closes coverage (see release_coverage_cell_lease). Annotate the
+                # surface without settling it, and keep the scopes it missed.
+                ids = [str(i) for i in (evidence_ids or []) if str(i or "").strip()]
+                h.untested_dimensions = untested_dimensions_for_kill(brain, h, method)
+                untested = (
+                    f"; untested: {', '.join(h.untested_dimensions)}"
+                    if h.untested_dimensions else ""
+                )
+                record_surface_coverage(
+                    brain,
+                    method=method or "GET",
+                    path=h.target or brain.target,
+                    status="inconclusive",
+                    reason=(
+                        f"hypothesis {h.id} killed as {h.identity or 'anonymous'}"
+                        f"{untested}"
+                    ),
+                    hypothesis_id=h.id,
+                    identity=h.identity or "anonymous",
+                    tenant=h.tenant,
+                    parameter=h.parameter,
+                    operation_id=h.operation_id,
+                    evidence_id=ids[0] if ids else "",
+                    request_ids=ids,
+                    advisory=True,
+                )
+            elif status in ("open", "in_progress"):
+                h.untested_dimensions = []
             brain.next_steps = _derive_next_steps(brain)
             return h
     return None
@@ -3078,6 +3145,17 @@ def format_engagement_brain_for_prompt(
     lines.append(
         f"Hypotheses: {len(open_hyps)} open, {len(proven)} proven, {len(killed)} killed"
     )
+    blind = [h for h in killed if h.untested_dimensions]
+    if blind:
+        lines.append(
+            "Blindspots (killed under one scope only; a kill is not clean coverage "
+            "for these):"
+        )
+        for h in blind[:5]:
+            lines.append(
+                f"  - id={h.id} {h.title[:80]} | tested as {h.identity or 'anonymous'}; "
+                f"untested: {', '.join(h.untested_dimensions[:6])}"
+            )
     if open_hyps:
         lines.append("Open hypothesis queue (dispatch specialists for these):")
         pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -3949,8 +4027,17 @@ def record_surface_coverage(
     proof_run_id: str = "",
     verifier_run_id: str = "",
     finding_id: str = "",
+    advisory: bool = False,
 ) -> Dict[str, Any]:
+    """Record one surface result.
+
+    ``advisory`` writes annotate without settling: they never override a row or
+    cell that is already terminal (finding, tested_clean, skipped) or leased,
+    and they never close anything themselves.
+    """
     status = (status or "tested_clean").strip().lower()
+    if advisory and status in ("finding", "tested_clean", "skipped"):
+        raise ValueError("advisory coverage cannot settle a surface")
     if status not in _COVERAGE_STATUSES:
         raise ValueError(f"Unknown coverage status: {status}")
     if status in {"skipped", "inconclusive"} and not (reason or "").strip():
@@ -4012,8 +4099,11 @@ def record_surface_coverage(
             and (row.get("method") or "GET").upper() == method.upper()
             and row_host == rec_host
         ):
-            row["status"] = status
-            row["reason"] = reason[:500]
+            if not (advisory and (row.get("status") or "untested") in (
+                "finding", "tested_clean", "skipped",
+            )):
+                row["status"] = status
+                row["reason"] = reason[:500]
             row["hypothesis_id"] = hypothesis_id or row.get("hypothesis_id") or ""
             row["finding_title"] = finding_title or row.get("finding_title") or ""
             row["updated_at"] = now
@@ -4045,6 +4135,7 @@ def record_surface_coverage(
                 finding_id=finding_id,
                 finding_title=finding_title,
                 updated_at=now,
+                advisory=advisory,
             )
             return {**row, "coverage_cell": cell}
     rec = {
@@ -4088,6 +4179,7 @@ def record_surface_coverage(
         finding_id=finding_id,
         finding_title=finding_title,
         updated_at=now,
+        advisory=advisory,
     )
     return {**rec, "coverage_cell": cell}
 

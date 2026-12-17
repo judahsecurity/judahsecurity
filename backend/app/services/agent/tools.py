@@ -12198,8 +12198,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     or r["hypothesis_id"] != hypothesis_id
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
+        method = ""
+        if status == "killed":
+            request = (rows[0].get("payload") or {}).get("request") or {}
+            method = str(request.get("method") or "") if isinstance(request, dict) else ""
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
-        hyp = _update(brain, hypothesis_id, status=status, evidence=evidence)
+        hyp = _update(
+            brain, hypothesis_id, status=status, evidence=evidence,
+            evidence_ids=evidence_ids if status == "killed" else None, method=method,
+        )
         if not hyp:
             return json.dumps(
                 {"error": f"hypothesis not found: {hypothesis_id}", "known": [h.id for h in brain.hypotheses]},
