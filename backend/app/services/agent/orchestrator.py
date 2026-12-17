@@ -2339,6 +2339,14 @@ class AgentOrchestrator:
                 )
             else:
                 steer_prompt = "Based on the current state, what is your next action? Output EXACTLY ONE valid JSON object."
+            # Goal anchor: the objective sits near the top of a long system
+            # prompt; restate it right before the question, the last text the
+            # model reads (ARTEX's plannerGoalAnchor). Outside the cached prefix.
+            if current_objective:
+                steer_prompt = (
+                    f"Objective (restated; the next action must serve it): "
+                    f"{str(current_objective)[:1500]}\n\n" + steer_prompt
+                )
             if pending_output is not None:
                 steer_prompt = _latest_output_block(pending_output[1]) + "\n\n" + steer_prompt
             if operator_steers:

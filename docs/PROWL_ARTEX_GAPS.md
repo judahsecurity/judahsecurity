@@ -9,6 +9,21 @@ The rule ARTEX follows throughout: **the model proposes and code decides.** A ne
 a chain or a finding counts only when a deterministic check accepts it. The gaps below are the
 places where Prowl still accepts the model's word.
 
+## Status (all phases)
+
+| Phase | State | Commit |
+|---|---|---|
+| 0 Baseline | **not run**: nothing below has been measured on a target | — |
+| 1 Kills are scoped, never clean | done | 4a09ad6 |
+| 2 Killed hypotheses stay dead | done (sweep → kill not adopted) | 00a3bbd |
+| 3 Chains from verified proof | done | 046f1c0 |
+| 4 Verbatim proof indicators | done (shadow-flag decisions wait on Phase 0) | 9c8b906 |
+| 5 Passive traffic signals | done | c986656 |
+| 6 Goal anchor + planning recovery | done | this commit |
+
+Phases 1, 3 and 5 add work per run; Phase 2 removes repeats. Their net effect on requests,
+cost and verified findings is unknown until Phase 0 runs.
+
 ## Phase 0: baseline before any change
 
 There are no recorded results in the repo. The only figures are the Gin & Juice runs
@@ -243,19 +258,38 @@ ARTEX's source-map and cookie-flag signals were already covered by `js_intellige
 the pass itself. Testing those leads does cost requests, so this is another reason to measure
 against the Phase 0 baseline.
 
-## Phase 6: smaller prompt-level items
+## Phase 6: goal anchor and planning recovery — done
 
-- **Put the goal last.** Put the operator's goal last in each planner round input
-  (`hunt_engine` and `orchestrator` think). ARTEX places a code-owned goal anchor at the end
-  of every round input (`plannerGoalAnchor` in `planner.go`).
-- **Planning-wait check.** When the goal is unmet and no work is queued, the planner must
-  either dispatch work or name the real prerequisites it is waiting for. The check is made
-  against the queue, not the model's text. This is ARTEX's `report_planning_wait`. Today
-  Prowl ends the turn after `AGENT_MAX_IDLE_PLANNING_TURNS` rounds instead.
-- **Worker self-check.** Make sure the worker self-check in `independent_verify` /
-  `AGENT_SELF_CHALLENGE` covers ARTEX's 5 axes: reachability, preconditions, downstream
-  controls, scope, simpler explanation. Also require impact stated with a denominator (for
-  example "3 of 20 payloads").
+**Change.**
+1. **Goal anchor in the hunt engine.** `PLANNER_PROMPT` now ends with the objective,
+   restated after the facts, to-do list and state, which grow every round. It appears there
+   once. This follows ARTEX's `plannerGoalAnchor`.
+2. **Goal anchor in the commander.** The orchestrator's think node restates the objective in
+   the final message, just before "what is your next action?". Operator steers still come
+   first. The cached system prompt is unchanged.
+3. **Rejections fed back.** The hunt engine rejects planned tasks in code: out of scope,
+   no parent fact, duplicate, retry without new mechanics. The reasons only ever reached the
+   end-of-run summary. The next round's prompt now lists the previous round's rejections.
+4. **One recovery round.** A round that queued nothing, while nothing was running and the
+   planner had not set `done`, used to end the hunt as idle. That included rounds where
+   every proposed task was rejected. Now the planner gets one immediate re-plan with a note
+   saying so. A second empty round goes idle as before, and the recovery resets once work is
+   queued. This is ARTEX's `report_planning_wait` single recovery.
+
+**Already present.** The hunter self-check (`SELF_CHALLENGE_FIELDS`, enforced by
+`AGENT_SELF_CHALLENGE`) covers ARTEX's five axes plus a strongest objection and a disproof
+test, and code rejects short answers.
+
+**Not adopted.** ARTEX's "impact with a denominator". Prowl's typed proofs already require
+controlled repeats, such as matching double sequences for SQLi, so a model-written "3 of 20"
+would add prose, not proof.
+
+**Tests.** Three new tests in `tests/test_hunt_engine.py`:
+- the goal is the last thing in the prompt
+- rejection reasons and the recovery note reach the next round
+- only one recovery round per idle streak
+
+The commander's goal anchor has no unit test, because the think node needs a full run.
 
 ## Not planned
 
