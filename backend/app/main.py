@@ -47,6 +47,7 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import agent_run_insights as agent_run_insights_router
 from app.api.routes import agent_run_queue as agent_run_queue_router
 from app.api.routes import asset_scope_rules as asset_scope_rules_router
 from app.api.routes import agent_integrations as agent_integrations_router
@@ -301,6 +302,7 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_run_insights_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_queue_router.router, prefix=settings.API_PREFIX)
 app.include_router(asset_scope_rules_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_integrations_router.router, prefix=settings.API_PREFIX)

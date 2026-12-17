@@ -293,9 +293,9 @@ def render(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontier: Di
     return "\n".join(out).rstrip() + "\n"
 
 
-def build_report(db: Any, organization_id: int, session_id: str, *,
-                 frontier: Dict[str, Any]) -> Dict[str, Any]:
-    """``{"markdown", "filename", "findings", "confirmed"}``; raises ``ReportDataError``."""
+def collect(db: Any, organization_id: int, session_id: str, *,
+            frontier: Dict[str, Any]) -> Dict[str, Any]:
+    """Every section's data, read once; raises ``ReportDataError`` (n3: shared by all formats)."""
     from app.services.agent.run_outcome import build_outcome
 
     try:
@@ -304,11 +304,25 @@ def build_report(db: Any, organization_id: int, session_id: str, *,
         raise ReportDataError("run outcome", exc) from exc
     findings, findings_total = _finding_proofs(db, organization_id, session_id)
     coverage = coverage_map(db, organization_id, session_id)
-    markdown = render(outcome, findings, frontier, coverage,
-                      findings_total=findings_total)
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(session_id))[:64] or "run"
-    return {"markdown": markdown, "filename": f"run-report-{safe}.md",
-            "findings": len(findings), "confirmed": sum(1 for f in findings if f["confirmed"])}
+    return {"outcome": outcome, "findings": findings, "findings_total": findings_total,
+            "frontier": frontier, "coverage": coverage}
 
 
-__all__ = ["ReportDataError", "build_report", "coverage_map", "finding_proofs", "render"]
+def safe_name(session_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(session_id))[:64] or "run"
+
+
+def build_report(db: Any, organization_id: int, session_id: str, *,
+                 frontier: Dict[str, Any]) -> Dict[str, Any]:
+    """``{"markdown", "filename", "findings", "confirmed"}``; raises ``ReportDataError``."""
+    data = collect(db, organization_id, session_id, frontier=frontier)
+    findings = data["findings"]
+    markdown = render(data["outcome"], findings, frontier, data["coverage"],
+                      findings_total=data["findings_total"])
+    return {"markdown": markdown, "filename": f"run-report-{safe_name(session_id)}.md",
+            "findings": len(findings), "confirmed": sum(1 for f in findings if f["confirmed"]),
+            "data": data}
+
+
+__all__ = ["ReportDataError", "build_report", "collect", "coverage_map", "finding_proofs", "render",
+           "safe_name"]

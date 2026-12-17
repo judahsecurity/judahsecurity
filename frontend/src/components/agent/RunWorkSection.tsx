@@ -1,9 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Clock, Loader2, RotateCcw, Timer } from "lucide-react";
+import { Clock, Infinity as InfinityIcon, Loader2, RotateCcw, Timer } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { api, AgentRunWorkItem, AgentRunWorkView } from "@/lib/api";
 import { useI18n, tr } from '@/i18n';
@@ -36,6 +39,8 @@ export function RunWorkSection({ sessionId, runActive, readOnly }: {
   const { toast } = useToast();
   const [view, setView] = useState<AgentRunWorkView | null>(null);
   const [busy, setBusy] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removeError, setRemoveError] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -110,6 +115,27 @@ export function RunWorkSection({ sessionId, runActive, readOnly }: {
     }
   };
 
+  const removeDeadline = async () => {
+    setBusy("deadline");
+    setRemoveError("");
+    try {
+      const out = await api.removeAgentRunDeadline(sessionId);
+      setConfirmRemove(false);
+      toast({
+        title: out.removed ? t('runWorkSection.timeLimitRemoved') : t('runWorkSection.timeLimitAlreadyNone'),
+        description: out.hard_limit_seconds
+          ? t('runWorkSection.hardLimitStillApplies', { remaining: formatRemaining(out.hard_limit_seconds) })
+          : undefined,
+      });
+      refresh();
+    } catch (err) {
+      // Keep the dialog open with the server's reason (e.g. the deadline already passed).
+      setRemoveError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
   const items = (view?.items ?? []).filter((i) => SHOWN_STATES.has(i.state));
   const deadline = view?.deadline;
   const rerunnable = items.filter((i) => i.rerunnable).length;
@@ -117,6 +143,26 @@ export function RunWorkSection({ sessionId, runActive, readOnly }: {
 
   return (
     <div className="mt-3 space-y-2 border-t pt-3">
+      <Dialog open={confirmRemove} onOpenChange={(open) => { if (!open && busy !== "deadline") setConfirmRemove(false); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('runWorkSection.removeTimeLimitTitle')}</DialogTitle>
+            <DialogDescription>{t('runWorkSection.removeTimeLimitBody')}</DialogDescription>
+          </DialogHeader>
+          {removeError && (
+            <p className="rounded-md border border-destructive/50 p-2 text-xs text-destructive" role="alert">{removeError}</p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" size="sm" disabled={busy === "deadline"} onClick={() => setConfirmRemove(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="destructive" size="sm" disabled={busy === "deadline"} onClick={removeDeadline}>
+              {busy === "deadline" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              {t('runWorkSection.removeTimeLimit')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {deadline && (
         <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5">
@@ -127,9 +173,18 @@ export function RunWorkSection({ sessionId, runActive, readOnly }: {
             )}
           </span>
           {!readOnly && (
-            <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy === "extend"} onClick={extend}>
-              {busy === "extend" ? <Loader2 className="h-3 w-3 animate-spin" /> : t('common.extend')}
-            </Button>
+            <span className="flex items-center gap-1">
+              <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy === "extend"} onClick={extend}>
+                {busy === "extend" ? <Loader2 className="h-3 w-3 animate-spin" /> : t('common.extend')}
+              </Button>
+              {!deadline.expired && (
+                <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy === "deadline"}
+                  onClick={() => { setRemoveError(""); setConfirmRemove(true); }}
+                  title={t('runWorkSection.removeTimeLimitHint')}>
+                  <InfinityIcon className="mr-1 h-3 w-3" /> {t('runWorkSection.removeTimeLimit')}
+                </Button>
+              )}
+            </span>
           )}
         </div>
       )}
