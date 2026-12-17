@@ -38,6 +38,8 @@ import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
+import { TrafficAnalyzersPanel } from '@/components/agent/TrafficAnalyzersPanel';
+import { IdentityMatrixPanel } from '@/components/agent/IdentityMatrixPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
 import { WorkspacePanel } from '@/components/agent/WorkspacePanel';
 import {
@@ -3277,6 +3279,9 @@ function AgentPageContent() {
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">{tl('agent.candidatesToReviewAppearOnce')}</p>
                     )}
+                    {sessionId && runPanelTab === 'review' && (
+                      <IdentityMatrixPanel sessionId={sessionId} runActive={loading} />
+                    )}
                     {runAsset && (
                       <Link href={`/assets/${runAsset.asset_id}`} className="block text-xs text-primary hover:underline">
                         {tl('agent.openInInventory', { value: runAsset.value })}
@@ -3285,7 +3290,10 @@ function AgentPageContent() {
                   </TabsContent>
                   <TabsContent value="traffic" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3">
                     {sessionId && runPanelTab === 'traffic' ? (
-                      <TrafficPanel sessionId={sessionId} />
+                      <div className="space-y-4">
+                        <TrafficPanel sessionId={sessionId} />
+                        <TrafficAnalyzersPanel sessionId={sessionId} />
+                      </div>
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">{tl('agent.recordedTrafficAppearsOnceThe')}</p>
                     )}

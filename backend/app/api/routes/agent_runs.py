@@ -313,12 +313,17 @@ async def get_outcome(session_id: str, current_user: User = Depends(require_view
 
 @router.get("/sessions/{session_id}/report")
 async def get_run_report(session_id: str, request: Request, download: bool = Query(False),
+                         format: str = Query("md", pattern="^(md|html|pdf)$"),
                          current_user: User = Depends(require_viewer),
                          db: Session = Depends(get_db)):
-    """Markdown report of one run: outcome, findings with proof, coverage gaps."""
+    """Report of one run: outcome, findings with proof, coverage gaps.
+
+    ``format``: ``md`` (Markdown, the default), ``html`` (self-contained,
+    escaped, strict CSP) or ``pdf`` (that HTML rendered by WeasyPrint)."""
     from fastapi.responses import Response
 
     from app.services.agent.run_report import ReportDataError, build_report
+    from app.services.agent import run_report_html
 
     org_id = _session_org(db, current_user, session_id)
 
@@ -333,22 +338,39 @@ async def get_run_report(session_id: str, request: Request, download: bool = Que
                                                tested_hosts=tested, run_assets=rows, db=db)
         except Exception as exc:
             raise ReportDataError("coverage frontier", exc) from exc
-        return build_report(db, org_id, session_id, frontier=frontier)
+        report = build_report(db, org_id, session_id, frontier=frontier)
+        if format in ("html", "pdf"):
+            report["html"] = run_report_html.render_data(report["data"])
+        if format == "pdf":
+            report["pdf"] = run_report_html.html_to_pdf(report["html"])
+        return report
 
     try:
         report = await asyncio.to_thread(build)
     except ReportDataError as exc:
         db.rollback()
         _audit("agent.run.report", current_user, org_id, session_id, request,
-               {"error": str(exc)}, outcome="failed")
+               {"error": str(exc), "format": format}, outcome="failed")
+        raise HTTPException(status_code=503, detail=f"Report not generated: {exc}") from None
+    except run_report_html.PdfUnavailable as exc:
+        _audit("agent.run.report", current_user, org_id, session_id, request,
+               {"error": str(exc), "format": format}, outcome="failed")
         raise HTTPException(status_code=503, detail=f"Report not generated: {exc}") from None
     _audit("agent.run.report", current_user, org_id, session_id, request,
-           {"findings": report["findings"], "download": download})
-    headers = {"Cache-Control": "no-store"}
-    if download:
-        headers["Content-Disposition"] = f'attachment; filename="{report["filename"]}"'
-    return Response(content=report["markdown"], media_type="text/markdown; charset=utf-8",
-                    headers=headers)
+           {"findings": report["findings"], "download": download, "format": format})
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    stem = report["filename"].rsplit(".", 1)[0]
+    if format == "md":
+        content, media, filename = report["markdown"], "text/markdown; charset=utf-8", report["filename"]
+    elif format == "html":
+        content, media, filename = report["html"], "text/html; charset=utf-8", stem + ".html"
+        headers["Content-Security-Policy"] = run_report_html.CSP_HEADER
+    else:
+        content, media, filename = report["pdf"], "application/pdf", stem + ".pdf"
+    # HTML is always an attachment: it is never rendered in the app's origin.
+    if download or format == "html":
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return Response(content=content, media_type=media, headers=headers)
 
 
 @router.get("/sessions/{session_id}/relations")

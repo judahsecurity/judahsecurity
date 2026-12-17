@@ -1238,6 +1238,57 @@ export interface AgentRunWorkView {
   pending_commands: number;
 }
 
+/** n3: one identity-matrix cell (k1/m1) as the run page grid shows it. */
+export type IdentityMatrixCellState =
+  | 'open' | 'needs_model' | 'candidate' | 'finding' | 'tested_clean'
+  | 'no_identity_with_role' | 'identity_blocked' | 'skipped';
+
+export interface IdentityMatrixCell {
+  cell_id: string;
+  state: IdentityMatrixCellState;
+  status: string;
+  baseline: string;
+  reason: string;
+  evidence_ids: string[];
+  candidate_id: string;
+  finding_id: string;
+  replay: {
+    status: string; outcome?: string; baseline_status?: number; actor_status?: number;
+    baseline_evidence_id?: string; actor_evidence_id?: string; role_needed?: string;
+    reason?: string; leaked_fields?: string[]; at?: string;
+  } | null;
+}
+
+export interface IdentityMatrixView {
+  session_id: string;
+  source: 'live' | 'snapshot' | 'none';
+  enabled: boolean;
+  actors: string[];
+  roster: { name: string; host: string; role: string; tenant: string; status: string; reason: string }[];
+  operations: {
+    operation_id: string; method: string; host: string; path: string; reasons: string[]; rank: number;
+    cells: Record<string, IdentityMatrixCell>;
+  }[];
+  operation_count: number;
+  operations_truncated: boolean;
+  cell_count: number;
+  counts: Record<IdentityMatrixCellState, number>;
+  truncation: { dropped?: number; dropped_write_or_object?: number; cap?: number; note?: string };
+  role_notes: string[];
+}
+
+/** n3: read-only traffic analyzers (g1) run from the UI. */
+export type TrafficAnalyzerName = 'traffic_surface' | 'ai_surface' | 'object_flow' | 'blind_diff';
+
+export interface TrafficAnalyzerParams {
+  host?: string;
+  limit?: number;
+  baseline_ids?: string;
+  probe_ids?: string;
+  false_ids?: string;
+  canary?: string;
+}
+
 export interface AgentRunControlView {
   session_id: string;
   run_in_progress: boolean;
@@ -6715,6 +6766,37 @@ class ApiClient {
     }
   }
 
+  /** n3: the run report as a self-contained HTML file or a PDF (Blob for download). */
+  async downloadRunReport(sessionId: string, format: 'html' | 'pdf'): Promise<Blob> {
+    try {
+      const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/report`, {
+        params: { format, download: 1 }, responseType: 'blob', timeout: 180000,
+      });
+      return response.data as Blob;
+    } catch (err) {
+      // A blob response leaves the JSON error body unparsed; parse it so
+      // getApiErrorMessage can show the server's reason.
+      const res = (err as { response?: { data?: unknown } }).response;
+      if (res && typeof Blob !== 'undefined' && res.data instanceof Blob) {
+        try { res.data = JSON.parse(await res.data.text()); } catch { /* keep the blob */ }
+      }
+      throw err;
+    }
+  }
+
+  /** n3: operations x actors grid of the run's identity matrix. */
+  async getAgentIdentityMatrix(sessionId: string): Promise<IdentityMatrixView> {
+    return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/identity-matrix`)).data;
+  }
+
+  /** n3: run one read-only analyzer over the run's recorded traffic (sends no traffic). */
+  async runAgentTrafficAnalyzer(sessionId: string, analyzer: TrafficAnalyzerName, params: TrafficAnalyzerParams) {
+    const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
+    const response = await this.client.get(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/analyzers/${analyzer}`, { params: clean, timeout: 120000 });
+    return response.data as { session_id: string; analyzer: TrafficAnalyzerName; result: Record<string, unknown> };
+  }
+
   async getRunOutcome(sessionId: string): Promise<RunOutcome> {
     return (await this.client.get(`/agent/sessions/${sessionId}/outcome`)).data;
   }
@@ -7267,6 +7349,13 @@ class ApiClient {
   async extendAgentRun(sessionId: string, seconds: number) {
     const response = await this.client.post(`/agent/sessions/${sessionId}/extend`, { seconds });
     return response.data as AgentRunDeadline & { ok: boolean; added_seconds: number };
+  }
+
+  /** h1/n3: remove a live run's time limit (analyst). Idempotent for an unbounded run. */
+  async removeAgentRunDeadline(sessionId: string) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/deadline`);
+    return response.data as { ok: boolean; removed: boolean; deadline: null;
+      previous?: { base_seconds: number; extended_seconds: number }; hard_limit_seconds?: number };
   }
 
   async answerAgentSpecialist(sessionId: string, specialistId: string, questionId: string, answer: string) {
