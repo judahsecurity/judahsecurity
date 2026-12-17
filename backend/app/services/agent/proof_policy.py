@@ -74,6 +74,10 @@ PROOFS_BY_CLASS = {
     # Anonymous read of personal data (no credentials at all). Cross-identity
     # access stays under "authorization" and its own validator.
     "pii_exposure": frozenset({"quoted_replay"}),
+    # n1: a server-script canary uploaded under the operator's
+    # upload_exec_allowed grant computes a result absent from its bytes, and a
+    # .txt control of the same source comes back as source (upload_exec.py).
+    "upload_execution": frozenset({"upload_exec"}),
 }
 
 
@@ -110,6 +114,10 @@ _CLAIM_PATTERNS = (
     # XXE claims routinely mention SSRF; SSRF claims rarely mention XXE.
     ("xxe", r"\bXXE\b|XML external entit(?:y|ies)"),
     ("ssrf", r"\bSSRF\b|server[ -]?side request forgery"),
+    # Before command injection: an upload that executes is often called RCE.
+    ("upload_execution", r"\bupload(?:ed|s)?\b.{0,80}(?:\bRCE\b|remote code execution|"
+     r"server[- ]side (?:code |script )?execution|\bexecut(?:es|ed) as (?:PHP|JSP|ASPX?|SSI)\b)"
+     r"|(?:\bRCE\b|remote code execution|server[- ]side (?:code )?execution).{0,80}\bupload"),
     ("command_injection", r"\b(?:OS|shell|command) injection\b|\bRCE\b|remote code execution"),
     ("path_traversal", r"\bpath traversal\b|\bdirectory traversal\b|\bLFI\b|local file inclusion"),
     ("csrf", r"\bCSRF\b|cross[ -]?site request forgery"),
@@ -262,6 +270,32 @@ def _validate_hunter_verifier_pair(store, candidate, proof: dict,
     return True, ""
 
 
+def _validate_upload_exec(store, candidate, proof: dict,
+                          evidence_ids: list[str]) -> tuple[bool, str]:
+    """Hunter and fresh verifier canary uploads, each recomputed from its receipt."""
+    from app.services.agent.upload_exec import PROBE_KIND, VULN_CLASS, pair_valid
+
+    hunter_id = proof.get("hunter_artifact_id")
+    verifier_id = proof.get("artifact_id")
+    hunter = (store.records.get(hunter_id)
+              if isinstance(hunter_id, str) and hunter_id in (candidate.evidence_ids or []) else None)
+    verifier = store.records.get(verifier_id) if verifier_id in evidence_ids else None
+    if (not hunter or not verifier or hunter["id"] == verifier["id"]
+            or hunter["kind"] != PROBE_KIND or verifier["kind"] != PROBE_KIND
+            or hunter["created_at"] >= verifier["created_at"]):
+        return False, "Distinct ordered hunter and verifier execution evidence is required"
+    if hunter["target"] != verifier["target"] or hunter["target"] != candidate.target:
+        return False, "Both actors must prove the same candidate target"
+    if hunter["identity"] != verifier["identity"]:
+        return False, "Hunter and verifier must use the same test identity"
+    if str(getattr(candidate, "vulnerability_class", "") or "") not in ("", VULN_CLASS):
+        return False, "Upload-execution proof must match an upload_execution claim"
+    if not pair_valid(hunter["payload"], verifier["payload"]):
+        return False, ("Both uploads must print the server-computed result absent from the "
+                       "uploaded bytes, and the .txt control must come back as source")
+    return True, ""
+
+
 def validate_proof(
     store, candidate, proof: dict, evidence_ids: list[str]
 ) -> tuple[bool, str]:
@@ -291,6 +325,8 @@ def validate_proof(
         if not hit or hit["library"] != str(proof.get("library") or ""):
             return False, "The banner does not show a version with a known advisory"
         return True, ""
+    if kind == "upload_exec":
+        return _validate_upload_exec(store, candidate, proof, evidence_ids)
     if kind == "quoted_replay":
         from app.services.agent.generic_replay_proof import quoted_replay_valid
 

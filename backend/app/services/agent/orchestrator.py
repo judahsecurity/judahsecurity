@@ -5338,6 +5338,9 @@ class AgentOrchestrator:
             self.tool_manager._oob_callbacks_allowed = oob_callbacks_allowed(
                 question, assessment_policy,
             )
+            from app.services.agent.run_permissions import upload_exec_allowed as _upload_exec_allowed
+
+            self.tool_manager._upload_exec_allowed = _upload_exec_allowed(assessment_policy)
 
             _max_iterations_var.set(max_iterations)
             self._start_turn_deadline(turn_budget_seconds)

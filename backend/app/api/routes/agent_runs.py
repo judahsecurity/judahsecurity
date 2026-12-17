@@ -692,6 +692,11 @@ async def get_template(template_id: int, current_user: User = Depends(require_vi
     return run_templates.view(row)
 
 
+def _upload_exec_flag(row) -> bool:
+    policy = getattr(row, "assessment_policy", None)
+    return bool(isinstance(policy, dict) and policy.get("upload_exec_allowed") is True)
+
+
 @router.post("/run-templates", status_code=201)
 async def create_template(body: Dict[str, Any], request: Request,
                           current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
@@ -713,7 +718,8 @@ async def create_template(body: Dict[str, Any], request: Request,
                               "flags": {}, **clean})
     db.add(row)
     db.commit()
-    _audit("agent.run_template.create", current_user, org_id, row.name, request, {"id": row.id})
+    _audit("agent.run_template.create", current_user, org_id, row.name, request,
+           {"id": row.id, "upload_exec_allowed": _upload_exec_flag(row)})
     return run_templates.view(row)
 
 
@@ -739,7 +745,8 @@ async def update_template(template_id: int, body: Dict[str, Any], request: Reque
         setattr(row, key, value)
     db.commit()
     _audit("agent.run_template.update", current_user, org_id, row.name, request,
-           {"id": row.id, "fields": sorted(clean)})
+           {"id": row.id, "fields": sorted(clean),
+            "upload_exec_allowed": _upload_exec_flag(row)})
     return run_templates.view(row)
 
 

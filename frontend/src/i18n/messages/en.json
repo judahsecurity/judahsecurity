@@ -663,6 +663,8 @@
   "agent.ownerOnlyResourceUrlOwner": "Owner-only resource: URL | owner identity | other identity",
   "agent.storedXssCleanupPaths": "Stored XSS cleanup paths",
   "agent.approvedDeleteCleanupPathsFor": "Approved DELETE cleanup paths for stored XSS canaries, one per line",
+  "agent.allowUploadExecution": "Allow upload-to-execution test",
+  "agent.allowUploadExecutionHelp": "Lets the upload specialist upload a harmless canary that only prints a computed number, through this run's write rules. Off by default. Uploaded files are logged for cleanup.",
   "agent.compactOlderStepsCaiCompact": "Compact older steps (CAI /compact)",
   "agent.cveQuickLookup": "CVE Quick Lookup",
   "agent.getExploitabilityIntelligenceForAny": "Get exploitability intelligence for any CVE — analyst brief, attack path classification, exploitation evidence, and preconditions.",

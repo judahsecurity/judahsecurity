@@ -663,6 +663,8 @@
   "agent.ownerOnlyResourceUrlOwner": "Nur-Eigentümer-Ressource: URL | Eigentümer-Identität | andere Identität",
   "agent.storedXssCleanupPaths": "Bereinigungspfade für Stored XSS",
   "agent.approvedDeleteCleanupPathsFor": "Freigegebene DELETE-Bereinigungspfade für Stored-XSS-Canaries, einer pro Zeile",
+  "agent.allowUploadExecution": "Ausführungstest für Uploads erlauben",
+  "agent.allowUploadExecutionHelp": "Erlaubt dem Upload-Spezialisten, einen harmlosen Canary hochzuladen, der nur eine berechnete Zahl ausgibt, gemäß den Schreibregeln dieses Laufs. Standardmäßig aus. Hochgeladene Dateien werden für die Bereinigung protokolliert.",
   "agent.compactOlderStepsCaiCompact": "Ältere Schritte verdichten (CAI /compact)",
   "agent.cveQuickLookup": "CVE-Schnellabfrage",
   "agent.getExploitabilityIntelligenceForAny": "Ausnutzbarkeitsinformationen zu jeder CVE: Analystenbericht, Angriffspfad-Einordnung, Ausnutzungsbelege und Vorbedingungen.",

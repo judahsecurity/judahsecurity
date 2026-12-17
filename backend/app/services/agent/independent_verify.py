@@ -895,6 +895,8 @@ def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> 
         "state_change {kind, write_id, read_id, cleanup_id, field, value, owner_identity?} "
         "for persisted canary changes; upload_xss {kind, upload_id, read_id, browser_id, cleanup_id} "
         "for a canary file retrieved and executed in the browser. Use the exact value aegis-verify-<candidate nonce>. "
+        "upload_exec {kind, hunter_artifact_id, artifact_id} for server-side upload execution: run "
+        "test_upload_execution yourself (operator grant only) and cite its receipt. "
         "Anonymous writes must be explicitly claimed as unauthenticated; named actors require "
         "a distinct verified owner readback. Cleanup is mandatory. "
         "No body/schema/version alone proves authorization or mass assignment. "
@@ -1004,6 +1006,7 @@ async def run_independent_verifiers(
                 _verify_scoped_injection_candidate,
                 _verify_scoped_csrf_candidate,
                 _verify_scoped_jwt_candidate,
+                _verify_upload_exec_candidate,
             ):
                 replayed = await scoped(tools_manager, cand, run)
                 if replayed is not None:
@@ -1689,6 +1692,15 @@ async def _verify_scoped_csrf_candidate(
     return {"candidate_id": cand.id, "title": cand.title,
             "status": "inconclusive", "verifier_summary": failure,
             "key_findings": [], "tool_calls": 1, "error": None}
+
+
+async def _verify_upload_exec_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Repeat an upload-execution canary with fresh operands (n1)."""
+    from app.services.agent.upload_exec import verify_candidate
+
+    return await verify_candidate(tools_manager, cand, run)
 
 
 async def _verify_scoped_race_candidate(

@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
@@ -757,6 +758,7 @@ function AgentPageContent() {
   const [storedXssCleanupPathsText, setStoredXssCleanupPathsText] = useState('');
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
+  const [uploadExecAllowed, setUploadExecAllowed] = useState(false);
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot'>('agent');
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
@@ -1554,10 +1556,12 @@ function AgentPageContent() {
         description: tl('agent.useAtMostEightPost') });
       return;
     }
-    const assessmentPolicy = bodyReplayPaths.length || storedXssCleanupPaths.length || ownerOnlyResources.length || authLoginPath.trim()
+    const grantUploadExec = mode !== 'pilot' && uploadExecAllowed;
+    const assessmentPolicy = bodyReplayPaths.length || storedXssCleanupPaths.length || ownerOnlyResources.length || authLoginPath.trim() || grantUploadExec
       ? { body_replay_paths: bodyReplayPaths,
           stored_xss_cleanup_paths: storedXssCleanupPaths,
           auth_login_path: authLoginPath.trim() || undefined,
+          ...(grantUploadExec ? { upload_exec_allowed: true } : {}),
           owner_only_resources: ownerOnlyResources.map((row) => ({
             target: row.target, owner_identity: row.owner_identity, other_identity: row.other_identity,
           })) }
@@ -2983,6 +2987,19 @@ function AgentPageContent() {
               disabled={loading}
               className="text-xs min-h-16"
             />
+            <div className="flex items-start gap-2">
+              <Switch
+                id="upload-exec-allowed"
+                checked={uploadExecAllowed}
+                onCheckedChange={setUploadExecAllowed}
+                disabled={loading}
+                aria-describedby="upload-exec-allowed-help"
+              />
+              <div>
+                <Label htmlFor="upload-exec-allowed" className="text-xs">{tl('agent.allowUploadExecution')}</Label>
+                <p id="upload-exec-allowed-help">{tl('agent.allowUploadExecutionHelp')}</p>
+              </div>
+            </div>
           </div>
         </details>}
 

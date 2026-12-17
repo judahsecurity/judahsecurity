@@ -67,6 +67,16 @@ def oob_callbacks_allowed(objective: str, operator_policy: dict | None = None) -
     return bool(_OOB_ACTION.search(text) and _OOB_POSITIVE.search(text))
 
 
+def upload_exec_allowed(operator_policy: dict | None = None) -> bool:
+    """Upload-to-execution canaries need the run policy's explicit grant.
+
+    Only the structured flag counts (set by an analyst or admin and audited at
+    launch); objective wording never turns it on.
+    """
+    return bool(isinstance(operator_policy, dict)
+                and operator_policy.get("upload_exec_allowed") is True)
+
+
 def permitted_specialists(names: Iterable[str], *, allow_credential_testing: bool) -> list[str]:
     """Keep a credential assault hypothesis from silently entering an auto wave."""
     return [

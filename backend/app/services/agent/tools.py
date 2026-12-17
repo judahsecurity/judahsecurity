@@ -355,6 +355,41 @@ def _default_args_for_tool(tool_name: str, target: str) -> str:
     return target
 
 
+def _hold_unscoped_browser_writes(tool_args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Mark an unscoped execute_browser call to stub its writes; a refusal or None.
+
+    With ``AGENT_STUBBED_HARVEST_UNSCOPED`` on, every unscoped call is held and
+    a per-call ``"stub_writes": false`` is ignored. Otherwise only a call that
+    sets ``"stub_writes": true`` is held. A held call's non-safe requests are
+    answered by the HarvestRecorder stub (same origin) or aborted (other
+    origins); none reaches the network.
+    """
+    from app.services.agent.stubbed_harvest import unscoped_hold_enabled
+
+    forced = unscoped_hold_enabled()
+    try:
+        spec = json.loads(str(tool_args.get("args") or ""))
+    except ValueError:
+        spec = None
+    if isinstance(spec, list):
+        spec = {"actions": spec}
+    if not isinstance(spec, dict):
+        if forced:
+            return {"success": False, "error": "invalid_browser_args",
+                    "output": "Browser writes are held for unscoped runs; send JSON browser actions."}
+        return None
+    if not forced and spec.get("stub_writes") is not True:
+        return None
+    spec["stub_writes"] = True
+    if spec.get("allowed_origin"):
+        # A caller-supplied origin takes the scoped path: close its writes there.
+        spec["allowed_methods"] = ["GET", "HEAD"]
+        spec["approved_post_paths"] = []
+        spec["approved_delete_paths"] = []
+    tool_args["args"] = json.dumps(spec)
+    return None
+
+
 def normalize_execute_tool_args(
     tool_name: str,
     tool_args: Optional[Dict[str, Any]],
@@ -706,6 +741,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
     _source_dir = SessionValue(lambda: "")
     _credential_testing_allowed = SessionValue(lambda: False)
     _oob_callbacks_allowed = SessionValue(lambda: False)
+    # n1: the operator's upload_exec_allowed grant for this run, and the
+    # session-local upload parameters (form values) per canary receipt.
+    _upload_exec_allowed = SessionValue(lambda: False)
+    _upload_exec_params = SessionValue(dict)
     # sec2: per-run state that used to live on the process-wide singleton and
     # so was shared by concurrent runs of different organizations.
     _retest_context_loaded = SessionValue(set)
@@ -960,6 +999,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "request_delete_approval": self.request_delete_approval,
             "request_network_access": self.request_network_access,
             "list_created_records": self.list_created_records,
+            "test_upload_execution": self.test_upload_execution,
             "lease_status": self.lease_status,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -1920,6 +1960,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         """Records this session created or changed on the target (every
         successful POST, PUT or PATCH): method, path, status, returned ids and
         evidence id. Use it before cleanup and in the report."""
+        from app.services.agent.upload_exec import list_upload_canaries
         from app.services.agent.write_ledger import list_created_records
 
         _user_id, organization_id = get_tenant_context()
@@ -1927,9 +1968,35 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         lines = [f"- {row['at']} {row['detail']} via {row['source']}"
                  + (f" (evidence {', '.join(row['evidence_ids'])})" if row["evidence_ids"] else "")
                  for row in rows[-60:]]
-        return {"success": True, "created_records": rows,
-                "output": (f"{len(rows)} records created or changed this session:\n"
-                           + "\n".join(lines)) if rows else "No records created this session."}
+        output = ((f"{len(rows)} records created or changed this session:\n"
+                   + "\n".join(lines)) if rows else "No records created this session.")
+        result = {"success": True, "created_records": rows}
+        try:
+            canaries = await asyncio.to_thread(
+                list_upload_canaries, str(current_session_id.get() or ""), int(organization_id or 0))
+        except Exception:
+            canaries = []
+        if canaries:
+            residual = [row for row in canaries if row["residual"]]
+            result["upload_canaries"] = canaries
+            result["residual_upload_canaries"] = residual
+            output += (f"\n{len(canaries)} upload-execution canaries uploaded; "
+                       f"{len(residual)} not cleaned up:\n" + "\n".join(
+                           f"- {row['filename']} at {row['url']} ({row['cleanup']})"
+                           for row in residual[:40]))
+        result["output"] = output
+        return result
+
+    async def test_upload_execution(self, **kwargs: Any) -> Dict[str, Any]:
+        """Upload an arithmetic-only server-script canary (operator grant only).
+
+        Refused unless the run's assessment policy sets upload_exec_allowed.
+        The canary bytes, the operands and the control are fixed in
+        upload_exec.py; the model picks only the upload form and language.
+        """
+        from app.services.agent.upload_exec import run_tool
+
+        return await run_tool(self, **kwargs)
 
     async def lease_status(self, **_: Any) -> Dict[str, Any]:
         """Who holds a per-host mutation lease in this run, and who is waiting.
@@ -3939,6 +4006,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 "output": "Credential testing requires explicit operator authorization for this run.",
                 "error": "credential_testing_not_authorized",
             }
+        if tool_name == "test_upload_execution" and not self._upload_exec_allowed:
+            from app.services.agent.upload_exec import refusal as _upload_exec_refusal
+
+            return _upload_exec_refusal()
         if tool_name in {"execute_interactsh", "run_oob_callback_workflow"} and not self._oob_callbacks_allowed:
             return {
                 "success": False,
@@ -4105,6 +4176,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 tool_args["args"] = json.dumps(spec)
             except (ValueError, TypeError) as exc:
                 return {"success": False, "output": str(exc), "error": "invalid_scoped_browser_args"}
+
+        # n1: hold browser writes in an unscoped run, when the operator turns on
+        # AGENT_STUBBED_HARVEST_UNSCOPED (the model cannot opt out) or the call
+        # asks for it with "stub_writes": true.
+        if not self._scoped_policy_applied and tool_name == "execute_browser":
+            held = _hold_unscoped_browser_writes(tool_args)
+            if held is not None:
+                return held
 
         # m2: a stubbed login is shaped from the role/permission checks that
         # collect_js_intelligence already found in this run's bundles.

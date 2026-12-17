@@ -128,6 +128,10 @@ class AgentAssessmentPolicy(BaseModel):
     # objective to match the authorization regex.
     oob_callbacks_allowed: bool = False
     credential_testing_allowed: bool = False
+    # n1: upload-to-execution testing. With it, the file-upload specialist may
+    # upload an arithmetic-only server-script canary (upload_exec.py) through
+    # the run's write rules. Off unless an analyst or admin sets it; audited.
+    upload_exec_allowed: bool = False
     # Hard ceiling on requests to the target for this session (request_budget.py).
     max_target_requests: Optional[int] = Field(default=None, ge=10, le=100_000)
 
@@ -152,6 +156,19 @@ class AgentAssessmentPolicy(BaseModel):
                     or len(path) > 256 or any(char in path for char in "?#\\\r\n\t ")):
                 raise ValueError("Approved write and cleanup paths must be exact absolute paths without query values")
         return paths
+
+
+def _audit_upload_exec_grant(user, organization_id, session_id: str,
+                             policy: Optional[dict], *, channel: str) -> None:
+    """Audit a run launched with the upload-to-execution grant (n1)."""
+    if not isinstance(policy, dict) or policy.get("upload_exec_allowed") is not True:
+        return
+    from app.services import platform_audit
+
+    platform_audit.record("agent.upload_exec_granted", user=user,
+                          organization_id=organization_id, target=str(session_id or ""),
+                          detail={"channel": channel, "allow_writes": policy.get("allow_writes"),
+                                  "session_id": str(session_id or "")})
 
 
 class AgentQueryRequest(BaseModel):
@@ -898,6 +915,8 @@ async def query_agent(
     if pilot_config is not None:
         question = _pilot_question(question, pilot_config, request.playbook_id, request.load_session_id)
     assessment_policy = request.assessment_policy.model_dump() if request.assessment_policy else None
+    await asyncio.to_thread(_audit_upload_exec_grant, current_user, org_id, session_id,
+                            assessment_policy, channel="http")
     source_dir = None
     if request.source_ref:
         if mode != "agent":
@@ -2263,6 +2282,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         assessment_policy = AgentAssessmentPolicy.model_validate(
                             data["assessment_policy"]
                         ).model_dump()
+                        await asyncio.to_thread(_audit_upload_exec_grant, user, org_id,
+                                                session_id, assessment_policy, channel="ws")
                     except Exception:
                         await websocket.send_json({
                             "type": "error", "message": "Invalid bounded assessment policy",

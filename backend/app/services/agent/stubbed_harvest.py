@@ -624,6 +624,52 @@ def recorder_for_browser(spec: Any) -> Optional[HarvestRecorder]:
     )
 
 
+def unscoped_hold_enabled() -> bool:
+    """AGENT_STUBBED_HARVEST_UNSCOPED: hold every unscoped execute_browser write."""
+    try:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_STUBBED_HARVEST_UNSCOPED", False))
+    except Exception:
+        return False
+
+
+def _never_write(method: str, url: str) -> bool:
+    return False
+
+
+_never_write.writes_open = False  # type: ignore[attr-defined]
+
+
+def recorder_for_unscoped_browser(spec: Any) -> Optional[HarvestRecorder]:
+    """n1: a recorder that holds every write of an unscoped ``execute_browser`` call.
+
+    Only for calls the tool layer marked ``"stub_writes": true`` (the operator
+    setting or the call's own request) and that carry no ``allowed_origin``.
+    The harvest origin is the first navigated URL's origin: its non-safe
+    requests are answered by the stub and recorded; non-safe requests to any
+    other origin are aborted. Nothing non-safe is sent. Applies whatever
+    ``AGENT_STUBBED_HARVEST`` says: asking to hold writes only sends less.
+    """
+    if not isinstance(spec, dict) or spec.get("stub_writes") is not True:
+        return None
+    if spec.get("allowed_origin"):
+        return None
+    origin = ""
+    for action in spec.get("actions") or []:
+        if isinstance(action, dict) and action.get("url"):
+            parts = urlsplit(str(action["url"]))
+            if parts.scheme in ("http", "https") and parts.netloc:
+                origin = f"{parts.scheme}://{parts.netloc}"
+                break
+    return HarvestRecorder(
+        allowed_origin=origin,
+        write_allowed=_never_write,
+        max_stubs=_setting("AGENT_STUBBED_HARVEST_MAX_STUBS", DEFAULT_MAX_STUBS),
+        max_forms=_setting("AGENT_STUBBED_HARVEST_MAX_FORMS", DEFAULT_MAX_FORMS),
+    )
+
+
 def stubbed_request_lines(records: Iterable[Dict[str, Any]], limit: int = 30) -> List[Dict[str, Any]]:
     """What the model needs to reason about stubbed requests: method, path, field names."""
     out: List[Dict[str, Any]] = []

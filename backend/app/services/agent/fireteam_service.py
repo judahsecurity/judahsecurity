@@ -873,6 +873,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "validate_finding",
             "submit_finding_candidate",
             "save_note",
+            # n1: removed per run unless the operator granted upload_exec_allowed.
+            "test_upload_execution",
         ],
         max_iterations=6,
     ),
@@ -1151,6 +1153,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "sanitize_evidence",
             "save_note",
             "get_notes",
+            # n1: removed per run unless the operator granted upload_exec_allowed.
+            "test_upload_execution",
         ],
         max_iterations=6,
         system_prompt_suffix=(
@@ -1186,6 +1190,14 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
 ]
 
 _SPECIALISTS_BY_NAME: dict[str, SpecialistProfile] = {s.name: s for s in DEFAULT_SPECIALISTS}
+
+
+def operator_granted_tools(tools_manager: Any, tools: Any) -> list[str]:
+    """Drop tools that need a per-run operator grant this run does not have (n1)."""
+    allowed = list(tools or [])
+    if not getattr(tools_manager, "_upload_exec_allowed", False):
+        allowed = [tool for tool in allowed if tool != "test_upload_execution"]
+    return allowed
 
 # Tools through which a specialist sends its own HTTP to the target.
 SENDS_HTTP_TOOLS = frozenset({
@@ -2201,6 +2213,11 @@ async def _run_specialist_body(
             "This run has no operator authorization for out-of-band or third-party "
             "callbacks. Do not register callback services or embed callback URLs."
         )
+    if getattr(tools_manager, "_upload_exec_allowed", False) and "test_upload_execution" in (
+            profile.allowed_tools or []):
+        from app.services.agent.upload_exec import SPECIALIST_GUIDANCE
+
+        suffix_parts.append(SPECIALIST_GUIDANCE)
     suffix = "\n\n".join(suffix_parts)
 
     from app.services.agent.run_goals import current_goal as _current_goal
@@ -2245,7 +2262,7 @@ async def _run_specialist_body(
             spend_usd=spend_cap, tokens=0, turns=max_iter,
         )
 
-    allowed_tools = list(profile.allowed_tools)
+    allowed_tools = operator_granted_tools(tools_manager, profile.allowed_tools)
     if not getattr(tools_manager, "_oob_callbacks_allowed", False):
         allowed_tools = [
             tool for tool in allowed_tools

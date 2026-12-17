@@ -323,6 +323,22 @@ async def _run_action_chain(
                     "**/*", harvest_socket_route(recorder, allowed_origin))
             recorder.active = True
             session.harvest = recorder
+    elif configure_scope and isinstance(spec, dict) and spec.get("stub_writes") is True:
+        # n1: an unscoped call whose writes are held (AGENT_STUBBED_HARVEST_UNSCOPED
+        # or "stub_writes": true). Same recorder; it refuses every write.
+        from app.services.agent.stubbed_harvest import (
+            harvest_socket_route, recorder_for_unscoped_browser,
+        )
+
+        recorder = recorder_for_unscoped_browser(spec)
+        if recorder is not None:
+            recorder.page_key = lambda: urlsplit(getattr(page, "url", "") or "").path or "/"
+            recorder.action_ref = lambda: f"action-{session.actions_executed + 1}"
+            await context.route("**/*", recorder)
+            await context.route_web_socket(
+                "**/*", harvest_socket_route(recorder, recorder.allowed_origin))
+            recorder.active = True
+            session.harvest = recorder
     if (configure_scope and seed_cookies_allowed and isinstance(seed_cookies, list)
             and seed_cookies):
         try:
