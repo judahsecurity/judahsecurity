@@ -333,6 +333,20 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_PROBE_RUNNER_TOKEN=
 # PROBE_RUNNER_TOKEN=
 
+# Sandbox isolation (docs/parity/n2-sandbox-hardening.md), both on by default:
+# - Each agent session's workers get their own internal Docker network. If the
+#   dispatcher cannot find exactly one probe-egress container, workers are
+#   refused: set PROBE_EGRESS_CONTAINER (and PROBE_DISPATCHER_CONTAINER if
+#   needed) to the container names. 0 puts every worker on the shared network.
+# - Landlock confines each sandbox job to writing only its own workspace.
+#   best_effort skips it on kernels (or seccomp profiles) without Landlock;
+#   required refuses jobs instead; off disables it. A job's result reports the
+#   mode and kernel ABI it actually got.
+# PROBE_SESSION_NETWORKS=1
+# PROBE_EGRESS_CONTAINER=
+# PROBE_DISPATCHER_CONTAINER=
+# PROBE_LANDLOCK=best_effort
+
 # =============================================================================
 # Neo4j Graph Database (optional - for asset relationship modeling)
 # =============================================================================
