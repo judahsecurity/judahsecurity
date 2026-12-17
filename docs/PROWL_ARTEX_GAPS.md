@@ -191,26 +191,57 @@ the Phase 0 run logs, so they wait.
 
 **Tests.** Three new tests in `tests/test_finding_evidence_retest.py`.
 
-## Phase 5: passive traffic analysis and cross-identity diff
+## Phase 5: passive traffic signals — done (identity diff already present)
 
-ARTEX gets leads without sending requests through `traffic_signals` (weak JWT, CORS
-mistakes, secret leaks, source maps, error disclosure, reflected parameters, cookie flags).
-It also has these BOLA tools:
-- `diff_identity`: a JSON-path diff of two exchanges
-- `traffic_object_flow`: object IDs that overlap between actors
-- `access_gaps`: which identities hit which routes
+**What the "confirm first" step showed.**
+- **Object flow is already present.** `value_flow.py` (`ValueFlowTracker`) records id-like
+  values that one response produces and a later request consumes, in the capability map,
+  and `tester_loop` uses them. This is ARTEX's `traffic_object_flow`.
+- **Cross-identity comparison is already present.** `compare_requests` takes a per-request
+  identity, and the `authorization` proof kind requires two verified identities.
+  `authorization_engine` builds the identity × operation matrix.
+- **There was no pass over recorded traffic.** The checks existed only as active probes
+  (`hygiene_checks`, `jwt_probe`, `response_probe`) or for JS bundles (`js_intelligence`).
 
-Prowl has parts of this: `value_flow.ValueFlowTracker`, `parameter_inventory.py`,
-`signal_escalation.py` and `seed_authorization_capture_cells`.
+**A catch.** `EvidenceStore.record` redacts every payload before saving it: bearer tokens,
+cookies, secret-named keys, and the AWS/GitHub/Stripe formats. A pass over stored records
+can't see JWTs or leaked secrets.
 
-**Confirm first.** Check whether a pass over `traffic_index` with no outbound requests runs
-after each crawl and feeds leads into planning. If it doesn't:
-1. Add the passive detectors as a pass over `traffic_index` that seeds coverage cells, not
-   findings. That matches the `signal_escalation` rule that signals never become findings.
-2. Add a two-identity diff tool for specialists (`api_authz`, `host_tenant`), using
-   `IdentityRegistry` and `har_traffic` identity substitution.
+**Change.** A new module, `passive_signals.py`, plus `AGENT_PASSIVE_SIGNALS`, which is on by
+default:
+1. **Markers before redaction.** `raw_markers` runs inside `EvidenceStore.record` on the raw
+   payload and keeps only `{signal, detail, where, hash}`. No token or secret value is
+   stored. It covers:
+   - JWTs the target issued whose header has `alg: none`, a `jku`/`x5u` key URL or a
+     path-like `kid`. It reads the response side only, because `jwt_probe` sends forged
+     tokens on purpose.
+   - Credential formats in responses: AWS key, GitHub token, live Stripe key, Slack token,
+     private key.
+2. **Signals read from the stored record:**
+   - CORS that reflects a foreign or `null` Origin with credentials
+   - stack traces and database errors (a SQL error routes to `sqli`)
+   - query values echoed unencoded into HTML. Attack traffic (records with a `test_type`)
+     is skipped, because it reflects its own payloads.
+3. **Each signal becomes a lead, not a finding.** It becomes an open hypothesis
+   (`source="passive_signal"`) that cites the evidence id. It goes through `add_hypothesis`,
+   so a lead that restates a killed idea is not re-added (Phase 2). The orchestrator runs the
+   pass on the `AGENT_COVERAGE_FROM_TRAFFIC_SECONDS` interval, reads each record once, and
+   adds at most 20 leads per pass.
 
-**Metric.** IDOR/BOLA and misconfiguration recall on the class lab.
+ARTEX's source-map and cookie-flag signals were already covered by `js_intelligence` and
+`hygiene_checks`.
+
+**Tests.** `tests/test_passive_signals.py`, six tests:
+- markers survive redaction without the values
+- normal and self-sent JWTs are ignored
+- CORS needs credentials and a foreign origin
+- error and reflection rules, including skipping attack traffic
+- leads queue once and respect a killed idea's fingerprint
+- the orchestrator hook respects the flag and queues only once
+
+**Expected effect.** More low/medium-priority leads per run with zero extra requests from
+the pass itself. Testing those leads does cost requests, so this is another reason to measure
+against the Phase 0 baseline.
 
 ## Phase 6: smaller prompt-level items
 

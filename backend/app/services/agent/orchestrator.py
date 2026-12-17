@@ -3860,6 +3860,9 @@ class AgentOrchestrator:
         settled_brain = self._settle_coverage_from_traffic(brain_update or state.get("engagement_brain"))
         if settled_brain is not None:
             brain_update = settled_brain
+        passive_brain = self._queue_passive_signals(brain_update or state.get("engagement_brain"))
+        if passive_brain is not None:
+            brain_update = passive_brain
         if brain_update:
             updates["engagement_brain"] = brain_update
             try:
@@ -4118,6 +4121,45 @@ class AgentOrchestrator:
             logger.info("Coverage from traffic: %d cell(s) settled", closed)
             return brain
         return None
+
+    def _queue_passive_signals(self, brain: Any) -> Optional[Dict[str, Any]]:
+        """Queue leads from recorded traffic without sending requests
+        (passive_signals.py), on the AGENT_COVERAGE_FROM_TRAFFIC_SECONDS
+        interval. Returns the updated brain when a lead was added, else None."""
+        interval = float(getattr(settings, "AGENT_COVERAGE_FROM_TRAFFIC_SECONDS", 30) or 0)
+        if (not getattr(settings, "AGENT_PASSIVE_SIGNALS", True) or interval <= 0
+                or not isinstance(brain, dict)):
+            return None
+        now = time.monotonic()
+        if now - float(getattr(self, "_passive_signals_at", 0.0) or 0.0) < interval:
+            return None
+        self._passive_signals_at = now
+        try:
+            from app.services.agent.engagement_brain import engagement_brain_from_dict
+            from app.services.agent.evidence_store import evidence_store
+            from app.services.agent.passive_signals import queue_passive_leads
+
+            store = evidence_store(self.tool_manager)
+            scanned = getattr(self, "_passive_scanned", None)
+            if scanned is None:
+                scanned = self._passive_scanned = set()
+            records = store.records
+            fresh = (records[rid] for rid in list(records) if rid not in scanned)
+            parsed = engagement_brain_from_dict(brain)
+            added = queue_passive_leads(parsed, fresh, scanned)
+        except Exception:
+            logger.exception("passive traffic signals failed")
+            return None
+        if not added:
+            return None
+        logger.info("Passive traffic signals: %d lead(s) queued", len(added))
+        try:
+            from app.services.agent.penetration_task_graph import sync_graph_from_brain
+
+            sync_graph_from_brain(parsed)
+        except Exception:
+            logger.debug("task graph sync after passive signals failed", exc_info=True)
+        return parsed.to_dict()
 
     def _save_final_snapshot(self, state: AgentState, brain: Optional[Dict[str, Any]] = None) -> None:
         """Save the run's state when it ends, however it ends.

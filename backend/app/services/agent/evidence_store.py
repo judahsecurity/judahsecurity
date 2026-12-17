@@ -354,6 +354,14 @@ class EvidenceStore:
         success: bool = True,
     ) -> str:
         run = verification_run.get()
+        # Redaction erases JWTs and known secret formats: read their passive
+        # markers (kinds and hashes, never values) from the raw payload first.
+        try:
+            from app.services.agent.passive_signals import raw_markers
+
+            passive = raw_markers(payload)
+        except Exception:
+            passive = []
         clean = redact_artifact(payload)
         encoded = json.dumps(clean, default=str, sort_keys=True)
         truncated = len(encoded.encode()) > 2 * 1024 * 1024
@@ -387,6 +395,7 @@ class EvidenceStore:
             "revision": run.revision if run else 0,
             "sha256": hashlib.sha256(encoded.encode()).hexdigest(),
             "payload": clean,
+            "passive": passive,
             "truncated": truncated,
             "size_bytes": len(json.dumps(clean, default=str).encode()),
             "storage_sha256": hashlib.sha256(

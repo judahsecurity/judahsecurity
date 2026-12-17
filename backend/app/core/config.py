@@ -415,6 +415,11 @@ class Settings(BaseSettings):
     # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
     # most this often, in seconds; 0 turns it off.
     AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30
+    # Queue leads from recorded traffic without sending requests
+    # (passive_signals.py): reflected CORS with credentials, weak JWT headers,
+    # secrets and stack traces in responses, reflected parameters. Each is an
+    # open hypothesis, never a finding. Runs on the same interval as above.
+    AGENT_PASSIVE_SIGNALS: bool = True
     # Idle planning turns go to the hunt engine (when it has something new to
     # plan) from this many in a row, at most AGENT_HUNT_IDLE_HANDOFFS per run.
     AGENT_HUNT_HANDOFF_AFTER_IDLE: int = 2
