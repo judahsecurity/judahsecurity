@@ -214,3 +214,46 @@ def test_get_attack_paths_uses_raw_records_and_caps_depth(monkeypatch):
     assert service.get_attack_paths(ORG, max_depth=4, limit=5) == []
     assert "CAN_REACH|FORWARDS_TO*1..4]" in captured["cypher"]
     assert captured["params"] == {"org_id": ORG, "target_id": None, "limit": 5}
+
+
+def test_failed_page_disables_prune():
+    from app.services.graph_connectivity import ConnectivitySync
+
+    class FailingOnce(RecordingSession):
+        def __init__(self):
+            super().__init__()
+            self.fail = True
+
+        def run(self, query, params=None):
+            if query == EXPOSURE_IP_QUERY and self.fail:
+                self.fail = False
+                raise RuntimeError("neo4j hiccup")
+            super().run(query, params)
+
+    session = FailingOnce()
+    writer = ConnectivitySync(session, ORG)
+    try:
+        writer.add_assets([asset(1, ips=["8.8.4.4"], ports=[port(443, "8.8.4.4")])])
+    except RuntimeError:
+        pass
+    writer.add_assets([asset(2, ips=["8.8.8.8"], ports=[port(443, "8.8.8.8")])])
+    writer.finish(full=True)
+
+    assert PRUNE_QUERY not in [query for query, _ in session.calls]
+    assert writer.assets_seen == 2
+
+
+def test_pages_share_one_sync_id_and_prune_once():
+    from app.services.graph_connectivity import ConnectivitySync
+
+    session = RecordingSession()
+    writer = ConnectivitySync(session, ORG)
+    writer.add_assets([asset(1, ips=["8.8.4.4"], ports=[port(443, "8.8.4.4")])])
+    writer.add_assets([asset(2, ips=["8.8.8.8"], ports=[port(80, "8.8.8.8")])])
+    counts = writer.finish(full=True)
+
+    queries = [query for query, _ in session.calls]
+    assert queries.count(INTERNET_NODE_QUERY) == 1
+    assert queries.count(PRUNE_QUERY) == 1 and queries[-1] == PRUNE_QUERY
+    assert len({params["sync_id"] for _, params in session.calls[1:]}) == 1
+    assert counts["exposure_ip"] == 2 and counts["host"] == 2

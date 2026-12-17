@@ -172,7 +172,7 @@ def build_connectivity_rows(
                 port_evidence = "reported"
             protocol = _enum_value(getattr(ps, "protocol", None)) or "tcp"
             key = f"{org_id}:exposure:{ip}:{ps.port}/{protocol}"
-            row = {"key": key, "ip": ip, "props": {
+            row = {"key": key, "ip": ip, "rank": EVIDENCE_RANK[port_evidence], "props": {
                 "organization_id": org_id, "hop": "exposure", "source": port_source,
                 "evidence": port_evidence, "port": ps.port, "protocol": protocol,
                 "service": getattr(ps, "service_name", None),
@@ -242,7 +242,9 @@ MATCH (i:Internet {organization_id: $org_id})
 UNWIND $rows AS row
 MATCH (ip:IP {address: row.ip})
 MERGE (i)-[r:CAN_REACH {key: row.key}]->(ip)
-SET r += row.props, r.sync_id = $sync_id
+WITH r, row
+WHERE coalesce(r.sync_id, '') <> $sync_id OR row.rank >= coalesce(r.evidence_rank, -1)
+SET r += row.props, r.evidence_rank = row.rank, r.sync_id = $sync_id
 RETURN count(r) AS written
 """
 
@@ -280,6 +282,64 @@ DELETE r
 """
 
 
+class ConnectivitySync:
+    """Write reachability edges page by page under one sync id.
+
+    Graph sync streams assets in bounded pages, so edges are written as each
+    page is processed instead of collecting every asset first. ``finish``
+    writes the organization-wide inputs (Wiz endpoints, provider path steps)
+    and, on a full sync, prunes edges this run did not touch. A page that
+    failed to write disables pruning, so a partial run never deletes edges.
+    """
+
+    def __init__(self, session: Any, org_id: int):
+        self.session = session
+        self.org_id = org_id
+        self.sync_id = uuid.uuid4().hex
+        self.counts = {"lateral": 0, "exposure_ip": 0, "exposure_asset": 0, "host": 0}
+        self.assets_seen = 0
+        self.failed = False
+        self._internet_ready = False
+
+    def _write(self, rows: dict[str, list[dict[str, Any]]]) -> None:
+        if not self._internet_ready:
+            self.session.run(INTERNET_NODE_QUERY, {"org_id": self.org_id})
+            self._internet_ready = True
+        for name, query in (
+            ("exposure_ip", EXPOSURE_IP_QUERY),
+            ("exposure_asset", EXPOSURE_ASSET_QUERY),
+            ("host", HOST_QUERY),
+            ("lateral", LATERAL_QUERY),
+        ):
+            if rows[name]:
+                self.session.run(query, {"org_id": self.org_id, "rows": rows[name], "sync_id": self.sync_id})
+                self.counts[name] += len(rows[name])
+
+    def add_assets(self, assets: Iterable[Any]) -> None:
+        assets = list(assets)
+        self.assets_seen += len(assets)
+        try:
+            self._write(build_connectivity_rows(assets, self.org_id))
+        except Exception:
+            self.failed = True
+            raise
+
+    def finish(
+        self,
+        wiz_endpoints: Iterable[Any] = (),
+        path_steps: Iterable[Any] = (),
+        full: bool = False,
+    ) -> dict[str, int]:
+        try:
+            self._write(build_connectivity_rows([], self.org_id, wiz_endpoints, path_steps))
+        except Exception:
+            self.failed = True
+            raise
+        if full and not self.failed:
+            self.session.run(PRUNE_QUERY, {"org_id": self.org_id, "sync_id": self.sync_id})
+        return dict(self.counts)
+
+
 def sync_connectivity(
     session: Any,
     org_id: int,
@@ -288,21 +348,10 @@ def sync_connectivity(
     full: bool = False,
     path_steps: Iterable[Any] = (),
 ) -> dict[str, int]:
-    """Write reachability edges. ``full`` prunes edges not seen in this run."""
-    rows = build_connectivity_rows(assets, org_id, wiz_endpoints, path_steps)
-    sync_id = uuid.uuid4().hex
-    session.run(INTERNET_NODE_QUERY, {"org_id": org_id})
-    for name, query in (
-        ("exposure_ip", EXPOSURE_IP_QUERY),
-        ("exposure_asset", EXPOSURE_ASSET_QUERY),
-        ("host", HOST_QUERY),
-        ("lateral", LATERAL_QUERY),
-    ):
-        if rows[name]:
-            session.run(query, {"org_id": org_id, "rows": rows[name], "sync_id": sync_id})
-    if full:
-        session.run(PRUNE_QUERY, {"org_id": org_id, "sync_id": sync_id})
-    return {name: len(value) for name, value in rows.items()}
+    """Write reachability edges for one batch. ``full`` prunes edges not seen in this run."""
+    writer = ConnectivitySync(session, org_id)
+    writer.add_assets(assets)
+    return writer.finish(wiz_endpoints, path_steps, full=full)
 
 
 def load_wiz_endpoints(db: Any, org_id: int) -> list[Any]:

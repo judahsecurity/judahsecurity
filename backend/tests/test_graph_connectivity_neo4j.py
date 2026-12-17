@@ -223,3 +223,58 @@ def test_query_records_keeps_path_objects_for_the_route(graph):
 
     assert hasattr(records[0]["path"], "nodes")  # what /graph/attack-paths needs
     assert not hasattr(flattened[0]["path"], "nodes")  # why query() could never feed it
+
+
+def test_paged_organization_sync_keeps_reachability_across_pages(graph, monkeypatch):
+    """End to end: SQL inventory -> paged sync_organization -> Neo4j paths.
+
+    Regression: with paged graph sync, connectivity ran after the loop on the
+    (empty) last page, so a full sync wrote no edges and pruned all of them.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db.database import Base
+    from app.models.organization import Organization
+    from app.services import graph_service
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    with Session() as db:
+        org = Organization(name="paged-org")
+        db.add(org)
+        db.flush()
+        org_id = org.id
+        # Filler first so the VIP, the VM behind it and the site land on different pages.
+        for i in range(5):
+            db.add(Asset(organization_id=org_id, asset_type=AssetType.SUBDOMAIN, value=f"filler-{i}.example.com",
+                         name=f"filler-{i}", status=AssetStatus.DISCOVERED, ip_addresses=[f"10.50.0.{i + 1}"]))
+        vip = Asset(organization_id=org_id, asset_type=AssetType.IP_ADDRESS, value="8.8.4.4", name="vip",
+                    status=AssetStatus.DISCOVERED, ip_addresses=["8.8.4.4"], in_scope=True,
+                    metadata_={"f5_pool_members": [{"ip": "10.0.0.5", "port": 8443}]})
+        db.add(vip)
+        db.flush()
+        db.add(PortService(asset_id=vip.id, port=443, protocol=Protocol.TCP, state=PortState.OPEN,
+                           scanned_ip="8.8.4.4", discovered_by="naabu", service_name="https"))
+        for i in range(3):
+            db.add(Asset(organization_id=org_id, asset_type=AssetType.SUBDOMAIN, value=f"pad-{i}.example.com",
+                         name=f"pad-{i}", status=AssetStatus.DISCOVERED))
+        vm = Asset(organization_id=org_id, asset_type=AssetType.CLOUD_RESOURCE, value="i-0paged", name="vm",
+                   status=AssetStatus.DISCOVERED, ip_addresses=["10.0.0.5"], metadata_={"wiz": {"id": "vm-p"}})
+        db.add(vm)
+        db.flush()
+        db.add(Vulnerability(asset_id=vm.id, title="rce", severity=Severity.CRITICAL,
+                             status=VulnerabilityStatus.OPEN, cve_id="CVE-2025-0009", detected_by="nuclei"))
+        db.commit()
+
+    monkeypatch.setattr(graph_service, "SessionLocal", Session)
+    monkeypatch.setattr(graph_service, "GRAPH_SYNC_BATCH_SIZE", 2)
+
+    for _ in range(2):  # the second full sync must not prune the first one's edges
+        assert graph.sync_organization(org_id)["error"] is None
+        paths = graph.get_attack_paths(org_id)
+        assert [p["assets"] for p in paths] == [["Internet", "8.8.4.4", "10.0.0.5", "i-0paged"]]
+        assert paths[0]["target_cve"] == "CVE-2025-0009"
+    engine.dispose()

@@ -29,6 +29,7 @@ from app.models.technology import Technology
 from app.services.graph_identity import canonical_script_url, script_key
 from app.services.graph_connectivity import (
     REACHABILITY_PATHS_QUERY,
+    ConnectivitySync,
     load_exposure_path_steps,
     load_wiz_endpoints,
     serialize_reachability_path,
@@ -246,6 +247,7 @@ class GraphService:
             last_asset_id = 0
             
             with self.session() as session:
+                connectivity = ConnectivitySync(session, organization_id)
                 while True:
                     # Eager-load relationships for a bounded page. Loading the
                     # whole organization retains every ORM object in memory for
@@ -261,16 +263,20 @@ class GraphService:
                     for asset in assets:
                         self._sync_asset(session, asset, organization_id)
                         synced += 1
+                    # Reachability layer for this page: Internet → IP → (F5) → Asset
+                    try:
+                        connectivity.add_assets(assets)
+                    except Exception as exc:  # noqa: BLE001 — never fail the inventory sync
+                        logger.warning(f"Connectivity sync error for org {organization_id}: {exc}")
                     last_asset_id = assets[-1].id
                     db.expunge_all()
                     del assets
                 # RedAmon-style: logical links between subdomains on same IP
                 if asset_values is None:
                     self._create_same_ip_links(session, organization_id)
-                # Reachability layer: Internet → IP → (F5) → Asset
+                # Organization-wide reachability inputs, then prune on a full sync
                 try:
-                    sync_connectivity(
-                        session, organization_id, assets,
+                    connectivity.finish(
                         wiz_endpoints=load_wiz_endpoints(db, organization_id),
                         path_steps=load_exposure_path_steps(db, organization_id),
                         full=asset_values is None,
