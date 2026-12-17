@@ -2236,16 +2236,28 @@ async def _run_specialist_body(
         # so they cannot reset the run they belong to.
         loop_refusals = []
         try:
-            from app.services.agent.loop_guard import Attempt, check_before_call
+            from app.services.agent.loop_guard import (
+                Attempt,
+                check_before_call,
+                engagement_history,
+            )
 
             history = [
                 Attempt(tool=t.tool, args=t.args or {}, success=t.success,
                         error=t.error or "", output=t.summary or "")
                 for t in report.tool_calls
             ]
+            # Earlier specialists of this engagement: a deterministic failure
+            # or a constant-gate sweep they already hit is not re-run by every
+            # new specialist round. Identical successes are only refused within
+            # one specialist, which has the answer in its context.
+            shared = engagement_history(tools_manager)
             sendable = []
             for tc in tool_calls:
-                verdict = check_before_call(tc.get("tool", ""), tc.get("args") or {}, history)
+                tc_tool, tc_args = tc.get("tool", ""), tc.get("args") or {}
+                verdict = check_before_call(tc_tool, tc_args, history)
+                if verdict is None and shared:
+                    verdict = check_before_call(tc_tool, tc_args, shared, no_progress=False)
                 if verdict is None:
                     sendable.append(tc)
                 else:
@@ -2300,6 +2312,16 @@ async def _run_specialist_body(
 
         for tc, tr in zip(tool_calls, tool_results):
             report.tool_calls.append(tr)
+        try:
+            from app.services.agent.loop_guard import Attempt, record_engagement_attempts
+
+            record_engagement_attempts(tools_manager, (
+                Attempt(tool=tr.tool, args=tc.get("args") or {}, success=tr.success,
+                        error=tr.error or "", output=tr.summary or "")
+                for tc, tr in zip(tool_calls, tool_results)
+            ))
+        except Exception:
+            logger.debug("fireteam %s: engagement loop history not recorded", profile.name, exc_info=True)
         if peer_board is not None:
             peer_board.record(run_key, profile.name, tool_results)
 

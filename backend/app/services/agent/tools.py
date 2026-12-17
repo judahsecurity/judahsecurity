@@ -8364,11 +8364,79 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             )
         return self._sandbox_result_text(result)
 
+    # ------------------------------------------------------------------
+    # Probe reuse: an identical sandbox script is not re-sent to the target.
+    # ------------------------------------------------------------------
+
+    _PROBE_SCRIPT_FILE = re.compile(
+        r"""(?:^|[\s;&|(])(?:python3?|bash|sh|node|ruby|perl|php)?\s*(?:\./)?([\w./-]+\.(?:py|sh|js|rb|pl|php))\b"""
+    )
+
+    @classmethod
+    def _probe_reusable(cls, command: str) -> bool:
+        """True when ``command`` is self-contained, so its text fixes what it sends.
+
+        A command that runs a script file written by an earlier call can send
+        something new with the same text, so it is never reused; one that
+        writes the file itself (heredoc, echo, tee) is.
+        """
+        text = str(command or "")
+        if not text.strip():
+            return False
+        for name in set(cls._PROBE_SCRIPT_FILE.findall(text)):
+            written = re.search(
+                rf"(?:>>?|\btee(?:\s+-a)?)\s*['\"]?{re.escape(name)}\b", text,
+            )
+            if not written:
+                return False
+        return True
+
+    def _probe_memo(self) -> Dict[str, Dict[str, Any]]:
+        memo = getattr(self, "_sandbox_probe_memo", None)
+        if not isinstance(memo, dict):
+            memo = {}
+            self._sandbox_probe_memo = memo
+        return memo
+
+    def _probe_memo_key(self, kind: str, command: str, hosts: Any) -> str:
+        import hashlib
+
+        raw = json.dumps([kind, str(command or "").strip(), hosts,
+                          self._probe_method_policy()], sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+    def _reused_probe(self, key: str) -> Optional[str]:
+        prior = self._probe_memo().get(key)
+        if not prior:
+            return None
+        prior["reuse_count"] = int(prior.get("reuse_count") or 0) + 1
+        result = dict(prior["result"])
+        result["reused"] = True
+        result["reuse_note"] = (
+            "This exact script already ran in this assessment, so its earlier result is "
+            "returned and no request was sent. The evidence IDs below are from that run. "
+            "Change the script to test something new; to deliberately send it again "
+            "(the target's state changed, e.g. after logging in), pass rerun_reason."
+        )
+        return self._sandbox_result_text(result)
+
+    def _remember_probe(self, key: str, result: Dict[str, Any]) -> None:
+        if result.get("error") or result.get("timed_out") or result.get("ok") is False:
+            return
+        exit_code = result.get("exit_code", result.get("returncode", 0))
+        if exit_code not in (0, None):
+            return
+        memo = self._probe_memo()
+        memo[key] = {"result": result}
+        if len(memo) > 500:
+            memo.pop(next(iter(memo)))
+
     async def sandbox_shell(
         self,
         command: str,
         allowed_hosts: Optional[str] = None,
         timeout_sec: float = 60,
+        rerun_reason: str = "",
         **kwargs: Any,
     ) -> str:
         """Run a shell command in the isolated probe runner (bash, curl, jq,
@@ -8381,7 +8449,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         only; SYN/UDP/OS detection are unavailable); connections are logged in
         tcp. Inside a hunt task, files persist between calls in the task's own
         workspace (your working directory and HOME), so you can write a script
-        once and rerun it; outside one, each call starts empty.
+        once and rerun it; outside one, each call starts empty. A command
+        identical to one that already succeeded returns the earlier result
+        without sending requests; set rerun_reason to send it again.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_shell
 
@@ -8390,6 +8460,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "error": "sandbox_shell_disabled",
                 "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_SHELL=true.",
             })
+        memo_key = ""
+        if self._probe_reusable(command):
+            memo_key = self._probe_memo_key("shell", command, self._probe_scope_hosts(allowed_hosts))
+            if not str(rerun_reason or "").strip():
+                reused = self._reused_probe(memo_key)
+                if reused is not None:
+                    return reused
         result = await run_sandbox_shell(
             command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
             method_policy=self._probe_method_policy(),
@@ -8408,6 +8485,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
             )
+        if memo_key:
+            self._remember_probe(memo_key, result)
         return self._sandbox_result_text(result)
 
     async def sandbox_browser(
@@ -8415,6 +8494,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         script: str,
         allowed_hosts: Optional[str] = None,
         timeout_sec: float = 90,
+        rerun_reason: str = "",
         **kwargs: Any,
     ) -> str:
         """Run a Playwright (Python, sync API) script in headless Chromium in the
@@ -8432,6 +8512,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         sinks, client-side template injection, prototype pollution and
         client-side redirects; prove a finding with the structured browser
         checks, which the independent verifier replays. Print results to stdout.
+        A script identical to one that already succeeded returns the earlier
+        result without sending requests; set rerun_reason to send it again.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_browser
 
@@ -8442,6 +8524,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_BROWSER=true.",
             })
         hosts = self._probe_scope_hosts(allowed_hosts)
+        memo_key = self._probe_memo_key("browser", script, hosts) if str(script or "").strip() else ""
+        if memo_key and not str(rerun_reason or "").strip():
+            reused = self._reused_probe(memo_key)
+            if reused is not None:
+                return reused
         result = await run_sandbox_browser(
             script, allowed_hosts=hosts, timeout_sec=timeout_sec,
             method_policy=self._probe_method_policy(),
@@ -8459,6 +8546,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "a client-side issue, run the matching structured browser check so the "
                 "independent verifier can replay it."
             )
+        if memo_key:
+            self._remember_probe(memo_key, result)
         return self._sandbox_result_text(result)
 
     def _probe_method_policy(self) -> Optional[Dict[str, Any]]:
