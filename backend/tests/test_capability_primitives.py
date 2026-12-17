@@ -76,3 +76,53 @@ async def test_tool_updates_brain_and_skill_pack_attached():
     stored = engagement_brain_from_dict(manager._engagement_brain)
     assert any(h.methodology_id == "primitive_chain:leak_to_api" for h in stored.hypotheses)
     assert "Capability chains" in skill_pack_for("api_authz")
+
+
+# --- Phase 3 (docs/PROWL_ARTEX_GAPS.md): chains from verified proof, not prose ---
+
+
+@pytest.mark.parametrize("evidence", [
+    "No API key exposed in the bundle",
+    "Checked for hardcoded credentials: none; access token was not found",
+    "Potential source map leak, unconfirmed",
+    "stack trace ruled out after retest",
+])
+def test_negated_evidence_grants_no_primitive(evidence):
+    from app.services.agent.capability_primitives import SOURCE_OR_CONFIG
+
+    held = primitives_from_text("Reflected XSS in search", evidence=evidence)
+    assert held == {VICTIM_BROWSER}
+    assert SECRET not in held and SOURCE_OR_CONFIG not in held
+
+
+def test_hedged_claim_grants_no_class_primitive():
+    from app.services.agent.capability_primitives import SERVER_FETCH
+
+    assert SERVER_FETCH not in primitives_from_text("Potential SSRF via url parameter")
+    assert SERVER_FETCH in primitives_from_text("SSRF via url parameter")
+
+
+def test_confirmed_candidate_class_beats_prose():
+    from app.services.agent.capability_primitives import READ_DATA, SERVER_FETCH
+
+    brain = EngagementBrain()
+    brain.hypotheses = [_hyp("h1", "Input handling on /search",
+                             evidence="no SSRF; the url is never fetched")]
+    brain.candidates = [
+        {"id": "c1", "status": "confirmed", "hypothesis_id": "h1",
+         "title": "Search parameter", "vulnerability_class": "sqli"},
+        {"id": "c2", "status": "refuted", "vulnerability_class": "ssrf", "title": "SSRF"},
+        {"id": "c3", "status": "confirmed", "vulnerability_class": "ssrf", "title": "Fetcher"},
+    ]
+    held = brain_primitives(brain)
+    assert held[READ_DATA] == ["h1"]
+    assert held[SERVER_FETCH] == ["candidate:c3"]
+
+
+def test_single_step_escalations_queue_from_verified_ssrf():
+    brain = EngagementBrain()
+    brain.candidates = [{"id": "c1", "status": "confirmed",
+                         "vulnerability_class": "ssrf", "title": "Image fetcher"}]
+    out = queue_chain_hypotheses(brain, target="https://app.test")
+    assert [h.methodology_id for h in out["queued"]] == ["primitive_chain:ssrf_to_internal"]
+    assert out["queued"][0].parent_finding == "candidate:c1"

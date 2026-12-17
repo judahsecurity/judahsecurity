@@ -115,29 +115,44 @@ and which hypothesis the sweep belonged to.
 - a restated variant is refused, while another identity and chain cards are admitted
 - a reopen needs fresh evidence and a reason, and proof wins over a kill
 
-## Phase 3: chains from proven facts, not from text
+## Phase 3: chains from verified proof, not prose — done
 
-**Problem.** `capability_primitives.primitives_from_text` (`capability_primitives.py:159`)
-runs keyword regexes over `hyp.title + hyp.evidence` for proven hypotheses. There is no
-negation handling. Evidence such as "not vulnerable to SSRF" or "potential RCE, unconfirmed"
-can grant a primitive and queue a chain card.
-
-ARTEX unlocks chains only from observed facts that the target didn't author, and filters
-"no RCE" or "potential RCE" with negation regexes (`chain_perceptor.go`).
+**Problem.** `capability_primitives.brain_primitives` ran keyword regexes over
+`title + evidence` of proven hypotheses, with no handling for negation. Verifier prose such as
+"No API key exposed" granted a `secret` primitive and could queue a chain card. Confirmed
+finding candidates, which carry an explicit `vulnerability_class`, were never consulted.
 
 **Change.**
-1. Derive primitives from the **typed proof kind** of verified findings (the kinds in
-   `proof_policy.validate_proof`) and from validated credentials. Stop reading free text for
-   them.
-2. Keep the text path only as a fallback for hypotheses with no proof kind, behind a negation
-   filter. Port the patterns from ARTEX's `nonConfirmedRCEPrefixRe` and its suffix
-   counterpart.
-3. Compare Prowl's `ChainPattern` set with ARTEX's 8 rules and add the missing ones. Likely
-   candidates are `multi_account_bola_matrix` (2 or more identities: replay A's objects as B
-   and as anon) and `lfi_to_secret_or_rce`.
+1. **Confirmed candidates first.** `brain_primitives` reads `brain.candidates` with status
+   `confirmed`. It maps their `vulnerability_class`, or failing that their `test_type`,
+   through an alias table: sqli → sql_injection, idor/bola/authz → authorization,
+   lfi → path_traversal, and so on. A confirmed candidate speaks for its hypothesis, so that
+   hypothesis's prose is not read.
+2. **Negation filter.** A proven hypothesis with no confirmed candidate falls back to text.
+   The class comes from the title (the claim) only. A keyword counts only if it is not
+   negated or hedged within three words, before or after. The rule is
+   `capability_primitives.affirmed`, after ARTEX's `nonConfirmedRCEPrefixRe` and its suffix
+   counterpart. Examples that no longer count: "no API key exposed", "potential SSRF",
+   "stack trace ruled out".
+3. **Four single-step escalation patterns** from ARTEX's chain rules:
+   - `read_to_secrets` (lfi_to_secret_or_rce)
+   - `ssrf_to_internal` (ssrf_to_internal_pivot)
+   - `sqli_to_auth` (sqli_to_auth_or_exec)
+   - `upload_to_exec_or_xss`, with a new `upload` primitive from `file_upload`
 
-**Tests.** Negated evidence grants no primitive, and a verified SSRF proof kind unlocks the
-internal-pivot chain.
+   ARTEX's `xss_to_privileged_action` was already covered by `xss_to_admin_action`.
+   `multi_account_bola_matrix` is covered by `authorization_engine`, which builds the
+   identity × operation matrix. `ai_surface_oob_chain` is based on an observed surface, not
+   on a proof, so it fits Phase 5.
+
+**Tests.** Eight new tests in `tests/test_capability_primitives.py`:
+- negated and hedged evidence grants nothing
+- a confirmed class beats prose
+- refuted candidates don't count
+- a verified SSRF queues `ssrf_to_internal`
+
+**Trade-off.** Each verified file read, SSRF, SQLi or upload now queues one escalation card.
+That is more follow-up work by design. Each card still needs its own receipts.
 
 ## Phase 4: proof for findings outside the typed proof kinds
 
