@@ -2573,6 +2573,12 @@ def apply_verdict(
     if cand.hypothesis_id and verdict == "confirmed":
         from app.services.agent.engagement_brain import update_hypothesis
         update_hypothesis(brain, cand.hypothesis_id, status="proven", evidence=evidence)
+    if verdict == "confirmed":
+        # Site-wide hypotheses of the same class (the threat model's
+        # "injection" one for a confirmed SQLi or XSS) are proven too, even
+        # if an earlier specialist closed them as negative.
+        from app.services.agent.engagement_brain import promote_hypotheses_for_confirmed
+        promote_hypotheses_for_confirmed(brain, cand.to_dict())
     for cell in brain.authorization_matrix:
         if cell.get('hypothesis_id') != cand.hypothesis_id:
             continue

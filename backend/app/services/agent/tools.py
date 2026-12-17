@@ -11298,8 +11298,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
         The target request remains subject to assessment scope and identity
         controls. ``location`` may be query, query_template, header, body_json,
-        body_form, or raw; raw bodies must contain ``{{callback_url}}``. A
-        callback returns a proof object ready for ``record_verify_verdict``.
+        body_form, or raw. A raw body needs ``{{callback_url}}`` where the
+        callback goes, except plain XML: for XXE pass the request's normal XML
+        and, in ``field``, the element to replace (default: the first text
+        node); the server adds the external entity. A callback returns a
+        proof object ready for ``record_verify_verdict``.
 
         When ``sql_family`` is set (mysql/postgresql/oracle/sqlserver), the
         server builds a bounded, server-owned out-of-band SQLi payload for the
@@ -12301,7 +12304,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         status = (status or "").strip().lower()
         if status not in ("open", "in_progress", "proven", "killed"):
             return json.dumps(
-                {"error": "status must be one of open|in_progress|proven|killed"},
+                {"error": "status must be one of open|in_progress|proven|killed",
+                 "hint": "For an inconclusive or blocked result, leave the hypothesis open and "
+                         "call record_surface_coverage(status='inconclusive', reason=...) "
+                         "with the proof gap."},
                 indent=2,
             )
         if status == "proven":
@@ -12314,6 +12320,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        if status == "killed":
+            from app.services.agent.engagement_brain import contradicting_signals
+
+            hyp_row = next((h for h in brain.hypotheses
+                            if h.id == hypothesis_id or h.title == hypothesis_id), None)
+            contradictions = contradicting_signals(brain, hyp_row) if hyp_row else []
+            if contradictions:
+                return json.dumps({
+                    "error": "hypothesis_contradicted",
+                    "detail": "Confirmed results in this hypothesis's class and scope disprove "
+                              "a negative. Leave it for independent verification to mark proven.",
+                    "contradictions": contradictions[:10],
+                }, indent=2)
         hyp = _update(brain, hypothesis_id, status=status, evidence=evidence)
         if not hyp:
             return json.dumps(

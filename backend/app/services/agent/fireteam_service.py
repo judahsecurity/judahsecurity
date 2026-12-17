@@ -2497,6 +2497,10 @@ async def _safe_invoke(
         if denied:
             return denied_receipt(denied)
     started_at = time.time()
+    from app.services.agent.evidence_store import current_hypothesis_id
+
+    assigned = list(getattr(getattr(budget, "directive", None), "hypothesis_ids", None) or [])
+    hyp_token = current_hypothesis_id.set(assigned[0] if len(assigned) == 1 else "")
     try:
         result = await tools_manager.execute(tool_name, args or {})
         success = bool(result.get("success"))
@@ -2510,7 +2514,8 @@ async def _safe_invoke(
         ids = re.findall(r'"evidence_id"\s*:\s*"([a-f0-9]+)"', summary)
         store = evidence_store(tools_manager)
         ids = [i for i in ids if i in store.records and store.records[i]["kind"] == "http_exchange"
-               and store.records[i]["hypothesis_id"] == (args or {}).get("hypothesis_id", "")
+               and store.records[i]["hypothesis_id"] == ((args or {}).get("hypothesis_id")
+                                                         or current_hypothesis_id.get())
                and store.records[i]["payload"].get("response", {}).get("status", 500) < 500]
         if success and tool_name == "scoped_input_probe_assigned":
             # This tool receives a leased coverage cell, rather than a
@@ -2559,6 +2564,8 @@ async def _safe_invoke(
             error=str(exc),
             started_at=started_at,
         )
+    finally:
+        current_hypothesis_id.reset(hyp_token)
 
 
 def _stringify_tool_result(result: Any) -> str:
