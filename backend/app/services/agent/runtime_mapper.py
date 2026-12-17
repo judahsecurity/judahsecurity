@@ -248,7 +248,7 @@ def ingest_capability_map_operations(brain, cmap: dict) -> list[dict]:
 def ingest_operations(
     brain, requests: list[dict], *, identity="anonymous", source="runtime"
 ) -> list[dict]:
-    from app.services.agent.engagement_brain import Hypothesis
+    from app.services.agent.engagement_brain import Hypothesis, add_hypothesis
     from app.services.agent.penetration_task_graph import sync_graph_from_brain
 
     incoming = [
@@ -265,7 +265,7 @@ def ingest_operations(
         hid = "operation-" + op["id"]
         if hid in known:
             continue
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=f"Assess {op['protocol']} {op['method']} {op['path']}",

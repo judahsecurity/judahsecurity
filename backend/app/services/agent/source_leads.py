@@ -310,7 +310,7 @@ def ingest_source_leads(
     limit: int = MAX_LEADS,
 ) -> List[str]:
     """Add one open hypothesis per new lead; return the new hypothesis ids."""
-    from app.services.agent.engagement_brain import Hypothesis
+    from app.services.agent.engagement_brain import Hypothesis, add_hypothesis
 
     known = {h.id for h in brain.hypotheses}
     added: List[str] = []
@@ -325,7 +325,7 @@ def ingest_source_leads(
         target = urljoin(base_url.rstrip("/") + "/", route.lstrip("/")) if (base_url and route) else base_url
         location = f"{lead.get('path')}:{lead.get('line')}"
         where = f" reached via {route}" if route else ""
-        brain.hypotheses.append(Hypothesis(
+        admitted = add_hypothesis(brain, Hypothesis(
             id=hid,
             title=f"Source lead: {cls} at {location}{where}"[:200],
             assumption=(
@@ -354,7 +354,8 @@ def ingest_source_leads(
             owasp=str(lead.get("owasp") or ""),
         ))
         known.add(hid)
-        added.append(hid)
+        if admitted:
+            added.append(hid)
     return added
 
 

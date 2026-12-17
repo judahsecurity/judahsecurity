@@ -761,7 +761,11 @@ def test_kill_records_untested_dimensions_and_prompt_shows_blindspots():
     assert "method:POST" in hyp.untested_dimensions
     text = format_engagement_brain_for_prompt(brain.to_dict())
     assert "Blindspots" in text and "identity:admin" in text
-    reopened = update_hypothesis(brain, "h-idor", status="open")
+    reopened = update_hypothesis(
+        brain, "h-idor", status="open",
+        reopen_reason="new admin session", new_evidence_ids=["ev-2"],
+    )
+    assert reopened.status == "open"
     assert reopened.untested_dimensions == []
 
 
@@ -793,3 +797,76 @@ def test_advisory_write_cannot_settle():
         record_surface_coverage(
             _kill_brain(), path="/api/orders", status="tested_clean", advisory=True,
         )
+
+
+# --- Phase 2 (docs/PROWL_ARTEX_GAPS.md): dead ideas stay dead ---
+
+
+def _hyp(hid, title, **kw):
+    from app.services.agent.engagement_brain import Hypothesis
+
+    base = dict(
+        id=hid, title=title, assumption="", test="", pass_criteria="",
+        kill_criteria="", specialist="api_authz",
+        target="https://app.test/api/orders/123", identity="alice",
+    )
+    base.update(kw)
+    return Hypothesis(**base)
+
+
+def _killed_brain():
+    brain = _kill_brain()
+    brain.hypotheses[0].target = "https://app.test/api/orders/77"
+    update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403 as alice",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    return brain
+
+
+def test_hypothesis_fingerprint_ignores_wording_and_ids():
+    from app.services.agent.engagement_brain import hypothesis_fingerprint
+
+    a = _hyp("a", "IDOR on orders")
+    b = _hyp("b", "BOLA: alice reads another user's order",
+             target="https://app.test/api/orders/9")
+    assert hypothesis_fingerprint(a) and hypothesis_fingerprint(a) == hypothesis_fingerprint(b)
+    assert hypothesis_fingerprint(_hyp("c", "IDOR on orders", identity="admin")) != hypothesis_fingerprint(a)
+    assert hypothesis_fingerprint(_hyp("d", "Reflected XSS on orders")) != hypothesis_fingerprint(a)
+    # An unclear class never fingerprints, so it never collides.
+    assert hypothesis_fingerprint(_hyp("e", "Something odd on orders")) == ""
+
+
+def test_restated_killed_hypothesis_is_not_added():
+    from app.services.agent.engagement_brain import add_hypothesis
+
+    brain = _killed_brain()
+    before = len(brain.hypotheses)
+    assert add_hypothesis(brain, _hyp("h-bola", "BOLA on another user's order")) is False
+    assert len(brain.hypotheses) == before
+    # Another identity is a blindspot, not a restatement.
+    assert add_hypothesis(brain, _hyp("h-admin", "IDOR on orders", identity="admin")) is True
+    # Chain cards carry new mechanics from a proven parent.
+    assert add_hypothesis(brain, _hyp("h-chain", "IDOR on orders", source="chain")) is True
+
+
+def test_killed_hypothesis_reopens_only_with_new_evidence():
+    from app.services.agent.engagement_brain import reopen_refusal
+
+    brain = _killed_brain()
+    hyp = brain.hypotheses[0]
+    assert hyp.kill_evidence_ids == ["ev-1"]
+    assert reopen_refusal(hyp, "in_progress")
+    assert update_hypothesis(brain, "h-idor", status="in_progress").status == "killed"
+    assert update_hypothesis(
+        brain, "h-idor", status="open", reopen_reason="retry", new_evidence_ids=["ev-1"],
+    ).status == "killed"
+    reopened = update_hypothesis(
+        brain, "h-idor", status="open",
+        reopen_reason="order ids are sequential", new_evidence_ids=["ev-9"],
+    )
+    assert reopened.status == "open"
+    assert reopened.reopen_log[-1]["evidence_ids"] == ["ev-9"]
+    # Proof always wins over a kill.
+    brain2 = _killed_brain()
+    assert update_hypothesis(brain2, "h-idor", status="proven").status == "proven"

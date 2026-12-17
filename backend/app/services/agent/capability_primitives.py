@@ -203,7 +203,7 @@ def evaluate_patterns(held: Iterable[str]) -> Tuple[List[ChainPattern], List[Tup
 
 def queue_chain_hypotheses(brain, *, target: str = "") -> Dict[str, list]:
     """Add chain cards for satisfied patterns. Idempotent per pattern id."""
-    from app.services.agent.engagement_brain import Hypothesis
+    from app.services.agent.engagement_brain import Hypothesis, add_hypothesis
 
     held = brain_primitives(brain)
     complete, near = evaluate_patterns(held)
@@ -231,7 +231,7 @@ def queue_chain_hypotheses(brain, *, target: str = "") -> Dict[str, list]:
             parent_finding=",".join(parents)[:500],
             methodology_id=marker,
         )
-        brain.hypotheses.append(hyp)
+        add_hypothesis(brain, hyp)
         queued.append(hyp)
     return {
         "primitives": {k: v[:5] for k, v in sorted(held.items())},

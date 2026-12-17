@@ -12038,9 +12038,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     f"status {base_ex['response']['status']}→{mut_ex['response']['status']}; "
                     f"len {base_ex['response']['length']}→{mut_ex['response']['length']}"
                 )
-                update_hypothesis(brain, hypothesis_id, status=status, evidence=evidence)
+                hyp = update_hypothesis(brain, hypothesis_id, status=status, evidence=evidence)
                 self._engagement_brain = brain.to_dict()
-                out["hypothesis_update"] = {"id": hypothesis_id, "status": status}
+                # A killed hypothesis stays killed: a comparison is not new
+                # evidence for reopening it.
+                out["hypothesis_update"] = {
+                    "id": hypothesis_id,
+                    "status": getattr(hyp, "status", status),
+                }
             except Exception as exc:
                 out["hypothesis_update_error"] = str(exc)
 
@@ -12176,10 +12181,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         status: str,
         evidence: str = "",
         evidence_ids: Optional[List[str]] = None,
+        reopen_reason: str = "",
+        new_evidence_ids: Optional[List[str]] = None,
     ) -> str:
-        """Mark a hypothesis open|in_progress|proven|killed with evidence."""
+        """Mark a hypothesis open|in_progress|proven|killed with evidence.
+
+        A killed hypothesis reopens only with reopen_reason and new_evidence_ids
+        (evidence IDs the kill did not cite).
+        """
         from app.services.agent.engagement_brain import (
             engagement_brain_from_dict,
+            reopen_refusal,
             update_hypothesis as _update,
         )
 
@@ -12198,6 +12210,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     or r["hypothesis_id"] != hypothesis_id
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
+        if status in ("open", "in_progress"):
+            brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            current = next(
+                (h for h in brain.hypotheses if hypothesis_id in (h.id, h.title)), None
+            )
+            if current is not None:
+                from app.services.agent.evidence_store import evidence_store
+
+                records = evidence_store(self).records
+                known_new = [i for i in (new_evidence_ids or []) if records.get(i)]
+                refusal = reopen_refusal(current, status, reopen_reason, known_new)
+                if refusal:
+                    return json.dumps({"error": refusal}, indent=2)
+                new_evidence_ids = known_new
         method = ""
         if status == "killed":
             request = (rows[0].get("payload") or {}).get("request") or {}
@@ -12206,6 +12232,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         hyp = _update(
             brain, hypothesis_id, status=status, evidence=evidence,
             evidence_ids=evidence_ids if status == "killed" else None, method=method,
+            reopen_reason=reopen_reason, new_evidence_ids=new_evidence_ids,
         )
         if not hyp:
             return json.dumps(

@@ -15,10 +15,13 @@ The orchestrator owns this state; specialists consume slices of it.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 HypothesisStatus = str  # open | in_progress | proven | killed
@@ -51,6 +54,9 @@ class Hypothesis:
     # Scopes a kill did not exercise (identity:x, method:Y): a negative under one
     # scope says nothing about the others, so the planner sees them as blindspots.
     untested_dimensions: List[str] = field(default_factory=list)
+    # Evidence the kill cited; a reopen must bring evidence outside this set.
+    kill_evidence_ids: List[str] = field(default_factory=list)
+    reopen_log: List[Dict[str, Any]] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -197,6 +203,98 @@ def engagement_brain_from_dict(data: Optional[Dict[str, Any]]) -> EngagementBrai
 def _hyp_id(*parts: str) -> str:
     raw = "|".join(p.strip().lower() for p in parts if p)
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------------------
+# Closed-hypothesis registry: a killed idea is not re-run under a new title
+# ---------------------------------------------------------------------------
+
+# Sources that carry new mechanics by construction (a proven parent).
+_FRESH_MECHANICS_SOURCES = frozenset({"chain", "finding"})
+
+
+def hypothesis_fingerprint(hyp: "Hypothesis", target: str = "") -> str:
+    """SHA-256 over (class, host, endpoint+parameter, identity, tenant).
+
+    Ids differ by source and title wording; this does not. Returns "" when the
+    class, host or endpoint is unclear, so it never collides by guesswork.
+    Idea from ARTEX's closed-hypothesis check (agent/hypothesis.go).
+    """
+    from types import SimpleNamespace
+
+    from app.services.agent.finding_fingerprint import normalize_endpoint, normalize_host
+    from app.services.agent.proof_policy import inferred_vulnerability_class
+
+    try:
+        cls = inferred_vulnerability_class(
+            SimpleNamespace(title=hyp.title, description=hyp.assumption)
+        )
+    except Exception:
+        cls = ""
+    if not cls and hyp.cwe_ids:
+        cls = "cwe:" + sorted(str(c).strip().upper() for c in hyp.cwe_ids)[0]
+    if not cls and hyp.methodology_id:
+        cls = "method:" + hyp.methodology_id.strip().lower()
+    where = hyp.target or target
+    host = normalize_host(where)
+    endpoint = normalize_endpoint(where, hyp.parameter)
+    if not (cls and host and endpoint):
+        return ""
+    who = f"{(hyp.identity or 'anonymous').strip().lower()}|{(hyp.tenant or '').strip().lower()}"
+    return hashlib.sha256(f"{cls}\n{host}\n{endpoint}\n{who}".encode()).hexdigest()
+
+
+def killed_variant_of(brain: "EngagementBrain", hyp: "Hypothesis") -> Optional["Hypothesis"]:
+    """The killed hypothesis ``hyp`` restates, if any."""
+    if hyp.source in _FRESH_MECHANICS_SOURCES or hyp.parent_finding:
+        return None
+    fingerprint = hypothesis_fingerprint(hyp, brain.target)
+    if not fingerprint:
+        return None
+    for other in brain.hypotheses:
+        if (other.status == "killed" and other.id != hyp.id
+                and hypothesis_fingerprint(other, brain.target) == fingerprint):
+            return other
+    return None
+
+
+def add_hypothesis(brain: "EngagementBrain", hyp: "Hypothesis") -> bool:
+    """Append ``hyp`` unless it restates a killed hypothesis.
+
+    Every seeding path goes through here. A variant of a killed idea is
+    refused; it comes back only through update_hypothesis with new evidence.
+    """
+    dead = killed_variant_of(brain, hyp)
+    if dead is not None:
+        logger.info(
+            "hypothesis %s (%s) not added: restates killed %s",
+            hyp.id, hyp.title[:80], dead.id,
+        )
+        return False
+    brain.hypotheses.append(hyp)
+    return True
+
+
+def reopen_refusal(
+    hyp: "Hypothesis",
+    status: Optional[str],
+    reopen_reason: str = "",
+    new_evidence_ids: Optional[Iterable[str]] = None,
+) -> str:
+    """Why ``hyp`` may not move to ``status``; "" when it may."""
+    if hyp.status != "killed" or status not in ("open", "in_progress"):
+        return ""
+    fresh = [
+        str(i) for i in (new_evidence_ids or [])
+        if str(i or "").strip() and str(i) not in set(hyp.kill_evidence_ids)
+    ]
+    if (reopen_reason or "").strip() and fresh:
+        return ""
+    return (
+        f"Hypothesis {hyp.id} was killed. Reopening it needs reopen_reason and "
+        "new_evidence_ids that the kill did not cite; otherwise test a different "
+        "identity, method or mechanism as a new hypothesis."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2344,7 +2442,7 @@ def seed_hypotheses_from_capability_map(
         if hid in existing:
             covered_hunts.add(str(m.get("hunt") or ""))
             continue
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=str(m.get("title") or mid),
@@ -2411,7 +2509,7 @@ def seed_hypotheses_from_capability_map(
             if q.get("hunt") == hunt:
                 evidence = str(q.get("evidence") or "")
                 break
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=card["title"],
@@ -2493,7 +2591,7 @@ def seed_hypotheses_from_threat_model(
         hid = _hyp_id(brain.target, "threat", card["id"])
         if hid in existing_ids:
             continue
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=str(card.get("title") or card["id"]),
@@ -2840,9 +2938,10 @@ def queue_followups_for_finding(
             source="chain",
             parent_finding=title or vuln_type,
         )
-        brain.hypotheses.append(hyp)
-        created.append(hyp)
         existing.add(hid)
+        if not add_hypothesis(brain, hyp):
+            continue
+        created.append(hyp)
 
     if brain.phase not in ("coverage", "report"):
         brain.phase = "attack"
@@ -2896,9 +2995,26 @@ def update_hypothesis(
     evidence: Optional[str] = None,
     evidence_ids: Optional[Iterable[str]] = None,
     method: str = "",
+    reopen_reason: str = "",
+    new_evidence_ids: Optional[Iterable[str]] = None,
 ) -> Optional[Hypothesis]:
+    """Move a hypothesis; a killed one reopens only with new evidence.
+
+    A refused reopen leaves the hypothesis unchanged and returns it; callers
+    that must tell the model why check ``reopen_refusal`` first.
+    """
     for h in brain.hypotheses:
         if h.id == hypothesis_id or h.title == hypothesis_id:
+            refusal = reopen_refusal(h, status, reopen_reason, new_evidence_ids)
+            if refusal:
+                logger.info("update_hypothesis: %s", refusal)
+                return h
+            if h.status == "killed" and status in ("open", "in_progress"):
+                h.reopen_log = [*h.reopen_log, {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "reason": reopen_reason.strip()[:500],
+                    "evidence_ids": [str(i) for i in (new_evidence_ids or []) if i][:20],
+                }][-10:]
             if status:
                 h.status = status
             if evidence is not None:
@@ -2918,6 +3034,7 @@ def update_hypothesis(
                 # closes coverage (see release_coverage_cell_lease). Annotate the
                 # surface without settling it, and keep the scopes it missed.
                 ids = [str(i) for i in (evidence_ids or []) if str(i or "").strip()]
+                h.kill_evidence_ids = ids[:50]
                 h.untested_dimensions = untested_dimensions_for_kill(brain, h, method)
                 untested = (
                     f"; untested: {', '.join(h.untested_dimensions)}"
@@ -3038,7 +3155,9 @@ def ensure_spawned_hypotheses(
             target=brain.target,
             source="spawn",
         )
-        brain.hypotheses.append(hyp)
+        if not add_hypothesis(brain, hyp):
+            existing_ids.add(hid)
+            continue
         created.append(hyp)
         existing_open.add(hyp.specialist)
         existing_ids.add(hid)

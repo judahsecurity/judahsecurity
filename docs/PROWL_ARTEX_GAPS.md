@@ -71,33 +71,49 @@ and the write was scoped to anonymous GET with no evidence. So a dead IDOR idea 
 **Expected effect.** Runs close fewer surfaces from kills alone, so they may do more work.
 Check this against the Phase 0 scorecard: watch requests used and negative-twin results.
 
-## Phase 2: dead ideas stay dead
+## Phase 2: dead ideas stay dead — done
 
-**Problem.** Hypotheses are de-duplicated by an id built from target and title
-(`_hyp_id`, `ensure_spawned_hypotheses` at `engagement_brain.py:2935`). A rephrased variant of
-a killed idea gets a new id and runs again. `update_hypothesis` can also move `killed` back to
-`open` without a reason.
-
-ARTEX's `add_intent` refuses a variant of a closed hypothesis unless `new_evidence` and
-`reopen_reason` are given (`hypothesis.go`, `checkClosedHypothesis`).
+**Problem.** Hypotheses were de-duplicated only by an id built from source, target and title.
+A reworded variant of a killed idea got a new id and ran again. Any `update_hypothesis` call
+could also move `killed` back to `open` or `in_progress`. `compare_requests` did this on
+every call that named a killed hypothesis. ARTEX's `add_intent` refuses a variant of a
+closed hypothesis unless it gets `new_evidence` and `reopen_reason` (`hypothesis.go`,
+`checkClosedHypothesis`).
 
 **Change.**
-1. Add a normalized fingerprint for each hypothesis: vulnerability class + surface template +
-   mechanism. Reuse the normalization in `finding_fingerprint.py`. Refuse a new hypothesis
-   whose fingerprint matches a killed one.
-2. Moving `killed` → `open` requires `new_evidence_ids` and `reopen_reason`. Write the reopen
-   to the action ledger.
-3. When `loop_guard.check_sweep` fires (same response for 5 different values on one route),
-   kill the matching open hypotheses. Add a "constant gate" note telling the planner not to
-   brute-force that route again. First check whether part of this already happens.
+1. **Fingerprint.** `hypothesis_fingerprint` hashes five things:
+   - the vulnerability class: inferred from the title or assumption, then the CWE, then the
+     methodology
+   - the host
+   - the endpoint with ids collapsed, plus the parameter
+   - the identity
+   - the tenant
 
-**Tests.**
-- A rephrased killed hypothesis is refused.
-- A reopen with evidence is accepted.
-- A sweep closes the hypothesis it matches.
+   It reuses `finding_fingerprint`'s normalizers. When the class, host or endpoint is unclear
+   it returns "", so it never matches by guesswork.
+2. **One way in.** All 12 places that create hypotheses now go through `add_hypothesis`. It
+   refuses a hypothesis that restates a killed one, and counters and "created" lists count
+   only the ones it admits. Two exceptions:
+   - A different identity is a blindspot, so it is allowed.
+   - Chain cards and cards that come from a finding are allowed, because they carry new
+     mechanics from a proven parent.
+3. **Reopen gate.** A kill now saves its `kill_evidence_ids`. Moving `killed` → `open` or
+   `in_progress` needs `reopen_reason` plus `new_evidence_ids` that the kill did not cite. In
+   the tool, those IDs must also exist in the evidence store. A refused reopen leaves the
+   hypothesis unchanged, and the tool returns the reason. Accepted reopens go to
+   `Hypothesis.reopen_log`. `proven` still overrides a kill.
+4. **`compare_requests`.** It now reports the hypothesis's real status rather than
+   `in_progress`.
 
-**Metric.** Fewer duplicate attempts per run, and fewer requests used for the same
-verified count.
+**Not done: killing hypotheses on a sweep.** `loop_guard.check_sweep` only refuses the next
+call. Killing hypotheses whenever a constant response is seen would make a kill without kill
+evidence, which conflicts with Phase 1. It needs its own design: what counts as evidence,
+and which hypothesis the sweep belonged to.
+
+**Tests.** Three new tests in `tests/test_engagement_brain.py`:
+- the fingerprint is stable across wording and ids, and empty when the class is unclear
+- a restated variant is refused, while another identity and chain cards are admitted
+- a reopen needs fresh evidence and a reason, and proof wins over a kill
 
 ## Phase 3: chains from proven facts, not from text
 
