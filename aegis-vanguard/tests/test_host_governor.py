@@ -223,3 +223,138 @@ def test_retry_after_parsed_from_httpx_headers():
         {"raw_headers": "HTTP/1.1 429 X\r\nretry-after:  12 \r\nX: y"}
     ) == "12"
     assert scanners._response_retry_after({"raw_headers": "HTTP/1.1 200 OK"}) is None
+
+
+# --- external tool flags ---------------------------------------------------
+
+def _profile(name):
+    return host_governor.PROFILES[name]
+
+
+@pytest.mark.parametrize("tool,expected", [
+    ("nuclei", ["-rl", "50", "-c", "10"]),
+    ("katana", ["-rl", "50", "-c", "10"]),
+    ("httpx", ["-rl", "50", "-t", "10"]),
+    ("ffuf", ["-rate", "50", "-t", "10"]),
+    ("sqlmap", ["--delay=0.02", "--threads=10"]),
+    ("arjun", ["-d", "0.02", "-t", "10"]),
+    ("nikto", ["-Pause", "0.02"]),
+    ("wpscan", ["--max-threads", "10"]),
+])
+def test_tool_flags_balanced(tool, expected):
+    assert host_governor.tool_rate_flags(tool, profile=_profile("balanced")) == expected
+
+
+def test_tool_flags_quiet_throttles_wpscan():
+    assert host_governor.tool_rate_flags("wpscan", profile=_profile("quiet")) == ["--throttle", "200"]
+
+
+def test_tool_flags_only_lower_caller_values():
+    bal = _profile("balanced")
+    # caller's nuclei 150 rps is capped; caller's sqlmap 2 threads is kept
+    assert host_governor.tool_rate_flags("nuclei", rps=150, profile=bal)[:2] == ["-rl", "50"]
+    assert "--threads=2" in host_governor.tool_rate_flags("sqlmap", threads=2, profile=bal)
+    # aggressive leaves the caller's value and adds nothing else
+    agg = _profile("aggressive")
+    assert host_governor.tool_rate_flags("nuclei", rps=150, profile=agg) == ["-rl", "150"]
+    assert host_governor.tool_rate_flags("ffuf", profile=agg) == []
+
+
+def test_tool_flags_unknown_tool_raises():
+    with pytest.raises(ValueError):
+        host_governor.tool_rate_flags("nmap", profile=_profile("balanced"))
+
+
+def test_nuclei_command_uses_profile_and_waits_for_cooldown(monkeypatch):
+    clock = FakeClock()
+    gov = _gov(clock, tool_rps=50, tool_threads=10)
+    host_governor.reset_governor(gov)
+    try:
+        gov.report("https://t.test/", 429, "4")
+        captured = {}
+        monkeypatch.setattr(scanners, "_tool_available", lambda _n: True)
+        monkeypatch.setattr(
+            scanners, "_run",
+            lambda cmd, timeout=600: captured.setdefault("cmd", cmd)
+            and subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+        )
+        class _Bridge:
+            def flush(self):
+                pass
+
+        scanners.run_nuclei("https://t.test/", bridge=_Bridge())
+        cmd = captured["cmd"]
+        assert "-rate-limit" not in cmd
+        assert cmd[cmd.index("-rl") + 1] == "50"
+        assert cmd[cmd.index("-c") + 1] == "10"
+        assert clock.sleeps == [pytest.approx(4.0)]
+    finally:
+        host_governor.reset_governor(None)
+
+
+# --- governed httpx client --------------------------------------------------
+
+httpx = pytest.importorskip("httpx")
+
+
+def test_governed_client_paces_and_reports_429():
+    clock = FakeClock()
+    gov = _gov(clock, min_interval_s=0.5)
+    host_governor.reset_governor(gov)
+    try:
+        statuses = iter([429, 200])
+
+        def handler(request):
+            status = next(statuses)
+            headers = {"Retry-After": "7"} if status == 429 else {}
+            return httpx.Response(status, headers=headers, text="x")
+
+        with host_governor.governed_httpx_client(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            assert client.get("https://g.test/a").status_code == 429
+            assert gov.cooldown_remaining("https://g.test/") == pytest.approx(7.0)
+            assert client.get("https://g.test/b").status_code == 200
+        # second request waited out the 7s cooldown (which covers the 0.5s gap)
+        assert clock.sleeps == [pytest.approx(7.0)]
+    finally:
+        host_governor.reset_governor(None)
+
+
+def test_race_test_ignores_throttled_responses(monkeypatch):
+    clock = FakeClock()
+    host_governor.reset_governor(_gov(clock))
+    try:
+        statuses = iter([200, 429, 429, 429])
+
+        class FakeResp:
+            def __init__(self, status):
+                self.status_code = status
+                self.text = "ok" if status == 200 else "slow down"
+                self.headers = {"retry-after": "2"} if status == 429 else {}
+
+        class FakeClient:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def request(self, *a, **k):
+                return FakeResp(next(statuses))
+
+        monkeypatch.setattr(httpx, "Client", FakeClient)
+        result = scanners.run_race_condition_test(
+            "https://r.test/redeem", "POST", "{}", 4, bridge=None, timeout=5,
+        )
+        assert result["throttled_responses"] == 3
+        assert result["inconclusive"] is True
+        # Before: the 200/429 status mix alone was reported as a race.
+        assert result["potential_race_condition"] is False
+        assert result["unique_status_codes"] == [200, 429]
+        assert host_governor.get_governor().cooldown_remaining("https://r.test/") > 0
+    finally:
+        host_governor.reset_governor(None)

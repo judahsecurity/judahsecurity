@@ -29,7 +29,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, List, Optional
 from urllib.parse import urlparse
 
 
@@ -42,11 +42,20 @@ class NoiseProfile:
     backoff_base_s: float      # first backoff when no Retry-After is given
     backoff_max_s: float       # cap for backoff and for honoured Retry-After
     max_retries: int           # retries of a single throttled request
+    # Caps for external scanners (nuclei, ffuf, sqlmap, ...). These run as
+    # separate processes with their own request engines, so they get rate and
+    # thread flags instead of the in-process governor. Higher than the
+    # in-process pacing because bulk scans must finish inside their timeouts.
+    # None = leave the tool's (or caller's) own value.
+    tool_rps: Optional[float] = None
+    tool_threads: Optional[int] = None
 
 
 PROFILES: Dict[str, NoiseProfile] = {
-    "quiet": NoiseProfile("quiet", 1.0, 0.5, 1, 5.0, 120.0, 2),
-    "balanced": NoiseProfile("balanced", 0.2, 0.1, 4, 2.0, 60.0, 2),
+    "quiet": NoiseProfile("quiet", 1.0, 0.5, 1, 5.0, 120.0, 2,
+                          tool_rps=5, tool_threads=2),
+    "balanced": NoiseProfile("balanced", 0.2, 0.1, 4, 2.0, 60.0, 2,
+                             tool_rps=50, tool_threads=10),
     "aggressive": NoiseProfile("aggressive", 0.0, 0.0, 16, 1.0, 30.0, 1),
 }
 
@@ -169,10 +178,130 @@ class HostGovernor:
                 st.strikes = max(0, st.strikes - 1)
             return 0.0
 
+    def wait_for_cooldown(self, url: str) -> float:
+        """Sleep out any active cooldown for ``url``'s host without taking a
+        pacing slot (for bursts that must stay concurrent, and for external
+        tools). Returns seconds waited."""
+        if not host_key(url):
+            return 0.0
+        wait = min(self.cooldown_remaining(url), self.profile.backoff_max_s)
+        if wait > 0:
+            self._sleep(wait)
+        return wait
+
     def cooldown_remaining(self, url: str) -> float:
         st = self._state(host_key(url))
         with st.lock:
             return max(0.0, st.cooldown_until - self._clock())
+
+
+_CLIENT_CLASS = None
+_CLIENT_LOCK = threading.Lock()
+
+
+def governed_httpx_client(**kwargs):
+    """An ``httpx.Client`` whose every ``send()`` (get/post/request/stream)
+    takes a governor slot and reports the response status.
+
+    Overrides ``send`` rather than installing a custom transport: httpx mounts
+    separate transports for proxies taken from the environment, and requests
+    routed through those would bypass a transport wrapper. In-process client
+    retries are not added here; callers see the throttled response as before.
+    For ``stream()`` the slot is released once headers arrive.
+    """
+    global _CLIENT_CLASS
+    with _CLIENT_LOCK:
+        if _CLIENT_CLASS is None:
+            import httpx
+
+            class GovernedClient(httpx.Client):
+                def send(self, request, *args, **kw):  # type: ignore[override]
+                    governor = get_governor()
+                    with governor.slot(str(request.url)):
+                        response = super().send(request, *args, **kw)
+                    governor.report(
+                        str(response.request.url),
+                        response.status_code,
+                        response.headers.get("retry-after"),
+                    )
+                    return response
+
+            _CLIENT_CLASS = GovernedClient
+    return _CLIENT_CLASS(**kwargs)
+
+
+def _cap(value, limit):
+    if value is None:
+        return limit
+    if limit is None:
+        return value
+    return min(value, limit)
+
+
+def _num(value: float) -> str:
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def tool_rate_flags(
+    tool: str,
+    rps: Optional[float] = None,
+    threads: Optional[int] = None,
+    profile: Optional[NoiseProfile] = None,
+) -> List[str]:
+    """Rate/thread flags for an external scanner under the noise profile.
+
+    ``rps``/``threads`` are the caller's own values; the profile only ever
+    lowers them. Flag names are taken from each tool's source (nuclei v3,
+    katana, httpx, ffuf v2, sqlmap, arjun 2.x, nikto 2.5, wpscan 3).
+    """
+    p = profile or get_governor().profile
+    rps = _cap(rps, p.tool_rps)
+    threads = _cap(threads, p.tool_threads)
+    rps = rps if rps and rps > 0 else None
+    threads = max(1, int(threads)) if threads else None
+    rps_int = str(max(1, int(rps))) if rps else None
+    delay = _num(1.0 / rps) if rps else None
+
+    flags: List[str] = []
+    if tool in ("nuclei", "katana"):
+        if rps_int:
+            flags += ["-rl", rps_int]
+        if threads:
+            flags += ["-c", str(threads)]
+    elif tool == "httpx":
+        if rps_int:
+            flags += ["-rl", rps_int]
+        if threads:
+            flags += ["-t", str(threads)]
+    elif tool == "ffuf":
+        if rps_int:
+            flags += ["-rate", rps_int]
+        if threads:
+            flags += ["-t", str(threads)]
+    elif tool == "sqlmap":
+        if delay:
+            flags.append(f"--delay={delay}")
+        if threads:
+            flags.append(f"--threads={min(threads, 10)}")  # sqlmap max is 10
+    elif tool == "arjun":
+        if delay:
+            flags += ["-d", delay]
+        if threads:
+            flags += ["-t", str(threads)]
+    elif tool == "nikto":
+        if delay:
+            flags += ["-Pause", delay]
+    elif tool == "wpscan":
+        # --throttle forces wpscan down to one thread, which would push a
+        # plugin enumeration past its timeout; use it only for slow profiles
+        # and cap threads otherwise.
+        if rps and rps <= 10:
+            flags += ["--throttle", str(max(1, int(round(1000.0 / rps))))]
+        elif threads:
+            flags += ["--max-threads", str(threads)]
+    else:
+        raise ValueError(f"no rate flags known for tool {tool!r}")
+    return flags
 
 
 _GOVERNOR: Optional[HostGovernor] = None
@@ -200,6 +329,8 @@ __all__ = [
     "THROTTLE_STATUSES",
     "HostGovernor",
     "get_governor",
+    "governed_httpx_client",
+    "tool_rate_flags",
     "reset_governor",
     "host_key",
     "parse_retry_after",

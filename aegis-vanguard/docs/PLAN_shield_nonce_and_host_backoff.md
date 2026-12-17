@@ -1,9 +1,7 @@
 # Plan: injection-shield nonce + per-host backoff
 
-**Status:** sections 1 and 2 are implemented (shield nonce, governor wired
-into `run_send_http_request`, ledger classification and hint, tests). The
-open decision in section 1, the remaining HTTP call sites and external tool
-rate flags, and the "Later" items are not done.
+**Status:** sections 1 and 2 and the follow-up below are implemented. Not
+done: the open decision in section 1 (fence all output) and the "Later" items.
 
 Scope: two small fixes that came out of the ARTEX comparison for David (the
 injection lane). They improve evidence quality and client safety. No change to
@@ -88,12 +86,37 @@ than wrapping the whole blob.
    cap, decay after success, no retry on POST + 503, and `elapsed_ms` leaving
    out wait time.
 
-**Not covered in this pass:** about 14 other direct `httpx.Client` / `urlopen`
-call sites in `scanners.py` (lines 1345, 1737, 2128, 2280, 2660, 4693, 4785,
-4869, 5331, 5555, …), plus external tools (nuclei, ffuf, sqlmap, katana). The
-follow-up is to route the Python sites through the governor and turn the profile
-into each tool's rate flags (e.g. nuclei `-rl`, ffuf `-rate`, sqlmap
-`--delay`).
+**Follow-up (done):**
+
+- Target-facing `httpx.Client` uses in `scanners.py` go through
+  `governed_httpx_client()`, an `httpx.Client` subclass that overrides
+  `send()`. A custom transport would be skipped for requests routed through
+  proxies taken from the environment. Pacing and cooldown apply; no extra
+  retries. The subdomain-takeover `urlopen` takes a governor slot.
+- Not governed on purpose: WhoisXML (`run_reverse_whois_search`) and other
+  non-target services (Prowl, ASM bridge, CVE intel, OOB, tracing).
+- `run_race_condition_test` keeps its burst concurrent (no pacing). It waits
+  out an active cooldown first, reports 429/503s back, and judges the race only
+  on responses the app processed. A 200/429 mix used to be reported as a race.
+- External tools get rate/thread flags from the profile (`tool_rate_flags`),
+  checked against each tool's source:
+
+  | tool | quiet | balanced | aggressive |
+  |---|---|---|---|
+  | nuclei, katana | `-rl 5 -c 2` | `-rl 50 -c 10` | caller/tool default |
+  | httpx | `-rl 5 -t 2` | `-rl 50 -t 10` | default |
+  | ffuf | `-rate 5 -t 2` | `-rate 50 -t 10` | default |
+  | sqlmap | `--delay=0.2 --threads=2` | `--delay=0.02`, threads ≤ caller's 2 | default |
+  | arjun | `-d 0.2 -t 2` | `-d 0.02 -t 10` | default |
+  | nikto | `-Pause 0.2` | `-Pause 0.02` | default |
+  | wpscan | `--throttle 200` (1 thread) | `--max-threads 10` | default |
+
+  The profile only ever lowers a caller's value (nuclei's 150 rps becomes 50
+  under balanced). Before a single-target tool starts, it waits out any active
+  cooldown on that host. The tools' own requests are not counted by the
+  in-process governor.
+- Not covered: nmap, naabu (network scans with their own timing settings),
+  whatweb, wafw00f, testssl (few requests).
 
 **Effort:** about 1 day including tests.
 
