@@ -7089,6 +7089,31 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "redactions": redactions[:100],
         }, indent=2)
 
+    def _absolutize_script_urls(self, urls: Any) -> str:
+        """Resolve paths like ``/resources/js/app.js`` against the assessment target.
+
+        Agents often pass the paths they saw in the capability map; the scanner
+        only accepts absolute http(s) URLs and used to fail with "No valid
+        http(s) URLs in input" for every such call.
+        """
+        from urllib.parse import urljoin, urlsplit
+
+        if isinstance(urls, (list, tuple)):
+            urls = "\n".join(str(u) for u in urls)
+        cmap = getattr(self, "_capability_map", None) or {}
+        base = str(cmap.get("target") or cmap.get("scope") or "")
+        if urlsplit(base).scheme not in ("http", "https"):
+            return str(urls or "")
+        out = []
+        for raw in str(urls or "").replace(",", "\n").split("\n"):
+            u = raw.strip()
+            if not u:
+                continue
+            if not u.startswith(("http://", "https://")):
+                u = urljoin(base.rstrip("/") + "/", u)
+            out.append(u)
+        return "\n".join(out)
+
     async def scan_js_urls_for_secrets(
         self,
         urls: str,
@@ -7104,6 +7129,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         except (TypeError, ValueError):
             mu = 30
         mu = max(1, min(mu, 100))
+        urls = self._absolutize_script_urls(urls)
         try:
             result = await asyncio.to_thread(run_scan, urls, mu)
         except Exception as e:

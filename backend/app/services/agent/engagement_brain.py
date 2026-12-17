@@ -3952,7 +3952,9 @@ def record_surface_coverage(
 ) -> Dict[str, Any]:
     status = (status or "tested_clean").strip().lower()
     if status not in _COVERAGE_STATUSES:
-        raise ValueError(f"Unknown coverage status: {status}")
+        raise ValueError(
+            f"Unknown coverage status: {status}; use one of {', '.join(_COVERAGE_STATUSES)}"
+        )
     if status in {"skipped", "inconclusive"} and not (reason or "").strip():
         raise ValueError(f"{status} coverage requires a reason")
     path = (path or brain.target or "/").strip() or "/"
