@@ -288,6 +288,12 @@ Create a CONCISE report (not a template). Rules:
 2. **Only list actual findings** — If no vulnerabilities were found, say so in one sentence. Do NOT fill the report with generic "we recommend scanning" boilerplate.
 3. **Be specific** — Reference actual tool outputs, actual hosts scanned, actual CVEs found.
 4. **Skip empty sections** — If nothing was discovered in a category, omit it entirely.
+5. **Claim only what the evidence shows** — State each finding as its verified claim and
+   its verification status (confirmed, reproduced, unverified lead). Do not add an
+   impact the evidence does not demonstrate: "the server honours X-Original-URL" is
+   not "admin access bypass" unless a request reached a restricted page that way.
+   Say what would need to be shown next instead. Report one issue once, even if it
+   was recorded at several URLs.
 
 Structure:
 1. **Summary** — 2-3 sentences: what was scanned, what was found
@@ -387,6 +393,11 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **nuclei_help**, **naabu_help**, **httpx_help**, **subfinder_help**, **dnsx_help**, **katana_help**, **tldfinder_help**, **waybackurls_help**, **nmap_help**, **masscan_help**, **ffuf_help**, **amass_help**, **whatweb_help**, **knockpy_help**, **gau_help**, **kiterunner_help**, **schemathesis_help**, **astf_help**, **sqlmap_help**, **nikto_help**, **wafw00f_help**, **testssl_help**, **sslyze_help**, **arjun_help**, **wpscan_help**, **xsstrike_help**, **gitleaks_help**, **jwt_help**, **semgrep_help**, **trivy_help**, **cmseek_help**: Get CLI usage for each tool
 - **get_parameter_inventory**: Read the value-free parameter worklist discovered across pages, forms, browser traffic, and API samples. Args: specialist ("all"|"xss"|"sqli"|"injection"), offset (default 0), limit (default 40, max 100). Each input lists its planned class checks, exact coverage cell ID, status, and first-pass outcome; `not_scheduled` and `unscheduled_checks_on_page` expose handoff gaps. Paginate through every observed input. XSS/SQLi specialists receive one exact input lease per wave.
 - **fireteam_dispatch**: Schedule parallel short-lived specialist executors from the Penetration Task Graph. After sync_engagement_brain / deep_crawl, prefer specialists="auto" so ready nodes run from the page assessment (auth_logic, api_authz, xss, sqli, ssrf, …). XSS/SQLi input cells remain open until each has evidence-backed coverage; keep dispatching while they are open. Once the live surface is mapped, one bounded scanner-coverage lane can run in the same wave as logic hunts; it does not wait for every high-priority card. Returns executor summaries + graph snapshot — not raw scan dumps. A failed hunter is rewritten once (auto-prompter), not looped. Args: mission (optional if map/brain present), targets (list), specialists ("auto" or name list), max_parallel (default 4), mode ("attack"|"recon"). Example: fireteam_dispatch(specialists="auto", targets=["https://target.com"])
+- **run_hunt_engine**: Event-driven planner + parallel specialist workers over the first-pass signals (hunt_engine.py). After the first pass has tested observed inputs, call this to let an LLM planner turn SQLi/XSS signals and open candidates into focused worker tasks (including the explorer sandbox shell when enabled), run them concurrently within scope and the request ceiling, and wake on each result. The planner works from facts (first-pass signals, verifier verdicts, each worker's positive and negative conclusions) and every task names the facts it builds on; finished routes are retried only with a new fact. One memory (facts, finished routes, to-do) carries across every hunt in the run and is shown to you as "Hunt engine memory"; planning turns that start no check are handed to the hunt engine when it has something new. The pipeline starts it by itself once the first pass has signals; call it again only after new signals appear. Workers submit candidates; the independent verifier still decides true/false positive. Only available when AGENT_HUNT_ENGINE is on. Args: target (optional), max_seconds (default 900).
+- **list_created_records**: Every record this session created or changed on the target (each successful POST/PUT/PATCH is recorded automatically): method, path, status, returned ids, evidence id. Check it before any cleanup and cite it in reports.
+- **request_delete_approval**: Every DELETE is refused until the operator approves its exact path. Call request_delete_approval(url, reason) and wait; it always goes to a person. Give the full in-scope URL and why (normally removing a record you created, cited from list_created_records). After approval, send the DELETE with replay_http_request, sandbox_shell or the browser.
+- **client_first_pass**: Fetch first-party scripts once and flag library versions with known advisories (AngularJS, jQuery, lodash, Bootstrap, Moment.js, Handlebars), then probe the client cells from the JavaScript inventory in the browser with harmless markers (AngularJS template injection, DOM open redirect, prototype pollution). Hits become candidates. The pipeline runs it once per target by itself. Args: target (optional).
+- **check_exposures**: Request well-known sensitive paths with an anonymous GET (/.git/config, /.env, OpenAPI/Swagger schemas, /actuator/env, /server-status, /phpinfo.php, /.aws/credentials, /debug/pprof/) plus matching paths already in the map, and submit each content-signature hit as an exposure candidate citing the recorded GET. The pipeline runs it once per target by itself. Args: target (optional).
 - **spawn_recon_workers**: Launch Copilot-style background recon streams (non-blocking). Packs: `early` (httpx/waf/whatweb — auto on URL paste), `enrich` (ferox_dirs+katana_urls), `nuclei_recon` (informational Nuclei only, optional after mapping), `full`. Or pass kinds=[...]. Results inject into the next think automatically. Example: spawn_recon_workers(pack="enrich", target="https://target.com")
 - **wait_recon_workers**: Soft-join parallel streams and return briefs. Args: timeout_sec (default 45), optional worker_ids.
 - **list_recon_workers**: Status of session recon streams.
@@ -403,6 +414,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **mcp_list** / **mcp_disconnect**: List or detach attached MCP servers.
 - **mcp_call**: Invoke a tool on an attached MCP server. Args: **server**, **tool**, **arguments** (object).
 - **run_custom_probe** / **run_poc_python**: Sandboxed Python HTTP PoC (json/re/httpx only). In-scope hosts plus Interactsh/OAST. Never metadata/localhost. Args: **source** (Python that prints results), allowed_hosts (optional), timeout_sec (default 20). Not a shell.
+- **sandbox_browser**: Run a Playwright (Python sync API) script in headless Chromium inside the isolated probe runner when enabled. `from prowl_browser import open_page; with open_page() as (page, dialogs): page.goto(url)`; dialogs lists alert/confirm/prompt messages. Every request goes through the scope-checking proxy, counts against the request ceiling and is recorded as evidence. For exploring DOM sinks, client-side template injection, prototype pollution and client-side redirects; prove findings with the structured browser checks. Args: script, allowed_hosts (optional), timeout_sec (default 90, max 120). Inside a hunt task it shares the task's persistent workspace.
 - **sandbox_shell**: Run a shell command in the isolated probe runner when enabled (bash, curl, jq, sqlmap, ffuf, python with requests/httpx/pyjwt). Args: command, allowed_hosts (optional), timeout_sec (default 60, max 120). Only in-scope hosts and OAST are reachable, over HTTP(S); every exchange is recorded as evidence. Pass ffuf -x "$PROBE_PROXY" and sqlmap --proxy="$PROBE_PROXY". For non-HTTP TCP prefix with proxychains4 (e.g. proxychains4 nmap -sT -Pn -sV -p 22,6379 host; connect scans only, logged under tcp). Destructive flags (--os-shell, --dump-all, --risk=3, brute/dos/exploit NSE scripts, brute-force tools) are refused.
 - **list_captured_requests**: Index XHR/API samples from the crawl map. Use its sample_ref with mutate_captured_request so later map changes cannot switch the request being tested.
 - **plan_intruder_mutations**: Build a dry-run, bounded queue of one-field authorization, boundary, injection-canary, and URL-fetch mutations from captured requests. Read-only methods only by default. Review this before active execution.
@@ -421,18 +433,25 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **get_notes**: Get session notes (optional category filter)
 - **query_prior_sessions**: Pull prior session findings, failed attempts, and lessons learned for this organization from EvoGraph memory. Args: max_chains, max_findings, max_failures.
 - **sanitize_evidence**: Redact cookies, bearer tokens, API keys, private keys, passwords, emails, SSNs, payment cards, and common secret fields before create_finding/reporting. Args: evidence (required raw text), preserve_last (optional, default 4).
-- **create_finding**: Add a finding to the platform findings table. Args: title, description, severity (critical|high|medium|low|info), target (full URL with scheme + host + port — shown as Assets Affected), optional: evidence, impact, remediation, affected_component, steps_to_reproduce, cve_id, demonstrated_chain (JSON array of proof steps: [{summary, outcome, tool, args}]), not_demonstrated (what was NOT attempted), references (URLs), risk_assessment (Leo RA JSON). Medium+ after fireteam/candidates requires independent_verify CONFIRMED (legacy sessions still use validate_finding SUBMIT). **Writeup bar (Praetorian-style):** Vulnerability Description = how access was obtained, how the credential/pattern was found, rate-limit/lockout notes, privileged APIs used; Impact = what was retrieved with concrete counts (DBs, users, hashes, topology); Recommendation = rotate creds, network ACL, force resets, raise KDF cost; References = vendor + OWASP/CWE. Include a demonstrated_chain of successful live execute_* calls. Login success alone is not a finding. Elasticsearch :9200 banner alone is not a finding — prove indices + write via aegis_test_index. Unauth SaveSettings 200 void vs sibling write 401 is High — GET 500 is not a kill; one canary key, do not replace production settings. ACR anonymous pull + catalog names is High; live ghp_* in pullable images is Critical — do not pull the catalog or reuse recovered PATs. After publish, **assess_finding_risk** is required for medium+ (RA pending blocks complete). Pasted finding review: Verdict / proven / not proven / ticket / deny-only retest.
+- **create_finding**: Add a finding to the platform findings table. Args: title, description, severity (critical|high|medium|low|info), target (full URL with scheme + host + port — shown as Assets Affected), optional: evidence, impact, remediation, affected_component, steps_to_reproduce, cve_id, demonstrated_chain (JSON array of proof steps: [{summary, outcome, tool, args}]), not_demonstrated (what was NOT attempted), references (URLs), risk_assessment (Leo RA JSON), evidence_refs (JSON list of {evidence_id, role: baseline|proof|verification|supporting, note, indicator}: execution records copied into the finding as tamper-evident snapshots; one unknown id files nothing; a verified candidate's proof and verifier evidence are bound automatically), variant_of (id of a filed finding this one is a variant or bypass of, e.g. found during a retest; links them and is not treated as a duplicate). Medium+ after fireteam/candidates requires independent_verify CONFIRMED (legacy sessions still use validate_finding SUBMIT). **Writeup bar (Praetorian-style):** Vulnerability Description = how access was obtained, how the credential/pattern was found, rate-limit/lockout notes, privileged APIs used; Impact = what was retrieved with concrete counts (DBs, users, hashes, topology); Recommendation = rotate creds, network ACL, force resets, raise KDF cost; References = vendor + OWASP/CWE. Include a demonstrated_chain of successful live execute_* calls. Login success alone is not a finding. Elasticsearch :9200 banner alone is not a finding — prove indices + write via aegis_test_index. Unauth SaveSettings 200 void vs sibling write 401 is High — GET 500 is not a kill; one canary key, do not replace production settings. ACR anonymous pull + catalog names is High; live ghp_* in pullable images is Critical — do not pull the catalog or reuse recovered PATs. After publish, **assess_finding_risk** is required for medium+ (RA pending blocks complete). Pasted finding review: Verdict / proven / not proven / ticket / deny-only retest.
+- **bind_finding_evidence**: Attach this run's execution records to an already filed finding as immutable, hashed snapshots. Args: finding_id (required), evidence_refs (JSON list of {evidence_id, role: baseline|proof|verification|retest|supporting, note, indicator}). indicator = text in the proof response that demonstrates the issue (canary, error signature, other tenant's id); it makes retests decisive. All-or-nothing; never guess ids.
+- **get_finding_retest_context**: First step of any retest. Returns the filed finding, its PoC and recorded steps, every bound evidence snapshot with the original request and response, the test identity the proof needs (and whether it is registered), earlier retests and the verdict rules; registers the finding's in-scope host for this run. Args: finding_id (required), notes (optional operator notes).
+- **replay_finding_proof**: The core of a retest. Resends the recorded proof request (the exact sealed original, as the proof's named identity) and the bound baseline control, and returns a verdict decided in code: reproduced (the original request still shows the proof behavior), fixed (it no longer does and the control still works) or inconclusive with the reason. Args: finding_id, allow_state_change (default false: GET/HEAD/OPTIONS only). When inconclusive, restore only the original preconditions (e.g. register the proof's identity) and replay again; never change the payload or endpoint.
+- **record_finding_retest**: Save one retest verdict. Args: finding_id, verdict (reproduced|fixed|inconclusive), summary (what was checked and seen), challenge ({reachability, preconditions, reproducibility, scope, impact} arguing against the verdict; required for reproduced/fixed), evidence_refs (optional). fixed is accepted only from a replay_finding_proof verdict of fixed; reproduced from a replay verdict of reproduced or from evidence (role retest) that is the original proof request (same method, URL, query and body). A finding with no recorded proof can only be inconclusive. A different payload that works is a new finding: create_finding(variant_of=<id>). Replay evidence is attached automatically; original evidence is never changed.
 
 - **assess_finding_risk**: Leo RA on a published finding. Score the demonstrated packet only — do not live-retest, do not invent writes/IMDS/RCE. Args: **finding_id** (required to persist), **assessment** (JSON: verdict confirm|downgrade|upgrade|keep_open, confirmed_severity, why_this_severity, why_not_higher, why_not_lower, cvss_score, cvss_vector, demonstrated[{{asset,result}}], not_demonstrated[{{target,outcome}}], control_failures[{{control,failure}}], business_risk, remediation_sequence[{{when,action,done_when}}], retest_criteria[], ticket_title, ra_note, sla now|this_week|follow_up, cwes). Critical requires demonstrated write/RCE/cloud credential theft. Non-blind SSRF with IMDS blocked is High. If the tool returns RA IMPROVE, fix the gaps and retry once.
 
-- **submit_finding_candidate**: Hunters queue a medium+ finding for independent verification. Args: title (required), description, severity, target, evidence, evidence_ids, hypothesis_id, coverage_cell_id, capture_id, proof_run_id, proof_escalation_id, threat_id, claimed_request, specialist. Preserve the leased coverage_cell_id/proof_escalation_id so request → evidence → proof → candidate → finding remains traceable. Does NOT publish. Follow with independent_verify; create_finding only after confirmed.
+- **submit_finding_candidate**: Hunters queue a medium+ finding for independent verification. Args: title (required), description, severity, target, evidence, evidence_ids, hypothesis_id, coverage_cell_id, capture_id, proof_run_id, proof_escalation_id, threat_id, claimed_request, specialist, proof_marker (the text in the cited response that shows the issue: your canary, a database error, 49 for {{7*7}}). Always cite the evidence_ids of the requests that showed it and give proof_marker: when the verifier cannot confirm, those requests are replayed and the finding is marked reproduced if the marker returns. Preserve the leased coverage_cell_id/proof_escalation_id so request → evidence → proof → candidate → finding remains traceable. Does NOT publish. Follow with independent_verify; create_finding only after confirmed.
 
 - **independent_verify**: Spawn a fresh verifier agent (Deborah) per pending candidate. No hunter transcript. Optional candidate_id to verify one. Returns verdicts.
 
-- **record_verify_verdict**: Verifier-only. Args: candidate_id, verdict, evidence, evidence_ids, proof. Requires fresh execution records from this verifier and a supported proof rule.
+- **scan_source_leads**: Source-aware runs only. Scans the run's source checkout (optional paths) and turns each static-analysis hit into an open hypothesis for the live specialist that can prove it, with file:line and the HTTP route that reaches the sink. Leads are not findings; prove them on the live target.
+- **read_source_file**: Source-aware runs only. Args: path (relative to the checkout), start_line, lines. Read the handler, guard or sink behind a lead before testing it live.
+- **grep_source**: Source-aware runs only. Args: pattern (regex), max_results. Find handlers, route declarations, authorization checks or sinks in the checkout.
+- **record_verify_verdict**: Verifier-only. Args: candidate_id, verdict, evidence, evidence_ids, proof, severity, severity_rationale. Requires fresh execution records from this verifier and a supported proof rule. When the mission hides the finder's severity, confirmed also needs your own severity from the impact you reproduced.
 - **run_assessment_workflow**: Run captured request steps with explicit identities, JSON field extraction, {{variable}} references, expected statuses, cleanup steps, and resumable workflow_id. Does not itself confirm findings.
 - **read_evidence**: Read full redacted artifacts by evidence_id, offset, limit.
-- **search_evidence**: Full-text search of this session's recorded, redacted HTTP exchanges (query: every term of 3+ characters must match; kind default http_exchange; limit ≤10). Use it before re-requesting a URL to find leaked paths, internal hosts, stack traces or key names; open a hit with read_evidence(evidence_id, offset).
+- **search_evidence**: Full-text search of every HTTP exchange this session recorded, including sandbox traffic (query: every term of 3+ characters must match, any substring works; optional host, path, method, status filters; limit ≤10; page for more). Use it before re-sending a request: the response is probably already recorded. Open a hit with read_evidence(evidence_id, offset).
 - **register_test_identity**: Register a named operator-provided test session (name, target, cookies/headers/storage_state, role, tenant).
 - **list_test_identities**: List configured identities without secrets.
 - **check_test_identity**: Check identity against its known endpoint (identity, url, field, expected).
@@ -635,7 +654,9 @@ These tools implement specialized offensive test workflows and require the explo
 - All Exploitation tools
 """
 
-    tools = informational_tools
+    from app.services.agent.protocol_common import PROTOCOL_TOOL_DOCS
+
+    tools = informational_tools + ARTIFACT_TOOL_DOCS + PROTOCOL_TOOL_DOCS
 
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
@@ -702,6 +723,10 @@ TOOL_PHASE_MAP = {
     "scoped_xml_entity_assigned": ["exploitation", "post_exploitation"],
     "scoped_stored_xss_assigned": ["exploitation", "post_exploitation"],
     "probe_observed_input_batch": ["exploitation", "post_exploitation"],
+    "client_first_pass": ["informational", "exploitation", "post_exploitation"],
+    "check_exposures": ["informational", "exploitation", "post_exploitation"],
+    "request_delete_approval": ["informational", "exploitation", "post_exploitation"],
+    "list_created_records": ["informational", "exploitation", "post_exploitation"],
     "scoped_assessment_candidate": ["exploitation", "post_exploitation"],
     "scoped_assessment_publish": ["exploitation", "post_exploitation"],
     # Informational tools - available in all phases
@@ -732,6 +757,10 @@ TOOL_PHASE_MAP = {
     "sanitize_evidence": ["informational", "exploitation", "post_exploitation"],
     "create_finding": ["informational", "exploitation", "post_exploitation"],
     "assess_finding_risk": ["informational", "exploitation", "post_exploitation"],
+    "bind_finding_evidence": ["informational", "exploitation", "post_exploitation"],
+    "get_finding_retest_context": ["informational", "exploitation", "post_exploitation"],
+    "replay_finding_proof": ["informational", "exploitation", "post_exploitation"],
+    "record_finding_retest": ["informational", "exploitation", "post_exploitation"],
     "submit_finding_candidate": ["informational", "exploitation", "post_exploitation"],
     "independent_verify": ["informational", "exploitation", "post_exploitation"],
     "run_assessment_workflow": ["exploitation", "post_exploitation"],
@@ -742,6 +771,9 @@ TOOL_PHASE_MAP = {
     "check_test_identity": ["informational", "exploitation", "post_exploitation"],
     "test_authorization_boundary": ["exploitation", "post_exploitation"],
     "record_verify_verdict": ["informational", "exploitation", "post_exploitation"],
+    "scan_source_leads": ["informational", "exploitation", "post_exploitation"],
+    "read_source_file": ["informational", "exploitation", "post_exploitation"],
+    "grep_source": ["informational", "exploitation", "post_exploitation"],
     "record_surface_coverage": ["informational", "exploitation", "post_exploitation"],
     "get_coverage": ["informational", "exploitation", "post_exploitation"],
     
@@ -805,6 +837,7 @@ TOOL_PHASE_MAP = {
     # Auto tool selection
     "auto_select_tools": ["informational", "exploitation", "post_exploitation"],
     "fireteam_dispatch": ["informational", "exploitation", "post_exploitation"],
+    "run_hunt_engine": ["exploitation", "post_exploitation"],
     "spawn_recon_workers": ["informational", "exploitation", "post_exploitation"],
     "wait_recon_workers": ["informational", "exploitation", "post_exploitation"],
     "list_recon_workers": ["informational", "exploitation", "post_exploitation"],
@@ -823,6 +856,7 @@ TOOL_PHASE_MAP = {
     "mcp_disconnect": ["informational", "exploitation", "post_exploitation"],
     "run_custom_probe": ["informational", "exploitation", "post_exploitation"],
     "sandbox_shell": ["informational", "exploitation", "post_exploitation"],
+    "sandbox_browser": ["informational", "exploitation", "post_exploitation"],
     "run_poc_python": ["informational", "exploitation", "post_exploitation"],
     "list_captured_requests": ["informational", "exploitation", "post_exploitation"],
     "plan_intruder_mutations": ["informational", "exploitation", "post_exploitation"],
@@ -949,6 +983,16 @@ TOOL_PHASE_MAP = {
     "run_port_scan": ["informational", "exploitation", "post_exploitation"],
     "check_http_status": ["informational", "exploitation", "post_exploitation"],
 }
+
+
+# HAR / APK / Ghidra / bbot tools (artifact_tools.py) keep their own table.
+from app.services.agent.artifact_tools import ARTIFACT_TOOL_DOCS, ARTIFACT_TOOL_PHASES  # noqa: E402
+
+TOOL_PHASE_MAP.update(ARTIFACT_TOOL_PHASES)
+
+from app.services.agent.protocol_common import PROTOCOL_TOOL_PHASES  # noqa: E402
+
+TOOL_PHASE_MAP.update(PROTOCOL_TOOL_PHASES)
 
 
 def is_tool_allowed_in_phase(tool_name: str, phase: str) -> bool:
@@ -1251,29 +1295,77 @@ def _summary(text: str) -> str:
     return first
 
 
-def tool_doc_entries(tool_docs: str) -> dict:
-    """Map each tool name to its full doc line from a get_phase_tools block."""
-    entries = {}
-    for line in tool_docs.splitlines():
-        match = _TOOL_LINE.match(line.strip())
-        if not match:
-            continue
-        for name in _TOOL_NAME.findall(match.group(1)):
-            entries.setdefault(name, line.strip())
-    return entries
+# Tools whose full docs stay in the prompt in "core" mode: the ones nearly every
+# run calls, or whose argument rules are easy to get wrong. Everything else is a
+# one-line index entry, expanded on demand with describe_tools.
+CORE_TOOL_NAMES = frozenset({
+    "query_assets", "get_asset_details", "record_recon_inventory",
+    "execute_httpx", "execute_curl", "execute_browser", "replay_http_request",
+    "compare_requests", "update_hypothesis", "record_surface_coverage",
+    "submit_finding_candidate", "create_finding", "read_evidence",
+    "fireteam_dispatch", "wait_tool_execution",
+})
 
 
-def tool_index(tool_docs: str) -> str:
-    """Shorten a tool-doc block to one summary line per tool, keeping headings."""
-    out = [TOOL_INDEX_NOTE]
+def _tool_blocks(tool_docs: str):
+    """Yield (names, first_line, detail_lines) per tool, or (None, line, []) for other lines.
+
+    A tool doc is a ``- **name**: ...`` line plus any indented lines under it
+    (e.g. execute_browser's per-action examples)."""
+    current = None
     for line in tool_docs.splitlines():
         stripped = line.strip()
         match = _TOOL_LINE.match(stripped)
         if match:
+            if current:
+                yield current
+            current = (_TOOL_NAME.findall(match.group(1)), stripped, [])
+        elif current and stripped and line[:1] in (" ", "\t"):
+            current[2].append(line.rstrip())
+        else:
+            if current:
+                yield current
+                current = None
+            yield (None, stripped, [])
+    if current:
+        yield current
+
+
+def tool_doc_entries(tool_docs: str) -> dict:
+    """Map each tool name to its full doc (first line plus indented detail lines)."""
+    entries = {}
+    for names, first, detail in _tool_blocks(tool_docs):
+        for name in names or ():
+            entries.setdefault(name, "\n".join([first, *detail]))
+    return entries
+
+
+def tool_index(tool_docs: str, keep_full: frozenset = frozenset()) -> str:
+    """Shorten a tool-doc block to one summary line per tool, keeping headings.
+
+    Tools named in ``keep_full`` keep their whole doc ("core" mode)."""
+    out = [TOOL_INDEX_NOTE]
+    for names, first, detail in _tool_blocks(tool_docs):
+        if names is None:
+            if first.startswith("#") or first.startswith("**CRITICAL"):
+                out.append(first)
+        elif keep_full.intersection(names):
+            out.append(first)
+            out.extend(detail)
+        else:
+            match = _TOOL_LINE.match(first)
             out.append(f"- {match.group(1).strip()}: {_summary(match.group(2))}")
-        elif stripped.startswith("#") or stripped.startswith("**CRITICAL"):
-            out.append(stripped)
     return "\n".join(out)
+
+
+def render_tool_docs(tool_docs: str, mode: str = "core") -> str:
+    """Render a phase's tool docs for the prompt in "full", "core" or "index" mode."""
+    mode = (mode or "core").strip().lower()
+    if mode == "full":
+        return tool_docs
+    if mode == "index":
+        return tool_index(tool_docs)
+    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES)
 
 
 def all_tool_docs() -> dict:
@@ -1283,6 +1375,51 @@ def all_tool_docs() -> dict:
         for name, line in tool_doc_entries(get_phase_tools(phase)).items():
             docs.setdefault(name, line)
     return docs
+
+
+LOADED_TOOL_DOCS_MAX = 15
+LOADED_TOOL_DOCS_HEADING = "### Full docs for tools you loaded with describe_tools"
+
+
+def _described_names(tool_args: object) -> list:
+    names = tool_args.get("names") if isinstance(tool_args, dict) else None
+    if isinstance(names, str):
+        return [n for n in re.split(r"[\s,]+", names) if n]
+    if isinstance(names, list):
+        return [str(n).strip() for n in names if str(n).strip()]
+    return []
+
+
+def loaded_tool_docs(trace: list, skip: frozenset = frozenset()) -> str:
+    """Full docs for every tool the planner has read with describe_tools.
+
+    In index mode the planner sees one line per tool. Docs it loads stay in the
+    tools block for the rest of the run, so they are not lost once the step
+    that returned them scrolls out of the trace. The block changes only when a
+    new tool is described, which keeps the cached prompt prefix stable.
+    Tools in ``skip`` already have full docs in the prompt and are left out.
+    """
+    wanted: list = []
+    for step in trace or []:
+        if not isinstance(step, dict) or step.get("tool_name") != "describe_tools":
+            continue
+        if step.get("success") is False:
+            continue
+        for name in _described_names(step.get("tool_args")):
+            if name in skip:
+                continue
+            if name in wanted:
+                wanted.remove(name)
+            wanted.append(name)
+    if not wanted:
+        return ""
+    docs = all_tool_docs()
+    lines = list(dict.fromkeys(
+        docs[name] for name in sorted(wanted[-LOADED_TOOL_DOCS_MAX:]) if name in docs
+    ))
+    if not lines:
+        return ""
+    return "\n\n" + LOADED_TOOL_DOCS_HEADING + "\n" + "\n".join(lines)
 
 
 def _split_react_template() -> tuple:

@@ -43,9 +43,12 @@ func (d disabledProvider) CompleteJSON(ctx context.Context, req module.JSONReque
 
 // Config selects and configures the active provider(s).
 type Config struct {
-	Provider  string          `yaml:"provider"` // "anthropic" | "openai" | "auto"
+	Provider  string          `yaml:"provider"` // "anthropic" | "openai" | "deepseek" | "ollama" | "auto"
 	Anthropic AnthropicConfig `yaml:"anthropic"`
 	OpenAI    OpenAIConfig    `yaml:"openai"`
+	// OpenAI-compatible fallbacks, tried after Anthropic and OpenAI in "auto".
+	DeepSeek OpenAIConfig `yaml:"deepseek"` // or set DEEPSEEK_API_KEY
+	Ollama   OpenAIConfig `yaml:"ollama"`   // enabled when base_url is set (OLLAMA_FALLBACK_ENABLED)
 }
 
 type AnthropicConfig struct {
@@ -58,6 +61,44 @@ type OpenAIConfig struct {
 	APIKey  string `yaml:"api_key"` // or set OPENAI_API_KEY
 	Model   string `yaml:"model"`   // default: "gpt-4o"
 	BaseURL string `yaml:"base_url"`
+	// JSONMode is "schema" (OpenAI structured outputs, the default) or
+	// "object": plain JSON mode with the schema given in the system prompt,
+	// for OpenAI-compatible APIs without json_schema (DeepSeek, Ollama).
+	JSONMode string `yaml:"json_mode"`
+	// FixedModel ignores per-request model names, which belong to the
+	// primary provider (a "claude-..." name means nothing to DeepSeek).
+	FixedModel bool `yaml:"-"`
+}
+
+// newDeepSeek is DeepSeek's OpenAI-compatible chat API in plain JSON mode.
+func newDeepSeek(cfg OpenAIConfig) (*openAIProvider, error) {
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "https://api.deepseek.com"
+	}
+	if cfg.Model == "" {
+		cfg.Model = "deepseek-chat"
+	}
+	cfg.JSONMode = "object"
+	cfg.FixedModel = true
+	return newOpenAI(cfg)
+}
+
+// newOllama is a local Ollama daemon's OpenAI-compatible API in plain JSON mode.
+func newOllama(cfg OpenAIConfig) (*openAIProvider, error) {
+	if cfg.BaseURL == "" {
+		return nil, fmt.Errorf("ollama: base_url is required")
+	}
+	// The backend's OLLAMA_BASE_URL ends in /v1; this client adds /v1 itself.
+	cfg.BaseURL = strings.TrimSuffix(strings.TrimRight(cfg.BaseURL, "/"), "/v1")
+	if cfg.Model == "" {
+		cfg.Model = "qwen2.5:14b"
+	}
+	if cfg.APIKey == "" {
+		cfg.APIKey = "ollama" // Ollama ignores the key; the client requires one.
+	}
+	cfg.JSONMode = "object"
+	cfg.FixedModel = true
+	return newOpenAI(cfg)
 }
 
 // New returns a provider from config. If provider == "auto" it builds a
@@ -69,6 +110,10 @@ func New(cfg Config) (module.LLMProvider, error) {
 		return newAnthropic(cfg.Anthropic)
 	case "openai":
 		return newOpenAI(cfg.OpenAI)
+	case "deepseek":
+		return newDeepSeek(cfg.DeepSeek)
+	case "ollama":
+		return newOllama(cfg.Ollama)
 	case "auto", "":
 		var providers []namedProvider
 		if cfg.Anthropic.APIKey != "" {
@@ -85,9 +130,23 @@ func New(cfg Config) (module.LLMProvider, error) {
 			}
 			providers = append(providers, namedProvider{name: "openai", provider: p})
 		}
+		if cfg.DeepSeek.APIKey != "" {
+			p, err := newDeepSeek(cfg.DeepSeek)
+			if err != nil {
+				return nil, err
+			}
+			providers = append(providers, namedProvider{name: "deepseek", provider: p})
+		}
+		if cfg.Ollama.BaseURL != "" {
+			p, err := newOllama(cfg.Ollama)
+			if err != nil {
+				return nil, err
+			}
+			providers = append(providers, namedProvider{name: "ollama", provider: p})
+		}
 		switch len(providers) {
 		case 0:
-			return nil, fmt.Errorf("llm: no API key configured (set anthropic.api_key or openai.api_key)")
+			return nil, fmt.Errorf("llm: no provider configured (set ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY, or enable Ollama)")
 		case 1:
 			return providers[0].provider, nil
 		default:
@@ -120,7 +179,7 @@ func (f *fallbackProvider) CompleteJSON(ctx context.Context, req module.JSONRequ
 		}
 	}
 	return module.JSONResponse{}, fmt.Errorf(
-		"LLM analysis could not be completed: all configured providers failed. Check Anthropic/OpenAI credentials or billing. Details: %s",
+		"LLM analysis could not be completed: all configured providers failed. Check provider credentials or billing (Anthropic, OpenAI, DeepSeek) or the Ollama fallback. Details: %s",
 		strings.Join(errs, " | "),
 	)
 }
@@ -288,10 +347,12 @@ func (a *anthropicProvider) post(ctx context.Context, path string, body any) ([]
 // ─────────────────────────── OpenAI ────────────────────────────────────
 
 type openAIProvider struct {
-	apiKey  string
-	model   string
-	baseURL string
-	client  *http.Client
+	apiKey     string
+	model      string
+	baseURL    string
+	client     *http.Client
+	jsonObject bool // plain JSON mode with the schema in the prompt
+	fixedModel bool // ignore per-request model names
 }
 
 func newOpenAI(cfg OpenAIConfig) (*openAIProvider, error) {
@@ -307,10 +368,12 @@ func newOpenAI(cfg OpenAIConfig) (*openAIProvider, error) {
 		base = "https://api.openai.com"
 	}
 	return &openAIProvider{
-		apiKey:  cfg.APIKey,
-		model:   model,
-		baseURL: strings.TrimRight(base, "/"),
-		client:  &http.Client{Timeout: 120 * time.Second},
+		apiKey:     cfg.APIKey,
+		model:      model,
+		baseURL:    strings.TrimRight(base, "/"),
+		client:     &http.Client{Timeout: 120 * time.Second},
+		jsonObject: strings.EqualFold(cfg.JSONMode, "object"),
+		fixedModel: cfg.FixedModel,
 	}, nil
 }
 
@@ -318,7 +381,7 @@ func newOpenAI(cfg OpenAIConfig) (*openAIProvider, error) {
 // response_format: json_schema to enforce the schema.
 func (o *openAIProvider) CompleteJSON(ctx context.Context, req module.JSONRequest) (module.JSONResponse, error) {
 	model := req.Model
-	if model == "" {
+	if model == "" || o.fixedModel {
 		model = o.model
 	}
 	maxTok := req.MaxTokens
@@ -326,25 +389,40 @@ func (o *openAIProvider) CompleteJSON(ctx context.Context, req module.JSONReques
 		maxTok = 4096
 	}
 
-	messages := []map[string]any{}
-	if req.System != "" {
-		messages = append(messages, map[string]any{"role": "system", "content": req.System})
-	}
-	messages = append(messages, map[string]any{"role": "user", "content": req.User})
-	schema, strict := openAISchema(req.Schema)
-
-	body := map[string]any{
-		"model":      model,
-		"max_tokens": maxTok,
-		"messages":   messages,
-		"response_format": map[string]any{
+	system := req.System
+	var responseFormat map[string]any
+	if o.jsonObject {
+		// No json_schema support: state the schema in the prompt and ask for
+		// a JSON object. (DeepSeek's JSON mode also requires the word "json".)
+		encoded, err := json.Marshal(req.Schema)
+		if err != nil {
+			return module.JSONResponse{}, fmt.Errorf("marshal schema: %w", err)
+		}
+		system = strings.TrimSpace(system + "\n\nReturn only a single JSON object that conforms to this JSON Schema, with no prose or code fences:\n" + string(encoded))
+		responseFormat = map[string]any{"type": "json_object"}
+	} else {
+		schema, strict := openAISchema(req.Schema)
+		responseFormat = map[string]any{
 			"type": "json_schema",
 			"json_schema": map[string]any{
 				"name":   "analysis",
 				"strict": strict,
 				"schema": schema,
 			},
-		},
+		}
+	}
+
+	messages := []map[string]any{}
+	if system != "" {
+		messages = append(messages, map[string]any{"role": "system", "content": system})
+	}
+	messages = append(messages, map[string]any{"role": "user", "content": req.User})
+
+	body := map[string]any{
+		"model":           model,
+		"max_tokens":      maxTok,
+		"messages":        messages,
+		"response_format": responseFormat,
 	}
 
 	respBody, err := o.post(ctx, "/v1/chat/completions", body)

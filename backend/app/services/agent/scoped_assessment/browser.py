@@ -10,7 +10,7 @@ import asyncio
 import secrets
 from urllib.parse import parse_qsl, quote, unquote_plus, urlsplit, urlunsplit
 
-from .browser_runtime import launch_options
+from .browser_runtime import shared_browser
 
 
 NONCE_MARKER = "__PROWL_NONCE__"
@@ -31,6 +31,11 @@ class AssessmentProxyError(RuntimeError):
     """The configured assessment proxy answered instead of the target."""
 
 
+# Discovery operations map links, forms and requests; they never need binary assets.
+DISCOVERY_OPERATIONS = frozenset({"map", "crawl", "inspect_js"})
+SKIPPED_DISCOVERY_RESOURCES = frozenset({"image", "media", "font"})
+
+
 def proxy_error_page(status: int | None, title: str, headers: dict | None) -> bool:
     """True when a 5xx page came from the assessment proxy, not the target.
 
@@ -39,16 +44,9 @@ def proxy_error_page(status: int | None, title: str, headers: dict | None) -> bo
     Treating that page as the target's response would record a fake 500 and
     feed the proxy's own links and forms into the application map.
     """
-    from app.services.agent.assessment_proxy import assessment_proxy_url
+    from app.services.agent.assessment_proxy import proxy_answered
 
-    if status is None or status < 500 or not assessment_proxy_url():
-        return False
-    headers = {str(k).lower(): str(v).lower() for k, v in (headers or {}).items()}
-    return (
-        "caido" in (title or "").lower()
-        or "caido" in headers.get("server", "")
-        or any(name.startswith("x-caido") for name in headers)
-    )
+    return proxy_answered(status, headers, title=title)
 
 
 def proxy_error_message(status: int | None, url: str) -> str:
@@ -338,8 +336,6 @@ async def check_browser(
     client_test_type: str = "",
 ) -> tuple[dict, bytes | None]:
     """Execute one bounded browser check with HTTP and WebSocket origin routing."""
-    from playwright.async_api import async_playwright
-
     if operation not in ("map", "check_xss", "check_form_xss", "check_xhr_xss", "check_stored_xss", "check_client", "crawl", "inspect_js"):
         raise ValueError("Unsupported browser operation")
     if operation == "inspect_js":
@@ -434,6 +430,9 @@ async def check_browser(
     expected_origin = origin(final_target)
     requests: list[dict] = []
     blocked_requests = 0
+    # Requests the run's request ceiling refused. A refused navigation shows
+    # up as Playwright's opaque net::ERR_FAILED; this lets us say why.
+    budget_refusals: list[str] = []
     dialogs: list[str] = []
     script_tasks: list[asyncio.Task] = []
     traffic_tasks: list[asyncio.Task] = []
@@ -479,8 +478,7 @@ async def check_browser(
     cleanup_success = False
     cleanup_status = None
 
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(**launch_options())
+    async with shared_browser() as browser:
         try:
             context_args = {"service_workers": "block", "ignore_https_errors": False}
             scoped_state = _storage_for_origin(storage_state, final_target)
@@ -488,10 +486,40 @@ async def check_browser(
                 context_args["storage_state"] = scoped_state
             context = await browser.new_context(**context_args)
 
+            from app.services.agent.request_budget import RequestBudgetExhausted
+            from app.services.agent.request_budget import active as active_request_budget
+
+            request_budget = active_request_budget()
+
             async def route_request(route):
                 nonlocal blocked_requests, approved_post_requests, xhr_mutated, xhr_request
                 nonlocal xhr_body_match_mode, xhr_volatile_fields
                 nonlocal blocked_marker_navigation, blocked_marker_fetch
+                if (operation in DISCOVERY_OPERATIONS
+                        and route.request.resource_type in SKIPPED_DISCOVERY_RESOURCES
+                        and not urlsplit(route.request.url).query):
+                    # Static images, fonts and media carry no links, forms or
+                    # inputs. Loading them made one crawled page cost dozens of
+                    # target requests. Asset URLs with a query string (e.g. a
+                    # tracking pixel that echoes a search term) still load: they
+                    # can carry an input the map must record.
+                    await route.abort()
+                    return
+                try:
+                    same_origin = origin(route.request.url) == expected_origin
+                except ValueError:
+                    same_origin = False
+                if request_budget is not None and same_origin:
+                    # Out-of-scope requests are aborted below and send nothing.
+                    try:
+                        await request_budget.acquire_async(
+                            "discovery" if operation in DISCOVERY_OPERATIONS else "testing")
+                    except RequestBudgetExhausted as exc:
+                        blocked_requests += 1
+                        if len(budget_refusals) < 3:
+                            budget_refusals.append(str(exc))
+                        await route.abort()
+                        return
                 post_mutation = None
                 try:
                     allowed = origin(route.request.url) == expected_origin
@@ -872,12 +900,21 @@ async def check_browser(
                         # fail the operation instead of recording fake pages.
                         raise
                     except Exception as exc:
+                        if budget_refusals:
+                            # The ceiling refused this page; every later page
+                            # would be refused too.
+                            pages.append({"url": page_url, "error": "RequestBudgetExhausted"})
+                            break
                         pages.append({"url": page_url, "error": type(exc).__name__})
+                if budget_refusals and not any(p.get("status") for p in pages):
+                    raise RequestBudgetExhausted(
+                        f"The browser was not run: {budget_refusals[0]}")
                 result = {
                     "operation": "crawl", "target_template": url,
                     "final_origin": expected_origin, "pages": pages,
                     "pages_visited": len(pages), "requests": requests,
                     "blocked_requests": blocked_requests,
+                    "budget_refusals": budget_refusals,
                     "get_form_observations": form_observations,
                 }
                 await settle_capture()
@@ -887,6 +924,9 @@ async def check_browser(
             try:
                 response = await page.goto(final_target, wait_until="domcontentloaded", timeout=20_000)
             except Exception:
+                if budget_refusals:
+                    raise RequestBudgetExhausted(
+                        f"The browser was not run: {budget_refusals[0]}") from None
                 if (operation != "check_client" or not client_initial_response_ok
                         or not blocked_marker_navigation):
                     raise

@@ -1,6 +1,15 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
 /** Resolve the URL Axios actually requested (baseURL + path), for error text. */
+export interface SessionArtifact {
+  artifact_id: string;
+  kind: 'har' | 'apk' | 'binary' | 'proto';
+  filename: string;
+  size: number;
+  sha256: string;
+  uploaded_at: number;
+}
+
 export function resolveAxiosRequestUrl(error: { config?: { baseURL?: string; url?: string; method?: string } } | null | undefined): string {
   const cfg = error?.config;
   if (!cfg) return '';
@@ -1094,12 +1103,34 @@ class ApiClient {
     return response.data;
   }
 
-  async createOrganization(data: { name: string; description?: string; domains: string[] }) {
+  async createOrganization(data: { name: string; description?: string; domain?: string; industry?: string }) {
     const response = await this.client.post('/organizations/', data);
     return response.data;
   }
 
-  async updateOrganization(id: number, data: { name?: string; description?: string; domains?: string[] }) {
+  // Setup wizard: creates the organization with its domains, IPs / CIDR
+  // ranges, discovery search terms and a port discovery schedule in one call.
+  async onboardOrganization(data: {
+    name: string;
+    description?: string;
+    industry?: string;
+    domains: string[];
+    ip_ranges: string[];
+    search_terms: string[];
+    run_initial_discovery: boolean;
+    port_schedule?: {
+      scan_type: 'critical_ports' | 'port_scan' | 'masscan';
+      frequency: string;
+      run_at_hour: number;
+      run_on_day?: number;
+      timezone: string;
+    } | null;
+  }) {
+    const response = await this.client.post('/organizations/onboard', data);
+    return response.data;
+  }
+
+  async updateOrganization(id: number, data: { name?: string; description?: string; domain?: string; industry?: string }) {
     const response = await this.client.put(`/organizations/${id}`, data);
     return response.data;
   }
@@ -1158,7 +1189,10 @@ class ApiClient {
     if (options.organization_id) form.append('organization_id', String(options.organization_id));
     form.append('mode', options.mode);
     form.append('dry_run', String(options.dry_run));
-    const response = await this.client.post('/asset-inventory/import', form);
+    const response = await this.client.post('/asset-inventory/import', form, {
+      // Override the client's JSON default; the browser supplies the multipart boundary.
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
     return response.data;
   }
 
@@ -1256,6 +1290,11 @@ class ApiClient {
       responseType: 'blob',
     });
     return response.data as Blob;
+  }
+
+  async getAssetAppGraph(assetId: number) {
+    const response = await this.client.get(`/assets/${assetId}/app-graph`);
+    return response.data;
   }
 
   async getAssetApiSpec(assetId: number, index: number = 0) {
@@ -1996,6 +2035,14 @@ class ApiClient {
     return response.data;
   }
 
+  /** Admin: probe operator-allowlisted hosts for local OpenAI-compatible model servers. */
+  async detectLocalModels(): Promise<LocalModelDetectResult> {
+    const response = await this.client.post('/integrations/local-models/detect', null, {
+      timeout: 15000,
+    });
+    return response.data;
+  }
+
   async enrichDomainsDns(options?: {
     organizationId?: number;
     domainIds?: number[];
@@ -2706,6 +2753,21 @@ class ApiClient {
     return response.data;
   }
 
+  async getSitemapEntryDetail(assetId: number, entryId: number) {
+    const response = await this.client.get(`/app-structure/by-asset/${assetId}/entries/${entryId}`);
+    return response.data;
+  }
+
+  async getSitemapEvidence(evidenceId: number) {
+    const response = await this.client.get(`/app-structure/evidence/${evidenceId}`);
+    return response.data;
+  }
+
+  async importSitemapEvidence(body: { capture: unknown; asset_id?: number; page_url?: string }) {
+    const response = await this.client.post('/app-structure/evidence/import', body);
+    return response.data;
+  }
+
   // ==================== GRAPH (Neo4j) ====================
 
   async getGraphStatus() {
@@ -2960,6 +3022,32 @@ class ApiClient {
     return response.data as { accepted: number; batches: number; identity: string };
   }
 
+  async listSessionArtifacts(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/artifacts`);
+    return response.data as { session_id: string; artifacts: SessionArtifact[] };
+  }
+
+  async uploadSessionArtifact(sessionId: string, file: File, kind?: 'har' | 'apk' | 'binary' | 'proto') {
+    const form = new FormData();
+    form.append('file', file);
+    if (kind) form.append('kind', kind);
+    const response = await this.client.post(`/agent/sessions/${sessionId}/artifacts`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data as SessionArtifact & { agent_tool: string };
+  }
+
+  async deleteSessionArtifact(sessionId: string, artifactId: string) {
+    await this.client.delete(`/agent/sessions/${sessionId}/artifacts/${artifactId}`);
+  }
+
+  async exportSessionTrafficHar(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic.har`, {
+      responseType: 'blob',
+    });
+    return response.data as Blob;
+  }
+
   async getCaptureStatus(sessionId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/captures`);
     return response.data as { pending_batches: number };
@@ -2968,6 +3056,13 @@ class ApiClient {
   async listAgentCandidates(sessionId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/candidates`);
     return response.data;
+  }
+
+  async getAgentRunAsset(sessionId: string, host?: string) {
+    const response = await this.client.get(`/agent/conversations/${sessionId}/asset`, {
+      params: host ? { host } : undefined,
+    });
+    return response.data as { asset_id: number; host: string; value: string };
   }
 
   async getAgentRunLedger(sessionId: string) {
@@ -4010,6 +4105,38 @@ class ApiClient {
     return response.data;
   }
 
+  /** Agent drafts a step plan for a goal. Nothing is saved. */
+  async draftWorkflowPlan(goal: string, organizationId?: number) {
+    const response = await this.client.post(
+      '/workflows/plan',
+      { goal, organization_id: organizationId },
+      { timeout: 150000 }
+    );
+    return response.data as { plan: any; warnings: string[]; organization_id: number };
+  }
+
+  /** Keep a plan card in the agent chat so it survives a reload. */
+  async saveWorkflowPlanMessage(
+    sessionId: string,
+    planId: string,
+    data: { goal: string; organization_id: number; plan: any; warnings: string[]; saved_workflow_id?: number }
+  ) {
+    await this.client.put(
+      `/agent/conversations/${encodeURIComponent(sessionId)}/workflow-plans/${encodeURIComponent(planId)}`,
+      data
+    );
+  }
+
+  /** Save an agent plan as a workflow in the builder. */
+  async createWorkflowFromPlan(organizationId: number, plan: any, name?: string) {
+    const response = await this.client.post('/workflows/from-plan', {
+      organization_id: organizationId,
+      plan,
+      name,
+    });
+    return response.data as { workflow: { id: number; name: string }; warnings: string[] };
+  }
+
   async updateWorkflow(id: number, data: { name?: string; description?: string }) {
     const response = await this.client.patch(`/workflows/${id}`, data);
     return response.data;
@@ -4094,3 +4221,24 @@ class ApiClient {
 
 export const api = new ApiClient();
 export default api;
+
+export interface LocalModelPreset {
+  id: string;
+  gateway: string;
+  name: string;
+  candidates: string[];
+  provider: string;
+  base_url: string;
+  host: string;
+  port: number;
+  models: string[];
+  model_count: number;
+  auth_required: boolean;
+}
+
+export interface LocalModelDetectResult {
+  enabled: boolean;
+  presets: LocalModelPreset[];
+  hosts: string[];
+  probed: number;
+}

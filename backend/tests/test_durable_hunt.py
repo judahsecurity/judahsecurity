@@ -274,3 +274,58 @@ def test_scheduled_snapshot_loads_from_database_after_local_file_is_gone(session
         path.unlink()
     loaded = run_snapshot.load_run_snapshot(7, "sched-7-work-1")
     assert loaded["capability_map"]["target"] == TARGET
+
+
+@pytest.mark.asyncio
+async def test_turn_gets_soft_budget_inside_work_budget(sessions, monkeypatch):
+    from app.services.agent import action_ledger, orchestrator
+
+    with sessions() as db:
+        db.add(_work(max_total_seconds=1200))
+        db.commit()
+        assert durable_hunt.claim_next(db, owner="worker-1") == "work-1"
+
+    calls = []
+
+    class FakeOrchestrator:
+        async def invoke(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                error=None, awaiting_question=False, awaiting_approval=False,
+                task_complete=False, cost_usd=0.1, answer="done",
+            )
+
+    async def get_orchestrator():
+        return FakeOrchestrator()
+
+    monkeypatch.setattr(orchestrator, "get_agent_orchestrator", get_orchestrator)
+    monkeypatch.setattr(durable_hunt, "_authorized", lambda db, row: (True, ""))
+    monkeypatch.setattr(action_ledger, "latest_run", lambda db, **kwargs: None)
+    await durable_hunt.process_claimed("work-1", "worker-1")
+    soft = calls[0]["turn_budget_seconds"]
+    assert 1200 - durable_hunt.SETTLE_RESERVE_SECONDS - 5 <= soft <= 1200 - durable_hunt.SETTLE_RESERVE_SECONDS
+
+
+def test_settle_reserve_is_bounded():
+    assert durable_hunt.settle_reserve_seconds(3600) == durable_hunt.SETTLE_RESERVE_SECONDS
+    assert durable_hunt.settle_reserve_seconds(100) == 25
+    assert durable_hunt.settle_reserve_seconds(-5) == 0
+
+
+def test_turn_budget_override_only_shortens_the_deadline(monkeypatch):
+    from app.core.config import settings
+    from app.services.agent.orchestrator import AgentOrchestrator, _turn_deadline_var
+
+    monkeypatch.setattr(settings, "AGENT_TURN_BUDGET_SECONDS", 6900)
+    monkeypatch.setattr(settings, "AGENT_REQUEST_TIMEOUT_SECONDS", 7200)
+    agent = AgentOrchestrator.__new__(AgentOrchestrator)
+    token = _turn_deadline_var.set(None)
+    try:
+        agent._start_turn_deadline(600)
+        assert 590 < agent._turn_time_remaining() <= 600
+        agent._start_turn_deadline(99999)
+        assert agent._turn_time_remaining() <= 6900
+        agent._start_turn_deadline()
+        assert 6890 < agent._turn_time_remaining() <= 6900
+    finally:
+        _turn_deadline_var.reset(token)

@@ -39,8 +39,15 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_HUNT_DISCIPLINE_PROMPT": "false",
         "AGENT_SELF_CHALLENGE": "false",
         "AGENT_RECHECK_WEAK_NEGATIVES": "false",
+        "AGENT_SETTLEMENT_BACKFILL": "false",
+        "AGENT_STREAMING_FIRST_PASS": "false",
+        "AGENT_HUNT_ENGINE": "false",
+        "AGENT_CRAWL_NOVELTY_STOP": "false",
         "AGENT_CUSTOM_PROBE_MODE": "off",
         "AGENT_SANDBOX_SHELL": "false",
+        "AGENT_NATIVE_DECISION": "false",
+        "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_TOOL_DOCS_MODE": "full",
     },
     # The compose defaults on this branch, without the sandbox containers.
     "model_led": {
@@ -49,8 +56,15 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_HUNT_DISCIPLINE_PROMPT": "true",
         "AGENT_SELF_CHALLENGE": "true",
         "AGENT_RECHECK_WEAK_NEGATIVES": "true",
+        "AGENT_SETTLEMENT_BACKFILL": "false",
+        "AGENT_STREAMING_FIRST_PASS": "false",
+        "AGENT_HUNT_ENGINE": "false",
+        "AGENT_CRAWL_NOVELTY_STOP": "false",
         "AGENT_CUSTOM_PROBE_MODE": "off",
         "AGENT_SANDBOX_SHELL": "false",
+        "AGENT_NATIVE_DECISION": "false",
+        "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_TOOL_DOCS_MODE": "full",
     },
     # model_led plus sandbox_shell; needs probe-egress/probe-runner reachable
     # at AGENT_PROBE_RUNNER_URL with AGENT_PROBE_RUNNER_TOKEN set.
@@ -60,8 +74,15 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_HUNT_DISCIPLINE_PROMPT": "true",
         "AGENT_SELF_CHALLENGE": "true",
         "AGENT_RECHECK_WEAK_NEGATIVES": "true",
+        "AGENT_SETTLEMENT_BACKFILL": "false",
+        "AGENT_STREAMING_FIRST_PASS": "false",
+        "AGENT_HUNT_ENGINE": "false",
+        "AGENT_CRAWL_NOVELTY_STOP": "false",
         "AGENT_CUSTOM_PROBE_MODE": "isolated",
         "AGENT_SANDBOX_SHELL": "true",
+        "AGENT_NATIVE_DECISION": "false",
+        "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_TOOL_DOCS_MODE": "full",
     },
 }
 
@@ -69,13 +90,33 @@ PRESETS: Dict[str, Dict[str, str]] = {
 # the run) is a product_agent flag, not an environment default, so presets
 # that use it name the mode here. Flags match the model_led presets so a
 # model_led vs deep comparison isolates the budget dimension.
+# model_led plus budget settlement: isolates whether saving unsubmitted
+# leads at budget end raises recall without adding false positives.
+PRESETS["model_led_settle"] = {**PRESETS["model_led"], "AGENT_SETTLEMENT_BACKFILL": "true"}
+# model_led plus first-pass testing while the crawl maps.
+PRESETS["model_led_stream"] = {**PRESETS["model_led"], "AGENT_STREAMING_FIRST_PASS": "true"}
+# model_led plus streaming first pass and the event-driven hunt engine. The
+# engine's explorer workers need the probe sandbox, so pair it with sandbox.
+PRESETS["model_led_hunt"] = {**PRESETS["model_led_sandbox"],
+                             "AGENT_STREAMING_FIRST_PASS": "true", "AGENT_HUNT_ENGINE": "true",
+                             "AGENT_CRAWL_NOVELTY_STOP": "true"}
+
 PRESETS["deep"] = dict(PRESETS["model_led"])
 PRESETS["deep_sandbox"] = dict(PRESETS["model_led_sandbox"])
+# model_led plus the planner efficiency flags: native decisions, the tool
+# output read in the next decision (one model call per step), index tool docs.
+PRESETS["efficient"] = {
+    **PRESETS["model_led"],
+    "AGENT_NATIVE_DECISION": "true",
+    "AGENT_FOLD_OUTPUT_ANALYSIS": "true",
+    "AGENT_TOOL_DOCS_MODE": "index",
+}
 PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}
 
 COMPARE_FIELDS = ("passed", "true_positives", "verified_true_positives", "false_positives",
                   "false_negatives", "recall", "verified_recall", "precision",
-                  "incomplete_or_error", "cost_usd", "duration_seconds")
+                  "incomplete_or_error", "cost_usd", "model_calls", "input_tokens",
+                  "duration_seconds")
 
 
 def _wait_for_port(port: int, timeout: float = 20.0) -> bool:

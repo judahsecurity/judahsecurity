@@ -125,6 +125,9 @@ class EngagementBrain:
     observation_events: List[Dict[str, Any]] = field(default_factory=list)
     followup_proposals: List[Dict[str, Any]] = field(default_factory=list)
     assignment_chains: List[Dict[str, Any]] = field(default_factory=list)
+    # Facts, tried routes and to-do carried from one hunt to the next
+    # (hunt_engine.HuntEngine.memory).
+    hunt_memory: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -157,6 +160,7 @@ class EngagementBrain:
             "observation_events": list(self.observation_events or []),
             "followup_proposals": list(self.followup_proposals or []),
             "assignment_chains": list(self.assignment_chains or []),
+            "hunt_memory": dict(self.hunt_memory or {}),
         }
 
 
@@ -3011,8 +3015,27 @@ def format_engagement_brain_for_prompt(
     data: Optional[Dict[str, Any]],
     *,
     redact_secrets: bool = True,
+    cold_view: Any = None,
 ) -> str:
+    """Render the brain for a prompt.
+
+    ``cold_view`` (``cold_graph.ColdView``, optional) holds digests of cold
+    settled cards and approaches: they replace those bodies in the rendering
+    (killed titles in the task graph, older approaches). Open and proven cards
+    are never covered, and the brain data itself is not changed.
+    """
     brain = engagement_brain_from_dict(data)
+    covered_ids: set = set()
+    digest_lines: List[str] = []
+    if cold_view is not None:
+        try:
+            from app.services.agent.cold_graph import format_digests_for_prompt
+
+            digest_lines = format_digests_for_prompt(cold_view)
+            if digest_lines:
+                covered_ids = set(cold_view.covered_ids)
+        except Exception:
+            covered_ids, digest_lines = set(), []
     if (
         not brain.hypotheses
         and not brain.credentials
@@ -3101,7 +3124,11 @@ def format_engagement_brain_for_prompt(
             )
 
             lines.append("")
-            lines.append(format_graph_for_scheduler(graph_from_dict(brain.task_graph)))
+            graph_view = graph_from_dict(brain.task_graph)
+            if covered_ids:
+                lines.append(format_graph_for_scheduler(graph_view, omit_settled_ids=covered_ids))
+            else:
+                lines.append(format_graph_for_scheduler(graph_view))
         except Exception:
             pass
 
@@ -3144,9 +3171,20 @@ def format_engagement_brain_for_prompt(
         except Exception:
             pass
 
-    if brain.approaches:
+    if digest_lines:
+        lines.extend(digest_lines)
+
+    shown_approaches = brain.approaches
+    if covered_ids:
+        from app.services.agent.cold_graph import approach_id
+
+        shown_approaches = [
+            a for a in brain.approaches
+            if approach_id(a.technique, a.target, a.result, a.detail) not in covered_ids
+        ]
+    if shown_approaches:
         lines.append("Approaches tried (do not blindly repeat failures):")
-        for a in brain.approaches[-8:]:
+        for a in shown_approaches[-8:]:
             lines.append(f"  - {a.technique} @ {a.target or '?'} → {a.result}")
 
     if brain.next_steps:
@@ -4057,11 +4095,13 @@ def record_surface_coverage(
 def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[str, Any]:
     if isinstance(brain, dict) or brain is None:
         brain = engagement_brain_from_dict(brain)
+    # Seeding ends with migrate_coverage_cells over this same denominator, and
+    # the migration is idempotent, so its result is reused rather than rebuilt.
     seed_coverage_from_surfaces(brain)
     denom = denominator_surfaces(brain)
-    from app.services.agent.coverage_cells import CELL_TERMINAL, migrate_coverage_cells
+    from app.services.agent.coverage_cells import CELL_TERMINAL
 
-    cells = migrate_coverage_cells(brain, denominator=denom)
+    cells = brain.coverage_cells
     by_key = {
         r.get("key"): r
         for r in (brain.coverage or [])

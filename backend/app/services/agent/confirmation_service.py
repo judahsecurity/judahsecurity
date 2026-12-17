@@ -62,7 +62,17 @@ def autonomous_mode_enabled() -> bool:
     return bool(_autonomous_mode.get())
 
 
+# Asking a person to approve one DELETE (tools.request_delete_approval).
+DELETE_APPROVAL_TOOL = "request_delete_approval"
+
+from contextvars import ContextVar as _ContextVar
+
+# Set by the tool executor for the one call a person just approved, so a tool
+# that must never run without a human decision can check it itself.
+human_approved_tool: _ContextVar[str] = _ContextVar("human_approved_tool", default="")
+
 READONLY_TOOLS = {
+    "list_created_records",
     "lookup_component_vulns",
     "record_recon_inventory",
     "get_parameter_inventory",
@@ -101,6 +111,11 @@ READONLY_TOOLS = {
     "list_tool_executions",
 }
 
+# Offline artifact analysis (HAR import/export, APK surface, Ghidra): no target traffic.
+from app.services.agent.artifact_tools import ARTIFACT_READONLY_TOOLS as _ARTIFACT_READONLY  # noqa: E402
+
+READONLY_TOOLS |= _ARTIFACT_READONLY
+
 # Passive / light recon: always auto-allow unless explicitly denied.
 # Prevents assessment kickoff from stalling on approve-every-httpx.
 SAFE_RECON_TOOLS = {
@@ -120,6 +135,7 @@ SAFE_RECON_TOOLS = {
     "execute_crt_name",
     "execute_subfinder",
     "execute_subfaster",
+    "run_bbot",  # safe presets only (bbot_recon.PRESETS), scope-checked targets
     "execute_deep_crawl",
     "execute_interceptor",
     "execute_feroxbuster",  # bounded wordlist streams (app-dirs-common)
@@ -164,6 +180,10 @@ class PendingConfirmation:
     timeout_seconds: int = 300
     waiters: list[asyncio.Future] = field(default_factory=list)
     ai_review: Optional[dict] = None
+    # Set for risky/high-risk calls (governance/approvals.py): human-only,
+    # approver needs agent.approve_tools; who/when/why is chained in the audit.
+    governance: Optional[dict] = None
+    initiator_user_id: Optional[int] = None
 
 
 def preview_tool_args(tool_args: dict) -> dict:
@@ -198,11 +218,16 @@ class ConfirmationStore:
         )
         with self._lock:
             self._items[token] = pc
+        _shared().put(pc)
         return pc
 
     def get(self, token: str) -> Optional[PendingConfirmation]:
         with self._lock:
-            return self._items.get(token)
+            pc = self._items.get(token)
+        if pc is not None:
+            return pc
+        # Created on another backend worker (confirmation_shared.py).
+        return _from_shared(_shared().load(token))
 
     def decide(
         self,
@@ -211,15 +236,34 @@ class ConfirmationStore:
         decided_by: str = "",
         reason: str = "",
     ) -> Optional[PendingConfirmation]:
+        status = "approved" if approved else "denied"
         with self._lock:
             pc = self._items.get(token)
-            if not pc:
+        if pc is None:
+            # Held by another worker: decide it in the shared store; that
+            # worker's waiter picks the decision up.
+            remote = _from_shared(_shared().load(token))
+            if remote is None or remote.status != "pending":
                 return None
+            if time.time() >= remote.created_at + remote.timeout_seconds:
+                _shared().mark_expired(token)
+                return None
+            if not _shared().decide(token, status, decided_by, reason):
+                return None
+            remote.status, remote.decided_by, remote.reason = status, decided_by, reason
+            remote.decided_at = time.time()
+            return remote
+        with self._lock:
             if pc.status != "pending" or time.time() >= pc.created_at + pc.timeout_seconds:
                 if pc.status == "pending":
                     pc.status = "expired"
+                    _shared().mark_expired(token)
                 return None
-            pc.status = "approved" if approved else "denied"
+            # Another worker may have decided first; one decision wins.
+            if _shared().decide(token, status, decided_by, reason) is False:
+                _sync_from_shared(pc)
+                return None
+            pc.status = status
             pc.decided_by = decided_by
             pc.decided_at = time.time()
             pc.reason = reason
@@ -251,7 +295,21 @@ class ConfirmationStore:
                 if session_id is not None and pc.session_id != session_id:
                     continue
                 out.append(pc)
-            return out
+            seen = {pc.token for pc in out} | set(self._items)
+        shared = _shared()
+        orgs = [organization_id] if organization_id is not None else shared.org_ids_with_pending()
+        for org in orgs:
+            for token in shared.pending_tokens(org):
+                if token in seen:
+                    continue
+                pc = _from_shared(shared.load(token))
+                if pc is None or pc.status != "pending" or now >= pc.created_at + pc.timeout_seconds:
+                    continue
+                if session_id is not None and pc.session_id != session_id:
+                    continue
+                seen.add(token)
+                out.append(pc)
+        return out
 
     async def wait_for(self, token: str, timeout: Optional[float] = None) -> Optional[bool]:
         with self._lock:
@@ -270,16 +328,73 @@ class ConfirmationStore:
             remaining = max(0.0, pc.created_at + pc.timeout_seconds - time.time())
             effective = min(timeout, remaining) if timeout is not None else remaining
         try:
-            return await asyncio.wait_for(fut, timeout=effective)
+            deadline = time.monotonic() + effective
+            while True:
+                slice_ = min(_SHARED_POLL_SECONDS, max(0.0, deadline - time.monotonic()))
+                try:
+                    return await asyncio.wait_for(asyncio.shield(fut), timeout=slice_)
+                except asyncio.TimeoutError:
+                    # A decision made on another worker lands in the shared
+                    # store; adopt it and wake every local waiter.
+                    if await asyncio.to_thread(_sync_from_shared, pc):
+                        self._wake(pc)
+                        return pc.status == "approved"
+                    if time.monotonic() >= deadline:
+                        raise
         except asyncio.TimeoutError:
             with self._lock:
                 if pc.status == "pending":
                     pc.status = "expired"
+                    _shared().mark_expired(token)
                 return pc.status == "approved"
         finally:
             with self._lock:
                 if fut in pc.waiters:
                     pc.waiters.remove(fut)
+
+
+    def _wake(self, pc: PendingConfirmation) -> None:
+        with self._lock:
+            waiters = list(pc.waiters)
+            pc.waiters.clear()
+        approved = pc.status == "approved"
+        for fut in waiters:
+            fut.get_loop().call_soon_threadsafe(
+                lambda waiter=fut: waiter.set_result(approved)
+                if not waiter.done() else None
+            )
+
+
+_SHARED_POLL_SECONDS = 1.0
+
+
+def _shared():
+    from app.services.agent.confirmation_shared import get_shared
+
+    return get_shared()
+
+
+def _from_shared(data: Optional[dict]) -> Optional[PendingConfirmation]:
+    if not data:
+        return None
+    try:
+        return PendingConfirmation(**data)
+    except TypeError:
+        return None
+
+
+def _sync_from_shared(pc: PendingConfirmation) -> bool:
+    """Adopt a decision another worker wrote; True when ``pc`` is no longer pending."""
+    if pc.status != "pending":
+        return True
+    remote = _shared().load(pc.token)
+    if not remote or remote.get("status") in (None, "pending"):
+        return False
+    pc.status = remote["status"]
+    pc.decided_by = remote.get("decided_by")
+    pc.decided_at = remote.get("decided_at")
+    pc.reason = remote.get("reason")
+    return True
 
 
 _STORE: Optional[ConfirmationStore] = None
@@ -393,7 +508,16 @@ async def gate(
     pilot = current_pilot()
     pilot_network_action = pilot is not None and tool_name in PILOT_NETWORK_TOOLS
     login_crawl = _is_login_crawl(tool_name, tool_args)
-    if not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action and not login_crawl:
+    # Operator rule: nothing is deleted without a person's approval. This
+    # request always reaches a human: never auto, never autonomous
+    # auto-approve, never the AI reviewer, whatever the policy says.
+    delete_request = tool_name == DELETE_APPROVAL_TOOL
+    # Risky action classes / high risk score (governance/): same human-only path.
+    from app.services.agent.governance import approval_requirement
+    governance = approval_requirement(tool_name, tool_args)
+    delete_request = delete_request or bool(governance.get("required"))
+    if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
+            and not login_crawl and not delete_request):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -420,6 +544,7 @@ async def gate(
     roe_escalated = False
     if (
         decision == "auto"
+        and not delete_request
         and _roe_requires_confirmation(organization_id)
         and tool_name not in READONLY_TOOLS
         and tool_name not in SAFE_RECON_TOOLS
@@ -436,6 +561,10 @@ async def gate(
         roe_escalated = True
 
     if pilot_network_action and decision != "deny":
+        decision = "confirm"
+        roe_escalated = True
+
+    if delete_request and (tool_name == DELETE_APPROVAL_TOOL or decision != "deny"):
         decision = "confirm"
         roe_escalated = True
 
@@ -475,7 +604,7 @@ async def gate(
         pc = store.get(existing_token)
         if pc and pc.status == "approved":
             tool_args.pop("_confirm_token", None)
-            return {"decision": "auto"}
+            return {"decision": "auto", "human_approved": True}
         if pc and pc.status == "denied":
             return {
                 "decision": "deny",
@@ -503,6 +632,10 @@ async def gate(
         session_id=session_id,
         timeout_seconds=timeout_seconds,
     )
+    if governance.get("required"):
+        from app.services.agent.tools import current_user_id
+
+        pc.governance, pc.initiator_user_id = governance, current_user_id.get()
     logger.info(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",
         tool_name, organization_id, session_id, pc.token,

@@ -58,8 +58,9 @@ async def test_client_template_probe_needs_observed_page_and_leased_source(monke
         return json.dumps({**proof, "evidence_id": evidence_id})
 
     monkeypatch.setattr(manager, "scoped_browser_assessment", browser)
+    # A stale lease is adopted now; only a cell that does not exist is refused.
     assert (await manager.scoped_client_probe_assigned(
-        lease.coverage_cell_id, "wrong"))["error"] == "invalid_client_lease"
+        "no-such-cell", lease.id))["error"] == "invalid_client_lease"
     result = await manager.scoped_client_probe_assigned(lease.coverage_cell_id, lease.id)
     assert result["behavior_observed"] is True
     assert result["proof_confirmed"] is False
@@ -126,7 +127,7 @@ async def test_cors_probe_targets_endpoint_and_records_evidence(monkeypatch):
         "app.services.agent.scoped_assessment.response_probe.probe_cors", fake_probe,
     )
     assert (await manager.scoped_cors_probe_assigned(
-        lease.coverage_cell_id, "wrong"))["error"] == "invalid_coverage_lease"
+        "no-such-cell", lease.id))["error"] == "invalid_coverage_lease"
     result = await manager.scoped_cors_probe_assigned(lease.coverage_cell_id, lease.id)
     assert result["proof_confirmed"] is True
     assert calls[0][0] == TARGET + "/api/account"

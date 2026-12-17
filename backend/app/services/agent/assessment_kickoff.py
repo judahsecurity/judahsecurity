@@ -332,9 +332,12 @@ async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
 
     root: Dict[str, Any] = {}
     try:
+        from app.services.agent.assessment_proxy import assessment_httpx_options
+        from app.services.agent.request_budget import DISCOVERY
+
         async with httpx.AsyncClient(
-            verify=False,
             headers={"User-Agent": "JudahASM-Kickoff/1.0"},
+            **assessment_httpx_options(verify_target=False, budget_phase=DISCOVERY),
         ) as client:
             root = await _fetch(
                 client,

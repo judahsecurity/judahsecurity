@@ -176,7 +176,8 @@ def test_new_classes_have_proof_kinds_and_dedicated_lane():
     for klass, kind in (("ssti", "scoped_ssti_eval"), ("command_injection", "scoped_cmdi_eval"),
                         ("path_traversal", "scoped_traversal_read"), ("csrf", "scoped_csrf_state_change")):
         assert kind in PROOFS_BY_CLASS[klass]
-    assert PROOFS_BY_CLASS["known_cve"] == frozenset()
+    # Only a fetched script's version banner (client_first_pass.py) confirms.
+    assert PROOFS_BY_CLASS["known_cve"] == frozenset({"library_version"})
     for klass in ("ssti", "command_injection", "path_traversal", "nosql"):
         assert specialist_for_class(klass) == "server_injection"
     assert inferred_vulnerability_class(SimpleNamespace(

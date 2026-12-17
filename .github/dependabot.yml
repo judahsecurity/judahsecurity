@@ -1,0 +1,79 @@
+# Dependabot: weekly version-update PRs for every manifest in the platform,
+# grouped so minor/patch bumps arrive as one PR per directory. Security
+# updates are separate and open as soon as an advisory lands; enable them under
+# Settings -> Code security -> Dependabot security updates.
+#
+# backend/requirements.txt is a pip-compile lock of backend/requirements.in;
+# Dependabot recompiles it when it bumps a package.
+version: 2
+
+updates:
+  # --- npm -------------------------------------------------------------------
+  - package-ecosystem: npm
+    directories: ["/frontend", "/website"]
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 10
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  # --- Python ----------------------------------------------------------------
+  - package-ecosystem: pip
+    directories:
+      - "/backend"
+      - "/aegis-vanguard"
+      - "/aegis-claude-sdk"
+      - "/harness"
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 10
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+
+  # --- Go --------------------------------------------------------------------
+  - package-ecosystem: gomod
+    directory: "/aegis-oracle"
+    schedule: { interval: weekly, day: monday }
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  # --- Docker base images --------------------------------------------------
+  - package-ecosystem: docker
+    directories:
+      - "/frontend"
+      - "/backend"
+      - "/backend/probe_sandbox"
+      - "/aegis-vanguard"
+      - "/aegis-oracle"
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      # backend/requirements.txt is compiled for Python 3.11; moving the
+      # images to a newer Python is a planned change, not a weekly bump.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Stay on Ubuntu LTS releases (xx.04 in even years); skip interim ones.
+      - dependency-name: "ubuntu"
+        versions: ["25.04", "25.10", "26.10", "27.04", "27.10", "28.10"]
+
+  # --- docker-compose image tags --------------------------------------------
+  # Major versions of the stateful services need a data migration, so only
+  # minor and patch bumps are proposed for them.
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "redis"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "neo4j"
+        update-types: ["version-update:semver-major"]
+
+  # --- GitHub Actions ------------------------------------------------------
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions:
+        patterns: ["*"]

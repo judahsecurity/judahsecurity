@@ -236,3 +236,27 @@ class ToolDefinition(BaseModel):
     input_ports: List[PortDef]
     output_ports: List[PortDef]
     params: List[ToolParamSchema] = []
+
+
+# ── Agent plans ──────────────────────────────────────────────────────────────
+
+class WorkflowPlanDraftRequest(BaseModel):
+    goal: str = Field(..., min_length=3, max_length=2000)
+    organization_id: Optional[int] = None
+
+
+class WorkflowPlanResponse(BaseModel):
+    plan: Dict[str, Any]
+    warnings: List[str] = []
+    organization_id: int
+
+
+class WorkflowFromPlanRequest(BaseModel):
+    organization_id: int
+    plan: Dict[str, Any]
+    name: Optional[str] = Field(None, max_length=255)
+
+
+class WorkflowFromPlanResponse(BaseModel):
+    workflow: WorkflowResponse
+    warnings: List[str] = []

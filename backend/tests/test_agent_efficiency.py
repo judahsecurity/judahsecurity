@@ -481,3 +481,31 @@ def test_turn_multiplier_scales_and_is_bounded(monkeypatch):
     for factor, turns, expected in ((1.0, 8, 8), (2.5, 8, 20), (10, 8, 32), (0.1, 8, 4), ("bad", 8, 8)):
         monkeypatch.setattr(settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", factor, raising=False)
         assert fireteam_service._scaled_turns(turns) == expected
+
+
+@pytest.mark.asyncio
+async def test_time_budget_without_a_directive_wraps_up(monkeypatch):
+    """Hunt workers run without a directive; a time budget must still stop them
+    early enough to write their facts back instead of being cancelled."""
+    _wrap_state.clear()
+    calls, kinds = _patch(monkeypatch, _probe_then_wrap_up)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(fireteam_service.time, "monotonic",
+                        lambda: clock.__setitem__("t", clock["t"] + 30) or clock["t"])
+    report = await _run_specialist(
+        _profile(max_iterations=50), "Assess", [TARGET], llm=None, tools_manager=_Manager(),
+        time_budget_seconds=120,
+    )
+    assert "agent_specialist_wrapup" in kinds
+    assert report.stop_reason == "exhausted" and report.progress
+
+
+@pytest.mark.asyncio
+async def test_turn_budget_overrides_the_profile(monkeypatch):
+    _wrap_state.clear()
+    calls, kinds = _patch(monkeypatch, _probe_then_wrap_up)
+    await _run_specialist(
+        _profile(max_iterations=1), "Assess", [TARGET], llm=None, tools_manager=_Manager(),
+        turn_budget=3,
+    )
+    assert kinds.count("agent_specialist_model") >= 2

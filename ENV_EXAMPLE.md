@@ -107,6 +107,13 @@ CAPTCHA_SECRET_KEY=
 # AEGIS_AGENT_EGRESS_IP=your.public.egress.ip
 # REDIS_URL=redis://redis:6379/0
 
+# --- Agent org scope ---
+# On by default: agent scanner tools may only target hosts registered as the
+# calling org's assets (hosts, URL hosts, root domains, IP_RANGE assets and
+# in-scope netblocks). Register a target as an asset before testing it.
+# Turn off only on a single-tenant lab host doing ad-hoc recon.
+# AGENT_ENFORCE_ORG_SCOPE=false
+
 # --- Rate limiting ---
 # On by default. Uses in-process memory storage (fine for a single backend
 # worker). For multiple workers/instances, point at Redis so limits are shared.
@@ -259,10 +266,30 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Web app URL used for links in notifications (optional)
 # PUBLIC_APP_URL=https://prowl.example.com
 
-# Planner tool docs: "full" (default, ~15k tokens/step) or "index" (one line per
-# tool, ~3.6k tokens; the agent calls describe_tools for details). The fixed
-# prompt prefix is cached on Anthropic either way. Benchmark before switching.
-# AGENT_TOOL_DOCS_MODE=full
+# Planner tool docs: "index" (default, one line per tool, ~3.6k tokens; the
+# agent calls describe_tools for details) or "full" (~15k tokens/step). The
+# fixed prompt prefix is cached on Anthropic either way. Tools the agent reads
+# with describe_tools keep their full docs in the prompt for the rest of the run.
+# AGENT_TOOL_DOCS_MODE=index
+
+# Lean run: code drives the pipeline (recon), then the hunt engine while it has
+# something new, then verification and the report. The planner model runs only
+# for operator steers. Needs AGENT_HUNT_ENGINE=true. Off by default.
+# AGENT_LEAN_RUN=false
+# Close coverage cells from recorded traffic (3+ distinct attack values of the
+# cell's class sent to that parameter, no candidate) at most every N seconds;
+# 0 turns it off and leaves coverage to record_surface_coverage.
+# AGENT_COVERAGE_FROM_TRAFFIC_SECONDS=30
+
+# Planner decisions through native tool calling (a forced submit_decision call
+# checked against the decision schema) instead of JSON parsed out of text.
+# Models that cannot bind tools keep answering in text.
+# AGENT_NATIVE_DECISION=false
+# Planner reads each tool's output in its next decision instead of a separate
+# analysis model call: one model call per tool step instead of two. On by
+# default; pilot mode keeps its separate analysis. Set false to restore the
+# separate analysis call.
+# AGENT_FOLD_OUTPUT_ANALYSIS=false
 
 # Tool guard: regex block-list checked before any agent tool runs, on top of
 # scope. The default rule blocks government/military domains (.gov, .mil,
@@ -288,16 +315,22 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Agent max iterations per REST request (default 15; increase for longer tool chains)
 # AGENT_REST_MAX_ITERATIONS=15
 
+# Where LangGraph keeps agent run checkpoints: memory (default; lost on restart)
+# or postgres (stored in DATABASE_URL, so a run paused for approval/a question or
+# cut off mid-run resumes after a backend restart). Tables are created at startup.
+# AGENT_CHECKPOINTER=memory
+
 # Prowl hunting behavior (on by default in docker-compose.yml; see
 # docs/AGENT_RELIABILITY_ROLLOUT.md). Roll back with strict / false.
 # AGENT_STEERING_MODE=advisory
 # AGENT_STEERING_FREE_TURNS=2
 # AGENT_HUNT_DISCIPLINE_PROMPT=true
 
-# Model-written probe scripts: off (default) | isolated | inprocess (lab only).
-# isolated needs `docker compose --profile probe-sandbox` and two random tokens
-# (openssl rand -hex 24). See docs/AGENT_RELIABILITY_ROLLOUT.md.
-# AGENT_CUSTOM_PROBE_MODE=off
+# Model-written probes and sandbox_shell: isolated (compose default) | off |
+# inprocess (lab only). isolated runs probe-egress + probe-runner and needs two
+# random tokens (openssl rand -hex 24); push-to-ec2.sh and quick-deploy.sh
+# generate them when missing. See docs/AGENT_RELIABILITY_ROLLOUT.md.
+# AGENT_CUSTOM_PROBE_MODE=isolated
 # AGENT_PROBE_RUNNER_TOKEN=
 # PROBE_RUNNER_TOKEN=
 

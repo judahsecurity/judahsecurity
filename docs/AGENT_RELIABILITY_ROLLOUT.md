@@ -73,6 +73,47 @@ met. Each deferral is logged as `Advisory steering: deferring pipeline step`.
 Suggested sequence: strict baseline, then `AGENT_HUNT_DISCIPLINE_PROMPT=true`,
 then that plus `AGENT_STEERING_MODE=advisory`, all at the same budget.
 
+## Hunt engine (on by default in docker-compose)
+
+`AGENT_HUNT_ENGINE` (off in config, `true` in `docker-compose.yml`) runs an
+LLM planner and parallel specialists over what the deterministic first pass
+found. The pipeline starts it by itself as soon as the first pass raises a
+signal (proof signal or inconclusive), ahead of enrichment; a run with no
+signals never starts it. It runs again for a new signal set, at most twice per
+run, not in bounded pilots, and not once the request budget is spent. Every
+worker request goes through scope, method policy and the request ceiling, and
+workers only submit candidates for the independent verifier.
+
+The planner works from facts with lineage: first-pass signals, verifier
+verdicts, and each worker's positive and negative conclusions. Every task must
+name the facts it builds on, a finished route is retried only with a newer
+fact, and dependent steps run in order. The explorer worker (sandbox shell)
+joins only when `AGENT_CUSTOM_PROBE_MODE=isolated` and the probe sandbox runs.
+
+Roll back with `AGENT_HUNT_ENGINE=false`. Knobs: `AGENT_HUNT_WORKERS` (3),
+`AGENT_HUNT_MAX_ROUNDS` (8), `AGENT_HUNT_MAX_INTENTS` (24).
+
+## Unauthenticated exposure check (on by default)
+
+`AGENT_EXPOSURE_CHECK` (default `true`) runs `check_exposures` once per target,
+right after the first pass and before enrichment. It sends one anonymous GET,
+without following redirects, to each of about a dozen well-known paths:
+`/.git/config`, `/.env`, `/openapi.json`, `/swagger.json`, `/v2/api-docs`,
+`/v3/api-docs`, `/actuator/env`, `/actuator`, `/server-status`, `/phpinfo.php`,
+`/.aws/credentials`, `/debug/pprof/`. It also checks up to 10 matching paths the
+crawl or enrichment already found (for example `/backup/.env.bak`). Requests go
+through the normal tool path, so they count against the request ceiling.
+
+A hit needs HTTP 200 and a file-specific content signature, so a "not found"
+page served with 200 does not count. Each hit is submitted as an `exposure`
+candidate citing the recorded anonymous GET and a literal of at least 12
+characters from the body (a key name for `.env`, never a secret value), which is
+what the `response_match` proof requires. Pending exposure candidates are
+force-verified. Hunt workers also follow AntiFox's rule: sensitive content
+reachable without login is a finding by itself.
+
+Roll back with `AGENT_EXPOSURE_CHECK=false`.
+
 ## Custom probes (run_custom_probe / run_poc_python)
 
 Specialists can write one-off Python HTTP probes. The original in-process
@@ -84,12 +125,12 @@ is now controlled by `AGENT_CUSTOM_PROBE_MODE`:
 
 | Mode | Behavior |
 |---|---|
-| `off` (default) | Tool refused and removed from specialist tool lists. |
-| `isolated` | Script runs in `probe-runner` via `probe-egress`. |
+| `off` (config default) | Tool refused and removed from specialist tool lists. |
+| `isolated` (compose default) | Script runs in `probe-runner` via `probe-egress`. |
 | `inprocess` | Legacy runner in the backend container. Isolated lab hosts only. |
 
-`isolated` architecture (`backend/probe_sandbox/`, compose profile
-`probe-sandbox`):
+`isolated` architecture (`backend/probe_sandbox/`; `probe-egress` and
+`probe-runner` start with the rest of compose):
 
 - `probe-runner` is attached only to `probe_net`, an `internal: true` network
   with no route out. It holds no backend code, secrets, or volumes, runs with
@@ -119,10 +160,11 @@ is now controlled by `AGENT_CUSTOM_PROBE_MODE`:
 Enable:
 
 ```bash
+# On by default in docker-compose (AGENT_CUSTOM_PROBE_MODE=isolated). The deploy
+# scripts create both tokens when missing; by hand:
 echo "AGENT_PROBE_RUNNER_TOKEN=$(openssl rand -hex 24)" >> .env
 echo "PROBE_RUNNER_TOKEN=$(openssl rand -hex 24)" >> .env
-echo "AGENT_CUSTOM_PROBE_MODE=isolated" >> .env
-docker compose --profile probe-sandbox up -d --build probe-egress probe-runner backend autonomy-worker
+docker compose up -d --build probe-egress probe-runner backend autonomy-worker
 ```
 
 ### sandbox_shell
@@ -146,6 +188,56 @@ from the runner go to Docker's embedded resolver. Lab targets on private
 addresses need `PROBE_ALLOW_PRIVATE_TARGETS=true` on `probe-egress`, and
 self-signed lab certificates need `PROBE_UPSTREAM_VERIFY_TLS=false`; never set
 either for customer targets.
+
+### Hunt task workspaces and sandbox_browser
+
+Inside a hunt task, `sandbox_shell` and `sandbox_browser` share a persistent
+workspace: the job's working directory and HOME survive between calls, so a
+worker can write a script once and rerun it, keep cookies, and reuse
+downloaded JavaScript. Each workspace runs as its own uid in a 0700 directory
+under `/tmp/ws`, idles out after 30 minutes, and is capped at 64 MB (32
+workspaces at most). Outside a hunt task each call still starts empty.
+
+`sandbox_browser` (AGENT_SANDBOX_BROWSER, default true; needs the isolated
+sandbox) runs a Playwright script in headless Chromium inside `probe-runner`:
+
+```python
+from prowl_browser import open_page
+with open_page() as (page, dialogs):
+    page.goto("https://target/search?q=%7B%7B7*7%7D%7D")
+    print("49" in page.content(), dialogs)
+```
+
+Chromium's only route out is `probe-egress` (it is told never to bypass the
+proxy, even for loopback), so every request is scope-checked, counted against
+the request ceiling and recorded as evidence, like curl in `sandbox_shell`.
+`spa_client`, `xss` and `explorer` workers get it. It is for exploration;
+proof still goes through the structured browser checks that the independent
+verifier replays. Browser jobs get their own limits (no address-space cap,
+400 processes, 150 s CPU); the runner container has 2 GB and 512 pids.
+
+### Sandbox job provenance
+
+Every sandbox job (a `sandbox_shell` command or an isolated `run_custom_probe`
+script) carries a signed provenance receipt, so a reviewer can prove which
+session, user and organization submitted it and which toolbox it ran against.
+
+- The runner builds an immutable toolbox identity once at startup: the pinned
+  image reference (`PROBE_IMAGE_REF`, set to the image digest in compose), the
+  version of each core tool, and a hash over every executable on `PATH`. It is
+  returned in each `/run` reply and from `GET /identity`. Because a job runs as
+  an unprivileged uid against a read-only image, nothing can be added mid-job,
+  and any change to the toolbox changes the fingerprint.
+- Each job's receipt (`probe_provenance.py`) binds the command (by SHA-256,
+  never the text) to the active run, and through the run ledger to the session,
+  user and organization. It is HMAC-signed with `SECRET_KEY` and written to the
+  action ledger as a `sandbox_exec` receipt whose `fingerprint` column holds the
+  signature, so a tampered row is detectable.
+- Pin the expected toolbox fingerprint with `AGENT_PROBE_RUNNER_FINGERPRINT`
+  (read it from `GET /identity` of the deployed runner). A job whose runner
+  reports a different fingerprint is recorded as a `sandbox_drift` receipt and
+  the tool result carries a drift warning. Empty pin = trust-on-first-use
+  (recorded but not flagged).
 
 ## Logged-in capture (extension and HAR)
 

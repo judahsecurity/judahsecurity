@@ -41,7 +41,12 @@ from app.schemas.workflow import (
     WorkflowRunSummary,
     WorkflowArtifactResponse,
     ToolDefinition,
+    WorkflowPlanDraftRequest,
+    WorkflowPlanResponse,
+    WorkflowFromPlanRequest,
+    WorkflowFromPlanResponse,
 )
+from app.services.workflow.plan import PlanError, compile_plan, draft_plan, normalize_plan
 from app.services.workflow.tool_catalog import list_tools, get_tool
 from app.services.workflow.seed import seed_library_workflows
 
@@ -343,6 +348,69 @@ def get_version(
     if not ver:
         raise HTTPException(status_code=404, detail="Version not found")
     return _version_response(ver)
+
+
+@router.post("/workflows/plan", response_model=WorkflowPlanResponse)
+def draft_workflow_plan(
+    body: WorkflowPlanDraftRequest,
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+):
+    """Have the agent draft a step plan for a goal. Nothing is saved."""
+    org_id = body.organization_id or current_user.organization_id
+    if not org_id:
+        raise HTTPException(status_code=400, detail="organization_id required")
+    _require_org(current_user, org_id)
+    try:
+        plan = draft_plan(db, org_id, body.goal)
+        _, _, warnings = compile_plan(plan)
+    except PlanError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception:
+        logger.exception("Workflow plan draft failed for org %s", org_id)
+        raise HTTPException(status_code=502, detail="The agent could not draft a plan. Try again.")
+    return {"plan": plan, "warnings": warnings, "organization_id": org_id}
+
+
+@router.post("/workflows/from-plan", response_model=WorkflowFromPlanResponse, status_code=status.HTTP_201_CREATED)
+def create_workflow_from_plan(
+    body: WorkflowFromPlanRequest,
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+):
+    """Save an agent plan (possibly edited in the browser) as a workflow."""
+    _require_org(current_user, body.organization_id)
+    try:
+        plan = normalize_plan(body.plan)
+        graph, input_ports, warnings = compile_plan(plan)
+    except PlanError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    author = current_user.email or current_user.username
+    description = plan["summary"] or f"Drafted by the agent: {len(plan['steps'])} steps."
+    wf = Workflow(
+        organization_id=body.organization_id,
+        name=(body.name or plan["title"])[:255],
+        description=description,
+        kind=WorkflowKind.WORKFLOW,
+        created_by=author,
+    )
+    db.add(wf)
+    db.flush()
+    version = WorkflowVersion(
+        workflow_id=wf.id,
+        version=1,
+        graph=graph,
+        input_ports=input_ports,
+        output_ports=[],
+        created_by=author,
+    )
+    db.add(version)
+    db.flush()
+    wf.latest_version_id = version.id
+    db.commit()
+    db.refresh(wf)
+    return {"workflow": _workflow_response(wf, db), "warnings": warnings}
 
 
 @router.post("/workflows/seed-library", response_model=List[WorkflowSummary])

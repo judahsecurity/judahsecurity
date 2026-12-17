@@ -29,6 +29,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -114,7 +115,9 @@ def parse_method_policy(raw) -> dict | None:
             out.add(value)
         return out
     return {"post_paths": paths("approved_post_paths"),
-            "delete_paths": paths("approved_delete_paths")}
+            "delete_paths": paths("approved_delete_paths"),
+            # POST/PUT/PATCH anywhere in scope; DELETE still only to delete_paths.
+            "allow_writes": bool(raw.get("allow_writes"))}
 
 
 def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool, str]:
@@ -125,11 +128,31 @@ def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool,
     path = urlsplit(target if "://" in target else "http://x" + (target or "/")).path or "/"
     if method in ("GET", "HEAD"):
         return True, ""
+    if method == "DELETE":
+        if path in policy["delete_paths"]:
+            return True, ""
+        return False, f"DELETE {path} needs operator approval (request_delete_approval)"
+    if policy.get("allow_writes"):
+        return True, ""
     if method == "POST" and path in policy["post_paths"]:
         return True, ""
-    if method == "DELETE" and path in policy["delete_paths"]:
-        return True, ""
     return False, f"{method} {path} requires an exact operator-approved path"
+
+
+# Raw TCP could carry an HTTP DELETE past the method policy, so under a policy
+# the SOCKS lane stays closed to web ports; with allow_writes, other ports
+# (databases, mail, SSH...) are reachable for connect scans and banner reads.
+WEB_PORTS = frozenset({80, 443, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9443})
+
+
+def tcp_allowed(policy: dict | None, port: int) -> tuple[bool, str]:
+    if policy is None:
+        return True, ""
+    if policy.get("allow_writes") and int(port) not in WEB_PORTS:
+        return True, ""
+    if policy.get("allow_writes"):
+        return False, "raw TCP to web ports goes through the HTTP proxy, where deletes need approval"
+    return False, "raw TCP is unavailable under the operator method policy"
 
 
 def _public(ip) -> bool:
@@ -190,6 +213,121 @@ def connect_checked(addresses: list[str], port: int, timeout: float) -> tuple[so
         except OSError as exc:
             error = exc
     raise error
+
+
+def _reserve_sent(job: dict) -> bool:
+    """Count one upstream request or connection against the job's cap."""
+    with _jobs_lock:
+        sent = int(job.get("sent") or 0)
+        if sent >= job.get("max_requests", MAX_REQUESTS_PER_JOB):
+            return False
+        job["sent"] = sent + 1
+        return True
+
+
+# --------------------------------------------------------------------------
+# per-job pacing (the backend run's egress governor profile)
+# --------------------------------------------------------------------------
+
+RETRY_AFTER_MAX = 300.0
+
+
+class JobPacer:
+    """Per-host token bucket, concurrency cap and 429/503 cooldown for one job.
+
+    The backend sends its run's egress-governor profile (``AGENT_EGRESS_PROFILE``)
+    and any host cooldowns already in force; the cooldowns this job hits go
+    back in the result so the run's governor honors them too. Threads sleep
+    here (this proxy is a threading server). A request never waits longer
+    than ``max_wait`` in total; past that it is refused with 429.
+    """
+
+    def __init__(self, spec: dict):
+        self.rate = max(0.0, float(spec.get("rate_per_second") or 0))
+        self.burst = max(1, int(spec.get("burst") or 1))
+        self.max_concurrent = max(0, int(spec.get("max_concurrent") or 0))
+        self.base = max(0.0, float(spec.get("backoff_base_seconds") or 0))
+        self.cap = max(0.0, float(spec.get("backoff_cap_seconds") or 0))
+        self.max_wait = max(1.0, min(float(spec.get("max_wait_seconds") or 30), 120.0))
+        self._lock = threading.Lock()
+        self._hosts: dict[str, dict] = {}
+        self.events: list[dict] = []
+        self.waited = 0.0
+        now = time.monotonic()
+        for host, seconds in (spec.get("cooldowns") or {}).items():
+            try:
+                delay = max(0.0, min(float(seconds), RETRY_AFTER_MAX))
+            except (TypeError, ValueError):
+                continue
+            self._state(str(host), now)["blocked_until"] = now + delay
+
+    def _state(self, key: str, now: float) -> dict:
+        state = self._hosts.get(key)
+        if state is None:
+            state = self._hosts[key] = {"tokens": float(self.burst), "updated": now,
+                                        "in_flight": 0, "blocked_until": 0.0, "failures": 0}
+        return state
+
+    def acquire(self, key: str) -> bool:
+        started = time.monotonic()
+        while True:
+            now = time.monotonic()
+            with self._lock:
+                state = self._state(key, now)
+                wait = 0.0
+                if state["blocked_until"] > now:
+                    wait = state["blocked_until"] - now
+                elif self.max_concurrent and state["in_flight"] >= self.max_concurrent:
+                    wait = 0.02
+                elif self.rate > 0:
+                    state["tokens"] = min(float(self.burst),
+                                          state["tokens"] + (now - state["updated"]) * self.rate)
+                    state["updated"] = now
+                    if state["tokens"] < 1.0:
+                        wait = (1.0 - state["tokens"]) / self.rate
+                    else:
+                        state["tokens"] -= 1.0
+                if wait <= 0:
+                    state["in_flight"] += 1
+                    self.waited += now - started
+                    return True
+            if now - started + wait > self.max_wait:
+                return False
+            time.sleep(wait)
+
+    def release(self, key: str, status: int | None, retry_after: str = "") -> None:
+        now = time.monotonic()
+        with self._lock:
+            state = self._state(key, now)
+            state["in_flight"] = max(0, state["in_flight"] - 1)
+            if status not in (429, 503):
+                if status is not None:
+                    state["failures"] = 0
+                return
+            state["failures"] += 1
+            text = str(retry_after or "").strip()
+            if text.isdigit():
+                delay, source = min(float(text), RETRY_AFTER_MAX), "retry-after"
+            else:
+                delay = min(self.cap, self.base * (2 ** (state["failures"] - 1)))
+                source = "exponential"
+            state["blocked_until"] = max(state["blocked_until"], now + delay)
+            self.events.append({"host": key, "status": status, "delay_seconds": round(delay, 3),
+                                "source": source, "consecutive": state["failures"]})
+
+
+def parse_pacing(raw) -> JobPacer | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        pacer = JobPacer(raw)
+    except (TypeError, ValueError):
+        return None
+    return pacer if (pacer.rate or pacer.max_concurrent or pacer.base) else None
+
+
+def pace_key(scheme: str, host: str, port: int) -> str:
+    return f"{scheme}://{_norm_host(host)}:{port}"
 
 
 def _job_for(header: str | None) -> tuple[str, dict] | tuple[None, None]:
@@ -480,7 +618,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def _deny(self, code: int, reason: str, wfile=None) -> None:
         body = reason.encode()
-        head = (f"HTTP/1.1 {code} Denied\r\nContent-Type: text/plain\r\n"
+        # Browsers send proxy credentials only after a challenge (curl and
+        # python send them up front), so a 407 must name the scheme.
+        challenge = ('Proxy-Authenticate: Basic realm="probe-egress"\r\n'
+                     if code == 407 else "")
+        head = (f"HTTP/1.1 {code} Denied\r\nContent-Type: text/plain\r\n{challenge}"
                 f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
         (wfile or self.wfile).write(head + body)
         self.close_connection = True
@@ -585,13 +727,36 @@ class ProxyHandler(BaseHTTPRequestHandler):
             entry.update(allowed=False, reason=why)
             self._deny(403, why, wfile)
             return
+        # Counted only once the request will actually be sent upstream.
+        pacer = job.get("pacer")
+        key = pace_key(scheme, host, port)
+        if pacer is not None and not pacer.acquire(key):
+            entry.update(allowed=False, reason="egress pacing wait exceeded")
+            self._deny(429, "egress pacing: host is cooling down or saturated", wfile)
+            return
+        status = None
+        retry_after = ""
+        try:
+            if not _reserve_sent(job):
+                entry.update(allowed=False, reason="run request ceiling reached")
+                self._deny(429, "the run's request ceiling allows no more requests from this job",
+                           wfile)
+                return
+            status, retry_after = self._send(job, entry, scheme, host, port, addresses, method,
+                                             target, request, wfile)
+        finally:
+            if pacer is not None:
+                pacer.release(key, status, retry_after)
+
+    def _send(self, job, entry, scheme, host, port, addresses, method, target, request, wfile):
+        """Send one exchange upstream; returns (status or None, Retry-After)."""
         started = time.monotonic()
         try:
             upstream, entry["ip"] = connect_checked(addresses, port, SOCKET_TIMEOUT)
         except OSError:
             entry["reason"] = "upstream connect failed"
             self._deny(502, "upstream connect failed", wfile)
-            return
+            return None, ""
         try:
             if scheme == "https":
                 try:
@@ -599,11 +764,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 except ssl.SSLCertVerificationError:
                     entry["reason"] = "upstream certificate verification failed"
                     self._deny(502, entry["reason"], wfile)
-                    return
+                    return None, ""
                 except (ssl.SSLError, OSError):
                     entry["reason"] = "upstream TLS handshake failed"
                     self._deny(502, entry["reason"], wfile)
-                    return
+                    return None, ""
             upstream.settimeout(SOCKET_TIMEOUT)
             upstream.sendall(_serialize(f"{method} {target} HTTP/1.1", request.headers, request.raw_body))
             try:
@@ -611,15 +776,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as exc:
                 entry["reason"] = f"bad upstream response: {exc}"
                 self._deny(502, "bad upstream response", wfile)
-                return
+                return None, ""
             if response is None:
                 entry["reason"] = "upstream closed without a response"
                 self._deny(502, entry["reason"], wfile)
-                return
+                return None, ""
             wfile.write(_serialize(response.start, response.headers, response.raw_body))
             wfile.flush()
             self._record(job, entry, scheme, host, port, method, target, request, response,
                          time.monotonic() - started)
+            parts = response.start.split(" ", 2)
+            code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+            return code, response.header("Retry-After")
         finally:
             try:
                 upstream.close()
@@ -755,11 +923,11 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, False, "connection budget exhausted")
                 client.sendall(_socks_reply(2))
                 return
-            if job.get("policy") is not None:
+            tcp_ok, tcp_reason = tcp_allowed(job.get("policy"), port)
+            if not tcp_ok:
                 # Raw TCP bytes cannot be checked against a method policy (a
-                # socket could carry an unapproved POST), so the lane is closed.
-                _tcp_note(job, host, port, False,
-                          "raw TCP is unavailable under the operator method policy")
+                # socket could carry an unapproved write or delete).
+                _tcp_note(job, host, port, False, tcp_reason)
                 client.sendall(_socks_reply(2))
                 return
             if not host_in_scope(host, job["allowed"], job["oob"]):
@@ -769,6 +937,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
             addresses, reason = resolve_checked_all(host, port, job["allowed"])
             if not addresses:
                 _tcp_note(job, host, port, False, reason)
+                client.sendall(_socks_reply(2))
+                return
+            if not _reserve_sent(job):
+                _tcp_note(job, host, port, False, "run request ceiling reached")
                 client.sendall(_socks_reply(2))
                 return
             try:
@@ -839,7 +1011,18 @@ class RelayHandler(BaseHTTPRequestHandler):
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
-            ceiling = MAX_SHELL_TIMEOUT if command else MAX_TIMEOUT
+            # The backend reserves this many requests from the run's ceiling
+            # for the job; requests past it are refused and never sent.
+            max_requests = req.get("max_requests")
+            max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
+                            else max(0, min(int(max_requests), MAX_REQUESTS_PER_JOB)))
+            # A hunt task's persistent workspace (validated again by the runner).
+            workspace = str(req.get("workspace") or "")
+            if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
+                raise ValueError("invalid workspace")
+            pacer = parse_pacing(req.get("egress_pacing"))
+            browser = bool(req.get("browser")) and not command
+            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
@@ -850,7 +1033,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(24)
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy}
+               "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -858,6 +1041,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
+                workspace=workspace, browser=browser,
             )
         finally:
             with _jobs_lock:
@@ -865,15 +1049,22 @@ class RelayHandler(BaseHTTPRequestHandler):
         result["egress"] = job["log"]
         result["exchanges"] = job["exchanges"]
         result["exchanges_dropped"] = job["dropped"]
+        # Upstream requests and TCP connections actually sent to targets, so
+        # the backend charges exactly that against the run's ceiling.
+        result["requests_sent"] = int(job.get("sent") or 0)
         result["tcp"] = _tcp_summary(job)
+        if pacer is not None:
+            result["egress_backoffs"] = pacer.events[-50:]
+            result["egress_wait_s"] = round(pacer.waited, 3)
         self._json(200, result)
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
-                   *, command: str = "", socks_url: str = "") -> dict:
+                   *, command: str = "", socks_url: str = "", workspace: str = "",
+                   browser: bool = False) -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
-                          "proxy_url": proxy_url, "ca_pem": ca_pem,
-                          "socks_url": socks_url}).encode()
+                          "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
+                          "workspace": workspace, "browser": browser}).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from app.services.agent.assessment_proxy import assessment_urllib_handlers
+from app.services.agent.assessment_proxy import (
+    assessment_governed_opener,
+    assessment_urllib_handlers,
+)
 
 from .browser import assert_in_scope
 
@@ -101,6 +105,54 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class _ConnectTimer:
+    """Records when the connection (TCP, proxy tunnel and TLS) is ready."""
+
+    def __init__(self) -> None:
+        self.ready_at: float | None = None
+
+
+def _timed_connection(base: type, timer: _ConnectTimer) -> type:
+    class TimedConnection(base):
+        def connect(self):
+            super().connect()
+            timer.ready_at = time.perf_counter()
+
+    return TimedConnection
+
+
+class _TimedHTTPHandler(HTTPHandler):
+    def __init__(self, timer: _ConnectTimer) -> None:
+        super().__init__()
+        self._timer = timer
+
+    def http_open(self, req):
+        return self.do_open(_timed_connection(http.client.HTTPConnection, self._timer), req)
+
+
+class _TimedHTTPSHandler(HTTPSHandler):
+    def __init__(self, timer: _ConnectTimer, context=None) -> None:
+        super().__init__(context=context)
+        self._timer = timer
+
+    def https_open(self, req):
+        return self.do_open(_timed_connection(http.client.HTTPSConnection, self._timer), req,
+                            context=self._context)
+
+
+def _timed_handlers(handlers: list, timer: _ConnectTimer) -> list:
+    """Swap in HTTP(S) handlers that time the connection, keeping any TLS context."""
+    out: list = [_TimedHTTPHandler(timer)]
+    https = None
+    for handler in handlers:
+        if isinstance(handler, HTTPSHandler):
+            https = _TimedHTTPSHandler(timer, context=handler._context)
+        elif not isinstance(handler, HTTPHandler):
+            out.append(handler)
+    out.append(https or _TimedHTTPSHandler(timer))
+    return out
+
+
 def _cookie_header(storage_state: dict | None, url: str) -> str:
     """Use only cookies valid for the requested host, path, scheme, and time."""
     if not storage_state:
@@ -134,8 +186,14 @@ def _cookie_header(storage_state: dict | None, url: str) -> str:
 
 def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None = None,
                 *, replay_headers: dict[str, str] | None = None,
-                reflection_marker: str = "", capture_body: bool = False) -> dict:
-    """GET one in-scope URL without redirects; return bounded response metadata."""
+                reflection_marker: str = "", capture_body: bool = False,
+                cache: bool = False) -> dict:
+    """GET one in-scope URL without redirects; return bounded response metadata.
+
+    ``cache=True`` lets the egress governor answer from its short-TTL GET cache
+    (only when the active profile enables one). Leave it off for anything a
+    proof compares or times: those need a fresh response.
+    """
     assert_in_scope(url, allowed_origins)
     # Callers may supply only the sanitized, non-credential headers from an
     # observed browser exchange. Credentials still come from the named identity.
@@ -147,10 +205,16 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
     if cookies:
         headers["Cookie"] = cookies
     request = Request(url, headers=headers, method="GET")
-    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
-    # Wall-clock from first byte sent to full (bounded) body read. Used only as
-    # a coarse timing signal for differential time-based SQLi proofs; never a
-    # precise benchmark. perf_counter is monotonic and unaffected by clock steps.
+    request.egress_cache = bool(cache)
+    timer = _ConnectTimer()
+    opener = assessment_governed_opener(
+        build_opener(*_timed_handlers(assessment_urllib_handlers(), timer), _NoRedirect()))
+    # Wall-clock from a ready connection to the full (bounded) body read. It is
+    # a coarse timing signal for differential time-based SQLi proofs, so the
+    # TCP, proxy-tunnel and TLS setup are excluded: their jitter would otherwise
+    # push fast controls over the proof's threshold. The egress governor waits
+    # before the connection opens, so its queue time is excluded too.
+    # perf_counter is monotonic.
     started = time.perf_counter()
     try:
         response = opener.open(request, timeout=15)
@@ -158,7 +222,13 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
         response = error
     with response:
         data = response.read(MAX_BODY + 1)
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        if timer.ready_at:
+            elapsed_ms = int((time.perf_counter() - timer.ready_at) * 1000)
+        else:
+            # No connection was timed (e.g. a cached response): fall back to the
+            # full span minus any time queued in the egress governor.
+            governor_wait = float(getattr(response, "egress_wait_s", 0.0) or 0.0)
+            elapsed_ms = max(0, int((time.perf_counter() - started - governor_wait) * 1000))
         truncated = len(data) > MAX_BODY
         data = data[:MAX_BODY]
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()[:100]
@@ -198,6 +268,8 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
             "reflection_detected": bool(reflection_marker and
                                         reflection_marker.encode() in data),
         }
+        if getattr(response, "egress_cache_hit", False):
+            result["served_from_cache"] = True
         if capture_body:
             result["_private_body"] = data
             result["_private_location"] = location

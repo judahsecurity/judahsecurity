@@ -236,6 +236,13 @@ async def run_observed_input_batch(
     max_checks = max(1, min(int(max_checks), 32))
     max_seconds = max(15, min(int(max_seconds), 180))
     deadline = time.monotonic() + max_seconds
+    # Inputs that already have a published finding for this target are not
+    # re-proved (a fresh session re-confirmed and re-published catalog SQLi).
+    from app.services.agent.prior_findings import ensure_prior_findings
+
+    _prior_cmap = getattr(manager, "_capability_map", None) or {}
+    ensure_prior_findings(manager, str(target or getattr(manager, "_fallback_target", "")
+                                       or _prior_cmap.get("target") or ""))
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
     migrate_coverage_cells(brain)
     manager._engagement_brain = brain.to_dict()
@@ -252,8 +259,17 @@ async def run_observed_input_batch(
     active_target = str(target or getattr(manager, "_fallback_target", "") or
                         cmap.get("target") or "")
     active_origin = _origin(active_target)
+    def map_origin(key: str) -> str:
+        value = str(cmap.get(key) or "").strip()
+        # Deep crawl stores its exact-host scope as a bare hostname, while
+        # target is a URL. Normalize that host before comparing origins.
+        if key == "scope" and value and "://" not in value:
+            if any(char in value for char in "/?#@\\"):
+                return ""
+            value = f"{urlsplit(active_origin).scheme}://{value}"
+        return _origin(value)
     map_origins = [
-        _origin(str(cmap[key])) for key in ("target", "scope") if cmap.get(key)
+        map_origin(key) for key in ("target", "scope") if cmap.get(key)
     ]
     if (not active_origin or not map_origins
             or any(origin != active_origin for origin in map_origins)):
@@ -263,7 +279,10 @@ async def run_observed_input_batch(
             "funnel": parameter_test_funnel(brain),
         }
     results: list[dict[str, Any]] = []
-    approved_post_paths = set(getattr(manager, "_scoped_body_replay_paths", None) or ())
+    from app.services.agent.write_ledger import replay_approved
+
+    def post_approved(path: str) -> bool:
+        return replay_approved(manager, path)
     # Authentication may be established after mapping. Reopen only cells that
     # this preflight blocked, and leave other policy decisions intact.
     identity_reopened = 0
@@ -271,7 +290,7 @@ async def run_observed_input_batch(
     for cell in brain.coverage_cells:
         if (cell.get("status") == "blocked"
                 and cell.get("first_pass_blocked_reason") == "post_path_not_approved"
-                and str(cell.get("path") or "") in approved_post_paths
+                and post_approved(str(cell.get("path") or ""))
                 and _origin(f"{urlsplit(active_origin).scheme}://{cell.get('host') or ''}") == active_origin):
             cell["status"] = "untested"
             policy_reopened += 1
@@ -302,7 +321,7 @@ async def run_observed_input_batch(
     identity_blocked = 0
     for cell in pending_first_pass_cells(brain, target=active_target):
         if (str(cell.get("method") or "").upper() == "POST"
-                and str(cell.get("path") or "") not in approved_post_paths):
+                and not post_approved(str(cell.get("path") or ""))):
             reason = "POST replay path requires operator approval for this run"
             cell["status"] = "blocked"
             cell["reason"] = reason
@@ -357,7 +376,16 @@ async def run_observed_input_batch(
         if baseline_blocked:
             manager._engagement_brain = brain.to_dict()
 
+    from app.services.agent.request_budget import active as active_request_budget
+
+    ceiling_reached = False
     while len(results) < max_checks and time.monotonic() < deadline - 5:
+        budget = active_request_budget()
+        if budget is not None and budget.exhausted:
+            # Every further sweep would fail before sending anything. Stop
+            # here and leave the remaining cells open (untested, not failed).
+            ceiling_reached = True
+            break
         brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
         pending = pending_first_pass_cells(brain, target=active_target)
         if not pending:
@@ -846,6 +874,9 @@ async def run_observed_input_batch(
         })
         if reason.split(":", 1)[0] in {"confirmation_expired", "confirmation_denied"}:
             break
+        if "request_ceiling_reached" in reason:
+            ceiling_reached = True
+            break
 
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
     return {
@@ -860,4 +891,7 @@ async def run_observed_input_batch(
         "handoff_failures": sum(bool(row["handoff_failed"]) for row in results),
         "candidate_handoffs_pending": sum(bool(row["candidate_handoff_pending"]) for row in results),
         "results": results, "funnel": parameter_test_funnel(brain),
+        # Remaining cells are untested because the run's request ceiling is
+        # spent: report them as not run, never as failed or clean.
+        "request_ceiling_reached": ceiling_reached,
     }

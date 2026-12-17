@@ -39,7 +39,7 @@ class AgentAutonomyWork(Base):
 
 
 class AgentRunSnapshot(Base):
-    """Redacted scheduled-agent state shared across worker containers."""
+    """Redacted run state for every session, shared across containers and rebuilds."""
 
     __tablename__ = "agent_run_snapshots"
 

@@ -18,6 +18,7 @@ from typing import Optional
 
 import boto3
 from botocore.exceptions import ClientError
+from app.db.url import sqlalchemy_database_url
 from sqlalchemy import create_engine, or_
 from sqlalchemy.orm import sessionmaker
 
@@ -46,6 +47,7 @@ from app.services.discovery_service import DiscoveryService
 from app.services.dns_resolution_service import DNSResolutionService
 from app.services.geolocation_service import get_geolocation_service_for_org
 from app.services.scan_registry import job_type_for_scan_type
+from app.services.graph_sync_scope import graph_asset_values_for_hosts
 from app.services.scan_runtime import (
     discard_scan_processes,
     install_process_tracking,
@@ -110,6 +112,8 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
+if DATABASE_URL:
+    DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
 SQS_QUEUE_URL = os.getenv("SQS_QUEUE_URL")
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "20"))
@@ -1082,6 +1086,8 @@ class ScannerWorker:
             # sources (nuclei, port_scanner, js_recon, trufflehog, manual, ...), each
             # storing the affected location differently — probe common keys, then fall
             # back to the asset value (and host:port for network findings).
+            from app.services.agent.finding_evidence import evidence_state
+
             meta = vuln.metadata_ or {}
             asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
             asset_value = asset.value if asset else None
@@ -1180,6 +1186,9 @@ class ScannerWorker:
                 "proof_of_concept": vuln.proof_of_concept,
                 # Full (trimmed) source metadata so the agent can read source-specific fields.
                 "metadata": trimmed_meta,
+                # Recorded proof/baseline requests (hashed snapshots, sealed
+                # originals) for an exact replay instead of re-proving.
+                "evidence_bindings": evidence_state(meta)["bindings"],
             }
             finding_json = json.dumps(finding_payload, default=str)
 
@@ -1269,10 +1278,15 @@ class ScannerWorker:
                     verdict_data = await _run_native()
                     # Escalate to Vanguard only when native is inconclusive and a
                     # Vanguard backend is explicitly available / requested via auto.
+                    # A finding with a recorded proof is judged by replaying that
+                    # proof; it is not handed to an LLM to re-prove from scratch
+                    # (an inconclusive replay needs an agent retest with the
+                    # proof's preconditions, not a new attack).
                     if (
                         mode == "auto"
                         and isinstance(verdict_data, dict)
                         and verdict_data.get("verdict") == "needs_more_evidence"
+                        and verdict_data.get("method") != "recorded_proof_replay"
                     ):
                         vanguard_mode = "docker" if docker_bin else (
                             "subprocess" if os.getenv("AEGIS_VANGUARD_PATH") else None
@@ -1381,6 +1395,33 @@ class ScannerWorker:
             vuln.validation_status = "completed"
             vuln.last_validation_verdict = verdict_enum.value
             vuln.last_validated_at = now
+
+            # A recorded-proof replay is also a retest: keep it in the finding's
+            # retest history, next to agent retests.
+            retest = verdict_data.get("retest") if isinstance(verdict_data, dict) else None
+            if isinstance(retest, dict) and retest.get("verdict"):
+                try:
+                    from app.services.agent.finding_retest import (
+                        RetestOutcome, record_outcome, retest_updates_status, status_change,
+                    )
+
+                    retest_meta = record_outcome(vuln.metadata_ or {}, RetestOutcome(
+                        verdict=retest["verdict"], by="validate_replay"))
+                    retest_meta["retests"][-1].update({
+                        "summary": str(retest.get("reason") or "")[:4000],
+                        "basis": "replay",
+                        "validation_id": validation.id,
+                        "replays": [{k: r.get(k) for k in ("method", "url", "status", "verdict", "reason")}
+                                    for r in (retest.get("proofs") or []) + (retest.get("controls") or [])][:10],
+                    })
+                    vuln.metadata_ = retest_meta
+                    current = vuln.status.value if vuln.status else ""
+                    new_status = status_change(current, retest["verdict"]) if retest_updates_status() else None
+                    if new_status:
+                        vuln.status = VulnerabilityStatus(new_status)
+                        vuln.resolved_at = now if new_status == "resolved" else None
+                except Exception as exc:
+                    logger.warning("VALIDATE_FINDING: could not record replay retest: %s", exc)
 
             # Leo's live port check is also a verification result. Keep the Ports
             # row and scanner-generated findings in sync with its Nmap verdict.
@@ -2045,7 +2086,11 @@ class ScannerWorker:
                 f"{import_summary.get('findings_updated', 0)} updated, "
                 f"{len(import_summary.get('cves_found', []))} CVEs, {len(unique_hosts)} live hosts"
             )
-            trigger_graph_sync(organization_id)
+            graph_targets = graph_asset_values_for_hosts(
+                list(targets_to_scan) + list(unique_hosts)
+            )
+            if graph_targets:
+                trigger_graph_sync(organization_id, asset_values=graph_targets)
             
         except Exception as e:
             logger.error(f"Nuclei scan failed: {e}", exc_info=True)
@@ -4002,6 +4047,7 @@ class ScannerWorker:
             total_portals = 0
             all_portals = []
             assets_flagged = 0
+            graph_asset_values = set()
             
             # Process each target domain
             for target in targets:
@@ -4072,6 +4118,7 @@ class ScannerWorker:
                             has_login=True,
                         )
                         assets_flagged += 1
+                        graph_asset_values.add(host)
                         logger.info(f"Flagged {host} with {len(host_portals)} login portals")
                     else:
                         # Create host asset so one record per subdomain with endpoints in Application Map.
@@ -4109,6 +4156,7 @@ class ScannerWorker:
                             has_login=True,
                         )
                         assets_flagged += 1
+                        graph_asset_values.add(host)
                         logger.info(f"Created host asset {host} with {len(host_portals)} login portals")
                 
                 # Do not create per-URL assets; endpoints are listed on the host asset's Application Map (login_portals).
@@ -4131,7 +4179,10 @@ class ScannerWorker:
                 db.commit()
             
             logger.info(f"Login portal scan complete: {total_portals} portals found, {assets_flagged} assets flagged")
-            trigger_graph_sync(organization_id)
+            if graph_asset_values:
+                trigger_graph_sync(
+                    organization_id, asset_values=sorted(graph_asset_values)
+                )
             
         except Exception as e:
             logger.error(f"Login portal scan failed: {e}", exc_info=True)

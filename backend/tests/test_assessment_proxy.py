@@ -23,7 +23,11 @@ def test_proxy_is_disabled_without_explicit_configuration(monkeypatch):
     monkeypatch.delenv("AEGIS_ASSESSMENT_CA_BUNDLE", raising=False)
     monkeypatch.delenv("AEGIS_ALLOW_INSECURE_TLS", raising=False)
     monkeypatch.setenv("HTTP_PROXY", "http://unrelated.test:8000")
-    assert assessment_httpx_options() == {"verify": True, "trust_env": False}
+    options = assessment_httpx_options()
+    hooks = options.pop("event_hooks", {})
+    assert options == {"verify": True, "trust_env": False}
+    # Only the created-records hook; no proxy-error hook without a proxy.
+    assert [hook.__name__ for hook in hooks.get("response", [])] == ["_record_write_response"]
     assert assessment_browser_proxy() is None
     assert "proxy" not in launch_options()
     handlers = assessment_urllib_handlers()

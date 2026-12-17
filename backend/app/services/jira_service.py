@@ -532,6 +532,24 @@ def _build_description(
 
 # ── Ticket creation ──────────────────────────────────────────────────────────
 
+def ticket_summary_and_labels(
+    vuln: Vulnerability, extra_labels: Optional[List[str]] = None
+) -> Tuple[str, List[str]]:
+    """The summary and labels a ticket for ``vuln`` gets. Shared with the
+    workflow ticket preview so the preview shows what Jira would receive."""
+    severity_str = vuln.severity.value if vuln.severity else "unknown"
+    title = f"[ASM] [{severity_str.upper()}] {vuln.title or vuln.template_id}"
+    if len(title) > 255:
+        title = title[:252] + "..."
+
+    labels = [f"asm-{severity_str}", "judah-security"]
+    if vuln.cve_id:
+        labels.append(vuln.cve_id.replace(" ", "-"))
+    if extra_labels:
+        labels.extend(extra_labels)
+    return title, labels
+
+
 async def create_jira_ticket(
     integration: JiraIntegration,
     vuln: Vulnerability,
@@ -569,16 +587,7 @@ async def create_jira_ticket(
             except Exception:
                 logger.warning("Could not fetch CWE info for %s", vuln.cwe_id)
 
-    severity_str = vuln.severity.value if vuln.severity else "unknown"
-    title = f"[ASM] [{severity_str.upper()}] {vuln.title or vuln.template_id}"
-    if len(title) > 255:
-        title = title[:252] + "..."
-
-    labels = [f"asm-{severity_str}", "judah-security"]
-    if vuln.cve_id:
-        labels.append(vuln.cve_id.replace(" ", "-"))
-    if extra_labels:
-        labels.extend(extra_labels)
+    title, labels = ticket_summary_and_labels(vuln, extra_labels)
 
     description_adf = _build_description(
         vuln=vuln,

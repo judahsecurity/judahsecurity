@@ -172,6 +172,30 @@ TOOL_CATALOG: Dict[str, Dict[str, Any]] = {
         ],
         "params": [],
     },
+    "jira_tickets": {
+        "id": "jira_tickets",
+        "name": "Jira Tickets",
+        "description": (
+            "Open a Jira ticket per finding through the organization's Jira integration, "
+            "skipping findings that already have one. Dry run by default: lists the tickets "
+            "it would open without contacting Jira."
+        ),
+        "category": "remediation",
+        "job_type": "JIRA_TICKETS",
+        "input_ports": [
+            _port("findings", "JSON", True, "Findings from a scan step (each with its id)"),
+        ],
+        "output_ports": [
+            _port("tickets", "JSON", False, "Tickets opened, or that would be opened in a dry run"),
+        ],
+        "params": [
+            _param("dry_run", "boolean", True, "List the tickets without opening them"),
+            _param("min_severity", "string", "high", "Lowest severity to ticket (critical/high/medium/low/info)"),
+            _param("max_tickets", "integer", 20, "Most tickets one run opens (hard cap 100)"),
+            _param("project_key", "string", "", "Jira project; defaults to the integration's"),
+            _param("issue_type", "string", "", "Issue type; defaults to the integration's"),
+        ],
+    },
 }
 
 

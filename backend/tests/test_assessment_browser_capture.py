@@ -469,10 +469,22 @@ async def test_browser_capture_flows_into_controlled_authorization_proof(crud_ap
     )
     assert result["authorization_handoff"]["candidates"] >= 1
     assert "browser-seed" not in json.dumps(result)
+    # Every DELETE waits for a person (write_ledger.ensure_delete_approved);
+    # the operator approves the proof's cleanup of the objects it created.
+    from app.services.agent import confirmation_service
+
+    delete_prompts = []
+
+    async def operator_approves(token, timeout=None):
+        delete_prompts.append(token)
+        return True
+
+    monkeypatch.setattr(confirmation_service, "wait_for_decision", operator_approves)
     manager, cell, _, _ = await prepare(base, "captured_read", m=manager, capture=capture)
     receipt = json.loads(await manager.run_authorization_proof(cell["hypothesis_id"]))["receipt"]
     assert receipt["verdict"] == "confirmed", receipt
     assert receipt["capture_id"] == capture["id"]
+    assert delete_prompts  # The cleanup DELETEs were put to a person.
     assert set(state["objects"]) == {"1"}  # Only the pre-existing browser seed remains.
 
 

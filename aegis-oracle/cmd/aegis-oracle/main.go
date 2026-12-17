@@ -133,7 +133,7 @@ func main() {
 	llmReady := true
 	provider, err := llm.New(cfg.LLM)
 	if err != nil {
-		slog.Warn("oracle starting without a working LLM — set ANTHROPIC_API_KEY or OPENAI_API_KEY in the environment; /cve and /chat need a key", "error", err)
+		slog.Warn("oracle starting without a working LLM — set ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY (or enable Ollama); /cve and /chat need a provider", "error", err)
 		provider = llm.Disabled(err)
 		llmReady = false
 	} else {
@@ -493,7 +493,7 @@ func buildMux(
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    "degraded",
 			"llm_ready": false,
-			"detail":    "Set ANTHROPIC_API_KEY or OPENAI_API_KEY (and rebuild/restart) for Phase A analysis and /chat",
+			"detail":    "Set ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY, or enable Ollama (and restart) for Phase A analysis and /chat",
 		})
 	})
 
@@ -526,6 +526,25 @@ func loadConfig(path string) (Config, error) {
 	}
 	if v := os.Getenv("OPENAI_API_KEY"); v != "" {
 		cfg.LLM.OpenAI.APIKey = v
+	}
+	// Same fallbacks the Python agent uses, so a billing outage at the
+	// primary providers does not take CVE analysis down with it.
+	if v := os.Getenv("DEEPSEEK_API_KEY"); v != "" {
+		cfg.LLM.DeepSeek.APIKey = v
+	}
+	if v := os.Getenv("DEEPSEEK_MODEL"); v != "" {
+		cfg.LLM.DeepSeek.Model = v
+	}
+	if v := os.Getenv("DEEPSEEK_BASE_URL"); v != "" {
+		cfg.LLM.DeepSeek.BaseURL = v
+	}
+	if strings.EqualFold(os.Getenv("OLLAMA_FALLBACK_ENABLED"), "true") {
+		if v := os.Getenv("OLLAMA_BASE_URL"); v != "" {
+			cfg.LLM.Ollama.BaseURL = v
+		}
+		if v := os.Getenv("OLLAMA_MODEL"); v != "" {
+			cfg.LLM.Ollama.Model = v
+		}
 	}
 	if v := os.Getenv("PDCP_API_KEY"); v != "" {
 		cfg.PDCPKey = v

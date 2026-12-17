@@ -2,7 +2,9 @@
 
 import logging
 from typing import Dict, List, Optional, Literal, Any
-from datetime import datetime
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 from fastapi.responses import Response, JSONResponse
 from sqlalchemy.orm import Session, joinedload, selectinload, noload
@@ -611,6 +613,70 @@ def list_assets(
         limit=limit,
         has_more=(skip + len(assets)) < total_count
     )
+
+
+class EmailDnsHealthRequest(BaseModel):
+    organization_id: int = Field(gt=0)
+    asset_ids: list[int] = Field(min_length=1, max_length=10)
+
+
+@router.post("/email-dns-health")
+async def refresh_email_dns_health(
+    request: EmailDnsHealthRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Refresh mail DNS posture for a small batch of existing inventory domains."""
+    from app.services.email_dns_health import inspect_email_dns
+
+    if not check_org_access(current_user, request.organization_id):
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+    ids = set(request.asset_ids)
+    assets = db.query(Asset).filter(
+        Asset.organization_id == request.organization_id,
+        Asset.id.in_(ids),
+        Asset.asset_type.in_((AssetType.DOMAIN, AssetType.SUBDOMAIN)),
+    ).all()
+    if len(assets) != len(ids):
+        raise HTTPException(status_code=404, detail="One or more domains are not in this inventory")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+    results = {}
+    pending = []
+    for asset in assets:
+        cached = (asset.metadata_ or {}).get("email_dns_health") or {}
+        try:
+            if datetime.fromisoformat(cached.get("checked_at", "")) > cutoff:
+                results[asset.id] = cached
+                continue
+        except (TypeError, ValueError):
+            pass
+        pending.append((asset.id, asset.value))
+    if not pending:
+        return {"snapshots": results}
+
+    # Release the read transaction while awaiting external DNS answers.
+    db.rollback()
+    limit = asyncio.Semaphore(4)
+
+    async def inspect(name):
+        async with limit:
+            return await inspect_email_dns(name)
+
+    snapshots = await asyncio.gather(*(inspect(name) for _, name in pending))
+    current = {asset.id: asset for asset in db.query(Asset).filter(
+        Asset.organization_id == request.organization_id,
+        Asset.id.in_([asset_id for asset_id, _ in pending]),
+        Asset.asset_type.in_((AssetType.DOMAIN, AssetType.SUBDOMAIN)),
+    ).order_by(Asset.id).with_for_update().all()}
+    if any(asset_id not in current or current[asset_id].value != name for asset_id, name in pending):
+        raise HTTPException(status_code=409, detail="The domain inventory changed; try again")
+    for (asset_id, _), snapshot in zip(pending, snapshots):
+        asset = current[asset_id]
+        asset.metadata_ = {**(asset.metadata_ or {}), "email_dns_health": snapshot}
+        results[asset_id] = snapshot
+    db.commit()
+    return {"snapshots": results}
 
 
 @router.post("/", response_model=AssetResponse, status_code=status.HTTP_201_CREATED)
@@ -3351,4 +3417,59 @@ def fix_ip_address_fields(
         "success": True,
         "fixed_count": fixed_count,
         "message": f"Fixed {fixed_count} IP_ADDRESS assets with missing ip_address field"
+    }
+
+
+@router.get("/{asset_id}/app-graph")
+def get_asset_app_graph(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """The asset's application graph: endpoint nodes with test status and the
+    saved findings on each, edges between them (links, calls, forms, id flows,
+    stored input, redirects) and the leads the agent's planner derives from it.
+    Value-free."""
+    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if not check_org_access(current_user, asset.organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    from app.services.app_graph import (
+        build_graph, facts_from_graph, findings_by_node, load_asset_graph,
+    )
+
+    nodes, edges = load_asset_graph(db, int(asset.organization_id), int(asset.id))
+    graph = build_graph({}, None, None, nodes, edges)
+    findings = findings_by_node(db, int(asset.id), graph["nodes"])
+    node_rows = []
+    for label, node in list(graph["nodes"].items())[:1500]:
+        method, _, shape = label.partition(" ")
+        node_rows.append({
+            "id": label, "method": method, "shape": shape, "kind": node.get("kind") or "page",
+            "parameters": list(node.get("parameters") or [])[:40],
+            "statuses": dict(node.get("statuses") or {}),
+            "tests": [{"test": key, **value} for key, value in (node.get("tests") or {}).items()
+                      if isinstance(value, dict)][:60],
+            "candidates": list(node.get("candidates") or [])[:20],
+            "findings": findings.get(label, [])[:20],
+        })
+    edge_rows = [{"source": e["src"], "target": e["dst"], "rel": e["rel"],
+                  "identity": e.get("identity") or "", "detail": e.get("detail") or {}}
+                 for e in graph["edges"][:4000]]
+    by_rel: dict = {}
+    for edge in edge_rows:
+        by_rel[edge["rel"]] = by_rel.get(edge["rel"], 0) + 1
+    return {
+        "asset_id": asset.id,
+        "nodes": node_rows,
+        "edges": edge_rows,
+        "facts": [{"key": f["key"], "summary": f["summary"], "target": f.get("target", "")}
+                  for f in facts_from_graph(graph)],
+        "summary": {"nodes": len(graph["nodes"]), "edges": len(graph["edges"]),
+                    "edges_by_relation": by_rel,
+                    "nodes_with_tests": sum(1 for n in graph["nodes"].values() if n.get("tests")),
+                    "nodes_with_findings": len(findings),
+                    "findings": len({f["id"] for rows in findings.values() for f in rows}),
+                    "truncated": len(graph["nodes"]) > 1500 or len(graph["edges"]) > 4000},
     }

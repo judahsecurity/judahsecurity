@@ -166,7 +166,7 @@ def expand_modules(
             edges.append(
                 {
                     **e,
-                    "id": f"{mod_id}__{e.get('id', f'{e.get('source')}-{e.get('target')}')}",
+                    "id": f"{mod_id}__{e.get('id') or str(e.get('source')) + '-' + str(e.get('target'))}",
                     "source": id_map.get(e.get("source"), e.get("source")),
                     "target": id_map.get(e.get("target"), e.get("target")),
                 }

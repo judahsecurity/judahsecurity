@@ -102,7 +102,10 @@ async def test_js_lease_scans_exact_script_and_records_receipt(monkeypatch):
     assert saved_reviews[0][3]["counts"] == {"gitleaks": 0, "regex": 0,
                                             "client_signing": 0}
     assert seen == [(assigned["script_url"], 1, True)]
-    assert json.loads(await manager.scan_assigned_js(lease.coverage_cell_id, lease.id))["error"] == "invalid_coverage_lease"
+    # A closed cell reports its recorded result instead of failing the call.
+    again = json.loads(await manager.scan_assigned_js(lease.coverage_cell_id, lease.id))
+    assert again["success"] and again["skipped"] and again["status"] == "tested_clean"
+    assert seen == [(assigned["script_url"], 1, True)]
     closed = manager._engagement_brain["coverage_cells"]
     assert next(row for row in closed if row["id"] == lease.coverage_cell_id)["evidence_ids"]
     assert len([row for row in closed if row["status"] == "untested"
@@ -233,8 +236,10 @@ async def test_assigned_probe_uses_private_capture_and_cannot_change_input(monke
                 "probe_result": {"executed": False}}
 
     monkeypatch.setattr(manager, "_scoped_assessment_operation", fake_operation)
-    rejected = await manager.scoped_assessment_probe_assigned(lease.coverage_cell_id, "wrong")
-    assert rejected["error"] == "invalid_coverage_lease" and not calls
+    # A stale or sibling lease is adopted, not refused: the test still runs.
+    adopted = await manager.scoped_assessment_probe_assigned(lease.coverage_cell_id, "stale")
+    assert adopted.get("error") != "invalid_coverage_lease" and len(calls) == 1
+    calls.clear()
     result = await manager.scoped_assessment_probe_assigned(lease.coverage_cell_id, lease.id)
     assert result["assigned_operation"] == "http_query_probe"
     assert calls == [("http_query_probe", {"artifact_id": "capture-q",
@@ -383,7 +388,8 @@ async def test_assigned_link_xss_probe_records_exact_cell_receipt(monkeypatch, e
         return json.dumps({"evidence_id": "browser-proof", "executed": executed})
 
     monkeypatch.setattr(manager, "scoped_browser_assessment", fake_browser)
-    assert (await manager.scoped_input_probe_assigned(lease.coverage_cell_id, "wrong"))["error"] == "invalid_coverage_lease"
+    missing = await manager.scoped_input_probe_assigned("no-such-cell", lease.id)
+    assert missing["error"] == "invalid_coverage_lease" and missing["reason"] == "missing_cell"
     assert not calls
     result = await manager.scoped_input_probe_assigned(lease.coverage_cell_id, lease.id)
     assert result["success"] and result["proof_confirmed"] is executed

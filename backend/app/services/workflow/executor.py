@@ -413,6 +413,27 @@ class WorkflowExecutor:
             self.db.commit()
             return
 
+        if ntype == "manual":
+            # A plan step with no built-in tool (ticketing, approval, ...). It is
+            # done outside the run; record that and pass inputs through so the
+            # steps after it still get their data.
+            outs = {k: {"value": v} for k, v in resolved.items()}
+            for port in data.get("outputPorts") or []:
+                name = port.get("name") if isinstance(port, dict) else None
+                if name and name not in outs and len(resolved) == 1:
+                    outs[name] = {"value": next(iter(resolved.values()))}
+            outputs_by_node[nid] = outs
+            nr.outputs = outs
+            tools = ", ".join(data.get("tools") or []) or "none"
+            nr.logs = (
+                "Manual step: not executed by the workflow runner.\n"
+                f"Tools: {tools}\n{data.get('description') or ''}"
+            ).strip()
+            nr.status = WorkflowNodeRunStatus.SKIPPED
+            nr.completed_at = datetime.utcnow()
+            self.db.commit()
+            return
+
         if ntype == "module":
             # Should have been expanded; treat as no-op skip
             nr.status = WorkflowNodeRunStatus.SKIPPED

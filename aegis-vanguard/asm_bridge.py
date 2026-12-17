@@ -137,6 +137,14 @@ class PoCEvidence:
     execution_evidence: str = ""  # e.g. "window.__vanguard_xss=https://target/admin"
     tool: str = ""          # sqlmap, playwright, xsstrike, manual …
     confirmed: bool = True
+    request_ids: list = field(default_factory=list)  # request-ledger ids backing the proof
+    control_request_raw: str = ""       # the control/baseline request
+    control_response_snippet: str = ""  # its response (shows the difference)
+    control_request_id: str = ""
+
+    def has_evidence(self) -> bool:
+        """True when the proof carries an actual request/response exchange."""
+        return bool(self.request_raw.strip() and (self.response_snippet.strip() or self.execution_evidence.strip()))
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v not in (None, "", False)}
@@ -160,6 +168,9 @@ class ASMBridge:
         self.auto_flush = auto_flush
         self._buffer: List[Finding] = []
         self._stats = {"submitted": 0, "created": 0, "errors": 0, "batches": 0}
+        # Confirmed findings kept for the report after the buffer is flushed,
+        # so the report renders evidence from the record, not from model prose.
+        self._confirmed: List[dict] = []
 
         if not self.api_url:
             logger.warning("ASM_API_URL not set - findings will be logged but not submitted")
@@ -338,9 +349,22 @@ class ASMBridge:
                 "poc": poc.to_dict(),
                 "original_severity": current_severity,
                 "escalated": did_escalate,
+                "evidence_complete": poc.has_evidence(),
             },
         ))
+        self._confirmed.append({
+            "host": host,
+            "title": title,
+            "vuln_type": vuln_type,
+            "severity": escalated,
+            "poc": poc.to_dict(),
+            "evidence_complete": poc.has_evidence(),
+        })
         return escalated
+
+    @property
+    def confirmed_findings(self) -> List[dict]:
+        return list(self._confirmed)
 
     # =====================================================================
     # Buffer Management

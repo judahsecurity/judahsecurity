@@ -15,7 +15,7 @@ from urllib.parse import unquote_plus, urlsplit
 from .body_probe import match_browser_post_body, plan_observed_body
 from .browser import _storage_for_origin, assert_in_scope, origin
 from .browser_actions import allowed_discovery_control, allowed_discovery_path
-from .browser_runtime import launch_options
+from .browser_runtime import shared_browser
 from .http_observe import MAX_BODY, _sql_error_family
 from .query_probe import plan_observed_query
 
@@ -86,8 +86,6 @@ async def _replay_observed_controls(
     capture_body: bool = False,
 ) -> dict[str, dict]:
     """Issue bounded GET or POST controls through fresh page loads."""
-    from playwright.async_api import async_playwright
-
     if (request_method not in {"GET", "POST"} or not payloads
             or len(payloads) > (8 if request_method == "GET" else 6) or any(
         not isinstance(key, str) or not isinstance(suffix, str)
@@ -144,8 +142,7 @@ async def _replay_observed_controls(
             planned[key] = baseline
     receipts: dict[str, dict] = {}
 
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(**launch_options())
+    async with shared_browser() as browser:
         try:
             for key, suffix in payloads.items():
                 context_args = {"service_workers": "block", "ignore_https_errors": False}

@@ -5,18 +5,8 @@ import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
+import { OrganizationSetupWizard } from '@/components/organizations/OrganizationSetupWizard';
 import {
   Table,
   TableBody,
@@ -56,8 +46,6 @@ export default function OrganizationsPage() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [loading, setLoading] = useState(true);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [formData, setFormData] = useState({ name: '', description: '', domains: '' });
-  const [submitting, setSubmitting] = useState(false);
   const { toast } = useToast();
 
   const fetchOrganizations = async () => {
@@ -78,41 +66,6 @@ export default function OrganizationsPage() {
   useEffect(() => {
     fetchOrganizations();
   }, []);
-
-  const handleCreate = async () => {
-    if (!formData.name) return;
-
-    setSubmitting(true);
-    try {
-      const domains = formData.domains
-        .split(',')
-        .map((d) => d.trim())
-        .filter((d) => d);
-
-      await api.createOrganization({
-        name: formData.name,
-        description: formData.description || undefined,
-        domains,
-      });
-
-      toast({
-        title: 'Success',
-        description: 'Organization created successfully',
-      });
-
-      setCreateDialogOpen(false);
-      setFormData({ name: '', description: '', domains: '' });
-      fetchOrganizations();
-    } catch (error: any) {
-      toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to create organization',
-        variant: 'destructive',
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const handleDelete = async (id: number) => {
     if (!confirm('Are you sure you want to delete this organization?')) return;
@@ -146,73 +99,15 @@ export default function OrganizationsPage() {
             </span>
           </div>
 
-          <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="h-4 w-4 mr-2" />
-                Add Organization
-              </Button>
-            </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Create Organization</DialogTitle>
-                <DialogDescription>
-                  Add a new organization to track and manage its attack surface.
-                </DialogDescription>
-              </DialogHeader>
-
-              <div className="space-y-4 py-4">
-                <div className="space-y-2">
-                  <Label htmlFor="name">Organization Name</Label>
-                  <Input
-                    id="name"
-                    placeholder="Acme Corporation"
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="description">Description (optional)</Label>
-                  <Input
-                    id="description"
-                    placeholder="Brief description of the organization"
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="domains">Domains (comma-separated)</Label>
-                  <Input
-                    id="domains"
-                    placeholder="example.com, sub.example.com"
-                    value={formData.domains}
-                    onChange={(e) => setFormData({ ...formData, domains: e.target.value })}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Enter root domains to discover subdomains and assets
-                  </p>
-                </div>
-              </div>
-
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>
-                  Cancel
-                </Button>
-                <Button onClick={handleCreate} disabled={submitting || !formData.name}>
-                  {submitting ? (
-                    <>
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      Creating...
-                    </>
-                  ) : (
-                    'Create Organization'
-                  )}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+          <Button onClick={() => setCreateDialogOpen(true)}>
+            <Plus className="h-4 w-4 mr-2" />
+            Add Organization
+          </Button>
+          <OrganizationSetupWizard
+            open={createDialogOpen}
+            onOpenChange={setCreateDialogOpen}
+            onCreated={() => fetchOrganizations()}
+          />
         </div>
 
         <Card>
@@ -237,7 +132,7 @@ export default function OrganizationsPage() {
               ) : organizations.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                    No organizations yet. Create one to get started.
+                    No organizations yet. Click Add Organization to run the setup wizard.
                   </TableCell>
                 </TableRow>
               ) : (

@@ -57,6 +57,7 @@ services:
       - AEGIS_INTERACTSH_RPC_ENABLED=${AEGIS_INTERACTSH_RPC_ENABLED:-true}
       - AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=${AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS:-35}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
+      - AUDIT_CHAIN_ANCHOR_FILE=${AUDIT_CHAIN_ANCHOR_FILE:-/app/data/audit/chain_anchors.jsonl}
       - AEGIS_EVIDENCE_RETENTION_SECONDS=${AEGIS_EVIDENCE_RETENTION_SECONDS:-86400}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}
       - AEGIS_ASSESSMENT_PROXY_API_URL=${AEGIS_ASSESSMENT_PROXY_API_URL:-}
@@ -114,6 +115,24 @@ services:
       - AGENT_WS_MAX_ITERATIONS=${AGENT_WS_MAX_ITERATIONS:-160}
       - AGENT_PRICE_LIMIT_USD=${AGENT_PRICE_LIMIT_USD:-20}
       - AGENT_REST_MAX_ITERATIONS=${AGENT_REST_MAX_ITERATIONS:-15}
+      # memory | postgres. postgres keeps agent checkpoints in DATABASE_URL so
+      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md). A
+      # failed Postgres setup falls back to memory with a warning.
+      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-postgres}
+      # ARTEX-style planner/worker efficiency (docs/PROWL_ARTEX_ALIGNMENT.md).
+      # Code defaults stay off; deployments run with them on. Set any to false
+      # (egress: passthrough) to roll back.
+      - AGENT_WORKER_POOL=${AGENT_WORKER_POOL:-true}
+      - AGENT_EARLY_ATTACK_WAVE=${AGENT_EARLY_ATTACK_WAVE:-true}
+      - AGENT_PROVIDER_ROTATION=${AGENT_PROVIDER_ROTATION:-true}
+      # passthrough | quiet | balanced | aggressive: per-host rate, concurrency
+      # and 429/503 cooldown for agent HTTP, scanners and the scoped browser.
+      - AGENT_EGRESS_PROFILE=${AGENT_EGRESS_PROFILE:-balanced}
+      # Governance stays record-only until its logs are reviewed
+      # (docs/PROWL_GOVERNANCE.md): off | shadow | enforce.
+      - AGENT_RISK_SCORER=${AGENT_RISK_SCORER:-shadow}
+      - AGENT_RISKY_ACTION_APPROVAL=${AGENT_RISKY_ACTION_APPROVAL:-shadow}
+      - AGENT_DECISION_TRIAGE=${AGENT_DECISION_TRIAGE:-shadow}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
@@ -121,11 +140,32 @@ services:
       - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
       - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
       - AGENT_RECHECK_WEAK_NEGATIVES=${AGENT_RECHECK_WEAK_NEGATIVES:-true}
-      # Model-written probes: off | isolated (needs --profile probe-sandbox) | inprocess (lab only).
-      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-off}
+      - AGENT_SETTLEMENT_BACKFILL=${AGENT_SETTLEMENT_BACKFILL:-true}
+      - AGENT_STREAMING_FIRST_PASS=${AGENT_STREAMING_FIRST_PASS:-true}
+      - AGENT_MAX_TARGET_REQUESTS=${AGENT_MAX_TARGET_REQUESTS:-0}
+      - AGENT_TARGET_REQUESTS_PER_SECOND=${AGENT_TARGET_REQUESTS_PER_SECOND:-0}
+      - AGENT_TESTING_RESERVE_FRACTION=${AGENT_TESTING_RESERVE_FRACTION:-0.6}
+      - AGENT_HUNT_ENGINE=${AGENT_HUNT_ENGINE:-true}
+      - AGENT_HUNT_DURING_CRAWL=${AGENT_HUNT_DURING_CRAWL:-true}
+      - AGENT_HUNT_LIVE_TRAFFIC=${AGENT_HUNT_LIVE_TRAFFIC:-true}
+      - AGENT_PROOF_PACKET=${AGENT_PROOF_PACKET:-true}
+      - AGENT_HUNT_VERIFY_INLINE=${AGENT_HUNT_VERIFY_INLINE:-true}
+      - AGENT_HUNT_AUTO_SECONDS=${AGENT_HUNT_AUTO_SECONDS:-1800}
+      - AGENT_HUNT_AUTO_MAX_RUNS=${AGENT_HUNT_AUTO_MAX_RUNS:-0}
+      - AGENT_HUNT_MAX_SPEND_USD=${AGENT_HUNT_MAX_SPEND_USD:-25}
+      - AGENT_HUNT_LINGER_SECONDS=${AGENT_HUNT_LINGER_SECONDS:-90}
+      - AGENT_EXPOSURE_CHECK=${AGENT_EXPOSURE_CHECK:-true}
+      - AGENT_FIRST_PASS_BUDGET_SHARE=${AGENT_FIRST_PASS_BUDGET_SHARE:-0.35}
+      - AGENT_CRAWL_NOVELTY_STOP=${AGENT_CRAWL_NOVELTY_STOP:-true}
+      # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
+      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      - AGENT_PROBE_RUNNER_FINGERPRINT=${AGENT_PROBE_RUNNER_FINGERPRINT:-}
       - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
+      - AGENT_SANDBOX_BROWSER=${AGENT_SANDBOX_BROWSER:-true}
+      - AGENT_ALLOW_WRITES=${AGENT_ALLOW_WRITES:-true}
+      - AGENT_ALLOW_OOB_CALLBACKS=${AGENT_ALLOW_OOB_CALLBACKS:-false}
       # Legacy optional executor; normal Prowl mode uses the built-in backend tools.
       - PROWL_ASSESSMENT_URL=${PROWL_ASSESSMENT_URL:-}
       - PROWL_ADMIN_TOKEN=${PROWL_ADMIN_TOKEN:-}
@@ -192,6 +232,7 @@ services:
       - panorama_data:/app/data/panorama
       - delphi_cache:/app/data/delphi_cache
       - evidence_data:/app/data/evidence
+      - audit_anchors:/app/data/audit
       - caido_assessment_ca_public:/app/certs/caido:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -258,7 +299,7 @@ services:
 
   # nginx reverse proxy + TLS termination (Let's Encrypt)
   nginx:
-    image: nginx:1.27-alpine
+    image: nginx:1.30-alpine
     container_name: asm_nginx
     restart: unless-stopped
     environment:
@@ -318,8 +359,10 @@ services:
     networks:
       - asm_network
 
-  # Isolated execution for model-written probe scripts (run_custom_probe).
-  # Enable with `--profile probe-sandbox` and AGENT_CUSTOM_PROBE_MODE=isolated.
+  # Isolated execution for model-written probe scripts and sandbox_shell, on by
+  # default (AGENT_CUSTOM_PROBE_MODE=isolated). Needs AGENT_PROBE_RUNNER_TOKEN and
+  # PROBE_RUNNER_TOKEN in .env; scripts/push-to-ec2.sh and quick-deploy.sh create
+  # them. Set AGENT_CUSTOM_PROBE_MODE=off to turn model-written probes off.
   # probe-runner sits only on probe_net (internal: no route out); its single
   # exit is probe-egress's scope-checking proxy, keyed by a per-job credential.
   probe-egress:
@@ -344,8 +387,6 @@ services:
     networks:
       - asm_network
       - probe_net
-    profiles:
-      - probe-sandbox
 
   probe-runner:
     build:
@@ -359,20 +400,23 @@ services:
       - probe-egress
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1777
-    # Root only to drop each script to uid 65534; no other capabilities.
+      # Per-task workspaces live under /tmp/ws (64 MB each, 32 max, 30 min idle TTL).
+      - /tmp:size=512m,mode=1777
+    # Root only to drop each job to an unprivileged uid; no other capabilities.
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: ["no-new-privileges:true"]
-    pids_limit: 256
-    mem_limit: 1g
+    # Headroom for sandbox_browser jobs (headless Chromium).
+    pids_limit: 512
+    mem_limit: 2g
     cpus: 1.0
     environment:
       - PROBE_RUNNER_TOKEN=${PROBE_RUNNER_TOKEN:-}
+      # Recorded in each job's provenance receipt as the toolbox the job ran
+      # against. Set to the pinned image digest in production.
+      - PROBE_IMAGE_REF=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
     networks:
       - probe_net
-    profiles:
-      - probe-sandbox
 
   # Scanner Worker for async scan tasks
   scanner:
@@ -462,6 +506,13 @@ services:
       - ORACLE_DB_DSN=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      # Fallbacks tried after Anthropic and OpenAI (credit/quota/rate-limit
+      # errors), the same ones the backend agent uses.
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-chat}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
+      - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
       # ProjectDiscovery Cloud Platform key — enables vulnx CVE enrichment
       # (higher rate limits; get free key at cloud.projectdiscovery.io)
       - PDCP_API_KEY=${PDCP_API_KEY:-}
@@ -550,13 +601,35 @@ services:
       - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
       - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
       - AGENT_RECHECK_WEAK_NEGATIVES=${AGENT_RECHECK_WEAK_NEGATIVES:-true}
-      # Model-written probes: off | isolated (needs --profile probe-sandbox) | inprocess (lab only).
-      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-off}
+      - AGENT_SETTLEMENT_BACKFILL=${AGENT_SETTLEMENT_BACKFILL:-true}
+      - AGENT_STREAMING_FIRST_PASS=${AGENT_STREAMING_FIRST_PASS:-true}
+      - AGENT_MAX_TARGET_REQUESTS=${AGENT_MAX_TARGET_REQUESTS:-0}
+      - AGENT_TARGET_REQUESTS_PER_SECOND=${AGENT_TARGET_REQUESTS_PER_SECOND:-0}
+      - AGENT_TESTING_RESERVE_FRACTION=${AGENT_TESTING_RESERVE_FRACTION:-0.6}
+      - AGENT_HUNT_ENGINE=${AGENT_HUNT_ENGINE:-true}
+      - AGENT_HUNT_DURING_CRAWL=${AGENT_HUNT_DURING_CRAWL:-true}
+      - AGENT_HUNT_LIVE_TRAFFIC=${AGENT_HUNT_LIVE_TRAFFIC:-true}
+      - AGENT_PROOF_PACKET=${AGENT_PROOF_PACKET:-true}
+      - AGENT_HUNT_VERIFY_INLINE=${AGENT_HUNT_VERIFY_INLINE:-true}
+      - AGENT_HUNT_AUTO_SECONDS=${AGENT_HUNT_AUTO_SECONDS:-1800}
+      - AGENT_HUNT_AUTO_MAX_RUNS=${AGENT_HUNT_AUTO_MAX_RUNS:-0}
+      - AGENT_HUNT_MAX_SPEND_USD=${AGENT_HUNT_MAX_SPEND_USD:-25}
+      - AGENT_HUNT_LINGER_SECONDS=${AGENT_HUNT_LINGER_SECONDS:-90}
+      - AGENT_EXPOSURE_CHECK=${AGENT_EXPOSURE_CHECK:-true}
+      - AGENT_FIRST_PASS_BUDGET_SHARE=${AGENT_FIRST_PASS_BUDGET_SHARE:-0.35}
+      - AGENT_CRAWL_NOVELTY_STOP=${AGENT_CRAWL_NOVELTY_STOP:-true}
+      # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
+      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      - AGENT_PROBE_RUNNER_FINGERPRINT=${AGENT_PROBE_RUNNER_FINGERPRINT:-}
       - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
+      - AGENT_SANDBOX_BROWSER=${AGENT_SANDBOX_BROWSER:-true}
+      - AGENT_ALLOW_WRITES=${AGENT_ALLOW_WRITES:-true}
+      - AGENT_ALLOW_OOB_CALLBACKS=${AGENT_ALLOW_OOB_CALLBACKS:-false}
       - AEGIS_AGENT_EGRESS_IP=${AEGIS_AGENT_EGRESS_IP:-}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
+      - AUDIT_CHAIN_ANCHOR_FILE=${AUDIT_CHAIN_ANCHOR_FILE:-/app/data/audit/chain_anchors.jsonl}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}
       - AEGIS_ASSESSMENT_PROXY_API_URL=${AEGIS_ASSESSMENT_PROXY_API_URL:-}
       - AEGIS_ASSESSMENT_CA_BUNDLE=${AEGIS_ASSESSMENT_CA_BUNDLE:-}
@@ -575,6 +648,7 @@ services:
       - scan_outputs:/app/outputs
       - screenshots_data:/app/data/screenshots
       - evidence_data:/app/data/evidence
+      - audit_anchors:/app/data/audit
     networks:
       - asm_network
 
@@ -908,6 +982,7 @@ volumes:
   phoenix_data:
     driver: local
   evidence_data:
+  audit_anchors:
     driver: local
   interactsh_state:
     driver: local

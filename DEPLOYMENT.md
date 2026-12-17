@@ -686,6 +686,17 @@ sudo docker compose up -d --build
 # sudo docker compose up -d --build backend scanner
 ```
 
+If `.env` sets `GHIDRA_RUNNER_TOKEN` and `GHIDRA_SHA256` (the Ghidra binary-analysis
+sidecar), add its overlay to every manual compose command, otherwise the backend
+restarts without the Ghidra settings:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d --build
+```
+
+`scripts/push-to-ec2.sh` and the production deploy workflow add the overlay
+automatically when both values are set.
+
 To **pull from a different branch** (e.g. `develop`):
 
 ```bash
@@ -722,7 +733,44 @@ You can add these to `.env` on the instance if you use the features; the app run
 |----------|---------|
 | `TAVILY_API_KEY` | Agent web search (CVE/exploit research). Get key at [tavily.com](https://tavily.com). |
 | `AGENT_TOOL_OUTPUT_MAX_CHARS` | Max characters of tool output sent to the agent (default 20000). |
+| `AGENT_CHECKPOINTER` | `memory` (code default) or `postgres` (the `docker-compose.yml` default). Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
+| `AGENT_WORKER_POOL`, `AGENT_EARLY_ATTACK_WAVE`, `AGENT_PROVIDER_ROTATION`, `AGENT_EGRESS_PROFILE` | ARTEX-style planner/worker efficiency. Off / `passthrough` in code; `docker-compose.yml` turns them on (`balanced` egress). See `docs/PROWL_ARTEX_ALIGNMENT.md`. |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Neo4j graph (attack surface relationships). |
+
+### Agent checkpoints (`AGENT_CHECKPOINTER`)
+
+Prowl's interactive runs save a LangGraph checkpoint after every step.
+`docker-compose.yml` sets `AGENT_CHECKPOINTER=postgres`; with the code default
+`AGENT_CHECKPOINTER=memory` those checkpoints live in the backend process:
+a restart or redeploy loses any run that was paused for an approval or a question,
+or still running.
+
+Set `AGENT_CHECKPOINTER=postgres` to keep them in the app database (`DATABASE_URL`,
+no separate setting). Then:
+
+- **Migration:** none to run by hand. At startup the backend creates LangGraph's
+  tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
+  `checkpoint_migrations`) in the database's default schema if they are missing.
+  The database user needs `CREATE` on that schema the first time.
+- **Resume:** approvals and answers sent after a restart continue the paused run.
+- **Failure:** if Postgres can't be reached at startup, the backend logs an error
+  and falls back to in-memory checkpoints rather than failing to start.
+- **Data and size:** checkpoints hold the full agent state: conversation, execution
+  trace and tool output, engagement brain, and the authenticated browser session
+  (cookies / bearer tokens) used during a run. LLM API keys are never in state.
+  Treat these tables like the rest of the app database (access, backups,
+  retention). LangGraph keeps every checkpoint; nothing prunes old threads yet,
+  so watch their size on busy deployments.
+- **PgBouncer:** works in transaction mode (prepared statements are disabled).
+- **Run snapshots:** interactive runs also keep their restart snapshot
+  (engagement brain, task-graph leases, capability map; credentials omitted) in
+  the `agent_run_snapshots` table, as scheduled runs already do, instead of only
+  on the backend container's disk. Leases claimed mid-wave are recorded there,
+  so a run resumed on another container quarantines interrupted work instead of
+  re-running it. The table comes from `db/migrations/add_agent_autonomy_work.sql`
+  (startup `create_all` also creates it if missing).
+
+Switching back to `memory` is safe; the tables are just no longer used.
 
 WhatWeb (technology enrichment) runs if the **whatweb** CLI is installed in the backend/scanner image; otherwise technology scans use Wappalyzer only. No env var required.
 

@@ -380,23 +380,118 @@ def claim_task_leases(
         )
         if not candidates:
             continue
-        node = candidates[0]
-        node.status = NODE_RUNNING
-        node.attempts += 1
-        node.lease_id = uuid.uuid4().hex
-        node.lease_owner = specialist
-        node.lease_started_at = current
-        node.lease_deadline = current + max(60, int(lease_seconds))
-        lease = TaskLease(
-            id=node.lease_id,
-            hypothesis_id=node.id,
-            specialist=specialist,
-            attempt=node.attempts,
-            started_at=node.lease_started_at,
-            deadline=node.lease_deadline,
+        leases[specialist] = _lease_node(
+            candidates[0], specialist, now=current, lease_seconds=lease_seconds,
         )
-        leases[specialist] = lease
     return leases
+
+
+def _lease_node(
+    node: TaskNode,
+    owner: str,
+    *,
+    now: float,
+    lease_seconds: int,
+) -> TaskLease:
+    """Move one ready node to running under a fresh lease. Consumes an attempt."""
+    node.status = NODE_RUNNING
+    node.attempts += 1
+    node.lease_id = uuid.uuid4().hex
+    node.lease_owner = owner
+    node.lease_started_at = now
+    node.lease_deadline = now + max(60, int(lease_seconds))
+    return TaskLease(
+        id=node.lease_id,
+        hypothesis_id=node.id,
+        specialist=node.specialist,
+        attempt=node.attempts,
+        started_at=node.lease_started_at,
+        deadline=node.lease_deadline,
+    )
+
+
+def _is_coverage(node: TaskNode) -> bool:
+    return (node.specialist in _COVERAGE_SPECIALISTS
+            or node.methodology_id in _COVERAGE_METHOD_IDS)
+
+
+def claim_next(
+    graph: PenetrationTaskGraph,
+    *,
+    busy_specialists: Iterable[str] = (),
+    lease_seconds: int = 3600,
+    now: Optional[float] = None,
+) -> Optional[TaskLease]:
+    """Lease the single best ready node for a free worker, or ``None``.
+
+    The continuous worker pool calls this whenever a worker is free, instead of
+    leasing a whole wave at once. Rules:
+
+    * Judge roles never run from the queue; they verify, they don't hunt.
+    * A specialist runs at most one node at a time. Specialists with a running
+      lease in the graph, plus ``busy_specialists`` from the caller, are
+      skipped, so two workers never share one specialist's tools or context.
+    * Coverage keeps a reserved slot, as in ``ready_wave``: while no coverage
+      node is running, a ready coverage node goes first, so a large
+      high-priority logic backlog cannot starve it.
+    * Otherwise: priority, then fewest attempts, then title and id.
+
+    This function does not await, so under asyncio a check-and-lease cannot be
+    interleaved with another worker's claim. Callers on threads must hold a lock.
+    """
+    current = time.time() if now is None else float(now)
+    busy = {str(name) for name in busy_specialists if name}
+    busy |= {
+        node.specialist for node in graph.nodes.values()
+        if node.status == NODE_RUNNING and node.lease_id
+    }
+    candidates = [
+        node for node in graph.nodes.values()
+        if node.status == NODE_READY
+        and node.specialist
+        and node.specialist not in _JUDGE_ROLES
+        and node.specialist not in busy
+        and not node.recovery_required
+        and not node.lease_id
+    ]
+    if not candidates:
+        return None
+    pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    coverage_running = any(
+        _is_coverage(node) for node in graph.nodes.values()
+        if node.status == NODE_RUNNING and node.lease_id
+    )
+    candidates.sort(key=lambda node: (
+        0 if (not coverage_running and _is_coverage(node)) else 1,
+        pri.get(node.priority, 9),
+        node.attempts,
+        node.title,
+        node.id,
+    ))
+    node = candidates[0]
+    return _lease_node(
+        node, node.specialist, now=current, lease_seconds=lease_seconds,
+    )
+
+
+def release_unstarted_lease(graph: PenetrationTaskGraph, lease_id: str) -> bool:
+    """Give back a lease whose specialist never started (e.g. pool shutdown).
+
+    The node returns to ready and the attempt is refunded. Use this only when
+    no tool ran under the lease; once execution has started, close the lease
+    through ``apply_executor_summary`` so side effects stay reconciled.
+    Returns False when no running node holds ``lease_id``.
+    """
+    if not lease_id:
+        return False
+    for node in graph.nodes.values():
+        if node.lease_id == lease_id and node.status == NODE_RUNNING:
+            _release_lease(node)
+            node.attempts = max(0, node.attempts - 1)
+            node.status = NODE_READY
+            _recompute_readiness(graph)
+            return True
+    return False
 
 
 def recover_interrupted_leases(
@@ -681,9 +776,20 @@ def wave_changes(
     }
 
 
-def format_graph_for_scheduler(graph: PenetrationTaskGraph, *, limit: int = 8) -> str:
-    """Compact PTG view for Joshua — summaries only, no scan dumps."""
+def format_graph_for_scheduler(
+    graph: PenetrationTaskGraph,
+    *,
+    limit: int = 8,
+    omit_settled_ids: Optional[Iterable[str]] = None,
+) -> str:
+    """Compact PTG view for Joshua — summaries only, no scan dumps.
+
+    ``omit_settled_ids``: killed nodes already summarised by a cold-graph
+    digest (cold_graph.py); their titles are left out of the killed list.
+    Counts are unchanged.
+    """
     snap = graph.snapshot()
+    omit = set(omit_settled_ids or ())
     lines = [
         "PENETRATION TASK GRAPH (schedule this; do not hunt it yourself):",
         f"  ready={len(snap['ready'])} running={len(snap['running'])} "
@@ -707,8 +813,11 @@ def format_graph_for_scheduler(graph: PenetrationTaskGraph, *, limit: int = 8) -
     killed = snap.get("killed") or []
     if proven:
         lines.append("  proven: " + "; ".join(r["title"] for r in proven[:6]))
-    if killed:
-        lines.append("  killed: " + "; ".join(r["title"] for r in killed[:6]))
+    shown_killed = [r for r in killed if r.get("id") not in omit] if omit else killed
+    if shown_killed:
+        lines.append("  killed: " + "; ".join(r["title"] for r in shown_killed[:6]))
+    if len(shown_killed) < len(killed):
+        lines.append(f"  killed in digests: {len(killed) - len(shown_killed)}")
     lines.append(
         "Next: fireteam_dispatch(specialists='auto') for ready nodes; "
         "queue_finding_followups on proven; coverage only when unblocked."

@@ -23,12 +23,14 @@ Keys are resolved separately per provider and passed only to the SDK client.
 
 from __future__ import annotations
 
+import re
 import hashlib
 import logging
 import threading
 import time
+from collections import OrderedDict
 from contextvars import ContextVar
-from typing import Any, List, Optional
+from typing import Any, AsyncIterator, Iterator, List, Optional
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
@@ -37,8 +39,8 @@ from langchain_core.callbacks import (
     CallbackManagerForLLMRun,
 )
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage
-from langchain_core.outputs import ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, BaseMessageChunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from pydantic import ConfigDict, Field
 
 from app.core.config import settings
@@ -51,6 +53,10 @@ from app.services.agent.llm_factory import (
     DEFAULT_MODEL_BY_PROVIDER,
     build_chat_model,
     parse_model_spec,
+)
+from app.services.agent.llm_state_store import (
+    get_llm_state_store,
+    rotation_scope_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -358,21 +364,45 @@ class _ProviderBreakers:
     rediscovering the failure on its own call. Breakers are keyed by provider,
     model and a hash of the key, so one organization's bad key never affects
     another organization's chain.
+
+    State is also written to the shared LLM state store (Redis when
+    configured, see ``llm_state_store``) so a restart, or another worker
+    process, does not forget an open breaker. A key's persisted state is
+    re-read at most every ``SYNC_SECONDS``; without a store this is a no-op.
     """
 
     # Cooling-off per consecutive trip: 1 min, 5 min, then 30 min.
     LADDER = (60.0, 300.0, 1800.0)
+    SYNC_SECONDS = 10.0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._trips: dict[str, int] = {}
         self._open_until: dict[str, float] = {}
+        self._synced: dict[str, float] = {}
 
     def is_open(self, key: str) -> bool:
         if not key:
             return False
+        now = time.monotonic()
         with self._lock:
-            return self._open_until.get(key, 0.0) > time.monotonic()
+            if self._open_until.get(key, 0.0) > now:
+                return True
+            last = self._synced.get(key)
+            if last is not None and (now - last) < self.SYNC_SECONDS:
+                return False
+            self._synced[key] = now
+        persisted = get_llm_state_store().get_breaker(key)
+        if not persisted:
+            return False
+        trips, open_until_epoch = persisted
+        remaining = open_until_epoch - time.time()
+        with self._lock:
+            self._trips[key] = max(self._trips.get(key, 0), int(trips))
+            if remaining > 0:
+                self._open_until[key] = max(self._open_until.get(key, 0.0), now + remaining)
+                return True
+        return False
 
     def trip(self, key: str) -> None:
         if not key:
@@ -382,18 +412,26 @@ class _ProviderBreakers:
             self._trips[key] = trips + 1
             cool = self.LADDER[min(trips, len(self.LADDER) - 1)]
             self._open_until[key] = time.monotonic() + cool
+            self._synced[key] = time.monotonic()
+        # TTL equals the cooling-off window: the store forgets it when it closes.
+        get_llm_state_store().set_breaker(key, trips + 1, time.time() + cool, cool)
 
     def reset(self, key: str) -> None:
         if not key:
             return
         with self._lock:
+            known = key in self._trips or key in self._open_until
             self._trips.pop(key, None)
             self._open_until.pop(key, None)
+        if known:
+            get_llm_state_store().delete_breaker(key)
 
     def clear(self) -> None:
         with self._lock:
             self._trips.clear()
             self._open_until.clear()
+            self._synced.clear()
+        get_llm_state_store().clear("breaker")
 
 
 _PROVIDER_BREAKERS = _ProviderBreakers()
@@ -412,11 +450,356 @@ def reset_provider_breakers() -> None:
     _PROVIDER_BREAKERS.clear()
 
 
+# ── Provider rotation ─────────────────────────────────────────────────────
+# ARTEX-style spreading of parallel work: successive specialist runs in one
+# session get providers A, B, A, B instead of all sharing one rate limit.
+# Enabled by ``settings.AGENT_PROVIDER_ROTATION`` and only for callers that
+# pass a ``rotation_scope`` to :func:`get_llm_for_task` (one call per run).
+
+ROTATION_CONFIG_KEY = "rotation"
+
+# Tasks that may rotate. Vision is excluded: not every provider reads images.
+_ROTATABLE_TASKS = frozenset(ALL_TASKS)
+
+# Cheap-tier model per provider for RECON. A provider without one sits out an
+# implicit recon pool so rotation never moves recon onto a flagship model.
+_RECON_MODEL_BY_PROVIDER = {
+    ExternalService.ANTHROPIC: "claude-haiku-4-5",
+    ExternalService.OPENAI: "gpt-4o-mini",
+}
+
+
+class RotationCandidate:
+    """One provider/model the rotation may assign. The key is never printed."""
+
+    __slots__ = ("provider", "model", "api_key")
+
+    def __init__(self, provider: str, model: str, api_key: str) -> None:
+        self.provider = provider
+        self.model = model
+        self.api_key = api_key
+
+    @property
+    def label(self) -> str:
+        return f"{self.provider}:{self.model}"
+
+    @property
+    def breaker_key(self) -> str:
+        return provider_breaker_key(self.label, self.api_key)
+
+    def __repr__(self) -> str:
+        return f"RotationCandidate({self.label})"
+
+
+class _ProviderRotation:
+    """Round-robin cursors keyed by (organization, scope, task).
+
+    ``pick`` never awaits, so concurrent asyncio tasks cannot interleave inside
+    it; the lock also covers worker threads. Cursors are bounded LRU so a
+    long-lived process does not keep every session forever.
+    """
+
+    MAX_SCOPES = 4096
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next: "OrderedDict[tuple, int]" = OrderedDict()
+
+    def pick(
+        self, scope: tuple, available: List[bool], store_key: Optional[str] = None,
+    ) -> Optional[int]:
+        """Return the next available pool index after this scope's cursor.
+
+        With ``store_key``, a scope this process has not seen starts from the
+        persisted cursor (if any) and every pick writes the cursor back, so a
+        restart continues the A, B, A, B sequence instead of starting at A.
+        """
+        n = len(available)
+        if not n:
+            return None
+        store = get_llm_state_store() if store_key else None
+        ttl = float(getattr(settings, "AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS", 86400) or 86400)
+        # Shared store: one atomic ticket per pick, so parallel workers in
+        # different processes alternate too (A, B, A, B across the fleet).
+        ticket = store.next_cursor(store_key, ttl) if store is not None else None
+        persisted = None
+        if ticket is None and store is not None and scope not in self._next:
+            persisted = store.get_cursor(store_key)
+        chosen: Optional[int] = None
+        with self._lock:
+            if ticket is not None:
+                self._next[scope] = ticket - 1
+            elif persisted is not None and scope not in self._next:
+                self._next[scope] = persisted
+            start = self._next.get(scope, 0) % n
+            for step in range(n):
+                index = (start + step) % n
+                if available[index]:
+                    self._next[scope] = index + 1
+                    self._next.move_to_end(scope)
+                    while len(self._next) > self.MAX_SCOPES:
+                        self._next.popitem(last=False)
+                    chosen = index
+                    break
+        if chosen is not None and store is not None and ticket is None:
+            store.set_cursor(store_key, chosen + 1, ttl)
+        return chosen
+
+    def clear(self) -> None:
+        with self._lock:
+            self._next.clear()
+        get_llm_state_store().clear("rot")
+
+
+_PROVIDER_ROTATION = _ProviderRotation()
+
+
+def reset_provider_rotation() -> None:
+    """Forget every rotation cursor (tests)."""
+    _PROVIDER_ROTATION.clear()
+
+
+def provider_rotation_enabled() -> bool:
+    return bool(getattr(settings, "AGENT_PROVIDER_ROTATION", False))
+
+
+def _resolve_key(db, provider: str, organization_id: Optional[int]) -> Optional[str]:
+    """The same key lookup ``get_llm_for_task`` uses: org key, then settings."""
+    return resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
+
+
+def _rotation_entries(cfg: dict, task: str, base_provider: str, base_model: str) -> List[tuple[str, str]]:
+    """Ordered ``(provider, model)`` choices for ``task`` before key checks.
+
+    ``task_models["rotation"]`` may be a list of provider names (models follow
+    the task's tier) or a dict of task -> list of exact ``provider:model``
+    specs (``"default"`` applies to tasks it does not name). Without it the
+    pool is the task's own provider plus every cloud provider in fallback order.
+    """
+
+    def tier_model(provider: str) -> Optional[str]:
+        if provider == base_provider:
+            return base_model
+        if task == LLMTask.RECON:
+            return _RECON_MODEL_BY_PROVIDER.get(provider)
+        return _default_model_for_provider(provider) or None
+
+    task_models = cfg.get("task_models") if isinstance(cfg.get("task_models"), dict) else {}
+    configured = task_models.get(ROTATION_CONFIG_KEY)
+    entries: List[tuple[str, str]] = []
+    if isinstance(configured, dict):
+        specs = configured.get(task) or configured.get("default") or []
+        if isinstance(specs, (list, tuple)):
+            for spec in specs:
+                if isinstance(spec, str) and spec.strip():
+                    entries.append(parse_model_spec(spec))
+    elif isinstance(configured, (list, tuple)):
+        for name in configured:
+            provider = str(name or "").split(":", 1)[0].strip().lower()
+            model = tier_model(provider) if provider else None
+            if model:
+                entries.append((provider, model))
+    else:
+        for provider in (base_provider, *_CLOUD_FALLBACK_ORDER):
+            model = tier_model(provider)
+            if model:
+                entries.append((provider, model))
+
+    seen: set[tuple[str, str]] = set()
+    unique = []
+    for entry in entries:
+        if entry not in seen:
+            seen.add(entry)
+            unique.append(entry)
+    return unique
+
+
+def rotation_pool_for_task(
+    db, organization_id: Optional[int], agent_config: Optional[dict], task: str,
+) -> List[RotationCandidate]:
+    """The org's keyed cloud providers that may serve ``task`` (bring-your-own-key)."""
+    cfg = agent_config or {}
+    base_provider, base_model = parse_model_spec(resolve_model_spec_for_task(cfg, task))
+    pool: List[RotationCandidate] = []
+    for provider, model in _rotation_entries(cfg, task, base_provider, base_model):
+        if provider in KEYLESS_LLM_PROVIDERS:
+            continue
+        api_key = _resolve_key(db, provider, organization_id)
+        if api_key:
+            pool.append(RotationCandidate(provider, model, api_key))
+    return pool
+
+
+def pick_rotation_candidate(
+    db,
+    organization_id: Optional[int],
+    agent_config: Optional[dict],
+    task: str,
+    scope: str,
+) -> Optional[RotationCandidate]:
+    """Next provider for one run in ``scope``, or None to keep normal routing.
+
+    None when rotation is off, the task does not rotate, fewer than two keyed
+    providers exist, or every provider's breaker is open.
+    """
+    if not provider_rotation_enabled() or task not in _ROTATABLE_TASKS:
+        return None
+    pool = rotation_pool_for_task(db, organization_id, agent_config, task)
+    if len(pool) < 2:
+        return None
+    available = [not _PROVIDER_BREAKERS.is_open(c.breaker_key) for c in pool]
+    index = _PROVIDER_ROTATION.pick(
+        (organization_id, scope or "", task),
+        available,
+        store_key=rotation_scope_key(organization_id, scope or "", task),
+    )
+    return pool[index] if index is not None else None
+
+
+def resolved_model_label(llm: Any) -> str:
+    """``provider:model`` the router assigned (wrapper primary), else the SDK model."""
+    label = getattr(llm, "primary_label", None)
+    if isinstance(label, str) and label:
+        return label
+    for attr in ("model_name", "model", "model_id"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
 def adapt_messages(llm, messages):
     """Per-provider message shape (prompt-cache blocks only for Anthropic)."""
     from app.services.agent.prompt_cache import adapt_messages as _adapt
 
     return _adapt(llm, messages)
+
+
+# Bound by the planner as ``decision_tool=<OpenAI-format tool dict>`` so every
+# model in a fallback chain receives the tool in its own provider's format.
+DECISION_TOOL_KWARG = "decision_tool"
+
+
+# Anthropic models that return a 400 for a forced tool_choice ("any" or a
+# named tool). They get the decision tool with tool_choice "auto"; a reply
+# without the tool call is still parsed as text.
+_NO_FORCED_TOOL_CHOICE = re.compile(
+    r"claude-(?:opus-5-5|sonnet-5-5|fable-5-[12]|mythos-5-[12])(?:$|[^0-9])")
+
+
+def forced_tool_choice_rejected(llm) -> bool:
+    model = str(getattr(llm, "model", "") or getattr(llm, "model_name", "") or "")
+    return bool(_NO_FORCED_TOOL_CHOICE.search(model))
+
+
+def per_model_kwargs(llm, kwargs: dict) -> dict:
+    """Expand a ``decision_tool`` request into this model's tool-call kwargs.
+
+    A model that cannot bind tools gets none and answers in text, which the
+    planner still parses.
+    """
+    if DECISION_TOOL_KWARG not in kwargs:
+        return kwargs
+    out = dict(kwargs)
+    tool = out.pop(DECISION_TOOL_KWARG)
+    if not tool:
+        return out
+    try:
+        choice = "auto" if forced_tool_choice_rejected(llm) else tool["function"]["name"]
+        bound = llm.bind_tools([tool], tool_choice=choice)
+    except Exception:
+        logger.debug("model %s cannot bind the decision tool", type(llm).__name__)
+        return out
+    out.update(getattr(bound, "kwargs", None) or {})
+    return out
+
+
+# ── Mid-stream-safe failover helpers ───────────────────────────────────────
+# A streaming member may only be abandoned before any of its output reached
+# the caller. Opening events that carry no output (Anthropic's message_start,
+# an empty text/thinking block start, usage-only chunks) are held back until
+# the first content chunk, so a provider that accepts the request and then
+# errors still lands in the safe window. Idea from ARTEX llmpool.Pool.Stream
+# (github.com/BaaRai/ARTEX, llmpool/pool.go); independent implementation.
+
+_EMPTY_WHEN_BLANK_BLOCKS = {"text": "text", "thinking": "thinking", "reasoning": "reasoning"}
+
+
+def _block_has_content(block: Any) -> bool:
+    if isinstance(block, str):
+        return bool(block)
+    if not isinstance(block, dict):
+        return block is not None
+    field = _EMPTY_WHEN_BLANK_BLOCKS.get(str(block.get("type") or ""))
+    if field is not None:
+        return bool(block.get(field))
+    return True
+
+
+def stream_chunk_has_content(chunk: Any) -> bool:
+    """True once a chunk carries output the caller would see (text or a tool call)."""
+    message = getattr(chunk, "message", chunk)
+    content = getattr(message, "content", None)
+    if isinstance(content, str) and content:
+        return True
+    if isinstance(content, list) and any(_block_has_content(b) for b in content):
+        return True
+    if getattr(message, "tool_call_chunks", None) or getattr(message, "tool_calls", None):
+        return True
+    extra = getattr(message, "additional_kwargs", None) or {}
+    return bool(extra.get("function_call") or extra.get("tool_calls"))
+
+
+def _overrides(llm: Any, name: str) -> bool:
+    return getattr(type(llm), name, None) is not getattr(BaseChatModel, name)
+
+
+def _as_message_chunk(message: BaseMessage) -> BaseMessageChunk:
+    if isinstance(message, BaseMessageChunk):
+        return message
+    if isinstance(message, AIMessage):
+        return AIMessageChunk(
+            content=message.content,
+            additional_kwargs=dict(message.additional_kwargs or {}),
+            response_metadata=dict(message.response_metadata or {}),
+            tool_calls=list(message.tool_calls or []),
+            usage_metadata=message.usage_metadata,
+            id=message.id,
+        )
+    return AIMessageChunk(content=message.content, id=getattr(message, "id", None))
+
+
+def _result_chunks(result: ChatResult) -> Iterator[ChatGenerationChunk]:
+    for generation in result.generations:
+        yield ChatGenerationChunk(
+            message=_as_message_chunk(generation.message),
+            generation_info=generation.generation_info,
+        )
+
+
+def _member_stream(llm: Any, messages, stop, kwargs: dict) -> Iterator[ChatGenerationChunk]:
+    """Stream one chain member; a member without streaming yields one chunk.
+
+    ``run_manager`` is not passed down: the outer ``stream()`` already reports
+    each chunk this wrapper yields, so passing it would double every token.
+    """
+    if _overrides(llm, "_stream") and getattr(llm, "disable_streaming", False) is not True:
+        yield from llm._stream(messages, stop=stop, run_manager=None, **kwargs)
+        return
+    yield from _result_chunks(llm._generate(messages, stop=stop, run_manager=None, **kwargs))
+
+
+async def _amember_stream(llm: Any, messages, stop, kwargs: dict) -> AsyncIterator[ChatGenerationChunk]:
+    streams = (_overrides(llm, "_astream") or _overrides(llm, "_stream")) and (
+        getattr(llm, "disable_streaming", False) is not True
+    )
+    if streams:
+        async for chunk in llm._astream(messages, stop=stop, run_manager=None, **kwargs):
+            yield chunk
+        return
+    result = await llm._agenerate(messages, stop=stop, run_manager=None, **kwargs)
+    for chunk in _result_chunks(result):
+        yield chunk
 
 
 class ResilientFallbackChatModel(BaseChatModel):
@@ -427,6 +810,12 @@ class ResilientFallbackChatModel(BaseChatModel):
 
     If no fallbacks were attached at construction time (Ollama was still starting),
     we re-probe and lazily attach Ollama on the first credit/auth failure.
+
+    ``stream``/``astream`` fail over the same way, but only before any output
+    reached the caller: opening events without content are held until the
+    first content chunk. Once text or a tool call has been yielded, a failure
+    is raised as-is rather than splicing a second provider's answer onto the
+    first. ``invoke`` is atomic and keeps the full chain.
     """
 
     primary: Any = Field(exclude=True)
@@ -523,7 +912,8 @@ class ResilientFallbackChatModel(BaseChatModel):
                 llm = chain[i]
                 try:
                     result = llm._generate(
-                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager, **kwargs
+                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
+                        **per_model_kwargs(llm, kwargs)
                     )
                     _PROVIDER_BREAKERS.reset(keys[i])
                     return result
@@ -576,7 +966,8 @@ class ResilientFallbackChatModel(BaseChatModel):
                 llm = chain[i]
                 try:
                     result = await llm._agenerate(
-                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager, **kwargs
+                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
+                        **per_model_kwargs(llm, kwargs)
                     )
                     _PROVIDER_BREAKERS.reset(keys[i])
                     return result
@@ -627,6 +1018,177 @@ class ResilientFallbackChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         return await self._run_chain_async(messages, stop, run_manager, **kwargs)
+
+    # ── Streaming ─────────────────────────────────────────────────────────
+    def _should_stream(self, *, async_api: bool, run_manager=None, **kwargs: Any) -> bool:
+        """Stream only for explicit ``stream``/``astream`` calls.
+
+        ``invoke`` keeps the atomic ``_generate`` path (full failover) even when
+        a streaming callback handler is attached.
+        """
+        if not kwargs.get("stream"):
+            return False
+        return super()._should_stream(async_api=async_api, run_manager=run_manager, **kwargs)
+
+    def _should_use_protocol_streaming(self, *, async_api: bool, run_manager=None, **kwargs: Any) -> bool:
+        return False
+
+    def _stream_failure(
+        self,
+        exc: BaseException,
+        *,
+        pos: int,
+        order: List[int],
+        index: int,
+        chain_len: int,
+        labels: List[str],
+        keys: List[str],
+        attempted_lazy: bool,
+    ) -> str:
+        """Decide what to do after a member failed before emitting output.
+
+        Returns "next" (try the next member), "restart" (Ollama was attached
+        lazily; rebuild the order) or "raise".
+        """
+        if not is_llm_credit_or_quota_error(exc):
+            return "raise"
+        _PROVIDER_BREAKERS.trip(keys[index])
+        if pos >= len(order) - 1:
+            if not attempted_lazy:
+                self._ensure_lazy_ollama()
+                if len(self._chain()) > chain_len:
+                    note_llm_degraded(
+                        _customer_friendly_degrade_message(labels[index], self._labels()[-1])
+                    )
+                    return "restart"
+            return "raise"
+        next_label = labels[order[pos + 1]]
+        logger.warning(
+            "LLM provider %s failed before streaming output (%s); continuing with %s",
+            labels[index], exc, next_label,
+        )
+        note_llm_degraded(_customer_friendly_degrade_message(labels[index], next_label))
+        return "next"
+
+    def _mid_stream_failure(self, exc: BaseException, label: str, key: str) -> None:
+        """Output already reached the caller: record the failure, never splice."""
+        if is_llm_credit_or_quota_error(exc):
+            _PROVIDER_BREAKERS.trip(key)
+        logger.warning(
+            "LLM provider %s failed mid-stream after output was delivered (%s); "
+            "not failing over so another provider's output is not spliced in",
+            label, exc,
+        )
+
+    def _stream(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        last_exc: Optional[BaseException] = None
+        attempted_lazy = False
+        while True:
+            chain = self._chain()
+            labels = self._labels()
+            keys = self._breaker_keys()
+            order = self._eligible()
+            restart = False
+            for pos, i in enumerate(order):
+                llm = chain[i]
+                held: List[ChatGenerationChunk] = []
+                emitted = False
+                try:
+                    for chunk in _member_stream(
+                        llm, adapt_messages(llm, messages), stop, per_model_kwargs(llm, kwargs),
+                    ):
+                        if not emitted and not stream_chunk_has_content(chunk):
+                            held.append(chunk)
+                            continue
+                        if not emitted:
+                            emitted = True
+                            yield from held
+                            held = []
+                        yield chunk
+                except Exception as exc:
+                    if emitted:
+                        self._mid_stream_failure(exc, labels[i], keys[i])
+                        raise
+                    last_exc = exc
+                    action = self._stream_failure(
+                        exc, pos=pos, order=order, index=i, chain_len=len(chain),
+                        labels=labels, keys=keys, attempted_lazy=attempted_lazy,
+                    )
+                    if action == "raise":
+                        raise
+                    if action == "restart":
+                        attempted_lazy = restart = True
+                        break
+                    continue
+                yield from held
+                _PROVIDER_BREAKERS.reset(keys[i])
+                return
+            if not restart:
+                break
+        assert last_exc is not None
+        raise last_exc
+
+    async def _astream(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        last_exc: Optional[BaseException] = None
+        attempted_lazy = False
+        while True:
+            chain = self._chain()
+            labels = self._labels()
+            keys = self._breaker_keys()
+            order = self._eligible()
+            restart = False
+            for pos, i in enumerate(order):
+                llm = chain[i]
+                held: List[ChatGenerationChunk] = []
+                emitted = False
+                try:
+                    async for chunk in _amember_stream(
+                        llm, adapt_messages(llm, messages), stop, per_model_kwargs(llm, kwargs),
+                    ):
+                        if not emitted and not stream_chunk_has_content(chunk):
+                            held.append(chunk)
+                            continue
+                        if not emitted:
+                            emitted = True
+                            for pending in held:
+                                yield pending
+                            held = []
+                        yield chunk
+                except Exception as exc:
+                    if emitted:
+                        self._mid_stream_failure(exc, labels[i], keys[i])
+                        raise
+                    last_exc = exc
+                    action = self._stream_failure(
+                        exc, pos=pos, order=order, index=i, chain_len=len(chain),
+                        labels=labels, keys=keys, attempted_lazy=attempted_lazy,
+                    )
+                    if action == "raise":
+                        raise
+                    if action == "restart":
+                        attempted_lazy = restart = True
+                        break
+                    continue
+                for pending in held:
+                    yield pending
+                _PROVIDER_BREAKERS.reset(keys[i])
+                return
+            if not restart:
+                break
+        assert last_exc is not None
+        raise last_exc
 
 
 # Back-compat alias for earlier import sites.
@@ -781,6 +1343,7 @@ def get_llm_for_task(
     max_tokens: Optional[int] = None,
     timeout: Optional[float] = 120,
     max_retries: int = 2,
+    rotation_scope: Optional[str] = None,
 ) -> BaseChatModel:
     """Resolve the model + key for ``task``/``organization_id`` and build it.
 
@@ -789,6 +1352,12 @@ def get_llm_for_task(
 
     Cloud models are wrapped so credit/quota/auth failure cascades to other
     configured providers and then local Ollama — the product keeps working.
+
+    ``rotation_scope`` (a session id, or "" for org-wide) marks this call as
+    the start of one worker run. With ``AGENT_PROVIDER_ROTATION`` on, the run
+    gets the next provider of the org's keyed pool for this task tier; the
+    breakers and fallback chain stay as they are. Call once per run, not per
+    model call, so a run keeps one model for its whole context.
     """
     if agent_config is None:
         agent_config = _load_agent_config(db, organization_id)
@@ -796,7 +1365,18 @@ def get_llm_for_task(
     spec = resolve_model_spec_for_task(agent_config, task)
     provider, model = parse_model_spec(spec)
 
-    api_key = resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
+    rotated = None
+    if rotation_scope is not None:
+        try:
+            rotated = pick_rotation_candidate(
+                db, organization_id, agent_config, task, rotation_scope,
+            )
+        except Exception:
+            logger.warning("Provider rotation failed; using task routing", exc_info=True)
+    if rotated is not None:
+        provider, model, api_key = rotated.provider, rotated.model, rotated.api_key
+    else:
+        api_key = resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
 
     # If preferred has no key, jump to another cloud with a key before Ollama.
     if not api_key and provider not in KEYLESS_LLM_PROVIDERS:
@@ -814,8 +1394,8 @@ def get_llm_for_task(
     provider, model, api_key = _maybe_fallback_to_ollama(provider, model, api_key)
 
     logger.info(
-        "Resolved LLM task=%s org=%s -> provider=%s model=%s",
-        task, organization_id, provider, model,
+        "Resolved LLM task=%s org=%s -> provider=%s model=%s%s",
+        task, organization_id, provider, model, " (rotation)" if rotated else "",
     )
 
     primary = build_chat_model(

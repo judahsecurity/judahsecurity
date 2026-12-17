@@ -88,12 +88,12 @@ RUN git clone --depth 1 https://github.com/blechschmidt/massdns.git /tmp/massdns
 # Download waybackurls, assetfinder, and GAU (smaller Go tools)
 RUN apt-get update && apt-get install -y --no-install-recommends golang \
     && rm -rf /var/lib/apt/lists/* \
-    && go install github.com/tomnomnom/waybackurls@latest \
-    && go install github.com/tomnomnom/assetfinder@latest \
-    && go install github.com/lc/gau/v2/cmd/gau@latest \
+    && go install github.com/tomnomnom/waybackurls@v0.1.0 \
+    && go install github.com/tomnomnom/assetfinder@v0.1.1 \
+    && go install github.com/lc/gau/v2/cmd/gau@v2.2.4 \
     && go install github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1 \
-    && (GOTOOLCHAIN=go1.25.1 go install -v github.com/melvinsh/subfaster/v2/cmd/subfaster@latest || echo "subfaster build skipped") \
-    && (go install github.com/hahwul/dalfox/v2@latest || echo "dalfox build skipped") \
+    && (GOTOOLCHAIN=go1.26.12 go install -v github.com/melvinsh/subfaster/v2/cmd/subfaster@v2.21.0 || echo "subfaster build skipped") \
+    && (go install github.com/hahwul/dalfox/v2@v2.13.1 || echo "dalfox build skipped") \
     && cp /root/go/bin/* /tools/
 
 # Feroxbuster (Rust — download release binary)
@@ -191,13 +191,13 @@ ENV EYEWITNESS_VENV="/opt/EyeWitness/eyewitness-venv/bin/python"
 ENV SCREENSHOTS_DIR="/app/data/screenshots"
 
 # Install Python dependencies (install BEFORE copying code for better caching).
-# We must also copy the local `packages/` tree here because requirements.txt
-# contains editable installs (`-e packages/asm_scanner_core`, etc.) that pip
-# needs to resolve at install time.
+# requirements.txt is the pip-compile lock of requirements.in (every transitive
+# package pinned). The local `packages/` tree is then installed editable.
 COPY requirements.txt .
 COPY packages/ ./packages/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -r requirements.txt
+    pip install -r requirements.txt \
+    && pip install -e ./packages/asm_scanner_core -e ./packages/aegis_praetorium
 
 # Restore ProjectDiscovery httpx after pip (Python httpx CLI would shadow it).
 RUN if [ -x /opt/projectdiscovery/httpx ]; then \
@@ -340,6 +340,21 @@ RUN if [ -x /opt/projectdiscovery/httpx ]; then \
       /usr/local/bin/httpx -version; \
     fi
 
+# bbot (run_bbot tool). Isolated venv so its dependencies never touch the
+# locked requirements. The dry run installs the module dependencies of the two
+# presets bbot_recon offers into BBOT_HOME at build time, so scans can run with
+# --no-deps as appuser. A dependency failure only degrades those modules.
+ARG BBOT_VERSION=3.1.0
+ENV AGENT_BBOT_HOME=/opt/bbot-home
+RUN python3 -m venv /opt/bbot-venv \
+    && /opt/bbot-venv/bin/pip install --no-cache-dir "bbot==${BBOT_VERSION}" \
+    && ln -sf /opt/bbot-venv/bin/bbot /usr/local/bin/bbot \
+    && command -v bbot >/dev/null \
+    && mkdir -p "${AGENT_BBOT_HOME}" \
+    && (bbot -t example.com -p subdomain-enum web -c "home=${AGENT_BBOT_HOME}" \
+          --dry-run -y --silent \
+        || echo "WARNING: some bbot module dependencies failed to install")
+
 # Create non-root user
 RUN adduser --disabled-password --gecos '' appuser \
     && chown -R appuser:appuser /app \
@@ -349,6 +364,7 @@ RUN adduser --disabled-password --gecos '' appuser \
     && mkdir -p /app/data/screenshots /app/data/delphi_cache \
     && chown -R appuser:appuser /app/data \
     && chown -R appuser:appuser /opt/EyeWitness \
+    && chown -R appuser:appuser /opt/bbot-home \
     && chmod +x /app/docker-entrypoint.py
 
 # Stay root so the entrypoint can chown named volumes (they mount as root:root),

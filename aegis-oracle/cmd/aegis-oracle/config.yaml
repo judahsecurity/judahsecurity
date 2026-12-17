@@ -18,7 +18,7 @@ db:
 
 # ── LLM ──────────────────────────────────────────────────────────────
 llm:
-  # "anthropic" | "openai" | "auto" (prefers anthropic when both keys set)
+  # "anthropic" | "openai" | "deepseek" | "ollama" | "auto" (tries anthropic → openai → deepseek → ollama)
   provider: "auto"
 
   anthropic:
@@ -28,6 +28,16 @@ llm:
   openai:
     api_key: ""            # or set OPENAI_API_KEY env var
     model: "gpt-4o"
+
+  # OpenAI-compatible fallbacks, tried in "auto" after anthropic and openai
+  # when they fail on credit, quota or rate limits. Plain JSON mode with the
+  # schema in the prompt (these APIs have no json_schema support).
+  deepseek:
+    api_key: ""            # or set DEEPSEEK_API_KEY env var
+    model: "deepseek-chat" # or DEEPSEEK_MODEL
+  ollama:
+    base_url: ""           # set via OLLAMA_BASE_URL when OLLAMA_FALLBACK_ENABLED=true
+    model: "qwen2.5:14b"   # or OLLAMA_MODEL
 
 # ── Knowledge base ────────────────────────────────────────────────────
 knowledgebase:

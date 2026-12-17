@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -22,6 +23,22 @@ def _apply_placeholders(text: str, payload_url: str, payload_host: str) -> str:
     )
 
 
+# An external entity (or parameter entity) whose system id is a URL.
+_ENTITY_URL = re.compile(
+    r"""(<!ENTITY\s+(?:%\s*)?[\w.-]+\s+(?:SYSTEM|PUBLIC\s+["'][^"']*["'])\s+)(["'])(https?://[^"']+)\2""",
+    re.IGNORECASE)
+
+
+def _placeholder_from_entity(raw: str) -> str:
+    """Models write the XXE body with a URL already in the entity (often a
+    made-up callback host). Swap the first such URL for the placeholder, so the
+    workflow puts its own fresh, correlated callback there."""
+    if CALLBACK_PLACEHOLDER in raw or CALLBACK_HOST_PLACEHOLDER in raw:
+        return raw
+    return _ENTITY_URL.sub(lambda m: m.group(1) + m.group(2) + CALLBACK_PLACEHOLDER + m.group(2),
+                           raw, count=1)
+
+
 def _inject_callback(
     *,
     url: str,
@@ -33,7 +50,15 @@ def _inject_callback(
     payload_host: str = "",
 ) -> tuple[str, dict[str, str], Any | None]:
     """Place one fresh callback URL into a bounded request shape."""
-    location = (location or "query").strip().lower()
+    location = (location or "query").strip().lower().replace("-", "_")
+    # Names models reach for; each maps to one supported placement.
+    location = {
+        "body": "raw", "raw_body": "raw", "xml": "raw", "body_xml": "raw", "xml_body": "raw",
+        "body_raw": "raw", "json": "body_json", "json_body": "body_json",
+        "form": "body_form", "form_body": "body_form", "body_urlencoded": "body_form",
+        "param": "query", "query_param": "query", "url": "query", "querystring": "query",
+        "headers": "header",
+    }.get(location, location)
     field = (field or "").strip()
     request_headers = {str(k): str(v) for k, v in (headers or {}).items()}
 
@@ -104,10 +129,13 @@ def _inject_callback(
         return url, request_headers, urlencode(pairs)
 
     if location == "raw":
-        raw = str(body or "")
+        raw = _placeholder_from_entity(str(body or ""))
         if CALLBACK_PLACEHOLDER not in raw and CALLBACK_HOST_PLACEHOLDER not in raw:
             raise ValueError(
-                f"raw callback bodies must contain {CALLBACK_PLACEHOLDER}"
+                f"raw callback bodies must contain {CALLBACK_PLACEHOLDER} where the callback "
+                "goes, e.g. <?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY x SYSTEM "
+                f"\"{CALLBACK_PLACEHOLDER}\">]><stockCheck><productId>&x;</productId>"
+                "</stockCheck>. The workflow fills it with a fresh callback URL."
             )
         return url, request_headers, _apply_placeholders(raw, payload_url, payload_host)
 

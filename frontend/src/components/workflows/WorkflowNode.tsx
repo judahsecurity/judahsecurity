@@ -37,7 +37,9 @@ function WorkflowNodeComponent({ data, selected }: NodeProps) {
           ? 'from-sky-950/70 to-card'
           : kind === 'sink'
             ? 'from-zinc-900 to-card'
-            : 'from-slate-900 to-card';
+            : kind === 'manual'
+              ? 'from-amber-950/60 to-card border-dashed'
+              : 'from-slate-900 to-card';
 
   return (
     <div
@@ -56,6 +58,11 @@ function WorkflowNodeComponent({ data, selected }: NodeProps) {
             {d.script_id ? ` · script` : ''}
           </div>
           <div className="text-sm font-medium truncate">{d.label || 'Node'}</div>
+          {kind === 'manual' && d.tools?.length > 0 && (
+            <div className="text-[10px] text-amber-300/80 truncate" title={d.description || ''}>
+              {d.tools.join(' · ')}
+            </div>
+          )}
         </div>
         {status && (
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-background/60 capitalize shrink-0">

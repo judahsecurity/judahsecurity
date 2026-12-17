@@ -1,0 +1,59 @@
+# Optional Ghidra runner for Prowl's analyze_binary_ghidra tool (skill pack: ghidra).
+# Not part of the main stack or image. Enable by adding this overlay to every
+# compose command:
+#   GHIDRA_RUNNER_TOKEN=$(openssl rand -hex 24) \
+#   docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d --build
+# Without it, analyze_binary_ghidra reports "not configured" and does nothing.
+# Modelled on ARTEX docker-compose.ghidra.yml.
+services:
+  backend:
+    environment:
+      - AGENT_GHIDRA_URL=${AGENT_GHIDRA_URL:-http://ghidra-runner:9090}
+      - AGENT_GHIDRA_TOKEN=${GHIDRA_RUNNER_TOKEN:?set GHIDRA_RUNNER_TOKEN}
+    networks:
+      - asm_network
+      - ghidra-internal
+
+  # Scheduled/autonomous runs use the same tool.
+  autonomy-worker:
+    environment:
+      - AGENT_GHIDRA_URL=${AGENT_GHIDRA_URL:-http://ghidra-runner:9090}
+      - AGENT_GHIDRA_TOKEN=${GHIDRA_RUNNER_TOKEN:?set GHIDRA_RUNNER_TOKEN}
+    networks:
+      - asm_network
+      - ghidra-internal
+
+  ghidra-runner:
+    build:
+      context: ./backend
+      dockerfile: ghidra_sidecar/Dockerfile
+      args:
+        GHIDRA_VERSION: ${GHIDRA_VERSION:-11.2.1}
+        GHIDRA_BUILD: ${GHIDRA_BUILD:-20241105}
+        GHIDRA_SHA256: ${GHIDRA_SHA256:-}  # required when building; see the Dockerfile
+    image: ${GHIDRA_RUNNER_IMAGE:-asm-ghidra-runner:latest}
+    # No host port, internal network only: the runner has no internet egress
+    # and only the backend can reach it.
+    networks:
+      - ghidra-internal
+    environment:
+      - GHIDRA_RUNNER_TOKEN=${GHIDRA_RUNNER_TOKEN:?set GHIDRA_RUNNER_TOKEN}
+      - GHIDRA_RUNNER_MAX_BYTES=314572800
+      - GHIDRA_RUNNER_MAX_CPU=2
+      - AGENT_GHIDRA_JAVA_OPTIONS=-Xmx3g
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=2g
+      - /home/ghidra:rw,nosuid,size=256m,uid=10001,gid=10001,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 512
+    mem_limit: 4g
+    cpus: 2.0
+    restart: unless-stopped
+
+networks:
+  ghidra-internal:
+    internal: true

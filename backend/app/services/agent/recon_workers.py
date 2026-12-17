@@ -544,6 +544,13 @@ async def spawn_workers(
     target = _normalize_url(url)
     if not target:
         return []
+    # Background subprocesses send requests outside the counted transports.
+    # This guard also covers automatic kickoff and empty-root enrichment, which
+    # call spawn_workers directly rather than through the model's tool gate.
+    from app.services.agent.request_budget import active as active_request_budget
+    if active_request_budget() is not None:
+        logger.info("Skipping unmetered recon workers under a request ceiling")
+        return []
     sid = (session_id or "").strip() or "default"
     skip = {k.strip() for k in (skip_kinds or []) if k}
 
@@ -615,7 +622,7 @@ async def spawn_workers(
             async def _run(record: WorkerRecord = rec, k: str = kind) -> None:
                 from app.core.config import settings
                 from app.services.agent.action_fingerprint import action_fingerprint
-                from app.services.agent.action_ledger import active_run_id, append_action
+                from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
                 run_id = active_run_id.get()
                 fingerprint = action_fingerprint(
@@ -626,7 +633,7 @@ async def spawn_workers(
                 capture_token = _capture_context.set((target, observations))
                 timeout = float(_KIND_TIMEOUT_SEC.get(k, 120.0))
                 try:
-                    append_action(run_id, record.id, "started", f"recon_worker:{k}",
+                    await append_action_async(run_id, record.id, "started", f"recon_worker:{k}",
                                   target=target, fingerprint=fingerprint)
                     record.status = "running"
                     await _emit(f"Recon stream [{k}] started on {target}")
@@ -739,6 +746,18 @@ async def drain_completed(
     return out
 
 
+def has_pending(session_id: str) -> bool:
+    """True while any recon stream for the session is queued or running.
+
+    Synchronous read for schedulers that cannot await. The registry is only
+    mutated on the event loop, so a read between awaits is consistent.
+    """
+    sid = (session_id or "").strip() or "default"
+    return any(
+        r.status in ("queued", "running") for r in (_registry.get(sid) or {}).values()
+    )
+
+
 async def list_workers(session_id: str) -> List[Dict[str, Any]]:
     sid = (session_id or "").strip() or "default"
     async with _reg_lock:
@@ -764,8 +783,14 @@ async def wait_workers(
     *,
     timeout_sec: float = 45.0,
     worker_ids: Optional[Sequence[str]] = None,
+    drain: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Block until listed (or all) workers finish, then drain them."""
+    """Block until listed (or all) workers finish, then drain them.
+
+    With ``drain=False`` the finished workers stay undrained and their status
+    rows are returned instead, so the orchestrator's next think step ingests
+    their observations into the task graph as usual.
+    """
     sid = (session_id or "").strip() or "default"
     want = {w for w in (worker_ids or []) if w}
     deadline = time.time() + max(1.0, timeout_sec)
@@ -783,6 +808,8 @@ async def wait_workers(
             break
         await asyncio.sleep(0.5)
 
+    if not drain:
+        return await list_workers(sid)
     return await drain_completed(sid, wait_sec=0.0)
 
 

@@ -59,6 +59,7 @@ interface Asset {
   value: string;
   asset_type: string;
   status: string;
+  is_live?: boolean | null;
   created_at: string;
 }
 
@@ -70,6 +71,10 @@ export default function OrganizationDetailPage() {
   
   const [organization, setOrganization] = useState<Organization | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [assetTotal, setAssetTotal] = useState<number | null>(null);
+  const [liveAssetTotal, setLiveAssetTotal] = useState<number | null>(null);
+  const [assetsLoading, setAssetsLoading] = useState(true);
+
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [editData, setEditData] = useState({ name: '', description: '', domain: '' });
@@ -114,12 +119,26 @@ export default function OrganizationDetailPage() {
   };
 
   const fetchAssets = async () => {
-    try {
-      const data = await api.getAssets({ organization_id: orgId, limit: 50 });
-      setAssets(Array.isArray(data) ? data : data.items || []);
-    } catch (error) {
-      console.error('Failed to fetch assets:', error);
+    setAssetsLoading(true);
+    setAssets([]);
+    setAssetTotal(null);
+    setLiveAssetTotal(null);
+    const [inventory, live] = await Promise.allSettled([
+      api.getAssets({ organization_id: orgId, limit: 20 }),
+      // Use the same defaults as Live Assets, with this organization selected.
+      api.getAssets({ organization_id: orgId, is_live: true, active_only: true,
+                      collapse_related_ips: true, limit: 1 }),
+    ]);
+    if (inventory.status === 'fulfilled') {
+      const data = inventory.value;
+      const rows = Array.isArray(data) ? data : data.items || [];
+      setAssets(rows);
+      setAssetTotal(typeof data.total === 'number' ? data.total : null);
     }
+    if (live.status === 'fulfilled' && typeof live.value.total === 'number') {
+      setLiveAssetTotal(live.value.total);
+    }
+    setAssetsLoading(false);
   };
 
   const fetchJiraIntegration = async () => {
@@ -542,17 +561,28 @@ export default function OrganizationDetailPage() {
             <div className="flex items-center justify-between">
               <CardTitle className="flex items-center gap-2">
                 <Server className="h-5 w-5" />
-                Discovered Assets ({assets.length})
+                Asset Inventory
               </CardTitle>
               <Link href="/assets">
                 <Button variant="outline" size="sm">
-                  View All Assets
+                  View Live Assets
                 </Button>
               </Link>
             </div>
           </CardHeader>
           <CardContent>
-            {assets.length === 0 ? (
+            <p className="mb-4 text-sm text-muted-foreground">
+              <strong>{assetTotal ?? '—'} inventory records</strong>
+              {' · '}
+              <strong>{liveAssetTotal ?? '—'} in Live Assets</strong>.
+              {' '}Live Assets includes only active records marked live, after related IPs are grouped.
+              Discovery status and live status are separate.
+            </p>
+            {assetsLoading ? (
+              <p role="status" className="text-sm text-muted-foreground">Loading inventory…</p>
+            ) : assetTotal === null ? (
+              <p role="alert" className="text-sm text-muted-foreground">Could not load the inventory total.</p>
+            ) : assets.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <Server className="h-12 w-12 mx-auto mb-4 opacity-50" />
                 <p>No assets discovered yet.</p>
@@ -564,8 +594,9 @@ export default function OrganizationDetailPage() {
                   <TableRow>
                     <TableHead>Asset</TableHead>
                     <TableHead>Type</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Discovered</TableHead>
+                    <TableHead>Discovery status</TableHead>
+                    <TableHead>Live status</TableHead>
+                    <TableHead>First recorded</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -582,6 +613,11 @@ export default function OrganizationDetailPage() {
                           {asset.status}
                         </Badge>
                       </TableCell>
+                      <TableCell>
+                        <Badge variant={asset.is_live ? 'default' : 'outline'}>
+                          {asset.is_live === true ? 'Marked live' : 'Not marked live'}
+                        </Badge>
+                      </TableCell>
                       <TableCell className="text-muted-foreground">
                         {formatDate(asset.created_at)}
                       </TableCell>
@@ -590,9 +626,9 @@ export default function OrganizationDetailPage() {
                 </TableBody>
               </Table>
             )}
-            {assets.length > 20 && (
+            {assetTotal !== null && assetTotal > assets.length && (
               <p className="text-sm text-muted-foreground mt-4 text-center">
-                Showing 20 of {assets.length} assets. <Link href="/assets" className="text-primary underline">View all</Link>
+                Showing the first {assets.length} of {assetTotal} inventory records.
               </p>
             )}
           </CardContent>

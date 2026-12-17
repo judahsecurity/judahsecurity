@@ -104,4 +104,66 @@ class SitemapEntry(Base):
             "parameters": list(self.parameters or []),
             "first_seen": self.first_seen.isoformat() if self.first_seen else None,
             "last_seen": self.last_seen.isoformat() if self.last_seen else None,
+            "login_page": (self.extra or {}).get("login_page"),
+            "secret_rules": list((self.extra or {}).get("secret_rules") or []),
+            "evidence_count": int((self.extra or {}).get("evidence_count") or 0),
+        }
+
+
+class SitemapEvidence(Base):
+    """
+    One captured page load attached to a sitemap row ("evidence file").
+
+    ``payload`` keeps the capture in the interchange shape used by browser
+    capture tools::
+
+        {"requests": [{"requested_url", "resolved_url", "method", "headers",
+                       "body", "was_intercepted", "was_modified", "notes",
+                       "last_seen", "response": {"status_code", "headers",
+                       "body", ...}}]}
+
+    Every request the page made is kept (redirect hops, XHR, beacons), so the
+    REST endpoint table and the login/secret analysis can both be traced back
+    to the exact response. Credential headers and detected secret values are
+    redacted before the payload is written.
+    """
+
+    __tablename__ = "sitemap_evidence"
+    __table_args__ = (
+        Index("ix_sitemap_evidence_asset", "asset_id", "captured_at"),
+        Index("ix_sitemap_evidence_entry", "entry_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    asset_id = Column(Integer, ForeignKey("assets.id", ondelete="CASCADE"), nullable=False)
+    entry_id = Column(Integer, ForeignKey("sitemap_entries.id", ondelete="SET NULL"), nullable=True)
+    screenshot_id = Column(Integer, ForeignKey("screenshots.id", ondelete="SET NULL"), nullable=True)
+
+    page_url = Column(String(2048), nullable=False)
+    # sha256 of the redacted payload so re-imports of the same capture dedupe.
+    content_hash = Column(String(64), nullable=False, index=True)
+    source = Column(String(64), nullable=True)
+    request_count = Column(Integer, default=0, nullable=False)
+    content_length = Column(Integer, default=0, nullable=False)
+    http_status = Column(Integer, nullable=True)
+
+    payload = Column(JSON, nullable=False, default=dict)
+    # Derived: login form analysis, secret matches, hosts contacted.
+    analysis = Column(JSON, default=dict)
+
+    captured_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    def to_summary(self) -> dict:
+        return {
+            "id": self.id,
+            "entry_id": self.entry_id,
+            "page_url": self.page_url,
+            "source": self.source,
+            "request_count": int(self.request_count or 0),
+            "content_length": int(self.content_length or 0),
+            "http_status": self.http_status,
+            "screenshot_id": self.screenshot_id,
+            "captured_at": self.captured_at.isoformat() if self.captured_at else None,
         }
