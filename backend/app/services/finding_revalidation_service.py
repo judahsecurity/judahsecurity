@@ -331,14 +331,22 @@ def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]], sc
             cmd.insert(1, "-6")
     except ValueError:
         pass
+    from app.core.subprocess_env import scanner_env
+    from app.services import cli_egress
+
     refused = _scope_refusal(scope, host)
     try:
         if refused:
             raise PermissionError(refused)
-        from app.core.subprocess_env import scanner_env
 
+        # r2: inside a scoped job, nmap scans the address the name was
+        # resolved to and checked against the scope (it cannot be proxied).
+        pinned = cli_egress.pin_argv(cmd)
+        if pinned.refused:
+            raise PermissionError(pinned.refused[0])
+        cmd = pinned.argv
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=45,
-                                env=scanner_env("nmap"))
+                                env=scanner_env(cmd))
         if result.returncode != 0:
             raise RuntimeError((result.stderr or "nmap_failed")[:200])
         root = ET.fromstring(result.stdout)
@@ -348,7 +356,7 @@ def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]], sc
              and p.find("state") is not None),
             "unknown",
         )
-    except PermissionError as exc:
+    except (PermissionError, cli_egress.EgressRefused) as exc:
         state = "refused"
         error = f"outside the organization's scope ({str(exc)[:200]})"
     except (FileNotFoundError, subprocess.TimeoutExpired, ET.ParseError, RuntimeError) as exc:

@@ -355,6 +355,9 @@ class ProjectDiscoveryService:
             
             logger.info(f"Running httpx on {len(targets)} targets")
             
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
@@ -501,6 +504,12 @@ class ProjectDiscoveryService:
             List of NaabuResult objects
         """
         results = []
+        # r2: naabu resolves and dials by itself and cannot be proxied. Inside
+        # a scoped job its names are resolved once and checked here, and it
+        # scans only those addresses (results are mapped back to the names).
+        from app.services import cli_egress
+
+        targets, pinned_names, _refused = await cli_egress.apin_targets(targets)
         
         with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as targets_file:
             targets_file.write("\n".join(targets))
@@ -544,12 +553,14 @@ class ProjectDiscoveryService:
                         if line:
                             try:
                                 data = json.loads(line)
-                                results.append(NaabuResult(
-                                    host=data.get("host", ""),
-                                    ip=data.get("ip", ""),
-                                    port=data.get("port", 0),
-                                    protocol=data.get("protocol", "tcp"),
-                                ))
+                                host = data.get("host", "")
+                                for name in (pinned_names.get(host) or [host]):
+                                    results.append(NaabuResult(
+                                        host=name,
+                                        ip=data.get("ip", "") or host,
+                                        port=data.get("port", 0),
+                                        protocol=data.get("protocol", "tcp"),
+                                    ))
                             except json.JSONDecodeError:
                                 pass
             
@@ -622,6 +633,9 @@ class ProjectDiscoveryService:
             
             logger.info(f"Running katana on {len(targets)} targets")
             
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,

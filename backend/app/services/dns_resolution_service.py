@@ -279,6 +279,9 @@ class DNSResolutionService:
             logger.info(f"Running httpx on {len(targets)} targets")
             
             # Run httpx
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,

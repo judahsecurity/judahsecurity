@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence
+from typing import Callable, Dict, List, Mapping, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,17 @@ def safe_env(extra: Optional[Mapping[str, object]] = None) -> Dict[str, str]:
     return env
 
 
+# A host application may hold launches to its own egress policy (the platform
+# sets ``app.services.cli_egress.apply_env``, r2): called with the argv and the
+# environment, it returns the environment to use or raises to refuse the run.
+_launch_hook: Optional[Callable[[List[str], Dict[str, str]], Dict[str, str]]] = None
+
+
+def set_launch_hook(hook: Optional[Callable[[List[str], Dict[str, str]], Dict[str, str]]]) -> None:
+    global _launch_hook
+    _launch_hook = hook
+
+
 @dataclass
 class CommandResult:
     exit_code: int
@@ -61,6 +72,12 @@ def run_command(
     environment."""
     if env is None:
         env = safe_env()
+    if _launch_hook is not None:
+        try:
+            env = _launch_hook(list(cmd), dict(env))
+        except Exception as exc:  # refused by the host's egress policy
+            logger.warning("Refused %s: %s", cmd[0] if cmd else "", exc)
+            return CommandResult(exit_code=-1, stdout="", stderr=f"refused: {exc}")
     logger.info("Running: %s", " ".join(cmd))
     try:
         proc = subprocess.run(

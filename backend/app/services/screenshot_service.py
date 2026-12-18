@@ -173,6 +173,56 @@ def _process_capture_results(
     return (total_captured, total_failed, assets_updated)
 
 
+EYEWITNESS_UNPINNED_REASON = (
+    "Screenshots were not captured: EyeWitness's browser resolves names itself and cannot be "
+    "held to scope-checked addresses or take proxy credentials, and Playwright (the pinned "
+    "browser path) is not installed. Install Playwright, or turn SCREENSHOT_PIN_BROWSER off "
+    "to allow unpinned EyeWitness captures.")
+
+
+async def capture_scoped_screenshots(urls: List[str], organization_id: int, *, scope,
+                                     timeout: int = 30, eyewitness_config=None,
+                                     service=None) -> tuple:
+    """r2: bulk and scheduled captures. ``(results, engine, skip_reason)``.
+
+    Only URLs ``scope`` covers are visited (none without a scope). The pinned
+    Playwright path is used when Playwright is installed. EyeWitness, which
+    cannot be pinned (its browser resolves names itself and cannot be given
+    the CLI egress proxy's credential), runs only while browser pinning is
+    switched off; otherwise nothing is captured and ``skip_reason`` says why.
+    """
+    if scope is None:
+        return [], None, "the organization's scope could not be checked; nothing was captured"
+    urls = [u for u in urls if scope.check(u)[0]]
+    if not urls:
+        return [], None, ""
+    try:
+        from app.services.playwright_screenshot import (
+            _check_playwright_available,
+            capture_screenshots_playwright,
+            pinning_enabled,
+        )
+        available = _check_playwright_available()
+    except ImportError:
+        from app.services.playwright_screenshot import pinning_enabled
+
+        available = False
+    if available:
+        results = await capture_screenshots_playwright(
+            urls, organization_id, timeout_ms=int(timeout) * 1000, scope=scope)
+        return results, "playwright", ""
+    if pinning_enabled():
+        logger.warning("screenshots for org %s skipped: %s", organization_id, EYEWITNESS_UNPINNED_REASON)
+        return [], None, EYEWITNESS_UNPINNED_REASON
+    service = service or get_eyewitness_service()
+    status = service.check_installation()
+    if not status.get("installed"):
+        return [], None, status.get("error") or "Screenshot capture unavailable (install Playwright or EyeWitness)"
+    results = await service.capture_screenshots(urls, organization_id,
+                                                eyewitness_config or EyeWitnessConfig(timeout=timeout))
+    return results, "eyewitness", ""
+
+
 async def _capture_screenshots_async(
     db: Session,
     *,

@@ -6,7 +6,10 @@ which inherits the whole environment) receives ``SECRET_KEY``,
 shells out to get only what they need: ``PATH`` and ``HOME``, plus the names
 a call site passes on purpose.
 
-``scanner_env(tool)`` (q5) is the default for scanner binaries: ``PATH``,
+``scanner_env(tool)`` (q5) is the default for scanner binaries. Inside a
+scoped job (r2, ``services/cli_egress``) it also points network CLIs at the
+job's pinning proxy and refuses launches that cannot be held to the scope, so
+pass the full argv, not only the tool name: ``PATH``,
 ``HOME``, locale, temp dir, proxy and CA-bundle settings, and the variables
 that one tool documents and needs (its own API key, its runtime's paths).
 Names on :data:`NEVER_PASS` are dropped even when a tool lists them.
@@ -131,7 +134,11 @@ def scanner_env(tool: object = "", extra: Optional[Mapping[str, Optional[str]]] 
     for name, value in (extra or {}).items():
         if value and name not in NEVER_PASS:
             env[str(name)] = str(value)
-    return env
+    # r2: inside a scoped job, a network CLI gets the job's pinning proxy (and
+    # is refused when its wiring is missing); outside a job nothing changes.
+    from app.services.cli_egress import apply_env
+
+    return apply_env(tool, env)
 
 
 __all__ = ["BASE_VARS", "CA_VARS", "DEFAULT_PATH", "NEVER_PASS", "PROXY_VARS", "TOOL_VARS",

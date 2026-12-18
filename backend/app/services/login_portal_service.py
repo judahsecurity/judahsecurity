@@ -165,7 +165,13 @@ class LoginPortalService:
             }
 
         try:
-            return await asyncio.wait_for(_run(), timeout=effective_timeout)
+            if scope is None:
+                return await asyncio.wait_for(_run(), timeout=effective_timeout)
+            # r2: httpx (a CLI) goes through a pinning proxy held to the scope.
+            from app.services import cli_egress
+
+            with cli_egress.scope_job(scope, label="login portal scan"):
+                return await asyncio.wait_for(_run(), timeout=effective_timeout)
         except asyncio.TimeoutError:
             logger.warning(f"Login portal detection timed out for {domain} after {effective_timeout}s")
             return {
@@ -207,8 +213,11 @@ class LoginPortalService:
         try:
             input_data = '\n'.join(hosts).encode()
             
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(['httpx', '-silent', '-no-color'])  # r2: pinning proxy
             proc = await asyncio.create_subprocess_exec(
-                'httpx', '-silent', '-no-color', env=scanner_env('httpx'),
+                *cmd, env=scanner_env(cmd),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -263,9 +272,13 @@ class LoginPortalService:
         try:
             input_data = '\n'.join(urls).encode()
             
+            from app.services import cli_egress
+
+            # Match these status codes; r2: through the job's pinning proxy
+            cmd = cli_egress.wire(['httpx', '-silent', '-no-color', '-status-code', '-title',
+                                   '-mc', '200,301,302,401,403'])
             proc = await asyncio.create_subprocess_exec(
-                'httpx', '-silent', '-no-color', '-status-code', '-title',
-                '-mc', '200,301,302,401,403', env=scanner_env('httpx'),  # Match these status codes
+                *cmd, env=scanner_env(cmd),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
