@@ -819,6 +819,10 @@ class Settings(BaseSettings):
     AGENT_ROUTE_FORCING: bool = True
     AGENT_ROUTE_FORCING_MAX_ROUTES: int = 15
     AGENT_ROUTE_FORCING_SECONDS: float = 6.0
+    # s5: a forced route whose view does not change is opened with a full
+    # page load (a same-origin GET under the same harvest stub and scope
+    # route). A per-call "force_routes_full_load": false opts out.
+    AGENT_ROUTE_FORCING_FULL_LOAD: bool = True
     # Declining an approval refuses that exact action for the rest of the run;
     # the run continues (to verify and publish) and stops at this many declines.
     AGENT_PILOT_MAX_DECLINES: int = 3

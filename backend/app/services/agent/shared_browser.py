@@ -624,6 +624,10 @@ async def close(session_id: str, *, reason: str = "closed") -> bool:
             await s.context.close()
     except Exception:
         logger.debug("shared browser close failed", exc_info=True)
+    if s.context is not None:
+        from app.services.agent.stubbed_harvest import forget_socket_route
+
+        forget_socket_route(s.context)
     await asyncio.to_thread(shutil.rmtree, s.profile_dir, True)
     return True
 
@@ -863,6 +867,11 @@ def _remove_listeners(registry: List[Tuple[Any, str, Any]]) -> None:
 
 
 async def _clear_routes(context: Any) -> None:
+    from app.services.agent.stubbed_harvest import clear_socket_route
+
+    # WebSocket routes cannot be removed; the call's socket handler is
+    # dropped instead (s5), so no earlier harvest keeps mocking sockets.
+    clear_socket_route(context)
     unroute_all = getattr(context, "unroute_all", None)
     try:
         if callable(unroute_all):

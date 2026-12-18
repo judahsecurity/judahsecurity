@@ -177,7 +177,9 @@ def test_scoped_discovery_harvest_follows_operator_rules(monkeypatch):
     assert rec.write_allowed("POST", "https://a.test/comment")
     assert not rec.write_allowed("POST", "https://a.test/items")
     assert not rec.write_allowed("GET", "https://a.test/logout")
-    assert ScopedAssessmentTools._scoped_browser_harvest(manager, "check_xss", "https://a.test") is None
+    # s5: check operations get an observe-only recorder (never a stub route).
+    assert ScopedAssessmentTools._scoped_browser_harvest(
+        manager, "check_xss", "https://a.test").observe_only is True
     manager._scoped_allow_writes = True
     assert ScopedAssessmentTools._scoped_browser_harvest(manager, "crawl", "https://a.test") is None
 

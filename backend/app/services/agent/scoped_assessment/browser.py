@@ -336,6 +336,7 @@ async def check_browser(
     client_test_type: str = "",
     websocket_sessions: list | None = None,
     harvest=None,
+    write_allowed=None,
 ) -> tuple[dict, bytes | None]:
     """Execute one bounded browser check with HTTP and WebSocket origin routing.
 
@@ -346,7 +347,12 @@ async def check_browser(
     write rules) applies to discovery operations only: an in-scope write the
     page sends that the rules refuse is answered locally and recorded, never
     sent, and in-scope WebSocket frames are mocked and recorded. The check
-    operations keep their exact-approval routing unchanged.
+    operations keep their exact-approval routing; with an ``observe_only``
+    recorder (s5) a write they refuse is recorded as it is aborted.
+
+    ``write_allowed(method, url)`` (s5, the run's write rules when writes
+    are closed) refuses a same-origin POST/PUT/PATCH/DELETE the operation's
+    own routing would otherwise let through (``check_xss``, discovery).
     """
     if operation not in ("map", "check_xss", "check_form_xss", "check_xhr_xss", "check_stored_xss", "check_client", "crawl", "inspect_js"):
         raise ValueError("Unsupported browser operation")
@@ -489,8 +495,9 @@ async def check_browser(
     cleanup_sent = False
     cleanup_success = False
     cleanup_status = None
-    if operation not in DISCOVERY_OPERATIONS:
+    if operation not in DISCOVERY_OPERATIONS and not getattr(harvest, "observe_only", False):
         harvest = None
+    observe_only = bool(getattr(harvest, "observe_only", False))
     page_holder: dict = {}
     if harvest is not None:
         from app.services.agent.stubbed_harvest import STUB_MARKER_HEADER
@@ -563,6 +570,10 @@ async def check_browser(
                                     and approved_post_requests == 0)
                                    or (method in {"GET", "HEAD", "OPTIONS"}
                                        and allowed_discovery_path(path)))
+                    elif (allowed and write_allowed is not None and not read_only_interaction
+                          and route.request.method.upper() not in {"GET", "HEAD", "OPTIONS"}):
+                        allowed = bool(write_allowed(route.request.method.upper(),
+                                                     route.request.url))
                     elif allowed and read_only_interaction:
                         from .browser_actions import allowed_discovery_path
 
@@ -625,6 +636,16 @@ async def check_browser(
                     await route.continue_()
                 else:
                     blocked_requests += 1
+                    if observe_only:
+                        # s5: an in-scope write the check refuses is recorded
+                        # as it is aborted; it never reaches the target.
+                        try:
+                            harvest.observe_refused(
+                                route.request.method, route.request.url,
+                                dict(route.request.headers or {}), route.request.post_data,
+                                route.request.resource_type)
+                        except Exception:
+                            pass
                     if (operation == "check_client" and nonce in route.request.url
                             and urlsplit(route.request.url).hostname == "prowl.invalid"):
                         if route.request.resource_type == "document":
@@ -652,21 +673,27 @@ async def check_browser(
                     await socket.close()
 
             await context.route_web_socket("**/*", route_socket)
-            if harvest is not None:
+            if harvest is not None and not observe_only:
                 from app.services.agent.stubbed_harvest import harvest_socket_route
 
                 # Registered after the scope route, so they run first.
                 await context.route("**/*", harvest)
                 await context.route_web_socket(
                     "**/*", harvest_socket_route(harvest, expected_origin))
+            if harvest is not None:
                 harvest.active = True
             page = await context.new_page()
             page_holder["page"] = page
+            if harvest is not None:
+                # s5: shapes of frames the target sends on sockets that connect.
+                from app.services.agent.stubbed_harvest import attach_frame_observer
+
+                attach_frame_observer(page, harvest)
             if websocket_sessions is not None:
                 from app.services.agent.websocket_recording import attach_playwright, http_url
 
                 def same_origin_socket(value: str) -> bool:
-                    if harvest is not None:
+                    if harvest is not None and not observe_only:
                         # Mocked by the harvest: its frames never reached the
                         # target, so they are not WebSocket evidence.
                         return False

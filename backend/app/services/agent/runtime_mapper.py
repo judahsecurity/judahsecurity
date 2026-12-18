@@ -168,6 +168,10 @@ def merge_operations(existing: list[dict], incoming: list[dict]) -> list[dict]:
             )[:60]
         if item.get("harvest_request") and not row.get("harvest_request"):
             row["harvest_request"] = item["harvest_request"]
+        if item.get("server_messages") or item.get("frame_samples") or item.get("server_events"):
+            from app.services.agent.stubbed_harvest import merge_frame_metadata
+
+            merge_frame_metadata(row, item)
         if row.get("harvested_unsent") or item.get("harvested_unsent"):
             # k2: an operation known only from a request the crawler answered
             # locally stays non-citable until a real response is observed.

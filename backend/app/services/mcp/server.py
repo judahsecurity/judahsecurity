@@ -1383,7 +1383,11 @@ class MCPServer:
                 "authentication bypass (set_cookie, check_response), SSRF detection "
                 "(monitors outgoing network requests), JavaScript execution (execute_js), "
                 "and multi-step exploit chains with session persistence. "
-                "Pass a JSON object with an 'actions' array."
+                "Pass a JSON object with an 'actions' array. "
+                "Optional stub_login:true (or {\"user\": {...}}) renders signed-in SPA views: "
+                "auth bootstrap calls (/me, session, permissions) get a synthetic user and, "
+                "without a real identity, API calls and every write are answered locally and "
+                "recorded, never sent."
             ),
             tool_type=ToolType.EXPLOIT,
             parameters={

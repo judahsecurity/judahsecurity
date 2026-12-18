@@ -1225,6 +1225,12 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                 page.on("requestfailed", _on_request_failed)
                 page.on("websocket", lambda ws: result.websockets.add(ws.url)
                         if len(result.websockets) < 100 else None)
+                if recorder is not None:
+                    # s5: shapes of frames the target sends on sockets that
+                    # really connect (before the harvest activates).
+                    from app.services.agent.stubbed_harvest import attach_frame_observer
+
+                    attach_frame_observer(page, recorder)
 
                 # Authenticate first (optional) so the whole crawl runs as a
                 # logged-in user. Cookies/localStorage set by the login persist
@@ -2090,9 +2096,14 @@ async def _force_routes_phase(page, recorder, result: "CrawlResult", opts: Dict[
     rows = await force_client_routes(
         page, routes, origin_url=allowed_origin, per_route_seconds=per_route,
         deadline=deadline - 3, on_route=after_route,
-        on_action_start=on_action_start, on_action_complete=on_action_complete)
+        on_action_start=on_action_start, on_action_complete=on_action_complete,
+        full_load_fallback=(opts.get("force_routes_full_load") is not False
+                            and bool(_route_forcing_setting("AGENT_ROUTE_FORCING_FULL_LOAD", True))))
     result.forced_routes = rows
     recorder.routes_forced = sum(1 for r in rows if r.get("status") == "completed")
+    recorder.full_load_routes = sum(1 for r in rows if r.get("via") == "full_load")
+    recorder.router_routes = sum(1 for r in rows if str(r.get("via") or "").endswith(
+        ("_router", "_hash")) and r.get("via") != "hash")
     await _emit_crawl_progress(
         f"deep_crawl: forced {recorder.routes_forced}/{len(routes)} client routes "
         f"({len(templates)} found in bundles)")
@@ -2272,14 +2283,20 @@ def _format_harvest_section(r: "CrawlResult") -> str:
         lines.append(f"  note: {note}")
     if r.client_routes:
         lines.append(f"Client-side routes in bundles: {len(r.client_routes)}; forced with "
-                     f"pushState: {sum(1 for x in r.forced_routes if x.get('status') == 'completed')}")
+                     f"router, pushState or full load: "
+                     f"{sum(1 for x in r.forced_routes if x.get('status') == 'completed')}")
         for row in r.forced_routes[:20]:
             lines.append(f"  route {row.get('route')} [{row.get('status')}]"
-                         + (" view changed" if row.get("view_changed") else ""))
+                         + (" view changed" if row.get("view_changed") else "")
+                         + (f" via {row['via']}" if row.get("via") else ""))
     if h.get("websocket_frames_recorded"):
         lines.append(f"WebSocket client frames recorded (mocked, not sent): "
                      f"{h.get('websocket_frames_recorded')} shapes of "
                      f"{h.get('websocket_frames_mocked')} frames")
+    if h.get("websocket_server_channels"):
+        lines.append(f"WebSocket server frames observed (shape only): "
+                     f"{h.get('websocket_server_frames_seen')} frames on "
+                     f"{h.get('websocket_server_channels')} channels")
     return "\n".join(lines)
 
 

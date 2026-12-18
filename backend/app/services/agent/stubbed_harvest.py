@@ -39,6 +39,7 @@ Gated by ``AGENT_STUBBED_HARVEST``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -65,6 +66,11 @@ MAX_INFERRED_PER_RESPONSE = 20
 MAX_HARVEST_HYPOTHESES = 150
 MAX_STORED_XSS_PARAMS = 5
 MAX_FRAME_SHAPES = 40
+# s5: server-sent frame shapes kept per channel and channels tracked per
+# recorder; binary samples kept per channel.
+MAX_SERVER_FRAME_SHAPES = 20
+MAX_SERVER_CHANNELS = 10
+MAX_BINARY_SAMPLES = 10
 
 REDACTED = "[redacted]"
 STUB_TOKEN = "prowl-harvest-stub-token"
@@ -311,8 +317,18 @@ class HarvestRecorder:
     client_routes_found: int = 0
     auth_gates: Dict[str, List[str]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    # s5: frames the target sent on real (connected) sockets, as shapes only.
+    server_frames: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
+    server_frames_seen: int = 0
+    # s5: ``observe_only`` recorders (the scoped browser's check operations)
+    # are never registered as a route: the check's own route decides, and a
+    # write it refuses is recorded here (``observe_refused``) as it is aborted.
+    observe_only: bool = False
+    full_load_routes: int = 0
+    router_routes: int = 0
     _per_page: Dict[str, int] = field(default_factory=dict)
     _frame_shapes: set = field(default_factory=set)
+    _binary_records: Dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._origin = _origin(self.allowed_origin)
@@ -356,6 +372,8 @@ class HarvestRecorder:
         return ""
 
     def intercepts(self, request) -> bool:
+        if self.observe_only:
+            return False  # another route decides; nothing is answered here
         try:
             return bool(self.classify(request.method, request.url,
                                       getattr(request, "resource_type", "")))
@@ -400,12 +418,19 @@ class HarvestRecorder:
         })
 
     def record_frame(self, url: str, payload: Any) -> None:
-        """A client-sent WebSocket frame, mocked (never sent) and recorded once per shape."""
+        """A client-sent WebSocket frame, mocked (never sent) and recorded once per shape.
+
+        Text frames are parsed for an event name and field names. Binary
+        frames (s5) are kept as shape only: one operation per channel, with
+        up to ``MAX_BINARY_SAMPLES`` (length, opcode, short hash) samples.
+        """
         self.frames_mocked += 1
         if not self.active:
             return
-        text = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) \
-            else str(payload if payload is not None else "")
+        if isinstance(payload, (bytes, bytearray, memoryview)):
+            self._record_binary_frame(url, bytes(payload))
+            return
+        text = str(payload if payload is not None else "")
         shape = websocket_frame_shape(text)
         key = (str(url)[:500], shape["kind"], shape["event"], tuple(shape["fields"]))
         if key in self._frame_shapes:
@@ -416,14 +441,87 @@ class HarvestRecorder:
             return
         self._frame_shapes.add(key)
         before = len(self.records)
-        self.record("WS", url, {"content-type": "application/json" if shape["kind"] == "json"
-                                else "text/plain"},
+        self.record("WS", url, {"content-type": "application/json" if shape["kind"] in (
+                                    "json", "socketio") else "text/plain"},
                     shape["body"], "websocket", "websocket_frame")
         if len(self.records) > before:
             self.records[-1]["ws_event"] = shape["event"]
             self.records[-1]["ws_kind"] = shape["kind"]
+            self.records[-1]["ws_opcode"] = 1
             self.records[-1]["body_fields"] = list(shape["fields"])
+            if shape["kind"] in ("text", "binary"):
+                self.records[-1]["frame_samples"] = [frame_digest(text)]
             self.frames_recorded += 1
+
+    def _record_binary_frame(self, url: str, data: bytes) -> None:
+        channel = str(url)[:500]
+        digest = frame_digest(data)
+        index = self._binary_records.get(channel)
+        if index is not None and index < len(self.records):
+            samples = self.records[index].setdefault("frame_samples", [])
+            if (len(samples) < MAX_BINARY_SAMPLES
+                    and all(s.get("sha256") != digest["sha256"] for s in samples)):
+                samples.append(digest)
+            return
+        key = (channel, "binary", "", ())
+        if len(self._frame_shapes) >= MAX_FRAME_SHAPES:
+            self.note(f"websocket frame shape cap ({MAX_FRAME_SHAPES}) reached; later frames mocked "
+                      "but not recorded")
+            return
+        self._frame_shapes.add(key)
+        before = len(self.records)
+        self.record("WS", url, {"content-type": "application/octet-stream"},
+                    "[binary frame, %d bytes]" % len(data), "websocket", "websocket_frame")
+        if len(self.records) > before:
+            row = self.records[-1]
+            row.update({"ws_event": "binary", "ws_kind": "binary", "ws_opcode": 2,
+                        "body_fields": [], "frame_samples": [digest]})
+            self._binary_records[channel] = len(self.records) - 1
+            self.frames_recorded += 1
+
+    def record_server_frame(self, url: str, payload: Any) -> None:
+        """A frame the target sent on a real socket: its shape, never its content (s5).
+
+        Passive: the frame was already received, nothing is sent. JSON and
+        Socket.IO frames give an event name and field names; every frame
+        gives its length, opcode and a short hash. Kept as metadata on the
+        channel's operation.
+        """
+        self.server_frames_seen += 1
+        channel = str(url or "")[:500]
+        if not channel:
+            return
+        shapes = self.server_frames.get(channel)
+        if shapes is None:
+            if len(self.server_frames) >= MAX_SERVER_CHANNELS:
+                return
+            shapes = self.server_frames[channel] = []
+        shape = server_frame_shape(payload)
+        key = (shape["kind"], shape["event"], tuple(shape["fields"]))
+        for existing in shapes:
+            if (existing["kind"], existing["event"], tuple(existing["fields"])) == key:
+                existing["count"] = int(existing.get("count") or 1) + 1
+                return
+        if len(shapes) >= MAX_SERVER_FRAME_SHAPES:
+            return
+        shape["count"] = 1
+        shapes.append(shape)
+
+    def observe_refused(self, method: str, url: str, headers: Dict[str, Any] | None, body: Any,
+                        resource_type: str) -> bool:
+        """Record an in-scope write another route refused and aborted (s5, check operations).
+
+        Returns True when recorded. Nothing is answered or sent here: the
+        caller aborts the request as it always did.
+        """
+        if not self.active or not self.in_scope(url) or not is_non_safe(method, url):
+            return False
+        if len(self.records) >= self.max_stubs:
+            self.aborted_over_cap += 1
+            return False
+        before = len(self.records)
+        self.record(method, url, headers, body, resource_type, "refused_write")
+        return len(self.records) > before
 
     def apply_auth_gates(self, gates: Dict[str, Any]) -> Dict[str, Any]:
         """Shape the synthetic login user from the role/permission names the bundle checks."""
@@ -514,6 +612,9 @@ class HarvestRecorder:
         rows: List[Dict[str, Any]] = []
         for record in self.records:
             rows = merge_operations(rows, harvested_operations(record, identity=identity))
+        if self.server_frames:
+            rows = merge_operations(rows, server_frame_operations(self.server_frames,
+                                                                  identity=identity))
         return rows
 
     def summary(self) -> Dict[str, Any]:
@@ -531,6 +632,11 @@ class HarvestRecorder:
             "records_dropped": self.records_dropped,
             "websocket_frames_mocked": self.frames_mocked,
             "websocket_frames_recorded": self.frames_recorded,
+            "websocket_server_frames_seen": self.server_frames_seen,
+            "websocket_server_channels": len(self.server_frames),
+            "observe_only": self.observe_only,
+            "routes_full_load": self.full_load_routes,
+            "routes_via_router": self.router_routes,
             "client_routes_found": self.client_routes_found,
             "routes_forced": self.routes_forced,
             "auth_gates": {k: list(v)[:20] for k, v in (self.auth_gates or {}).items()},
@@ -549,13 +655,7 @@ def recorder_for_crawl(opts: Dict[str, Any], seed: str) -> Optional[HarvestRecor
         return None
     stub_login_opt = opts.get("stub_login")
     synthetic_user = stub_login_opt.get("user") if isinstance(stub_login_opt, dict) else None
-    headers = {str(k).lower() for k in (opts.get("headers") or {})} if isinstance(
-        opts.get("headers"), dict) else set()
-    real_identity = bool(
-        opts.get("cookies") or opts.get("storage_state") or opts.get("login")
-        or opts.get("basic_auth") or headers & {"authorization", "cookie", "x-api-key"}
-        or (str(opts.get("identity") or "anonymous") not in ("", "anonymous"))
-    )
+    real_identity = real_identity_from_opts(opts)
     recorder = HarvestRecorder(
         allowed_origin=str(opts.get("allowed_origin") or seed),
         stub_login=bool(stub_login_opt),
@@ -681,6 +781,9 @@ def stubbed_request_lines(records: Iterable[Dict[str, Any]], limit: int = 30) ->
                "reason": record.get("reason"), "sent": False}
         if record.get("ws_event"):
             row["event"] = record["ws_event"]
+        if record.get("frame_samples"):
+            row["frames"] = [{"length": f.get("length"), "opcode": f.get("opcode"),
+                              "sha256": f.get("sha256")} for f in record["frame_samples"][:5]]
         out.append(row)
     return out
 
@@ -702,6 +805,11 @@ def format_stubbed_section(recorder: "HarvestRecorder", *, heading: str) -> str:
     if recorder.aborted_out_of_scope or recorder.aborted_over_cap:
         lines.append(f"  aborted (never sent): off-origin {recorder.aborted_out_of_scope}, "
                      f"over cap {recorder.aborted_over_cap}")
+    for channel, shapes in list(recorder.server_frames.items())[:5]:
+        events = sorted({x["event"] for x in shapes if x.get("event")})[:10]
+        kinds = sorted({x["kind"] for x in shapes})
+        lines.append(f"  server frames on {channel[:120]}: {len(shapes)} shapes ({', '.join(kinds)})"
+                     + (f" events: {', '.join(events)}" if events else ""))
     for note in recorder.notes[:5]:
         lines.append(f"  note: {note}")
     return "\n".join(lines)
@@ -796,6 +904,192 @@ def websocket_frame_shape(text: str) -> Dict[str, Any]:
     return {"kind": kind, "event": event, "fields": fields, "body": body[:MAX_BODY_CHARS]}
 
 
+def frame_digest(payload: Any) -> Dict[str, Any]:
+    """Length, opcode and a short hash of one frame; never its content (s5)."""
+    if isinstance(payload, (bytes, bytearray, memoryview)):
+        data, opcode = bytes(payload), 2
+    else:
+        data, opcode = str(payload if payload is not None else "").encode("utf-8", "replace"), 1
+    return {"opcode": opcode, "length": len(data),
+            "sha256": hashlib.sha256(data).hexdigest()[:12]}
+
+
+def server_frame_shape(payload: Any) -> Dict[str, Any]:
+    """Shape of a server-sent frame: kind, event, field names, length, opcode, hash (s5)."""
+    digest = frame_digest(payload)
+    if isinstance(payload, (bytes, bytearray, memoryview)):
+        return {"kind": "binary", "event": "", "fields": [], **digest}
+    shape = websocket_frame_shape(str(payload if payload is not None else ""))
+    return {"kind": shape["kind"], "event": shape["event"],
+            "fields": list(shape["fields"])[:40], **digest}
+
+
+def server_frame_operations(server_frames: Dict[str, List[Dict[str, Any]]], *,
+                            identity: str = "anonymous") -> List[Dict[str, Any]]:
+    """The channel ``connect`` operation of each observed socket, with ``server_messages``.
+
+    The socket really connected (server frames were received), so these
+    rows are ordinary observations, not harvested ones.
+    """
+    from app.services.agent.runtime_mapper import normalize_request
+
+    out: List[Dict[str, Any]] = []
+    for url, shapes in list(server_frames.items())[:MAX_SERVER_CHANNELS]:
+        try:
+            rows = normalize_request({"url": url, "method": "GET"}, identity=identity,
+                                     source="browser")
+        except Exception:
+            continue
+        for row in rows:
+            row["server_messages"] = [dict(s) for s in shapes[:MAX_SERVER_FRAME_SHAPES]]
+            events = sorted({s["event"] for s in shapes if s.get("event")})
+            if events:
+                row["server_events"] = events[:40]
+            out.append(row)
+    return out
+
+
+def merge_frame_metadata(row: Dict[str, Any], item: Dict[str, Any]) -> None:
+    """Union ``server_messages`` / ``frame_samples`` when two operation rows merge (s5)."""
+    for key, limit, ident in (("server_messages", MAX_SERVER_FRAME_SHAPES,
+                               lambda s: (s.get("kind"), s.get("event"), tuple(s.get("fields") or []))),
+                              ("frame_samples", MAX_BINARY_SAMPLES, lambda s: s.get("sha256"))):
+        incoming = item.get(key)
+        if not incoming:
+            continue
+        current = list(row.get(key) or [])
+        seen = {ident(s) for s in current if isinstance(s, dict)}
+        for sample in incoming:
+            if isinstance(sample, dict) and ident(sample) not in seen and len(current) < limit:
+                current.append(dict(sample))
+                seen.add(ident(sample))
+        row[key] = current
+    if item.get("server_events"):
+        row["server_events"] = sorted(set(row.get("server_events") or [])
+                                      | set(item["server_events"]))[:40]
+
+
+def attach_frame_observer(page_events: Any, recorder: "HarvestRecorder") -> None:
+    """Record the shape of frames the target sends on real sockets (s5, passive)."""
+
+    def on_socket(ws):
+        url = str(getattr(ws, "url", "") or "")
+        http_url = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        if not recorder.in_scope(http_url):
+            return
+
+        def on_received(payload):
+            try:
+                recorder.record_server_frame(url, payload)
+            except Exception:
+                logger.debug("server frame shape failed", exc_info=True)
+
+        try:
+            ws.on("framereceived", on_received)
+        except Exception:
+            pass
+
+    try:
+        page_events.on("websocket", on_socket)
+    except Exception:
+        pass
+
+
+_SOCKET_HOLDERS: "Dict[int, Dict[str, Any]]" = {}
+
+
+async def route_sockets(context: Any, handler: Optional[Callable[[Any], Any]]) -> None:
+    """Install ``handler`` as the context's WebSocket route, replacing the previous one (s5).
+
+    Playwright cannot remove a WebSocket route (``unroute_all`` only clears
+    HTTP routes), so a long-lived context such as the shared browser would
+    keep every earlier call's harvest socket route, recorder and origin. One
+    dispatcher is registered per context; it calls the current handler, or
+    connects the socket unchanged when there is none (as with no route).
+    """
+    key = id(context)
+    holder = _SOCKET_HOLDERS.get(key)
+    if holder is None or holder.get("context") is not context:
+        holder = {"context": context, "handler": None}
+
+        async def dispatch(socket):
+            current = holder.get("handler")
+            if current is None:
+                socket.connect_to_server()
+                return
+            outcome = current(socket)
+            if hasattr(outcome, "__await__"):
+                await outcome
+
+        await context.route_web_socket("**/*", dispatch)
+        _SOCKET_HOLDERS[key] = holder
+        if len(_SOCKET_HOLDERS) > 64:
+            for stale in list(_SOCKET_HOLDERS)[:-64]:
+                _SOCKET_HOLDERS.pop(stale, None)
+    holder["handler"] = handler
+
+
+def clear_socket_route(context: Any) -> None:
+    """Drop the context's current socket handler (sockets connect as with no route)."""
+    holder = _SOCKET_HOLDERS.get(id(context))
+    if holder is not None and holder.get("context") is context:
+        holder["handler"] = None
+
+
+def forget_socket_route(context: Any) -> None:
+    holder = _SOCKET_HOLDERS.get(id(context))
+    if holder is not None and holder.get("context") is context:
+        _SOCKET_HOLDERS.pop(id(context), None)
+
+
+def real_identity_from_opts(opts: Dict[str, Any]) -> bool:
+    """Whether a crawl or browser call carries a real identity for the target."""
+    headers: set = set()
+    for key in ("headers", "extra_headers"):
+        value = opts.get(key)
+        if isinstance(value, dict):
+            headers |= {str(k).lower() for k in value}
+    return bool(
+        opts.get("cookies") or opts.get("storage_state") or opts.get("login")
+        or opts.get("basic_auth") or headers & {"authorization", "cookie", "x-api-key"}
+        or (str(opts.get("identity") or "anonymous") not in ("", "anonymous"))
+    )
+
+
+def apply_stub_login(recorder: "HarvestRecorder", opts: Dict[str, Any]) -> bool:
+    """Turn on logged-in stub mode on ``recorder`` from a call's ``stub_login`` (s5).
+
+    The same shaping as the deep crawl: an explicit ``user`` wins, then any
+    ``auth_gates`` shape the synthetic user. Returns whether it applied.
+    """
+    value = opts.get("stub_login")
+    if not value:
+        return False
+    user = value.get("user") if isinstance(value, dict) else None
+    recorder.stub_login = True
+    recorder.real_identity = real_identity_from_opts(opts)
+    if isinstance(user, dict):
+        recorder.synthetic_user = dict(user)
+        recorder.explicit_user = dict(user)
+    gates = value.get("auth_gates") if isinstance(value, dict) else None
+    if isinstance(gates, dict):
+        recorder.apply_auth_gates(gates)
+    return True
+
+
+def stub_login_init_script(opts: Dict[str, Any], user_override: Optional[Dict[str, Any]] = None,
+                           origin: str = "") -> str:
+    """An init script that seeds the stub-login keys into localStorage (unset keys only).
+
+    With ``origin`` the keys are only written on that origin's pages.
+    """
+    data = json.dumps(stub_login_local_storage(opts, user_override=user_override))
+    guard = (" if (location.origin !== " + json.dumps(origin) + ") return;") if origin else ""
+    return ("(() => { try {" + guard + " const d = " + data + ";"
+            " for (const k in d) { if (localStorage.getItem(k) === null)"
+            " localStorage.setItem(k, d[k]); } } catch(e){} })()")
+
+
 def stub_login_local_storage(opts: Dict[str, Any],
                              user_override: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """Client-side keys that make a SPA believe a user is signed in.
@@ -859,6 +1153,11 @@ def _websocket_message_rows(record: Dict[str, Any], *, identity: str) -> List[Di
         row["request_content_type"] = str(record.get("content_type") or "")[:100]
         row["fidelity"] = "stubbed_unsent:websocket_frame"
         row["ws_event"] = event
+        if record.get("ws_kind"):
+            row["ws_kind"] = str(record["ws_kind"])[:20]
+            row["ws_opcode"] = 2 if record["ws_kind"] == "binary" else 1
+        if record.get("frame_samples"):
+            row["frame_samples"] = [dict(x) for x in record["frame_samples"][:MAX_BINARY_SAMPLES]]
         mark_harvested(row, record)
         out.append(row)
     return out

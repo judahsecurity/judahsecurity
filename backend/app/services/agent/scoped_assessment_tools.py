@@ -130,8 +130,29 @@ class ScopedAssessmentTools:
                            "coverage": coverage, "pending_candidates": pending,
                            "unpublished_candidates": unpublished})
 
+    def _scoped_browser_write_gate(self):
+        """The run's write decision for the scoped browser's routes, or None when writes are open.
+
+        s5: the scoped browser's route used to let any same-origin write the
+        page sent go out during ``check_xss`` (and discovery with the harvest
+        off). With writes closed, a POST/PUT/PATCH/DELETE now goes out only
+        when ``assert_method_allowed`` (operator-approved paths) allows it.
+        """
+        if scoped_writes_open(self):
+            return None
+        from app.services.agent.assessment_scope import assert_method_allowed
+
+        def write_allowed(method: str, url: str) -> bool:
+            try:
+                assert_method_allowed(self, url, method)
+                return True
+            except ValueError:
+                return False
+
+        return write_allowed
+
     def _scoped_browser_harvest(self, operation: str, allowed: str):
-        """A harvest recorder for a scoped discovery browser call, or None.
+        """A harvest recorder for a scoped browser call, or None.
 
         Only when writes are not open for the run: a non-safe request the
         page sends is then stubbed and recorded unless the operator rules
@@ -143,10 +164,15 @@ class ScopedAssessmentTools:
             stubbed_harvest_enabled,
         )
 
-        if operation not in ("map", "crawl", "inspect_js") or not stubbed_harvest_enabled():
+        if not stubbed_harvest_enabled() or scoped_writes_open(self):
             return None
-        if scoped_writes_open(self):
-            return None
+        if operation not in ("map", "crawl", "inspect_js"):
+            # s5: the check operations keep their exact-approval routing; a
+            # write it refuses is recorded as it is aborted (never stubbed, so
+            # the page sees the same failure and proof semantics are unchanged).
+            return HarvestRecorder(allowed_origin=allowed, observe_only=True,
+                                   max_stubs=_setting("AGENT_STUBBED_HARVEST_MAX_STUBS",
+                                                      DEFAULT_MAX_STUBS))
         from app.services.agent.assessment_scope import assert_method_allowed
 
         def write_allowed(method: str, url: str) -> bool:
@@ -628,6 +654,7 @@ class ScopedAssessmentTools:
             return await browser.check_browser(
             websocket_sessions=websocket_sessions,
             harvest=harvest_holder["recorder"],
+            write_allowed=self._scoped_browser_write_gate(),
             operation=operation, url=url, allowed_origins=[allowed],
             storage_state=state, max_pages=max_pages,
             javascript_sources=sources if operation == "inspect_js" else None,
@@ -786,7 +813,7 @@ class ScopedAssessmentTools:
         if observed:
             await self.map_application_traffic(observed, identity=identity, source="scoped_browser")
         recorder = harvest_holder.get("recorder")
-        if recorder is not None and recorder.records:
+        if recorder is not None and (recorder.records or recorder.server_frames):
             # m2: writes the page sent that the run's rules refuse were stubbed
             # and recorded; they seed the same harvested-operation coverage as
             # the deep crawl (k2) and are never evidence.
