@@ -382,7 +382,8 @@ async def _probe_http(hostname: str, timeout: float = 8.0) -> tuple[Optional[int
     # q5: in a scan job, pinned and every hop (redirects included) checked
     # against the organization's scope; never environment proxies.
     async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=True, verify=False, **platform_client_kwargs()
+        timeout=timeout, follow_redirects=True, verify=False,
+        **platform_client_kwargs(service="takeover probe"),
     ) as client:
         for url in urls:
             try:
@@ -668,6 +669,10 @@ async def scan_takeovers(
     """Run every enabled engine against ``hostnames`` and return merged findings."""
     from datetime import datetime
 
+    from app.services.target_scope import require_platform_scope
+
+    # r1: no scope, no requests (DNS lookups and CLI engines included).
+    require_platform_scope("takeover scan")
     start = datetime.utcnow()
     result = TakeoverScanResult()
     hostlist = [h.strip().lower() for h in hostnames if h and h.strip()]

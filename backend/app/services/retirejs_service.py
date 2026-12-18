@@ -171,6 +171,13 @@ def scan_js_urls_for_vulns(
         Dict with success, urls_scanned, downloads (per-URL status),
         vulnerable_components (flattened findings), raw_results, errors.
     """
+    from app.services.target_scope import current_platform_scope
+
+    if current_platform_scope() is None:
+        # r1: no organization or run scope, nothing is fetched.
+        return {"success": False, "error": "scope_unavailable",
+                "detail": "no organization or run scope is set for this fetch",
+                "urls_scanned": 0, "vulnerable_components": [], "downloads": []}
     parsed = _parse_url_list(urls)[: max(1, min(max_urls, 100))]
     if not parsed:
         return {
@@ -198,7 +205,7 @@ def scan_js_urls_for_vulns(
 
         # q5: pinned and scope-checked inside a scan job; no env proxies.
         with httpx.Client(headers={"User-Agent": "JudahSecurity-RetireJS/1.0"},
-                          **platform_sync_client_kwargs(verify=True)) as client:
+                          **platform_sync_client_kwargs(verify=True, service="retire.js")) as client:
             for url in parsed:
                 body, err = _fetch_url(client, url, max_bytes, timeout)
                 if err or body is None:

@@ -243,12 +243,15 @@ def test_takeover_probe_inside_a_job_scope_refuses_an_out_of_scope_redirect(monk
     assert captured[0]["trust_env"] is False and "transport" in captured[0]
 
 
-def test_platform_client_kwargs_without_a_job_scope_still_ignore_env_proxies():
-    from app.services.target_scope import (platform_client_kwargs, platform_sync_client_kwargs,
-                                           platform_scope)
+def test_platform_client_kwargs_without_a_job_scope_refuse():
+    # r1: no unscoped fallback (q5 returned {"trust_env": False} here).
+    from app.services.target_scope import (PlatformScopeMissing, platform_client_kwargs,
+                                           platform_scope, platform_sync_client_kwargs)
 
-    assert platform_client_kwargs() == {"trust_env": False}
-    assert platform_sync_client_kwargs() == {"trust_env": False}
+    with pytest.raises(PlatformScopeMissing):
+        platform_client_kwargs()
+    with pytest.raises(PlatformScopeMissing):
+        platform_sync_client_kwargs()
     with platform_scope(Scope("example.com")):
         kw = platform_sync_client_kwargs(verify=True)
         assert kw["trust_env"] is False and isinstance(kw["transport"], httpx.HTTPTransport)

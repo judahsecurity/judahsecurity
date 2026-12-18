@@ -111,6 +111,36 @@ def _build_argv(opts: Dict[str, Any], out_path: str) -> List[str]:
     return argv
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _argfile_line(arg: str) -> str:
+    """One argument, quoted for picocli's @-file reader (double quotes, with
+    backslash and double quote escaped)."""
+    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def write_argfile(directory: str, argv: List[str]) -> str:
+    """r1: write the scan's arguments to a 0600 file in ``directory`` (a
+    private temporary directory) and return its path.
+
+    The ASTF CLI (picocli) expands ``@file`` arguments itself, so the command
+    line carries only ``@<path>``: the bearer token (``--token``) and any
+    other credential never appear in ``/proc/<pid>/cmdline`` or ``ps``. The
+    ASTF jar reads no token from the environment, and its config file has no
+    bearer-token key. Raises ``ValueError`` for an argument holding a control
+    character (it could not be a single argument, and would be a header
+    injection in a token)."""
+    for arg in argv:
+        if _CONTROL.search(str(arg)):
+            raise ValueError("ASTF arguments may not contain control characters")
+    path = os.path.join(directory, "astf.args")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(_argfile_line(str(a)) for a in argv) + "\n")
+    return path
+
+
 def _summarize_json_report(path: str) -> str:
     try:
         with open(path, encoding="utf-8") as f:
@@ -226,10 +256,17 @@ async def run_astf(args: Any) -> Dict[str, Any]:
                 "exit_code": 1,
             }
 
+        # r1: every argument (the token included) goes in a 0600 @-file in
+        # this private temporary directory, removed with it after the run.
+        try:
+            argfile = write_argfile(tmp, argv_flags)
+        except ValueError as exc:
+            return {"success": False, "output": str(exc), "error": "bad_arguments",
+                    "exit_code": -1}
         if jar == "astf":
-            cmd = ["astf"] + argv_flags
+            cmd = ["astf", "@" + argfile]
         else:
-            cmd = [java or "java", "-jar", jar] + argv_flags
+            cmd = [java or "java", "-jar", jar, "@" + argfile]
 
         # Soft hint in output for the agent
         url_hint = opts.get("url") or ""
@@ -251,7 +288,7 @@ async def run_astf(args: Any) -> Dict[str, Any]:
         except (TypeError, ValueError):
             pass
 
-        logger.info("ASTF: %s (timeout=%ss)", " ".join(cmd[:6]), timeout)
+        logger.info("ASTF: %s on %s (timeout=%ss)", " ".join(cmd[:3]), host or "target", timeout)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),

@@ -197,12 +197,18 @@ class PinStub:
             daemon_threads = True
             allow_reuse_address = True
 
-        udp = UdpServer(listen, Udp)
-        try:
-            tcp = TcpServer((listen[0], udp.server_address[1]), Tcp)
-        except OSError:
-            udp.server_close()
-            raise
+        # With port 0 (tests), the UDP port the kernel picks may already be
+        # taken for TCP; pick again rather than fail (r1: a flaky test).
+        attempts = 20 if int(listen[1]) == 0 else 1
+        for attempt in range(attempts):
+            udp = UdpServer(listen, Udp)
+            try:
+                tcp = TcpServer((listen[0], udp.server_address[1]), Tcp)
+                break
+            except OSError:
+                udp.server_close()
+                if attempt == attempts - 1:
+                    raise
         for server, name in ((udp, "dns-pin-udp"), (tcp, "dns-pin-tcp")):
             threading.Thread(target=server.serve_forever, daemon=True, name=name).start()
         return udp, tcp

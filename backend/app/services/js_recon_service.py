@@ -31,12 +31,10 @@ If jsluice is absent we gracefully fall back to the regex engine.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import re
 import shutil
-import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Awaitable, Callable, Iterable, Optional
@@ -167,7 +165,6 @@ async def _fetch(
         r = await client.get(url, timeout=timeout, follow_redirects=True)
         if r.status_code >= 400:
             return None
-        ctype = r.headers.get("content-type", "")
         if r.text and len(r.text) > 0:
             return str(r.url), r.text
         return None
@@ -417,6 +414,7 @@ async def _analyze_script(
     include_source_maps: bool,
     verify_secrets: bool,
     include_jsluice: bool,
+    lookup: Optional[httpx.AsyncClient] = None,
 ) -> list[JSFinding]:
     findings: list[JSFinding] = []
     fetched = await _fetch(client, url)
@@ -429,7 +427,7 @@ async def _analyze_script(
     for name, match, severity, verify_id in _scan_secrets(body):
         verified = False
         if verify_secrets and verify_id:
-            verified = await _verify_secret(client, verify_id, match)
+            verified = await _verify_secret(lookup or client, verify_id, match)
         findings.append(JSFinding(
             kind="secret",
             severity=severity if not verified else "critical",
@@ -543,6 +541,9 @@ async def run_js_recon(
     include_jsluice: bool = True,
     progress_callback: Optional[Callable[[int, str], Awaitable[None]]] = None,
 ) -> JSReconResult:
+    from app.services.target_scope import require_platform_scope
+
+    require_platform_scope("JS recon")  # r1: refuse with no scope
     start = datetime.utcnow()
     result = JSReconResult()
     targets = [t for t in targets if t]
@@ -562,14 +563,23 @@ async def run_js_recon(
     from app.services.target_scope import platform_client_kwargs
 
     # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
+    # r1: secret liveness checks and the npm lookups go to fixed third-party
+    # hosts (api.github.com, slack.com, api.stripe.com, api.sendgrid.com,
+    # registry.npmjs.org), never the target, so they use their own client
+    # without redirects. Inside a job scope the target client refused them,
+    # so dep-confusion candidates were never verified.
     async with httpx.AsyncClient(
         http2=True,
         verify=False,
-        **platform_client_kwargs(),
+        **platform_client_kwargs(service="JS recon"),
         headers={"User-Agent": "ASM-JS-Recon/1.0"},
         timeout=httpx.Timeout(30.0),
         limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
-    ) as client:
+    ) as client, httpx.AsyncClient(
+        headers={"User-Agent": "ASM-JS-Recon/1.0"},
+        timeout=httpx.Timeout(10.0),
+        follow_redirects=False,
+    ) as lookup:
         all_scripts: list[str] = list(supplied_js)
         for t in targets:
             try:
@@ -588,7 +598,8 @@ async def run_js_recon(
             async with sem:
                 try:
                     return await _analyze_script(
-                        client, url, include_source_maps, verify_secrets, include_jsluice
+                        client, url, include_source_maps, verify_secrets, include_jsluice,
+                        lookup=lookup,
                     )
                 except Exception as exc:
                     result.errors.append(f"analyze {url}: {exc}")
@@ -605,7 +616,7 @@ async def run_js_recon(
         candidates = sorted({
             f.match for f in all_findings if f.kind == "dep_confusion"
         })
-        verify_map = await _verify_dep_confusion(client, candidates) if candidates else {}
+        verify_map = await _verify_dep_confusion(lookup, candidates) if candidates else {}
         for f in all_findings:
             if f.kind == "dep_confusion":
                 if verify_map.get(f.match):

@@ -373,6 +373,9 @@ async def scan_graphql_endpoints(
     use_graphql_cop: bool = True,
     progress_callback: Optional[Callable[[int, str], Awaitable[None]]] = None,
 ) -> GraphQLScanResult:
+    from app.services.target_scope import require_platform_scope
+
+    require_platform_scope("GraphQL scan")  # r1: refuse with no scope
     start = datetime.utcnow()
     result = GraphQLScanResult()
 
@@ -396,7 +399,7 @@ async def scan_graphql_endpoints(
     # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
     async with httpx.AsyncClient(
         verify=False,
-        **platform_client_kwargs(),
+        **platform_client_kwargs(service="GraphQL scan"),
         headers={"User-Agent": "ASM-GraphQL-Scanner/1.0"},
         timeout=httpx.Timeout(float(timeout)),
         limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
