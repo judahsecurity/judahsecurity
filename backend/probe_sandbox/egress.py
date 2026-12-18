@@ -615,6 +615,12 @@ REPLAY_METHODS = frozenset({"GET", "HEAD", "POST"})
 MAX_REPLAY_ENTRIES = 200
 MAX_REPLAY_BODY = 64 * 1024
 MAX_REPLAY_BYTES = 2 * 1024 * 1024
+# Answers this slow are never replayed: the delay may be what is measured.
+REPLAY_MAX_ELAPSED = 1.0
+# Request headers that carry an identity; such requests are never replayed.
+_CREDENTIAL_HEADER = re.compile(
+    r"^(?:cookie|authorization|api-?key|x-[\w-]*(?:api-?key|auth|token|session|secret|signature)[\w-]*)$",
+    re.I)
 _TOKEN_FIELD = re.compile(r"^(?:_?csrf\w*|xsrf\w*|_token|authenticity_token|nonce|__requestverificationtoken)$", re.I)
 _VOLATILE = (
     re.compile(rb"""(name=["']?(?:_?csrf\w*|xsrf\w*|_token|authenticity_token|nonce)["']?[^>]*?value=["'])[^"']*""", re.I),
@@ -635,8 +641,9 @@ def _header(headers, name: str) -> str:
 def request_fingerprint(method: str, url: str, headers, body: bytes | str) -> str | None:
     """Identity of a request for replay, or None when it must always be sent.
 
-    Requests with a Cookie or Authorization header are never replayed: two
-    identical requests sent as different users must not share an answer.
+    Requests with a credential header (Cookie, Authorization, X-Api-Key,
+    X-Auth-Token, ...) are never replayed: two identical requests sent as
+    different users must not share an answer.
     Query and form/JSON fields are order-insensitive, and anti-CSRF token
     values are ignored.
     """
@@ -644,7 +651,10 @@ def request_fingerprint(method: str, url: str, headers, body: bytes | str) -> st
     from urllib.parse import parse_qsl, urlencode
 
     method = str(method or "").upper()
-    if method not in REPLAY_METHODS or _header(headers, "cookie") or _header(headers, "authorization"):
+    if method not in REPLAY_METHODS:
+        return None
+    items = headers.items() if isinstance(headers, dict) else headers
+    if any(_CREDENTIAL_HEADER.match(str(k).strip()) for k, _v in items or []):
         return None
     parts = urlsplit(str(url or ""))
     if parts.scheme not in ("http", "https") or not parts.hostname:

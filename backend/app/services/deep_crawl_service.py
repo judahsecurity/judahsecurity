@@ -273,7 +273,7 @@ _DESTRUCTIVE_TEXT = re.compile(
 # an action/button that names a write.
 _UNSAFE_FORM = re.compile(
     r"(log\s?in|log\s?out|sign\s?(?:in|up|out)|register|password|passwd|reset|"
-    r"delete|remove|destroy|cart|basket|checkout|pay|order|purchase|buy|refund|transfer|"
+    r"delete|remove|destroy|cart|basket|check\s?out|pay|order|purchase|buy|refund|transfer|"
     r"comment|review|post|reply|subscribe|newsletter|upload|account|profile|settings|"
     r"admin|contact|feedback|message|invite|coupon|redeem|vote|follow|like|share)",
     re.IGNORECASE,

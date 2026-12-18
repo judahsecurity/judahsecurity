@@ -611,6 +611,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
     _request_capture_store = SessionValue(lambda: None)
     _pilot_request_cookie_headers = SessionValue(dict)
     _scoped_browser_exchanges = SessionValue(dict)
+    # Per-assessment probe state: the manager is shared by every session.
+    _probe_replay_table = SessionValue(dict)
+    _sandbox_probe_memo = SessionValue(dict)
+    _loop_guard_history = SessionValue(list)
     _scoped_sweep_responses = SessionValue(dict)
     _scoped_link_baselines = SessionValue(dict)
     _scoped_get_count = SessionValue(lambda: 0)
@@ -8265,6 +8269,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             from probe_sandbox.egress import (
                 MAX_REPLAY_BODY,
                 MAX_REPLAY_ENTRIES,
+                REPLAY_MAX_ELAPSED,
                 request_fingerprint,
                 response_digest,
             )
@@ -8276,7 +8281,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         for exchange in exchanges or []:
             request = exchange.get("request") or {}
             response = exchange.get("response") or {}
-            if response.get("truncated") or response.get("binary") or request.get("truncated"):
+            if (response.get("truncated") or response.get("binary") or request.get("truncated")
+                    or response.get("decode_note")):
+                # A body egress could not decode is stored still encoded.
                 continue
             fp = request_fingerprint(request.get("method", ""), request.get("url", ""),
                                      request.get("headers") or {}, request.get("body") or "")
@@ -8286,9 +8293,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 continue
             row = table.pop(fp, None) or {"digests": []}
             row["digests"] = (row["digests"] + [response_digest(status, body)])[-3:]
+            # A slow answer may be the signal (time-based probes); an instant
+            # replay would hide it, so such requests are always sent.
+            try:
+                elapsed = float(response.get("elapsed_s") or 0)
+            except (TypeError, ValueError):
+                elapsed = 0.0
+            row["slow"] = bool(row.get("slow")) or elapsed >= REPLAY_MAX_ELAPSED
             row["entry"] = {
                 "fingerprint": fp, "status": status,
-                "headers": [[k, v] for k, v in (response.get("headers") or {}).items()],
+                "headers": [[str(k)[:100], str(v)[:1000]]
+                            for k, v in list((response.get("headers") or {}).items())[:40]],
                 "body_b64": base64.b64encode(body).decode(),
             }
             table[fp] = row  # re-inserted last: oldest entries are evicted first
@@ -8298,12 +8313,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
     def _replay_cache_for_job(self) -> List[Dict[str, Any]]:
         """Entries whose last two or more answers were identical."""
         try:
-            from probe_sandbox.egress import MAX_REPLAY_ENTRIES
+            from probe_sandbox.egress import MAX_REPLAY_BYTES, MAX_REPLAY_ENTRIES
         except ImportError:
             return []
         rows = [row["entry"] for row in self._replay_table().values()
-                if len(row["digests"]) >= 2 and len(set(row["digests"])) == 1]
-        return rows[-MAX_REPLAY_ENTRIES:]
+                if len(row["digests"]) >= 2 and len(set(row["digests"])) == 1
+                and not row.get("slow")]
+        # Newest first, within the relay's byte budget (it rejects larger jobs).
+        out: List[Dict[str, Any]] = []
+        total = 0
+        for entry in reversed(rows[-MAX_REPLAY_ENTRIES:]):
+            size = len(entry["body_b64"]) * 3 // 4
+            if total + size > MAX_REPLAY_BYTES:
+                continue
+            total += size
+            out.append(entry)
+        return out[::-1]
 
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
@@ -8436,6 +8461,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         r"""(?:^|[\s;&|(])(?:python3?|bash|sh|node|ruby|perl|php)?\s*(?:\./)?([\w./-]+\.(?:py|sh|js|rb|pl|php))\b"""
     )
 
+    # Data files a command reads: curl -d @f, -b/-K/-T f, shell < f.
+    _PROBE_INPUT_FILE = re.compile(
+        r"""(?:(?<=[\s='"])@|(?:^|\s)<(?!<)\s*|(?:^|\s)(?:-b|--cookie|-K|--config|-T|--upload-file)\s*)['"]?([\w./-]*[\w-])(?=['"\s;|&)]|$)"""
+    )
+
     @classmethod
     def _probe_reusable(cls, command: str) -> bool:
         """True when ``command`` is self-contained, so its text fixes what it sends.
@@ -8447,7 +8477,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         text = str(command or "")
         if not text.strip():
             return False
-        for name in set(cls._PROBE_SCRIPT_FILE.findall(text)):
+        names = set(cls._PROBE_SCRIPT_FILE.findall(text)) | {
+            name for name in cls._PROBE_INPUT_FILE.findall(text)
+            if not name.startswith(("http", "-")) and "=" not in name}
+        for name in names:
             written = re.search(
                 rf"(?:>>?|\btee(?:\s+-a)?)\s*['\"]?{re.escape(name)}\b", text,
             )
