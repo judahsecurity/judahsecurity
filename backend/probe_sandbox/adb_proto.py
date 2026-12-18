@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import ipaddress
 import re
-import select
 import socket
 import struct
 import time
@@ -535,13 +534,45 @@ class SyncFilter:
 # broker: smart-socket (adb server) mode
 # ---------------------------------------------------------------------------
 
+def _poll_ready(items, timeout, writable=False):
+    """``select.select`` for a few descriptors, without select's FD_SETSIZE
+    limit (s4): in a long-lived process a descriptor numbered 1024 or more
+    made ``select`` raise ``ValueError``, which ended the loop as if the peer
+    had gone. ``(ready, errored)`` in input order; ``timeout`` in seconds
+    (None blocks). A closed descriptor raises as ``select`` would."""
+    import errno as _errno
+    import select as _select
+
+    poller = _select.poll()
+    mask = _select.POLLOUT if writable else (_select.POLLIN | _select.POLLPRI)
+    fds = []
+    for item in items:
+        fd = item if isinstance(item, int) else item.fileno()
+        if fd < 0:
+            raise ValueError("file descriptor cannot be a negative integer")
+        fds.append(fd)
+        poller.register(fd, mask)
+    wait = None if timeout is None else max(0, int(timeout * 1000 + 0.999))
+    events = dict(poller.poll(wait))
+    ready, errored = [], []
+    for item, fd in zip(items, fds):
+        ev = events.get(fd, 0)
+        if ev & _select.POLLNVAL:
+            raise OSError(_errno.EBADF, "bad file descriptor")
+        if ev & _select.POLLERR:
+            errored.append(item)
+        if ev & (mask | _select.POLLHUP | _select.POLLERR):
+            ready.append(item)
+    return ready, errored
+
+
 def _pipe(a: socket.socket, b: socket.socket, *, idle: float,
           up_filter: Optional[Callable[[bytes], str]] = None) -> Tuple[int, int, str]:
     """Relay a<->b; ``up_filter`` sees client->endpoint bytes first."""
     up = down = 0
     last = time.monotonic()
     while time.monotonic() - last < idle:
-        readable, _, errored = select.select([a, b], [], [a, b], 1.0)
+        readable, errored = _poll_ready([a, b], 1.0)
         if errored:
             break
         for sock in readable:
@@ -752,7 +783,7 @@ def relay_device_mode(client: socket.socket, connect: Callable[[], socket.socket
     last = time.monotonic()
     try:
         while time.monotonic() - last < idle:
-            readable, _, errored = select.select([client, upstream], [], [client, upstream], 1.0)
+            readable, errored = _poll_ready([client, upstream], 1.0)
             if errored:
                 return stats
             for sock in readable:

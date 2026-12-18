@@ -386,3 +386,76 @@ def test_job_proxy_takes_the_upstream_setting_and_fails_closed_on_a_bad_one(monk
         assert proxy.upstream is None and "http://" in proxy.upstream_error
     finally:
         job.close()
+
+
+# ---------------------------------------------------------------------------
+# item 5 (same bug class): relays must work with descriptors above 1024
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def high_fds():
+    import os
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft < 1300:
+        if hard != resource.RLIM_INFINITY and hard < 1300:
+            pytest.skip("RLIMIT_NOFILE too low")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1300, hard))
+    held = []
+    while not held or held[-1] < 1030:
+        held.append(os.open(os.devnull, os.O_RDONLY))
+    yield
+    for fd in held:
+        os.close(fd)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@needs_curl
+def test_relay_works_with_descriptors_above_the_select_limit(servers, high_fds):
+    p = _proxy()
+    try:
+        good = servers["good"]
+        rc, body, code = _curl("-p", "-x", p.http_url(), f"http://{IN_SCOPE}:{good.port}/hi")
+        assert (rc, code) == (0, "200") and body.endswith(CHECKED)
+    finally:
+        p.close()
+
+
+def test_probe_sandbox_relays_poll_descriptors_above_the_select_limit(high_fds):
+    """Every relay loop of the probe sandbox and the CLI egress proxy uses the
+    poll-based helper; it sees data on a descriptor select() cannot watch."""
+    import importlib.util
+    from pathlib import Path
+
+    from app.services import cli_egress_proxy
+
+    sandbox = Path(__file__).resolve().parents[1] / "probe_sandbox"
+    helpers = [cli_egress_proxy._poll_ready]
+    for name in ("pty_shell", "runner", "adb_proto", "egress"):
+        spec = importlib.util.spec_from_file_location(f"s4_{name}", sandbox / f"{name}.py")
+        source = (sandbox / f"{name}.py").read_text()
+        assert "select.select(" not in source, name
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except Exception:  # some sandbox modules need their container; read the source only
+            continue
+        helpers.append(module._poll_ready)
+    a, b = socket.socketpair()
+    try:
+        assert a.fileno() >= 1024
+        b.sendall(b"x")
+        for helper in helpers:
+            ready, errored = helper([a], 2.0)
+            assert ready == [a] and errored == []
+            ready, _ = helper([a], 2.0, writable=True)
+            assert ready == [a]
+        a.recv(1)
+        for helper in helpers:
+            assert helper([a], 0.05) == ([], [])
+        b.close()
+        for helper in helpers:
+            assert helper([a], 2.0)[0] == [a]  # hang-up reads as readable (recv -> b"")
+    finally:
+        a.close()

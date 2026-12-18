@@ -59,7 +59,6 @@ import ipaddress
 import logging
 import os
 import secrets
-import select
 import socket
 import threading
 import time
@@ -542,7 +541,7 @@ class PinningProxy:
         last = time.monotonic()
         while not self._closed.is_set():
             try:
-                ready, _, _ = select.select([a, b], [], [], min(1.0, self.idle_timeout))
+                ready, _ = _poll_ready([a, b], min(1.0, self.idle_timeout))
             except (OSError, ValueError):
                 return
             if not ready:
@@ -710,6 +709,38 @@ class PinningProxy:
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+
+
+def _poll_ready(items, timeout, writable=False):
+    """``select.select`` for a few descriptors, without select's FD_SETSIZE
+    limit (s4): in a long-lived process a descriptor numbered 1024 or more
+    made ``select`` raise ``ValueError``, which ended the loop as if the peer
+    had gone. ``(ready, errored)`` in input order; ``timeout`` in seconds
+    (None blocks). A closed descriptor raises as ``select`` would."""
+    import errno as _errno
+    import select as _select
+
+    poller = _select.poll()
+    mask = _select.POLLOUT if writable else (_select.POLLIN | _select.POLLPRI)
+    fds = []
+    for item in items:
+        fd = item if isinstance(item, int) else item.fileno()
+        if fd < 0:
+            raise ValueError("file descriptor cannot be a negative integer")
+        fds.append(fd)
+        poller.register(fd, mask)
+    wait = None if timeout is None else max(0, int(timeout * 1000 + 0.999))
+    events = dict(poller.poll(wait))
+    ready, errored = [], []
+    for item, fd in zip(items, fds):
+        ev = events.get(fd, 0)
+        if ev & _select.POLLNVAL:
+            raise OSError(_errno.EBADF, "bad file descriptor")
+        if ev & _select.POLLERR:
+            errored.append(item)
+        if ev & (mask | _select.POLLHUP | _select.POLLERR):
+            ready.append(item)
+    return ready, errored
 
 
 def _close(sock: socket.socket) -> None:

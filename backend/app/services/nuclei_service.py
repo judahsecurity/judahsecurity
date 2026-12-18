@@ -18,7 +18,6 @@ import os
 from typing import Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
