@@ -417,6 +417,11 @@ class AgentOrchestrator:
     
     Supports configured cloud and local LLM providers through the model router.
     """
+
+    # Round marks taken at this session's planning call, handed from
+    # _think_node to _guarded_think_node, which saves them in state. Keyed by
+    # session and popped every round; a class default so stub instances work.
+    _round_marks: Dict[str, Dict[str, Any]] = {}
     
     def __init__(self):
         """Initialize the orchestrator."""
@@ -664,10 +669,15 @@ class AgentOrchestrator:
             budget = min(budget, max(1, hard_cap - reserve))
         if budget_override is not None and budget_override > 0:
             budget = min(budget, budget_override) if budget > 0 else budget_override
+        from app.services.agent.layered_budget import current_turn_window
+
         if budget > 0:
-            _turn_deadline_var.set(time.monotonic() + float(budget))
+            started = time.monotonic()
+            _turn_deadline_var.set(started + float(budget))
+            current_turn_window.set((started, started + float(budget)))
         else:
             _turn_deadline_var.set(None)
+            current_turn_window.set(None)
 
     def _sync_app_graph(self, organization_id: Any, session_id: Any, *, force: bool = True) -> None:
         """Save the application graph (map, test results, live traffic) for the host."""
@@ -1460,8 +1470,11 @@ class AgentOrchestrator:
         reason that says so, so a run with no checks is never read as clean.
         """
         updates = await self._think_node(state, config)
+        marks = self._round_marks.pop(str(state.get("session_id") or ""), None)
         if not isinstance(updates, dict):
             return updates
+        if marks is not None:
+            updates["planner_round_marks"] = marks
         from app.services.agent.request_budget import active as active_request_budget
 
         budget = active_request_budget()
@@ -1477,6 +1490,15 @@ class AgentOrchestrator:
         merged = {**state, **updates}
         if self._route_after_think(merged) != "think":
             updates["idle_planning_turns"] = 0
+            return updates
+        quiet = self._quiet_wait_args(state)
+        if quiet is not None:
+            # Quiet mode (ARTEX): nothing new to plan while work is in flight.
+            # Wait for that work instead of paying for another planning call
+            # that would see the same state; its result is the next change.
+            self._hand_turn_to_wait(updates, *quiet)
+            updates["idle_planning_turns"] = 0
+            updates["quiet_waits"] = int(state.get("quiet_waits") or 0) + 1
             return updates
         if self._background_work_pending():
             # Waiting on a background scan is progress, not a stall; ending the
@@ -1540,6 +1562,56 @@ class AgentOrchestrator:
                      "thought": ((step.get("thought") or "") + " | " + note).strip(" |")})
         updates["_current_step"] = step
         logger.info("Idle planning: %s", note)
+
+    def _quiet_wait_args(self, state: AgentState) -> Optional[tuple]:
+        """(tool, args) that waits on in-flight work after an idle round, or None.
+
+        ``AGENT_QUIET_WAIT`` (default on). A backgrounded tool execution that
+        is running or finished-but-unread comes first, then the session's
+        recon streams. At most ``AGENT_QUIET_WAITS_MAX`` (default 20) per run,
+        and never in pilot mode.
+        """
+        if not bool(getattr(settings, "AGENT_QUIET_WAIT", True)) or state.get("mode") == "pilot":
+            return None
+        if int(state.get("quiet_waits") or 0) >= int(getattr(settings, "AGENT_QUIET_WAITS_MAX", 20) or 0):
+            return None
+        remaining = self._turn_time_remaining()
+        timeout = 60.0 if remaining is None else min(60.0, remaining - 30.0)
+        if timeout < 5.0:
+            return None
+        try:
+            from app.services.agent.action_ledger import active_run_id
+            from app.services.agent.tool_executions import run_executions
+
+            for execution in run_executions(active_run_id.get() or ""):
+                if not execution.backgrounded or execution.status == "cancelled":
+                    continue
+                if not execution.done or not execution.read:
+                    return ("wait_tool_execution",
+                            {"execution_id": execution.id, "timeout_seconds": timeout})
+        except Exception:
+            logger.debug("quiet wait: execution lookup failed", exc_info=True)
+        try:
+            from app.services.agent import recon_workers
+
+            if recon_workers.has_pending(str(state.get("session_id") or "")):
+                return ("wait_recon_workers",
+                        {"timeout_sec": min(timeout, 45.0), "collect": False})
+        except Exception:
+            logger.debug("quiet wait: recon lookup failed", exc_info=True)
+        return None
+
+    @staticmethod
+    def _hand_turn_to_wait(updates: Dict[str, Any], tool: str, args: Dict[str, Any]) -> None:
+        note = f"Nothing new to plan while work is in flight; waiting on it ({tool})."
+        decision = dict(updates.get("_decision") or {})
+        decision.update({"action": "use_tool", "tool_name": tool, "tool_args": dict(args)})
+        updates["_decision"] = decision
+        step = dict(updates.get("_current_step") or {})
+        step.update({"tool_name": tool, "tool_args": dict(args), "decision_source": "forced",
+                     "thought": ((step.get("thought") or "") + " | " + note).strip(" |")})
+        updates["_current_step"] = step
+        logger.info("Quiet mode: %s", note)
 
     @staticmethod
     def _background_work_pending() -> bool:
@@ -2349,6 +2421,23 @@ class AgentOrchestrator:
                 )
             if pending_output is not None:
                 steer_prompt = _latest_output_block(pending_output[1]) + "\n\n" + steer_prompt
+            if getattr(settings, "AGENT_ROUND_DELTA", True) and state.get("mode") != "pilot":
+                try:
+                    from app.services.agent.round_delta import format_round_delta, round_marks
+
+                    round_brain = (
+                        recon_brain_update or inbox_brain_update
+                        or getattr(getattr(self, "tool_manager", None), "_engagement_brain", None)
+                        or state.get("engagement_brain") or {}
+                    )
+                    delta = format_round_delta(
+                        state.get("planner_round_marks"), merged_trace, round_brain,
+                    )
+                    if delta:
+                        steer_prompt = delta + "\n\n" + steer_prompt
+                    self._round_marks[str(session_id or "")] = round_marks(merged_trace, round_brain)
+                except Exception:
+                    logger.debug("round delta skipped", exc_info=True)
             if operator_steers:
                 steer_prompt = (
                     "OPERATOR STEER (highest priority this turn):\n"

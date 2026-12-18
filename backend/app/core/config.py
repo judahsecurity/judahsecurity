@@ -428,6 +428,15 @@ class Settings(BaseSettings):
     # steers. Needs AGENT_HUNT_ENGINE. Off by default until benchmarked.
     AGENT_LEAN_RUN: bool = False
     AGENT_HUNT_IDLE_HANDOFFS: int = 3
+    # Quiet mode (ARTEX): an idle planning round while a backgrounded tool or
+    # recon stream is in flight becomes a forced wait on it, not a re-plan.
+    AGENT_QUIET_WAIT: bool = True
+    AGENT_QUIET_WAITS_MAX: int = 20
+    # Open each commander round with what changed since the last one.
+    AGENT_ROUND_DELTA: bool = True
+    # Below this share of the run's time or spend, only follow-through work
+    # (finding follow-ups, chains, deeper investigation) is dispatched. 0 = off.
+    AGENT_ENDGAME_FRACTION: float = 0.25
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;

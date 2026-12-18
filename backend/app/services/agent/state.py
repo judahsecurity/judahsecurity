@@ -293,6 +293,11 @@ class AgentState(TypedDict, total=False):
     idle_planning_turns: int
     # Idle planning turns handed to the hunt engine instead (orchestrator).
     hunt_handoffs: int
+    # Idle rounds turned into a wait on in-flight work instead (quiet mode).
+    quiet_waits: int
+    # What the commander had seen at its last planning round, so the next round
+    # can open with what changed since (orchestrator._round_marks).
+    planner_round_marks: Dict[str, Any]
     # Operator-declined actions: exact signatures are never retried, and the
     # run stops only after AGENT_PILOT_MAX_DECLINES declines (declined_actions.py).
     declined_action_signatures: List[str]

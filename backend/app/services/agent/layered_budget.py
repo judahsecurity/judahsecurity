@@ -187,3 +187,49 @@ __all__ = [
     "wrapup_reason",
     "wrapup_reserve_usd",
 ]
+
+
+# The commander turn's wall-clock window (monotonic start, deadline), set when
+# the orchestrator arms its turn budget. None means no time budget.
+current_turn_window: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar(
+    "prowl_turn_window", default=None,
+)
+
+
+def endgame_fraction() -> float:
+    """Share of time or spend left below which only follow-through work runs.
+
+    ``AGENT_ENDGAME_FRACTION`` (default 0.25, after ARTEX's planner rule; at
+    most 0.9); 0 turns the endgame rule off.
+    """
+    return min(max(_setting_float("AGENT_ENDGAME_FRACTION", 0.25), 0.0), 0.9)
+
+
+def endgame_reason(*, now: Optional[float] = None) -> str:
+    """Why the run is in its endgame, or "" when it is not.
+
+    Spend: the wave's live run budget when one is active, else the commander's
+    parent budget. Time: the turn window armed by the orchestrator.
+    """
+    fraction = endgame_fraction()
+    if fraction <= 0:
+        return ""
+    run = current_run_budget.get()
+    if run is not None and run.cap_usd > 0:
+        left = run.remaining() / run.cap_usd
+    else:
+        parent = current_parent_budget.get()
+        left = parent.remaining_usd / parent.cap_usd if parent and parent.cap_usd > 0 else 1.0
+    if left < fraction:
+        return f"spend: {left:.0%} of the run budget left"
+    window = current_turn_window.get()
+    if window:
+        import time as _time
+
+        start, deadline = window
+        total = float(deadline) - float(start)
+        current = _time.monotonic() if now is None else float(now)
+        if total > 0 and (float(deadline) - current) / total < fraction:
+            remaining = max(0.0, float(deadline) - current)
+            return f"time: {remaining:.0f}s of {total:.0f}s left"
+    return ""
