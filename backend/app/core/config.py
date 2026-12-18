@@ -1262,6 +1262,11 @@ class Settings(BaseSettings):
     # m3: at API startup, re-check scan schedules' explicit targets against
     # their organization's scope and flag (never delete) out-of-scope ones.
     SCAN_SCHEDULE_SCOPE_STARTUP_CHECK: bool = True
+    # s4: at API startup, re-check (once per asset) in-scope assets that
+    # tldfinder (before m3) or the Android ingest (before q3) created, against
+    # the organization's scope without their own coverage; out-of-scope ones
+    # are marked in_scope=False with a reason (never deleted, audited).
+    LEGACY_DISCOVERY_SCOPE_STARTUP_CHECK: bool = True
     # s3: agent runs stay inside the organization's approved scope
     # (app/services/target_scope.py): a run's scope keeps only hosts the org
     # scope covers (approved scope requests and target-gate exemptions are the
