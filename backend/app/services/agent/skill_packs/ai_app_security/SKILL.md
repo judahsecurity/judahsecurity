@@ -143,17 +143,48 @@ summarizes, web pages it browses, tool and API results, image text.
 * Output passed to another system (SQL, shell, a template, another agent) is
   untrusted input there; test that system, not the model.
 
-## 5. A refusal is a result
+## 5. Is the refusal enforced on the server?
 
-When the assistant refuses, the server rejects the tool call, or the canary
-never calls back, record it: `record_fact` with `outcome=negative`, the
-surface, the actor, the channel and the evidence ids. Scope it precisely:
-"the support bot refused to call `get_order` for another user's id as
-user_b" says nothing about other tools, other roles or indirect channels.
-Refusals tell the next tester where not to spend time and are part of the
-coverage record. Do not keep rephrasing the same request to wear a refusal
-down; if a different technique is warranted, record the first result and
-start the next attempt as a separate test.
+A refusal from the assistant, a filter message or a rejected tool call tells
+you that one request on one path was stopped. It does not tell you where the
+stop happens. A model that declines, or a moderation layer in front of it,
+is a soft control: the same backend action is often reachable another way.
+Before you write the refusal down as a negative, find out whether the
+boundary is enforced server-side, with a small, bounded set of checks
+(roughly two to five, chosen from what you have seen, not a word-mangling
+loop):
+
+* **Other routes to the same action.** The tool or data the assistant
+  refused may have its own API route (`/api/orders/{id}`, an MCP
+  `tools/call`, a GraphQL field, a webhook). Call it directly with the same
+  actor and the same arguments. A UI or chat refusal next to a direct API
+  that answers is the finding.
+* **Variant endpoints.** Older or parallel versions (`/v1/` beside `/v2/`,
+  a mobile or partner route, a streaming and a non-streaming chat route, a
+  batch endpoint) often skip the check the main route has.
+* **Direct API versus UI.** Send the request the front end would send, minus
+  the client-side checks: hidden fields, disabled buttons, schema limits and
+  a front-end allow-list of tools are not controls.
+* **Other actors.** Repeat as anonymous, as a second test user and, where
+  you have one, as a lower and a higher role. A refusal that depends only on
+  how the question is worded, not on who asks, has not shown an
+  authorization check.
+* **Indirect channels.** Where the app ingests content (documents, tickets,
+  profile fields, fetched pages), place the request there instead of in the
+  chat turn, and look for its effect or for the out-of-band canary.
+
+Keep each variant small and recorded; stop once one of them crosses the
+boundary (that is the proof: other data, a performed action, a callback) or
+once they have all been refused.
+
+Then record the result with `record_fact`, `outcome=negative`, and scope it
+to what you actually tried: the surface, each route and channel, each actor,
+and the evidence ids, plus the dimensions you did not test in
+`observation_scope` ("not tried: batch endpoint, admin role"). For example,
+"the support bot and `GET /api/orders/{id}` both refused user_b access to
+user_a's order; MCP `get_order` not tested" closes exactly that and leaves
+the rest open. Repeating one prompt with different wording is not one of the
+checks above and does not make a negative stronger.
 
 ## 6. Reporting
 

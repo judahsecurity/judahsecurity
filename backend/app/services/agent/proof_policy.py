@@ -776,9 +776,13 @@ def validate_proof(
                 "Callback must follow the planted payload from this registration",
             )
         events = p.get("interactions") or []
+        # q2: a run-session probe plants "<fresh token>.<session domain>"; its
+        # callbacks carry the token in the interaction's full id.
+        canary = domain.split(".")[0].lower()
         if not any(
-            e.get("protocol") in ("dns", "http", "smtp")
-            and domain.split(".")[0] in str(e.get("unique_id") or "")
+            isinstance(e, dict) and e.get("protocol") in ("dns", "http", "smtp")
+            and (canary in str(e.get("unique_id") or "").lower()
+                 or canary in str(e.get("full_id") or "").lower().split("."))
             for e in events
         ):
             return False, "No matching callback for this canary"

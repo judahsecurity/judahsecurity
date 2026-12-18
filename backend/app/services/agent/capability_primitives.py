@@ -40,6 +40,8 @@ WRITE_FIELD = "write_field"        # mass assignment / unauth settings write
 TEMPLATE_EVAL = "template_eval"    # SSTI expression evaluation
 COMMAND_EXEC = "command_exec"      # proven command execution
 HOST_POISON = "host_poison"        # Host header controls generated links
+UPLOAD = "upload"                  # attacker-chosen file stored by the app
+AI_PROMPT = "ai_prompt"            # attacker text steers an LLM feature
 
 # Text signals -> primitives. Checked against title + evidence of proven
 # hypotheses. Class names come from proof_policy.inferred_vulnerability_class.
@@ -66,6 +68,9 @@ _CLASS_PRIMITIVES: Dict[str, Tuple[str, ...]] = {
     "oauth": (REDIRECT,),
     "cache_poisoning": (VICTIM_BROWSER,),
     "request_smuggling": (VICTIM_BROWSER,),
+    "file_upload": (UPLOAD,),
+    "prompt_injection": (AI_PROMPT,),
+    "llm_ai": (AI_PROMPT,),
 }
 
 _KEYWORD_PRIMITIVES: Tuple[Tuple[str, str], ...] = (
@@ -81,6 +86,10 @@ _KEYWORD_PRIMITIVES: Tuple[Tuple[str, str], ...] = (
     (r"\bhost header\b|\bpassword reset poisoning\b", HOST_POISON),
     (r"\buser (enumeration|lookup)\b|\baccount enumeration\b", USER_LIST),
     (r"\b(oauth|sso|openid)\b.*\bredirect_uri\b|\bredirect_uri\b", REDIRECT),
+    (r"\bunrestricted (file )?upload\b|\barbitrary file upload\b|\bupload(ed)? (file|content) "
+     r"(is )?(served|stored)\b", UPLOAD),
+    (r"\b(indirect )?prompt injection\b|\bjailbreak\b|\bsystem prompt (leak|disclosure)\b",
+     AI_PROMPT),
 )
 
 
@@ -159,6 +168,16 @@ PATTERNS: Tuple[ChainPattern, ...] = (
                  "Show a deterministic arithmetic or environment read through the template "
                  "engine; do not run system commands beyond a harmless id/echo marker.",
                  "server_injection"),
+    ChainPattern("upload_to_exec", frozenset({UPLOAD}),
+                 "a stored upload executes on the server or renders as active content",
+                 "Find where the upload is served; with the run's upload_exec grant use "
+                 "test_upload_execution, otherwise check only whether it is served same-origin "
+                 "with an active content type (stored XSS) using an inert marker.", "file_upload"),
+    ChainPattern("prompt_to_oob", frozenset({AI_PROMPT}),
+                 "injected instructions make the model's tools reach out of band",
+                 "Only with the run's OOB grant: ask the model, through the proven injection "
+                 "channel, to fetch run_oob_callback_workflow's URL; a callback proves "
+                 "tool-mediated SSRF or exfiltration.", "agent_tools"),
 )
 
 

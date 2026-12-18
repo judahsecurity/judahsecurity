@@ -75,6 +75,10 @@ _REGISTRANTS = (
     "app.services.agent.run_pause",
     "app.services.agent.run_trace_window",
     "app.services.agent.side_questions",
+    # q2: passive lead books and the run's late-OOB watcher.
+    "app.services.agent.passive_signals",
+    "app.services.agent.oob_late",
+    "app.services.agent.stagnation",
 )
 
 

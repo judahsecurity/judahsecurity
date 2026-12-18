@@ -960,6 +960,31 @@ class Settings(BaseSettings):
     # is bounded, read-only and only appears when facts declare untested
     # dimensions (observation_blindspots.py).
     AGENT_PLANNER_BLINDSPOTS: bool = True
+    # q2 (T75): passive leads from this run's recorded traffic (reflected
+    # parameters, SQL/template/stack errors, source maps, credentialed CORS
+    # reflection, unsigned or placeholder-signed JWTs, session cookie flags,
+    # secret-shaped leaks) in the planner input, 10 new per round, framed as
+    # data; never evidence (passive_signals.py). On: bounded and read-only.
+    AGENT_PASSIVE_LEADS: bool = True
+    # q2 (T76): actor model over recorded traffic (logins, renewed cookies,
+    # JWT subjects) -> refused-only and single-actor access-gap leads; marks
+    # matching identity-matrix cells as priority (access_gaps.py).
+    AGENT_PASSIVE_ACCESS_GAPS: bool = True
+    # q2 (T77): with the run's OOB grant only, one owner-bound Interactsh
+    # session per run with a fresh token per probe, polled in the background
+    # with backoff for the run's lifetime; late callbacks are recorded and
+    # wake the planner (oob_late.py). Inert without AGENT_ALLOW_OOB_CALLBACKS
+    # or the operator's oob_callbacks_allowed policy.
+    AGENT_OOB_LATE_CALLBACKS: bool = True
+    AGENT_OOB_LATE_MAX_SECONDS: int = 14400
+    # q2 (E89): host-scoped complete and one-step-away capability chains from
+    # proven results in the planner input (chain_perceptor.py). Planner only.
+    AGENT_PLANNER_CHAIN_LEADS: bool = True
+    # q2 (E90): planner-only pivot warning when a host or direction keeps
+    # running without new facts, coverage or candidates (stagnation.py).
+    # Advice only: it never stops the run.
+    AGENT_STAGNATION_WARNING: bool = True
+    AGENT_STAGNATION_HOST_ATTEMPTS: int = 6
     # h1: compact planner control-state view. The commander's turn keeps
     # goals, queue state, frontier counts, findings, coverage, guard state and
     # the blind-spot block, and drops historical lists (facts, proven

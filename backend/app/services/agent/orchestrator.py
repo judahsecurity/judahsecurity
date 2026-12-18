@@ -883,18 +883,30 @@ class AgentOrchestrator:
 
         compact = planner_view.compact_enabled()
 
+        def _framed(block: str) -> str:
+            # q2: checkpoint reasons and capability objects are model-written
+            # and can quote target text; keep the heading, frame the rows.
+            if not block:
+                return ""
+            from app.services.agent.content_shield import frame_untrusted
+
+            head, _sep, body = block.partition("\n")
+            if not head.startswith("## ") or not body.strip():
+                return frame_untrusted(block)
+            return f"{head}\n{frame_untrusted(body)}"
+
         def _build() -> str:
             from app.services.agent import asset_frontier, capability_ledger
 
-            capabilities = capability_ledger.format_block(
-                capability_ledger.list_capabilities(int(org_id), str(session_id)))
+            capabilities = _framed(capability_ledger.format_block(
+                capability_ledger.list_capabilities(int(org_id), str(session_id))))
             frontier = asset_frontier.frontier_for_manager(
                 self.tool_manager, int(org_id), str(session_id))
             if compact:
                 # h1: counts and guard state only; lists are pulled on demand.
                 return planner_view.compact_memory_block(
                     int(org_id), str(session_id), frontier, capabilities)
-            parts = [exploration_graph.planning_waits_block(int(org_id), str(session_id))]
+            parts = [_framed(exploration_graph.planning_waits_block(int(org_id), str(session_id)))]
             parts.append(capabilities)
             parts.append(asset_frontier.frontier_block(frontier))
             return "\n\n".join(p for p in parts if p)
@@ -918,6 +930,39 @@ class AgentOrchestrator:
                 observation_blindspots.block_for_session, org_id, session_id)
         except Exception:
             logger.debug("observation blind spots skipped", exc_info=True)
+            return ""
+
+    async def _q2_planner_block(self, state: Any, org_id: Any, session_id: Any) -> str:
+        """q2 planner-only data blocks for this turn: passive traffic leads
+        (T75/T76), late OOB callbacks (T77), host-scoped chain leads (E89) and
+        the stagnation warning (E90). "" when all are off/empty or on error."""
+        if not org_id or not session_id:
+            return ""
+        manager = self.tool_manager
+        brain = (state.get("engagement_brain") if isinstance(state, dict) else None) \
+            or getattr(manager, "_engagement_brain", None) or {}
+
+        def _build() -> str:
+            from app.services.agent import chain_perceptor, oob_late, passive_signals, stagnation
+            from app.services.agent.content_shield import DataEnvelope
+
+            env = DataEnvelope()
+            parts = []
+            if manager is not None and passive_signals.enabled():
+                page, remaining, book = passive_signals.next_page(manager)
+                parts.append(passive_signals.render(page, remaining, env))
+                if book is not None:
+                    book.commit()
+            parts.append(oob_late.render_notes(oob_late.drain_notes(org_id, session_id), env))
+            if chain_perceptor.has_proven(brain):
+                parts.append(chain_perceptor.block_for_brain(brain, env))
+            parts.append(stagnation.commander_block(org_id, session_id, brain, env))
+            return "\n\n".join(p for p in parts if p)
+
+        try:
+            return await asyncio.to_thread(_build)
+        except Exception:
+            logger.debug("q2 planner blocks skipped", exc_info=True)
             return ""
 
     def _unavailable_tools_note(self) -> str:
@@ -2720,6 +2765,10 @@ class AgentOrchestrator:
                               if state.get("mode") != "pilot" else "")
             if blindspot_text:
                 combined_knowledge = f"{combined_knowledge}\n\n{blindspot_text}"
+            q2_text = (await self._q2_planner_block(state, org_id, session_id)
+                       if state.get("mode") != "pilot" else "")
+            if q2_text:
+                combined_knowledge = f"{combined_knowledge}\n\n{q2_text}"
             if compact_view:
                 combined_knowledge = f"{combined_knowledge}\n\n{planner_view.turn_note(True)}"
 
