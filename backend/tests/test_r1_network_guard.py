@@ -97,3 +97,46 @@ def test_a_subprocess_python_client_is_caught(caught):
 @pytest.mark.allow_network
 def test_allow_network_marker_lifts_the_socket_guard():
     assert guard._net_state["allowed"] is True
+
+
+# -- s4: name lookups ---------------------------------------------------------------
+
+
+def test_lookup_of_a_non_loopback_name_is_refused_and_recorded(caught):
+    for call in (lambda: socket.getaddrinfo("app.example.com", 443),
+                 lambda: socket.gethostbyname("app.example.com"),
+                 lambda: socket.gethostbyname_ex("app.example.com"),
+                 lambda: socket.gethostbyaddr("192.0.2.10")):
+        with pytest.raises(socket.gaierror, match="test network guard"):
+            call()
+    with guard._net_lock:
+        found = list(guard._net_violations)
+    kinds = [k for _t, k, _d in found[-4:]]
+    assert kinds == ["dns", "dns", "dns", "dns-reverse"]
+    assert "app.example.com" in found[-4][2]
+
+
+def test_async_lookups_go_through_the_guard(caught):
+    import asyncio
+
+    async def resolve():
+        return await asyncio.get_running_loop().getaddrinfo("app.example.com", 80)
+
+    with pytest.raises(socket.gaierror):
+        asyncio.run(resolve())
+    with guard._net_lock:
+        assert guard._net_violations[-1][1] == "dns"
+
+
+def test_loopback_names_and_literal_addresses_resolve(caught):
+    assert socket.getaddrinfo("localhost", 80)
+    assert socket.getaddrinfo("127.0.0.1", 80)
+    assert socket.getaddrinfo("192.0.2.10", 80, flags=socket.AI_NUMERICHOST)
+    assert socket.getaddrinfo(None, 0, flags=socket.AI_PASSIVE)
+    assert socket.gethostbyname("localhost").startswith("127.")
+    assert socket.getaddrinfo(socket.gethostname(), 0)
+    with guard._net_lock:
+        mine = [k for t, k, _d in guard._net_violations
+                if t and t.endswith("test_loopback_names_and_literal_addresses_resolve")]
+    assert mine == []
+

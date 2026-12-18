@@ -127,31 +127,46 @@ def test_caps_input_size_and_exit():
 
 
 def test_ring_buffer_drops_oldest_and_strips_ansi():
+    """The ring's semantics, fed directly (s4: deterministic; the old form
+    waited for a real shell loop against a 20 s wall clock, which a starved
+    or broken reader turned into a timeout)."""
+    spawned = pty_shell.Spawned(-1, 0, lambda: {"killed": 0}, lambda: None)
+    shell = pty_shell.Shell("pty-ring-000001", KEY, "", spawned, 4096, time.time)
+    lines = b"".join(b"line-%d-padpadpadpad\r\n" % i for i in range(400)) + b"DONE\r\n$ "
+    for k in range(0, len(lines), 1000):  # arrives in reads of any size
+        shell.feed(lines[k:k + 1000])
+    result = shell.read(wait_ms=0, max_bytes=65536)
+    output = pty_shell.strip_ansi(result["data"].decode())
+    assert result["dropped_bytes"] == len(lines) - 4096 > 0
+    assert output.endswith("DONE\n$ ") and "line-0-" not in output
+    assert len(result["data"]) == 4096
+    assert shell.read(wait_ms=0, max_bytes=65536)["data"] == b""  # one cursor
+    assert pty_shell.strip_ansi("\x1b[31mred\x1b[0m\r\nok\x1b]0;title\x07\rx") == "red\nokx"
+
+
+def test_real_pty_output_overflows_the_ring():
     manager = pty_shell.ShellManager(_real_spawn, _limits(buffer_bytes=4096))
-    manager.open("pty-ring-000001", KEY, {})
-    manager.send("pty-ring-000001", KEY, "i=0; while [ $i -lt 400 ]; do echo line-$i-padpadpadpad; "
+    manager.open("pty-ring-000002", KEY, {})
+    manager.send("pty-ring-000002", KEY, "i=0; while [ $i -lt 400 ]; do echo line-$i-padpadpadpad; "
                                          "i=$((i+1)); done; echo DONE")
-    # Wait (without consuming output) until the loop has finished, so a
-    # loaded machine does not cut the output short. s4: woken by every byte
-    # the reader feeds (no polling window to miss), and the marker is the
-    # last output, so the ring's drops (oldest bytes first) never split it.
-    # The wait ends early if the reader stops: before s4 a pty fd numbered
-    # 1024 or more (a long xdist worker) made select() fail, the reader quit
-    # and the marker never came, which read as a 20 s timeout.
-    shell = manager._get("pty-ring-000001", KEY)
+    # Wait (without consuming output) until the loop has finished. Woken by
+    # every byte the reader feeds, so there is no polling window to miss; the
+    # marker is the last output, so the ring's drops (oldest first) never
+    # split it; and the wait ends at once if the reader stops (before s4 a
+    # pty fd numbered 1024 or more made select() fail and the reader quit).
+    shell = manager._get("pty-ring-000002", KEY)
 
     def finished():
         return shell.eof or re.search(rb"\nDONE\r?\n", bytes(shell.buf)) is not None
 
     with shell.cond:
-        assert shell.cond.wait_for(finished, timeout=60), "the loop produced no DONE marker"
+        assert shell.cond.wait_for(finished, timeout=20), "the loop produced no DONE marker"
     assert not shell.eof, "the shell's reader stopped before the loop finished"
-    result = manager.read("pty-ring-000001", KEY, wait_ms=2000, max_bytes=65536)
+    result = manager.read("pty-ring-000002", KEY, wait_ms=2000, max_bytes=65536)
     assert result["dropped_bytes"] > 0
     assert "DONE" in result["output"] and "line-0-" not in result["output"]
     assert len(result["output"].encode()) <= 4096
-    manager.close("pty-ring-000001", KEY)
-    assert pty_shell.strip_ansi("\x1b[31mred\x1b[0m\r\nok\x1b]0;title\x07\rx") == "red\nokx"
+    manager.close("pty-ring-000002", KEY)
 
 
 def test_shell_works_when_its_pty_fd_is_above_select_limit():
