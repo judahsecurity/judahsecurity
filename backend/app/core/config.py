@@ -432,6 +432,9 @@ class Settings(BaseSettings):
     # Below this share of the run's time or spend, only follow-through work
     # (finding follow-ups, chains, deeper investigation) is dispatched. 0 = off.
     AGENT_ENDGAME_FRACTION: float = 0.25
+    # Close a new hypothesis card that only repeats a killed one
+    # (scoped_negatives.py); reopening needs reopen_reason + new_evidence.
+    AGENT_KILLED_VARIANT_GUARD: bool = True
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;

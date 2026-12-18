@@ -1527,12 +1527,17 @@ INSTRUCTIONS:
      "key_findings": ["bullet", "bullet", "bullet"],
      "verdict": "proven|killed|blocked|retry|inconclusive",
      "hypothesis_ids": ["id from the directive"],
-     "hypothesis_results": [{{"hypothesis_id": "one id", "verdict": "killed|blocked|inconclusive|retry", "evidence_ids": ["execution-owned evidence_id"], "evidence": "what this specific test established"}}],
+     "hypothesis_results": [{{"hypothesis_id": "one id", "verdict": "killed|blocked|inconclusive|retry", "evidence_ids": ["execution-owned evidence_id"], "evidence": "what this specific test established", "close_reason": "for killed: negative_sweep|waf_block|auth_wall|not_present|state_changed|out_of_scope", "observation_scope": {{"host": "...", "path": "/...", "method": "GET", "identity": "anonymous", "status_code": 403, "untested_dimensions": ["identity:admin", "method:POST"]}}}}],
      "evidence": "tool-backed proof only — quote tool output, never imagined",
      "spawn": ["optional specialist names to enqueue, e.g. graphql_api"],
      "rewrite_hint": "if retry: what to try differently",
      "leads": [{{"method": "GET", "url": "in-scope URL a tool result revealed", "why": "one line", "evidence_ids": ["evidence_id of that tool result"]}}]
    }}
+
+   A kill rules out only the scope you tested: fill observation_scope with the
+   host, path, method and identity you used, and list in untested_dimensions
+   what you did not try (other identities or roles, methods, content types,
+   parameter locations). A 403 as anonymous says nothing about a logged-in user.
 
    leads: endpoints outside your lane that a tool result revealed (a path in an
    error, a hidden API, a linked admin route). Do not test them; hand them off.

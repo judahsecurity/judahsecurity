@@ -48,6 +48,12 @@ class Hypothesis:
     cwe_ids: List[str] = field(default_factory=list)
     capec_ids: List[str] = field(default_factory=list)
     owasp: str = ""
+    # Closed-hypothesis discipline (scoped_negatives.py): why a kill closed the
+    # card, the exact scope it was observed under, and why it was reopened.
+    close_reason: str = ""
+    observation_scope: Dict[str, Any] = field(default_factory=dict)
+    closed_at: str = ""
+    reopen_reason: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -2859,23 +2865,68 @@ def update_hypothesis(
     *,
     status: Optional[str] = None,
     evidence: Optional[str] = None,
+    close_reason: Optional[str] = None,
+    observation_scope: Optional[Dict[str, Any]] = None,
+    reopen_reason: Optional[str] = None,
 ) -> Optional[Hypothesis]:
+    """Change a card's status. Callers enforce who may kill or reopen.
+
+    A kill records ``close_reason`` and, when given, ``observation_scope``
+    (scoped_negatives.py): coverage then records the kill for that method and
+    identity only, and untested dimensions keep it visible as a blindspot.
+    """
+    from app.services.agent.scoped_negatives import (
+        describe_scope,
+        normalize_close_reason,
+        normalize_observation_scope,
+    )
+
     for h in brain.hypotheses:
         if h.id == hypothesis_id or h.title == hypothesis_id:
+            previous = h.status
             if status:
                 h.status = status
             if evidence is not None:
                 h.evidence = evidence[:2000]
-            h.updated_at = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(timezone.utc).isoformat()
+            h.updated_at = now
+            scope: Dict[str, Any] = {}
+            if status == "killed":
+                h.close_reason = normalize_close_reason(close_reason)
+                scope = normalize_observation_scope(observation_scope)
+                h.observation_scope = scope
+                h.closed_at = now
+            elif status in ("open", "in_progress") and previous == "killed":
+                h.reopen_reason = str(reopen_reason or "")[:500]
+                h.close_reason = ""
+                h.closed_at = ""
             if status in ("proven", "killed"):
                 cov_status = "finding" if status == "proven" else "tested_clean"
-                record_surface_coverage(
-                    brain,
-                    path=h.target or brain.target,
-                    status=cov_status,
-                    reason=f"hypothesis {h.id} {status}",
-                    hypothesis_id=h.id,
-                )
+                if scope:
+                    untested = scope.get("untested_dimensions") or []
+                    reason = f"hypothesis {h.id} killed for {describe_scope(scope)}"
+                    if untested:
+                        reason += f"; untested: {', '.join(untested)}"
+                    record_surface_coverage(
+                        brain,
+                        method=scope.get("method") or "GET",
+                        path=scope.get("path") or h.target or brain.target,
+                        host=scope.get("host") or "",
+                        status=cov_status,
+                        reason=reason,
+                        hypothesis_id=h.id,
+                        identity=scope.get("identity") or h.identity or "anonymous",
+                        test_type=h.methodology_id or h.specialist,
+                        parameter=h.parameter,
+                    )
+                else:
+                    record_surface_coverage(
+                        brain,
+                        path=h.target or brain.target,
+                        status=cov_status,
+                        reason=f"hypothesis {h.id} {status}",
+                        hypothesis_id=h.id,
+                    )
             brain.next_steps = _derive_next_steps(brain)
             return h
     return None
@@ -3136,6 +3187,13 @@ def format_engagement_brain_for_prompt(
         lines.append("Proven:")
         for h in proven[:6]:
             lines.append(f"  - {h.title} ({h.evidence[:120]})")
+
+    try:
+        from app.services.agent.scoped_negatives import format_blindspots
+
+        lines.extend(format_blindspots(brain))
+    except Exception:
+        pass
 
     pending_cands = [
         c for c in (brain.candidates or [])

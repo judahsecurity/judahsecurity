@@ -190,6 +190,14 @@ def _hyp_status_to_node(status: str) -> str:
 def sync_graph_from_brain(brain: Any) -> PenetrationTaskGraph:
     """Upsert nodes from hypotheses, apply default deps, recompute ready/blocked."""
     existing = graph_from_dict(getattr(brain, "task_graph", None) or {})
+    try:
+        # A card that only repeats a killed direction is closed before it is
+        # scheduled (scoped_negatives.py, AGENT_KILLED_VARIANT_GUARD).
+        from app.services.agent.scoped_negatives import suppress_killed_variants
+
+        suppress_killed_variants(brain)
+    except Exception:
+        pass
     hyps = list(getattr(brain, "hypotheses", None) or [])
     by_id = {h.id: h for h in hyps}
 
@@ -750,6 +758,7 @@ def apply_executor_summary(
             continue
         verdict = result.get("verdict")
         evidence = str(result.get("evidence") or "")[:2000]
+        close_kwargs: Dict[str, Any] = {}
         node.evidence_ids = [str(item) for item in result.get("evidence_ids", [])][:50]
         weak_reason = (
             weak_negative_reason(result, summary)
@@ -766,6 +775,10 @@ def apply_executor_summary(
             _append_recheck_to_hypothesis(brain, node.id, node.rewritten_test)
         elif verdict == "killed" and result.get("evidence_ids") and evidence:
             node.status, hyp_status = NODE_KILLED, "killed"
+            close_kwargs = {
+                "close_reason": result.get("close_reason"),
+                "observation_scope": result.get("observation_scope"),
+            }
         elif verdict == "blocked":
             node.status, hyp_status = NODE_BLOCKED, "open"
         else:
@@ -773,7 +786,7 @@ def apply_executor_summary(
             node.status, hyp_status = NODE_RETRY, "in_progress"
         node.evidence = evidence
         _release_lease(node)
-        update_hypothesis(brain, node.id, status=hyp_status, evidence=evidence)
+        update_hypothesis(brain, node.id, status=hyp_status, evidence=evidence, **close_kwargs)
 
     _recompute_readiness(graph)
     brain.task_graph = graph.to_dict()

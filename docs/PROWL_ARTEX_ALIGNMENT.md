@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a shipped). Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a and 7b shipped). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -748,6 +748,39 @@ as is.
 | `fact_scope.go`, `observation_blindspots.go`: a negative fact carries `observation_scope` (host, path, method, actor, status, `untested_dimensions`). It rules out only that tuple. Negatives that still have untested dimensions are shown to the planner after they leave the recent window. | `engagement_brain.update_hypothesis(status="killed")` marks the card's whole `target` path `tested_clean` in surface coverage, whatever identity and method were used. One 403 as `anonymous` closes the path for every identity. | Add optional `observation_scope` to `update_hypothesis` and to `hypothesis_results` in the specialist contract. Record `tested_clean` only for that (method, identity) on the surface. Render the kills that still have `untested_dimensions` in `format_engagement_brain_for_prompt` as a "blindspots" list. |
 | `hypothesis.go`: closing a hypothesis needs a `close_reason`. `add_intent` refuses a variant of a closed hypothesis unless the call gives `new_evidence` and `reopen_reason`. | A kill needs the card's own HTTP evidence ids (good). `ensure_spawned_hypotheses` and the observation seeders check only card id and whether the same specialist has an open card, so a new card on a killed direction can come back with a different id. | Require a short `close_reason` category on kill (`negative_sweep`, `waf_block`, `auth_wall`, `not_present`, `state_changed`). Make the seeders skip a card whose (host, path, class) matches a killed card unless the new observation is newer than the kill and is named as `new_evidence`. |
 | Planner re-examines a weak negative (inferred, single probe, no evidence) at most once, then respects it. | No rule. | Mark kills backed by a single request as `weak`. Allow one re-test node per weak kill. |
+
+**7b shipped** — `scoped_negatives.py`. The weak-negative re-check row was
+already in place (`AGENT_RECHECK_WEAK_NEGATIVES`, `TaskNode.rechecked`), so
+7b added the other two rows.
+
+- **Scoped kills.** `update_hypothesis` (the brain function, the commander
+  tool and the specialist `hypothesis_results` contract) takes
+  `close_reason` (`negative_sweep`, `waf_block`, `auth_wall`, `not_present`,
+  `state_changed`, `out_of_scope`; anything else is stored as `unspecified`)
+  and `observation_scope` (`host`, `path` or `url`, `method`, `identity`,
+  `status_code`, `untested_dimensions`). With a scope, the coverage row is
+  recorded for that method with a check for that identity, test type
+  (methodology or specialist) and parameter, and its reason names the
+  untested dimensions. Without a scope, coverage is recorded as before.
+  `Hypothesis` gained `close_reason`, `observation_scope`, `closed_at` and
+  `reopen_reason`.
+- **Blindspots.** Killed cards whose scope still lists untested dimensions
+  are shown in the commander's brain view under "Blindspots", newest first,
+  at most 8. They are advisory, as in ARTEX: they don't change coverage
+  status or block completion.
+- **Killed-variant guard** (`AGENT_KILLED_VARIANT_GUARD`, on).
+  `sync_graph_from_brain` first closes any open card created after a kill
+  with the same target (host+path), specialist, parameter and identity, and
+  the same or an unset methodology, as `variant_of_killed`, so it is never
+  scheduled. Exempt: cards with a parent finding, `finding`/`chain`/`manual`
+  cards, reopened cards, cards older than the kill, and kills that left
+  untested dimensions.
+- **Reopen rule.** The `update_hypothesis` tool refuses to move a killed card
+  back to `open`/`in_progress` without both `reopen_reason` and
+  `new_evidence`. Both are recorded on the card.
+
+The specialist system prompt now asks for the scope of every kill ("a 403 as
+anonymous says nothing about a logged-in user").
 
 #### 7c. Leads that come from code instead of the model
 

@@ -12176,8 +12176,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         status: str,
         evidence: str = "",
         evidence_ids: Optional[List[str]] = None,
+        close_reason: str = "",
+        observation_scope: Optional[Dict[str, Any]] = None,
+        reopen_reason: str = "",
+        new_evidence: str = "",
     ) -> str:
-        """Mark a hypothesis open|in_progress|proven|killed with evidence."""
+        """Mark a hypothesis open|in_progress|proven|killed with evidence.
+
+        A kill may name close_reason (negative_sweep, waf_block, auth_wall,
+        not_present, state_changed, out_of_scope) and observation_scope
+        {host, path, method, identity, status_code, untested_dimensions}: it
+        then rules out only that scope. Reopening a killed card needs
+        reopen_reason and new_evidence.
+        """
         from app.services.agent.engagement_brain import (
             engagement_brain_from_dict,
             update_hypothesis as _update,
@@ -12199,7 +12210,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
-        hyp = _update(brain, hypothesis_id, status=status, evidence=evidence)
+        from app.services.agent.scoped_negatives import reopen_error
+
+        card = next((h for h in brain.hypotheses
+                     if h.id == hypothesis_id or h.title == hypothesis_id), None)
+        refused = reopen_error(card, status, reopen_reason, new_evidence) if card else None
+        if refused:
+            return json.dumps({"error": refused})
+        if card is not None and card.status == "killed" and status in ("open", "in_progress"):
+            evidence = (f"Reopened: {reopen_reason.strip()}. New evidence: "
+                        f"{new_evidence.strip()}. {evidence}").strip()
+        hyp = _update(brain, hypothesis_id, status=status, evidence=evidence,
+                      close_reason=close_reason, observation_scope=observation_scope,
+                      reopen_reason=reopen_reason)
         if not hyp:
             return json.dumps(
                 {"error": f"hypothesis not found: {hypothesis_id}", "known": [h.id for h in brain.hypotheses]},
