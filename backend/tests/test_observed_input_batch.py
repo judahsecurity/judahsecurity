@@ -839,7 +839,15 @@ def test_positive_probe_survives_failed_candidate_submission_for_scheduler_retry
          "success": False},
     ]
     # Candidate handoff retries are exhausted; other unprobed classes on the
-    # same observed input must still get their own first pass.
+    # same observed input must still get their own first pass. s7: the
+    # server-side classes (SSTI, command injection, traversal) are screened
+    # inside the deterministic batch before any model follow-up.
+    followup = forced_next_step(state)
+    assert followup["tool_name"] == "probe_observed_input_batch"
+    for cell in state["engagement_brain"]["coverage_cells"]:
+        if cell["test_type"] in {"ssti", "command_injection", "path_traversal"}:
+            cell.update(status="tested_clean", first_pass_outcome="tested_clean",
+                        first_pass_evidence_id="screen-receipt")
     followup = forced_next_step(state)
     assert followup["tool_name"] == "fireteam_dispatch"
     assert followup["tool_args"]["mode"] == "coverage_followup"
@@ -857,7 +865,8 @@ def test_scoped_service_proof_does_not_enter_local_verifier_queue():
                 "source": "browser_traffic", "artifact_id": "capture-1", "testable": True,
             }])
             for cell in brain.coverage_cells:
-                if cell["test_type"] == "xss":
+                # s7 server-side screen cells are covered in test_s7_param_classes.
+                if cell["test_type"] in {"xss", "ssti", "command_injection", "path_traversal"}:
                     cell["status"] = "skipped"
             self._engagement_brain = brain.to_dict()
             self._capability_map = {"target": "https://app.test"}
@@ -1283,7 +1292,8 @@ def test_eighteen_inputs_receive_both_class_first_pass_outcomes():
         asyncio.run(run_observed_input_batch(manager, max_checks=4))
     funnel = parameter_test_funnel(manager._engagement_brain)
     assert len(manager.calls) == 18 + 18 * 6  # SQLi once and six XSS variants per input
-    assert funnel["inputs"] == 18 and funnel["checks"] == 54
+    # s7: each input also carries SSTI, command injection and traversal cells.
+    assert funnel["inputs"] == 18 and funnel["checks"] == 108
     assert funnel["attempted"] == funnel["probed"] == 36
     assert not pending_first_pass_cells(manager._engagement_brain)
     assert funnel["by_class"]["sqli"]["probed"] == 18

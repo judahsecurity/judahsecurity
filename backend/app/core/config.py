@@ -726,6 +726,15 @@ class Settings(BaseSettings):
     # Run the bounded SQLi/XSS first pass on inputs while execute_deep_crawl is
     # still mapping, instead of only after it returns (streaming_first_pass.py).
     AGENT_STREAMING_FIRST_PASS: bool = False
+    # s7: every body/query input gets the baseline server-side classes (SQLi,
+    # XSS, command injection, path traversal, SSTI), whatever its name; names
+    # and observed value shapes only rank them (vulnerability_catalog.py).
+    AGENT_PARAM_CLASS_BASELINE: bool = True
+    # s7: the observed-input batch also screens SSTI / command injection /
+    # traversal cells without a model: one control plus one probe per class,
+    # escalating to the full recipes only on a signal (server_injection_screen.py).
+    AGENT_SERVER_INJECTION_SCREEN: bool = True
+    AGENT_SERVER_INJECTION_SCREEN_MAX_INPUTS: int = 12
     # Event-driven LLM planner + parallel specialist workers over first-pass
     # signals (hunt_engine.py). Off by default; the model calls run_hunt_engine.
     AGENT_HUNT_ENGINE: bool = False

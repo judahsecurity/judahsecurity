@@ -282,3 +282,151 @@ def injection_proof_valid(row: dict) -> bool:
     if len(nonce) < MIN_MARKER_LENGTH:
         return False
     return int(row.get("requests_sent") or 0) >= 2
+
+
+# ---------------------------------------------------------------------------
+# Differential screen (s7): one control and one benign probe per class.
+#
+# Every observed input gets SSTI, command injection and path traversal cells,
+# whatever its name. Running the full recipe list on each would cost up to
+# five requests per class per input. The screen sends one shared inert control
+# and one probe per class instead:
+#
+# * the SSTI probe carries all four expression syntaxes at once, and the
+#   command probe both the substitution and the separator form, so a plain
+#   evaluating sink shows the computed product right away;
+# * the traversal probe asks for /etc/passwd through ``../``.
+#
+# A class whose probe shows its signal, or whose response differs from the
+# control in a way reflection cannot explain (status class, an error
+# signature, a body that differs once every echo of the sent values is
+# removed), escalates to ``probe_injection`` with its full recipe list, which
+# records the receipt the independent verifier replays. Everything else is
+# closed by the screen.
+# ---------------------------------------------------------------------------
+
+SCREEN_SSTI = "{{{{{a}*{b}}}}}${{{a}*{b}}}<%= {a}*{b} %>#{{{a}*{b}}}"
+SCREEN_CMDI = "`expr {a} \\* {b}`;expr {a} \\* {b}"
+SCREEN_TRAVERSAL = "../../../../../../../../etc/passwd"
+SCREEN_ORDER = ("ssti", "command_injection", "path_traversal")
+
+# Error text a probe can provoke and an inert control should not.
+_SCREEN_ERRORS = re.compile(
+    rb"TemplateSyntaxError|UndefinedError|jinja2|Twig[_\\]Error|freemarker|"
+    rb"ParseException|TemplateError|Liquid error|Smarty|Velocity|Mako|"
+    rb"ActionView::Template::Error|SyntaxError|Traceback \(most recent call last\)|"
+    rb"sh: \d+:|/bin/(?:ba)?sh|command not found|syntax error|unexpected EOF|"
+    rb"No such file or directory|failed to open stream|Permission denied|"
+    rb"FileNotFoundException|java\.io\.|System\.IO\.|open_basedir|include\(|"
+    rb"Internal Server Error|Exception:", re.I)
+
+
+def screen_value(test_type: str, a: int = 0, b: int = 0) -> str:
+    if test_type == "ssti":
+        return SCREEN_SSTI.format(a=a, b=b)
+    if test_type == "command_injection":
+        return SCREEN_CMDI.format(a=a, b=b)
+    if test_type == "path_traversal":
+        return SCREEN_TRAVERSAL
+    raise ValueError("Unsupported screen class")
+
+
+def _echo_forms(value: str) -> list[bytes]:
+    """The ways a server commonly echoes a value back."""
+    import html as _html
+    import json as _json
+    from urllib.parse import quote, quote_plus
+
+    forms = {value, _html.escape(value, quote=True), _html.escape(value, quote=False),
+             quote(value, safe=""), quote_plus(value), _json.dumps(value)[1:-1],
+             _html.escape(_json.dumps(value)[1:-1], quote=True)}
+    return sorted((form.encode("utf-8", "replace") for form in forms if form),
+                  key=len, reverse=True)
+
+
+def _without_echo(body: bytes, values: list[str]) -> bytes:
+    for value in values:
+        for form in _echo_forms(value):
+            body = body.replace(form, b"")
+    return body
+
+
+def _status_class(status: int) -> int:
+    return status // 100 if status else 0
+
+
+def screen_injection(requests: dict, *, values: dict, allowed_origin: str,
+                     state: dict | None, nonce: str, factors: tuple[int, int],
+                     fetch=_fetch) -> dict:
+    """Send the shared control, then one probe per requested class.
+
+    ``requests`` maps ``"control"`` and each class in ``SCREEN_ORDER`` to an
+    already-built request (a URL for GET, a body for captured POSTs; the
+    caller's ``fetch`` knows which). ``values`` holds the raw value sent for
+    each key so echoes can be removed before comparing. The caller charges the
+    request budget. Bodies never leave this function; only digests do.
+    """
+    if not nonce or len(nonce) < MIN_MARKER_LENGTH or len(nonce) > 40 or not nonce.isalnum():
+        raise ValueError("A random alphanumeric nonce of at least 8 characters is required")
+    a, b = factors
+    if a < 10007 or b < 10007:
+        raise ValueError("Fresh random factors are required")
+    marker = str(a * b)
+    order = [name for name in SCREEN_ORDER if name in requests]
+    if "control" not in requests or not order:
+        raise ValueError("Control and at least one screen probe are required")
+    import time as _time
+
+    started = _time.monotonic()
+    c_status, c_body = fetch(requests["control"], allowed_origin=allowed_origin, state=state)
+    control_seconds = _time.monotonic() - started
+    sent = [str(value) for value in values.values()]
+    control_core = _stable_digest(_without_echo(c_body, sent))
+    control_errors = bool(_SCREEN_ERRORS.search(c_body))
+    control = {"status": c_status, "length": len(c_body),
+               "sha256": hashlib.sha256(c_body).hexdigest()[:16],
+               "signal": marker.encode() in c_body or any(
+                   pattern.search(c_body) for pattern in _FILE_SIGNATURES.values())}
+    rows = {}
+    for name in order:
+        started = _time.monotonic()
+        status, body = fetch(requests[name], allowed_origin=allowed_origin, state=state)
+        seconds = _time.monotonic() - started
+        if name == "path_traversal":
+            signal = bool(_FILE_SIGNATURES["passwd"].search(body))
+        else:
+            signal = marker.encode() in body
+        reasons = []
+        if signal and not control["signal"]:
+            reasons.append("signal")
+        if _status_class(status) != _status_class(c_status):
+            reasons.append("status")
+        if _SCREEN_ERRORS.search(body) and not control_errors:
+            reasons.append("error_text")
+        core = _stable_digest(_without_echo(body, sent))
+        if core != control_core:
+            reasons.append("body")
+        # A probe that takes far longer than the control is worth a closer look.
+        if seconds > control_seconds + 5:
+            reasons.append("timing")
+        rows[name] = {"status": status, "length": len(body),
+                      "sha256": hashlib.sha256(body).hexdigest()[:16],
+                      "signal": bool(signal and not control["signal"]),
+                      "differential": [r for r in reasons if r != "signal"],
+                      "escalate": bool(reasons), "_core": (status, core)}
+    # Input validation: when every probe, whatever its syntax, gets the very
+    # same answer (after echoes are removed) and none shows a signal, the
+    # change versus the control is the handler rejecting a non-matching value,
+    # not a class-specific sink. Do not escalate on that alone.
+    cores = {row["_core"] for row in rows.values()}
+    if (len(rows) >= 2 and len(cores) == 1
+            and not any(row["signal"] for row in rows.values())):
+        for row in rows.values():
+            if row["differential"]:
+                row["differential"].append("uniform_rejection")
+                row["escalate"] = "timing" in row["differential"]
+    for row in rows.values():
+        row.pop("_core", None)
+    return {"operation": "scoped_injection_screen", "requests_sent": 1 + len(order),
+            "control": control, "classes": rows, "marker_length": len(marker),
+            "finding": False}

@@ -41,6 +41,18 @@ def _candidate_value(field: str, current: Any) -> tuple[str, str, str] | None:
         return "authorization", replacement, "adjacent-object authorization check"
     if SEARCH_FIELDS.search(name):
         return "injection", "aegis-canary'", "non-destructive parser canary"
+    # s7: a field whose name says nothing (addr, doc, link, value, data) used
+    # to get no mutation at all. Fall back to the observed value's shape.
+    from app.services.agent.vulnerability_catalog import value_shape
+
+    shape = value_shape(current)
+    if shape in {"url", "hostname", "ip_address"}:
+        return "ssrf_redirect", "https://example.invalid/aegis-intruder", "URL-shaped value canary"
+    if shape in {"positive_integer", "uuid"}:
+        replacement = str(int(value) + 1) if value.isdigit() else "aegis-adjacent-object"
+        return "authorization", replacement, "adjacent-object authorization check"
+    if shape:
+        return "injection", "aegis-canary'", "non-destructive parser canary"
     return None
 
 

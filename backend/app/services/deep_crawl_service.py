@@ -2362,7 +2362,11 @@ async def _harvest(page):
             action: f.getAttribute('action') || '',
             method: (f.getAttribute('method') || 'GET').toUpperCase(),
             inputs: Array.from(f.querySelectorAll('input,select,textarea'))
-              .map(inputName).filter(Boolean).slice(0, 40)
+              .map(inputName).filter(Boolean).slice(0, 40),
+            // s7: upload forms by their control type, not their field names.
+            enctype: (f.getAttribute('enctype') || '').toLowerCase().slice(0, 60),
+            file_inputs: Array.from(f.querySelectorAll('input[type=file]'))
+              .map(inputName).filter(Boolean).slice(0, 10)
           }));
           const SKIP = new Set(
             ['hidden', 'submit', 'button', 'reset', 'checkbox', 'radio', 'file', 'image']);

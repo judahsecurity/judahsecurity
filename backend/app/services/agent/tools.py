@@ -2811,6 +2811,81 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         )
         return proof, context
 
+    async def _run_injection_screen(
+        self, cell: Dict[str, Any], url: str, parameter: str, classes: tuple,
+        nonce: str, factors: tuple, identity: str, *, scoped_origin: str,
+    ) -> tuple[dict, str]:
+        """One shared control plus one screen probe per class (s7).
+
+        Same request shapes, scope checks and budgets as ``_run_injection_probe``.
+        """
+        import asyncio
+
+        from app.services.agent.scoped_assessment import injection_probe
+        from app.services.agent.scoped_assessment.injection_probe import screen_value
+
+        a, b = factors
+        location = str(cell.get("parameter") or "").partition(":")[0]
+        values = {"control": f"prowl{nonce}"}
+        for name in classes:
+            values[name] = screen_value(name, a, b)
+        state = self._scoped_state(identity, url)
+        if location in {"body_form", "body_json"}:
+            from urllib.parse import urlsplit
+
+            from app.services.agent.scoped_assessment import body_probe
+            from app.services.agent.write_ledger import replay_approved
+
+            private = self._scoped_exchange(str(cell["capture_id"]), identity)
+            captured = json.loads(private)
+            post_url = str(captured.get("url") or "")
+            allowed = self._scoped_origin(post_url)
+            if (allowed != scoped_origin or captured.get("method") != "POST"
+                    or captured.get("resource_type") not in {"xhr", "fetch"}
+                    or (urlsplit(post_url).path or "/") != cell.get("path")):
+                raise ValueError("captured_post_shape_mismatch")
+            if not replay_approved(self, str(cell.get("path") or "")):
+                raise ValueError("operator_approval_required")
+            requests = {}
+            mime = ""
+            for key, value in values.items():
+                _url, mime, _baseline, requests[key] = body_probe.plan_observed_body(
+                    private, parameter=parameter, allowed_origins=[allowed],
+                    payload=value, replace=True,
+                )
+            headers = body_probe.safe_replay_headers(private)
+
+            def fetch(body: bytes, **_ignored) -> tuple[int, bytes]:
+                result = body_probe._observe_post(post_url, mime, body, [allowed], state,
+                                                  replay_headers=headers, capture_body=True)
+                return int(result.get("status") or 0), bytes(result.get("_private_body") or b"")
+
+            self._scoped_claim_posts(len(requests))
+            screen = await asyncio.to_thread(
+                injection_probe.screen_injection, requests, values=values,
+                allowed_origin=scoped_origin, state=state, nonce=nonce,
+                factors=factors, fetch=fetch,
+            )
+            return screen, f"captured_post:{mime}"
+        capture_id = str(cell.get("capture_id") or "")
+        requests = {}
+        context = ""
+        for key, value in values.items():
+            request_url, request_context = self._observed_get_query_template(
+                url, parameter, value, identity, capture_id=capture_id,
+            )
+            if request_context == "single_parameter" or (context and request_context != context):
+                raise ValueError("observed_query_baseline_missing")
+            context = request_context
+            self._scoped_origin(request_url)
+            requests[key] = request_url
+        self._scoped_claim_gets(len(requests))
+        screen = await asyncio.to_thread(
+            injection_probe.screen_injection, requests, values=values,
+            allowed_origin=scoped_origin, state=state, nonce=nonce, factors=factors,
+        )
+        return screen, context
+
     def _injection_probe_bodies(
         self, cell: Dict[str, Any], parameter: str, test_type: str, nonce: str,
         factors: tuple, identity: str, scoped_origin: str,

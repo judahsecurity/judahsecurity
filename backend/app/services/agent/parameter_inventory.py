@@ -11,6 +11,7 @@ import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from app.services.agent.static_assets import is_static_asset
+from app.services.agent.vulnerability_catalog import VALUE_SHAPES, value_shape
 
 MAX_PARAMETERS = 4000
 _NAME = re.compile(r"[A-Za-z_/][A-Za-z0-9_./*\[\]-]{0,79}\Z")
@@ -88,14 +89,32 @@ def cookie_names(*values: object) -> list[str]:
     return names[:40]
 
 
-def _testable(location: str, name: str) -> bool:
+# Observed value shapes that are human or structured data, never a secret.
+# A field whose name only *contains* a protected word ("session_title",
+# "tokenizer", "secretary") stays testable when its sample value is one of
+# these; a random-looking or missing value keeps the protection.
+_DATA_SHAPES = frozenset({
+    "text", "email", "file_name", "file_path", "url", "hostname", "ip_address",
+    "template_text", "json_text", "xml_text",
+})
+
+
+def _testable(location: str, name: str, shape: str = "") -> bool:
     if location == "cookie":
         return not (is_credential_cookie(name) or _CLIENT_ONLY_COOKIE.search(name))
     if location == "header":
         return not _CREDENTIAL_HEADER.search(name)
     if location == "path":
         return True
-    return not bool(_PROTECTED.search(name))
+    if not _PROTECTED.search(name):
+        return True
+    # Exact credential/anti-forgery names stay protected whatever the value.
+    if re.fullmatch(r"_?(?:csrf|xsrf)(?:[_-]?token)?|_?token|nonce|session(?:[_-]?id)?|"
+                    r"secret|api[_-]?key|authorization|jwt|bearer|access[_-]?token|"
+                    r"refresh[_-]?token|id[_-]?token|authenticity[_-]?token|"
+                    r"__requestverificationtoken", re.split(r"[/.\[]", name.rstrip("]"))[-1], re.I):
+        return False
+    return shape in _DATA_SHAPES
 
 
 def _origin(value: str) -> str:
@@ -138,7 +157,7 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
 
     def add(*, method: str, url: str, name: str, location: str,
             source: str, value_type: str = "", identity: str = "",
-            artifact_id: str = "") -> None:
+            artifact_id: str = "", shape: str = "") -> None:
         if not isinstance(name, str) or location not in _LOCATIONS:
             return
         matcher = {
@@ -165,7 +184,9 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
             "name": name, "location": location, "source": str(source)[:40],
             "value_type": str(value_type or "")[:40],
             "identity": key[4], "artifact_id": str(artifact_id or "")[:80],
-            "testable": _testable(location, name),
+            "testable": _testable(location, name, shape if shape in VALUE_SHAPES else ""),
+            # A label for the observed sample value (never the value itself).
+            "value_shape": shape if shape in VALUE_SHAPES else "",
         }
         prior = rows.get(key)
         if prior is None:
@@ -174,6 +195,13 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
         else:
             if value_type and not prior.get("value_type"):
                 prior["value_type"] = row["value_type"]
+            if row["value_shape"] and not prior.get("value_shape"):
+                prior["value_shape"] = row["value_shape"]
+            if row["testable"] and not prior.get("testable"):
+                # A later sample showed ordinary data under a protected-looking name.
+                prior["testable"] = True
+            row["value_shape"] = row["value_shape"] or prior.get("value_shape", "")
+            row["testable"] = bool(row["testable"] or prior.get("testable"))
             if (artifact_id and source == "browser_traffic"
                     and (prior.get("source") != "browser_traffic"
                          or prior.get("artifact_id") != artifact_id)):
@@ -217,7 +245,8 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
         for name, value in pairs[:40]:
             add(method=method, url=url, name=name, location="query",
                 source=source, identity=identity, artifact_id=artifact_id,
-                value_type="positive_integer" if _POSITIVE_INTEGER.fullmatch(value) else "")
+                value_type="positive_integer" if _POSITIVE_INTEGER.fullmatch(value) else "",
+                shape=value_shape(value))
 
     for page in (cmap.get("pages_visited") or [])[:120]:
         if isinstance(page, str):
@@ -242,15 +271,20 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
             continue
         form_identity = str(form.get("identity") or "")
         query(action, method, "form_action", identity=form_identity)
+        # s7: a file control is known by its type, whatever it is named.
+        file_inputs = {str(name) for name in (form.get("file_inputs") or [])[:10]}
         for field in (form.get("fields") or form.get("inputs") or [])[:60]:
             name = field.get("name") if isinstance(field, dict) else field
             value_type = field.get("control_type", "") if isinstance(field, dict) else ""
+            if not value_type and name in file_inputs:
+                value_type = "file"
             add(method=method, url=action, name=name,
                 # Use the same location as a later browser traffic capture so
                 # the observed form and its replayable request are one input.
                 location="query" if method == "GET" else "body_form",
                 source="observed_form", value_type=value_type,
-                identity=form_identity)
+                identity=form_identity,
+                shape=value_shape(field.get("value")) if isinstance(field, dict) else "")
 
     for endpoint in (cmap.get("api_endpoints") or [])[:300]:
         if not isinstance(endpoint, dict):
@@ -306,10 +340,11 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
             except ValueError:
                 if "application/x-www-form-urlencoded" in request_type:
                     try:
-                        for name, _ in parse_qsl(body, keep_blank_values=True, max_num_fields=100)[:40]:
+                        for name, value in parse_qsl(body, keep_blank_values=True, max_num_fields=100)[:40]:
                             add(method=method, url=url, name=name, location="body_form",
                                 source="captured_api", identity=sample_identity,
-                                artifact_id=sample.get("artifact_id", ""))
+                                artifact_id=sample.get("artifact_id", ""),
+                                shape=value_shape(value))
                     except ValueError:
                         pass
                 body = None
@@ -336,7 +371,8 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
                         source="captured_api", identity=sample_identity,
                         value_type=("positive_integer" if isinstance(value, int)
                                     and not isinstance(value, bool) and 0 < value <= 999_999_999
-                                    else ""), artifact_id=sample.get("artifact_id", ""))
+                                    else ""), artifact_id=sample.get("artifact_id", ""),
+                        shape=value_shape(value))
                     emitted += 1
 
             walk_json(body)
@@ -355,7 +391,7 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
         add(method=raw.get("method", "GET"), url=url, name=raw.get("name"),
             location=raw.get("location", "query"), source=raw.get("source", "service"),
             value_type=raw.get("value_type", ""), identity=raw.get("identity", ""),
-            artifact_id=raw.get("artifact_id", ""))
+            artifact_id=raw.get("artifact_id", ""), shape=str(raw.get("value_shape") or ""))
 
     if cmap.get("pages_visited"):
         # A reachable application reads standard request headers on its entry

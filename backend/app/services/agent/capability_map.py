@@ -88,6 +88,20 @@ _AUTH_INPUTS = re.compile(
     re.I,
 )
 _UPLOAD_INPUTS = re.compile(r"(file|upload|attachment|avatar|image|document)", re.I)
+
+
+def _form_has_upload(form: dict) -> bool:
+    """A file control, a multipart form, or (weakest) an upload-like field name."""
+    if form.get("file_inputs"):
+        return True
+    if "multipart/form-data" in str(form.get("enctype") or "").lower():
+        return True
+    if any(isinstance(field, dict) and str(field.get("control_type") or "").lower() == "file"
+           for field in (form.get("fields") or [])):
+        return True
+    return any(_UPLOAD_INPUTS.search(str(i or "")) for i in (form.get("inputs") or []))
+
+
 _SEARCH_INPUTS = re.compile(r"(q|query|search|keyword|term)", re.I)
 _GRAPHQL_RE = re.compile(r"graphql|/gql\b|/graph\b", re.I)
 _ADMIN_RE = re.compile(r"/admin|/dashboard|/manage|/console|/internal", re.I)
@@ -227,7 +241,7 @@ def finalize_capability_map(cmap: CapabilityMap) -> CapabilityMap:
         action = f.get("action") or ""
         if _AUTH_INPUTS.search(" ".join(f.get("inputs") or [])) or _OAUTH_RE.search(action):
             cmap.has_login_form = True
-        if any(_UPLOAD_INPUTS.search(i or "") for i in (f.get("inputs") or [])):
+        if _form_has_upload(f):
             cmap.has_upload = True
         if any(_SEARCH_INPUTS.search(i or "") for i in (f.get("inputs") or [])):
             cmap.has_search = True
@@ -397,7 +411,7 @@ def _build_hunt_queue(cmap: CapabilityMap) -> List[Dict[str, str]]:
     if cmap.has_upload:
         add("high", "file_upload", "Upload form/inputs — content-type, path traversal, XSS via file",
             next((str(f.get("action", "")) for f in cmap.forms
-                  if any(_UPLOAD_INPUTS.search(i or "") for i in (f.get("inputs") or []))), ""))
+                  if _form_has_upload(f)), ""))
     if cmap.has_api:
         add("high", "api_authz", "First-party APIs captured — IDOR/authz and verb tampering",
             cmap.api_endpoints[0].get("path", "") if cmap.api_endpoints else "")
