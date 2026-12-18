@@ -408,3 +408,328 @@ def sample_apk(**kw) -> bytes:
         "lib/arm64-v8a/libnative.so": b"\x7fELF" + b"\x00" * 64,
         "lib/armeabi-v7a/libnative.so": b"\x7fELF" + b"\x00" * 64,
     })
+
+
+# ---------------------------------------------------------------------------
+# q3: a small dex assembler with code items, for the bytecode reader tests.
+# Units in a method's ``code`` may be ints or symbolic references resolved at
+# assembly: S("text") string index, T("Ldesc;") type index, M(...) method index.
+# ---------------------------------------------------------------------------
+
+
+class S(str):
+    """String index placeholder."""
+
+
+class T(str):
+    """Type index placeholder."""
+
+
+class M(tuple):
+    """Method reference: M((class_desc, name, return_desc, (param descs...)))."""
+
+
+def mref(cls: str, name: str, ret: str = "V", params: Tuple[str, ...] = ()) -> "M":
+    return M((cls, name, ret, tuple(params)))
+
+
+def const_string(reg: int, text: str) -> list:
+    return [0x1A | (reg << 8), S(text)]
+
+
+def const4(reg: int, value: int) -> list:
+    return [0x12 | (reg << 8) | ((value & 0xF) << 12)]
+
+
+def const(reg: int, value: int) -> list:
+    value &= 0xFFFFFFFF
+    return [0x14 | (reg << 8), value & 0xFFFF, value >> 16]
+
+
+def call(kind: str, method: "M", *regs: int) -> list:
+    """invoke-<kind> {regs}, method (format 35c, at most five registers)."""
+    op = {"virtual": 0x6E, "super": 0x6F, "direct": 0x70, "static": 0x71, "interface": 0x72}[kind]
+    r = list(regs) + [0] * (5 - len(regs))
+    return [op | (len(regs) << 12) | (r[4] << 8), method,
+            r[0] | (r[1] << 4) | (r[2] << 8) | (r[3] << 12)]
+
+
+def move_result_object(reg: int) -> list:
+    return [0x0C | (reg << 8)]
+
+
+def new_array(reg: int, size_reg: int, type_desc: str) -> list:
+    return [0x23 | (reg << 8) | (size_reg << 12), T(type_desc)]
+
+
+def fill_array_data(reg: int) -> list:
+    return [0x26 | (reg << 8), 0, 0]  # offset unused by the reader
+
+
+def array_payload(data: bytes) -> list:
+    units = [0x0300, 1, len(data) & 0xFFFF, len(data) >> 16]
+    padded = data + (b"\x00" if len(data) % 2 else b"")
+    units += [padded[i] | (padded[i + 1] << 8) for i in range(0, len(padded), 2)]
+    return units
+
+
+RETURN_VOID = [0x0E]
+
+
+def dex_program(classes: List[Dict], extra_strings: Tuple[str, ...] = ()) -> bytes:
+    """Assemble a dex from ``classes``:
+
+    ``{"name": "Lcom/x/A;", "super": "Ljava/lang/Object;", "interfaces": [...],
+    "source": "A.java", "methods": [{"name", "ret", "params", "code": [units] | None,
+    "annotations": [(type_desc, {name: str})], "param_annotations":
+    [[(type_desc, {name: str})], ...]}]}``
+    """
+    strings: set = set(extra_strings)
+    types: set = set()
+    protos: set = set()
+    methods: set = set()
+
+    def add_type(desc: str) -> None:
+        types.add(desc)
+        strings.add(desc)
+
+    def add_proto(ret: str, params: Tuple[str, ...]) -> None:
+        shorty = "".join("L" if p[0] in "L[" else p[0] for p in (ret, *params))
+        strings.add(shorty)
+        add_type(ret)
+        for p in params:
+            add_type(p)
+        protos.add((shorty, ret, tuple(params)))
+
+    def add_method(ref: Tuple) -> None:
+        cls, name, ret, params = ref
+        add_type(cls)
+        strings.add(name)
+        add_proto(ret, params)
+        methods.add((cls, name, ret, tuple(params)))
+
+    def walk_units(units: list) -> None:
+        for u in units:
+            if isinstance(u, S):
+                strings.add(str(u))
+            elif isinstance(u, T):
+                add_type(str(u))
+            elif isinstance(u, M):
+                add_method(tuple(u))
+
+    for c in classes:
+        add_type(c["name"])
+        add_type(c.get("super", "Ljava/lang/Object;"))
+        for i in c.get("interfaces", []):
+            add_type(i)
+        if c.get("source"):
+            strings.add(c["source"])
+        for m in c.get("methods", []):
+            add_method((c["name"], m["name"], m.get("ret", "V"), tuple(m.get("params", ()))))
+            walk_units(m.get("code") or [])
+            for t, els in m.get("annotations", []):
+                add_type(t)
+                for k, v in els.items():
+                    strings.update([k, v])
+            for plist in m.get("param_annotations", []):
+                for t, els in plist:
+                    add_type(t)
+                    for k, v in els.items():
+                        strings.update([k, v])
+
+    strings_l = sorted(strings)
+    sidx = {s: i for i, s in enumerate(strings_l)}
+    types_l = sorted(types, key=lambda t: sidx[t])
+    tidx = {t: i for i, t in enumerate(types_l)}
+    protos_l = sorted(protos, key=lambda p: (tidx[p[1]], [tidx[x] for x in p[2]]))
+    pidx = {(p[1], p[2]): i for i, p in enumerate(protos_l)}
+    methods_l = sorted(methods, key=lambda m: (tidx[m[0]], sidx[m[1]], pidx[(m[2], m[3])]))
+    midx = {m: i for i, m in enumerate(methods_l)}
+
+    n_classes = len(classes)
+    string_ids_off = 0x70
+    type_ids_off = string_ids_off + 4 * len(strings_l)
+    proto_ids_off = type_ids_off + 4 * len(types_l)
+    method_ids_off = proto_ids_off + 12 * len(protos_l)
+    class_defs_off = method_ids_off + 8 * len(methods_l)
+    data_off = class_defs_off + 32 * n_classes
+    data = bytearray()
+
+    def here() -> int:
+        return data_off + len(data)
+
+    def align4() -> None:
+        while (data_off + len(data)) % 4:
+            data.append(0)
+
+    string_offs = []
+    for s in strings_l:
+        string_offs.append(here())
+        data.extend(_uleb128(len(s)) + s.encode("utf-8") + b"\x00")
+    align4()
+    proto_params_off = {}
+    for p in protos_l:
+        if p[2]:
+            align4()
+            proto_params_off[(p[1], p[2])] = here()
+            data.extend(struct.pack("<I", len(p[2])) + b"".join(struct.pack("<H", tidx[x]) for x in p[2]))
+    iface_off = {}
+    for c in classes:
+        if c.get("interfaces"):
+            align4()
+            iface_off[c["name"]] = here()
+            data.extend(struct.pack("<I", len(c["interfaces"]))
+                        + b"".join(struct.pack("<H", tidx[x]) for x in c["interfaces"]))
+
+    def resolve(u) -> int:
+        if isinstance(u, S):
+            return sidx[str(u)]
+        if isinstance(u, T):
+            return tidx[str(u)]
+        if isinstance(u, M):
+            return midx[tuple(u)]
+        return int(u)
+
+    code_offs: Dict[Tuple, int] = {}
+    for c in classes:
+        for m in c.get("methods", []):
+            if m.get("code") is None:
+                continue
+            align4()
+            key = (c["name"], m["name"], m.get("ret", "V"), tuple(m.get("params", ())))
+            code_offs[key] = here()
+            units = [resolve(u) & 0xFFFF for u in m["code"]]
+            data.extend(struct.pack("<HHHHII", 16, 1 + len(m.get("params", ())), 5, 0, 0, len(units)))
+            data.extend(b"".join(struct.pack("<H", u) for u in units))
+
+    def encoded_annotation(t: str, els: Dict[str, str]) -> bytes:
+        out = bytearray(_uleb128(tidx[t]) + _uleb128(len(els)))
+        for k in sorted(els, key=lambda k: sidx[k]):
+            idx = sidx[els[k]]
+            raw = idx.to_bytes(max(1, (idx.bit_length() + 7) // 8), "little")
+            out += _uleb128(sidx[k]) + bytes([((len(raw) - 1) << 5) | 0x17]) + raw
+        return bytes(out)
+
+    def annotation_set(items: List[Tuple[str, Dict[str, str]]]) -> int:
+        item_offs = []
+        for t, els in items:
+            item_offs.append(here())
+            data.extend(b"\x01" + encoded_annotation(t, els))
+        align4()
+        off = here()
+        data.extend(struct.pack("<I", len(item_offs)) + b"".join(struct.pack("<I", o) for o in item_offs))
+        return off
+
+    dir_offs: Dict[str, int] = {}
+    for c in classes:
+        m_entries, p_entries = [], []
+        for m in c.get("methods", []):
+            key = (c["name"], m["name"], m.get("ret", "V"), tuple(m.get("params", ())))
+            if m.get("annotations"):
+                m_entries.append((midx[key], annotation_set(m["annotations"])))
+            if m.get("param_annotations"):
+                set_offs = [annotation_set(plist) if plist else 0 for plist in m["param_annotations"]]
+                align4()
+                ref_off = here()
+                data.extend(struct.pack("<I", len(set_offs)) + b"".join(struct.pack("<I", o) for o in set_offs))
+                p_entries.append((midx[key], ref_off))
+        if m_entries or p_entries:
+            align4()
+            dir_offs[c["name"]] = here()
+            data.extend(struct.pack("<4I", 0, 0, len(m_entries), len(p_entries)))
+            for mi, off in sorted(m_entries):
+                data.extend(struct.pack("<II", mi, off))
+            for mi, off in sorted(p_entries):
+                data.extend(struct.pack("<II", mi, off))
+
+    class_data_offs: Dict[str, int] = {}
+    for c in classes:
+        ms = c.get("methods", [])
+        keyed = sorted(((midx[(c["name"], m["name"], m.get("ret", "V"), tuple(m.get("params", ())))], m)
+                        for m in ms), key=lambda x: x[0])
+        direct = [(i, m) for i, m in keyed if m["name"] in ("<init>", "<clinit>") or m.get("static")]
+        virtual = [(i, m) for i, m in keyed if (i, m) not in direct]
+        class_data_offs[c["name"]] = here()
+        data.extend(_uleb128(0) + _uleb128(0) + _uleb128(len(direct)) + _uleb128(len(virtual)))
+        for group in (direct, virtual):
+            prev = 0
+            for i, m in group:
+                key = (c["name"], m["name"], m.get("ret", "V"), tuple(m.get("params", ())))
+                access = 0x1 | (0x8 if m.get("static") else 0) | (0x400 if m.get("code") is None else 0)
+                data.extend(_uleb128(i - prev) + _uleb128(access) + _uleb128(code_offs.get(key, 0)))
+                prev = i
+
+    body = bytearray()
+    body += b"".join(struct.pack("<I", o) for o in string_offs)
+    body += b"".join(struct.pack("<I", sidx[t]) for t in types_l)
+    for p in protos_l:
+        body += struct.pack("<III", sidx[p[0]], tidx[p[1]], proto_params_off.get((p[1], p[2]), 0))
+    for m in methods_l:
+        body += struct.pack("<HHI", tidx[m[0]], pidx[(m[2], m[3])], sidx[m[1]])
+    for c in classes:
+        body += struct.pack("<8I", tidx[c["name"]], 0x1, tidx[c.get("super", "Ljava/lang/Object;")],
+                            iface_off.get(c["name"], 0),
+                            sidx[c["source"]] if c.get("source") else NO_INDEX,
+                            dir_offs.get(c["name"], 0), class_data_offs[c["name"]], 0)
+    file_size = data_off + len(data)
+    header = bytearray(b"dex\n035\x00" + b"\x00" * (0x70 - 8))
+    struct.pack_into("<IIIIII", header, 32, file_size, 0x70, 0x12345678, 0, 0, 0)
+    struct.pack_into("<14I", header, 56, len(strings_l), string_ids_off, len(types_l), type_ids_off,
+                     len(protos_l), proto_ids_off, 0, 0, len(methods_l), method_ids_off,
+                     n_classes, class_defs_off, len(data), data_off)
+    return bytes(header + body + data)
+
+
+# ---------------------------------------------------------------- certificates
+
+
+def _der(tag: int, content: bytes) -> bytes:
+    n = len(content)
+    if n < 0x80:
+        length = bytes([n])
+    else:
+        raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        length = bytes([0x80 | len(raw)]) + raw
+    return bytes([tag]) + length + content
+
+
+def der_name(**attrs: str) -> bytes:
+    oids = {"CN": b"\x55\x04\x03", "O": b"\x55\x04\x0a", "C": b"\x55\x04\x06"}
+    rdns = b"".join(_der(0x31, _der(0x30, _der(0x06, oids[k]) + _der(0x0C, v.encode())))
+                    for k, v in attrs.items())
+    return _der(0x30, rdns)
+
+
+def fake_certificate(cn: str, org: str = "Android") -> bytes:
+    """A DER X.509 shape (unsigned, not valid) with the given subject."""
+    alg = _der(0x30, _der(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b") + b"\x05\x00")
+    name = der_name(CN=cn, O=org, C="US")
+    validity = _der(0x30, _der(0x17, b"200101000000Z") + _der(0x17, b"500101000000Z"))
+    tbs = _der(0x30, _der(0xA0, _der(0x02, b"\x02")) + _der(0x02, b"\x01") + alg + name
+               + validity + name + _der(0x30, alg + _der(0x03, b"\x00\x00")))
+    return _der(0x30, tbs + alg + _der(0x03, b"\x00\x00"))
+
+
+def pkcs7_with(cert: bytes) -> bytes:
+    signed = _der(0x30, _der(0x02, b"\x01") + _der(0x31, b"")
+                  + _der(0x30, _der(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01"))
+                  + _der(0xA0, cert) + _der(0x31, b""))
+    return _der(0x30, _der(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02") + _der(0xA0, signed))
+
+
+def with_v2_block(apk_bytes: bytes, cert: bytes, scheme_id: int = 0x7109871A) -> bytes:
+    """Insert an APK Signing Block holding one signer with ``cert`` before the central directory."""
+    def lp(b: bytes) -> bytes:
+        return struct.pack("<I", len(b)) + b
+
+    signed_data = lp(b"") + lp(lp(cert)) + lp(b"")
+    signer = lp(signed_data) + lp(b"") + lp(b"")
+    value = lp(lp(signer))
+    pair = struct.pack("<Q", 4 + len(value)) + struct.pack("<I", scheme_id) + value
+    size = len(pair) + 8 + 16
+    block = struct.pack("<Q", size) + pair + struct.pack("<Q", size) + b"APK Sig Block 42"
+    eocd = apk_bytes.rfind(b"PK\x05\x06")
+    (cd_off,) = struct.unpack_from("<I", apk_bytes, eocd + 16)
+    out = bytearray(apk_bytes[:cd_off] + block + apk_bytes[cd_off:])
+    struct.pack_into("<I", out, eocd + len(block) + 16, cd_off + len(block))
+    return bytes(out)

@@ -35,6 +35,7 @@ import plistlib
 import re
 import struct
 import zipfile
+import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.reverse.textscan import Collector, printable_runs
@@ -327,7 +328,8 @@ def _read(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int, budget: _Budget,
     try:
         with zf.open(info) as handle:
             data = handle.read(want + (0 if prefix_only else 1))
-    except (zipfile.BadZipFile, NotImplementedError, OSError, EOFError) as exc:
+    except (zipfile.BadZipFile, NotImplementedError, OSError, EOFError, RuntimeError,
+            zlib.error) as exc:  # q3: zlib.error (corrupt deflate) escaped before
         budget.note(f"{info.filename}: unreadable ({type(exc).__name__})")
         return None
     if not prefix_only and len(data) > info.file_size:
