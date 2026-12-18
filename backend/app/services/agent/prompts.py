@@ -589,6 +589,7 @@ These tools implement specialized offensive test workflows and require the explo
 - **lookup_methodology_procedure**: Load short Burp-style HOW-TO packs for a methodology_id (CSRF, IDOR, XSS, session tokens, …). Call when an open card needs concrete steps. Args: methodology_id or methodology_ids.
 - **ingest_urls_into_map**: Merge katana/gau/wayback/httpx URL lists into the capability map and refresh methodologies.
 - **add_engagement_credential** / **log_engagement_approach** / **get_engagement_brain**: Persist creds, tried approaches, inspect brain + checklist.
+- **list_passive_signals**: Leads found in recorded traffic without a model call (SQL errors, stack traces, debug/version headers, URL parameters, object ids, JWTs, internal hosts), each with evidence ids and a suggested specialist. Args: min_severity, host, kind, limit.
 """
 
     exploitation_tools = """
@@ -920,6 +921,7 @@ TOOL_PHASE_MAP = {
     "log_engagement_approach": ["informational", "exploitation", "post_exploitation"],
     "add_engagement_credential": ["informational", "exploitation", "post_exploitation"],
     "get_engagement_brain": ["informational", "exploitation", "post_exploitation"],
+    "list_passive_signals": ["informational", "exploitation", "post_exploitation"],
     "get_methodology_progress": ["informational", "exploitation", "post_exploitation"],
     "lookup_methodology_procedure": ["informational", "exploitation", "post_exploitation"],
     "ingest_urls_into_map": ["informational", "exploitation", "post_exploitation"],

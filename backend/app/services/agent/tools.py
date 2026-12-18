@@ -853,6 +853,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "log_engagement_approach": self.log_engagement_approach,
             "add_engagement_credential": self.add_engagement_credential,
             "get_engagement_brain": self.get_engagement_brain,
+            "list_passive_signals": self.list_passive_signals,
             "get_methodology_progress": self.get_methodology_progress,
             "lookup_methodology_procedure": self.lookup_methodology_procedure,
             "ingest_urls_into_map": self.ingest_urls_into_map,
@@ -12459,6 +12460,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             },
             indent=2,
         )[:_tool_output_max_chars()]
+
+    async def list_passive_signals(self, min_severity: str = "low", host: str = "",
+                                   kind: str = "", limit: int = 20) -> str:
+        """Leads found in recorded traffic by deterministic rules (no request sent).
+
+        Each lead names kind, severity, route, parameter, a short excerpt, its
+        evidence ids and the specialist that would test it.
+        """
+        from app.services.agent.content_shield import frame_untrusted
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.passive_signals import SEVERITY_RANK, board_for
+
+        floor = SEVERITY_RANK.get(str(min_severity or "low").lower(), 1)
+        rows = [
+            sig.to_dict() for sig in board_for(evidence_store(self)).all()
+            if SEVERITY_RANK[sig.severity] >= floor
+            and (not host or sig.host == str(host).lower())
+            and (not kind or sig.kind == kind)
+        ]
+        rows.sort(key=lambda r: (-SEVERITY_RANK[r["severity"]], r["seq"]))
+        limit = max(1, min(int(limit or 20), 100))
+        return frame_untrusted(json.dumps(
+            {"total": len(rows), "signals": rows[:limit]}, indent=2,
+        ))
 
     async def get_engagement_brain(self) -> str:
         """Return the current engagement brain (hypotheses, creds redacted, next steps)."""

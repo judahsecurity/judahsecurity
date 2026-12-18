@@ -40,16 +40,22 @@ def _candidate_keys(brain: Any) -> List[str]:
     return [k for k in keys if k]
 
 
-def round_marks(trace: Iterable[Any], brain: Any) -> Dict[str, Any]:
-    """Snapshot of what the commander can see at a planning call."""
+def round_marks(trace: Iterable[Any], brain: Any, signals: Any = None) -> Dict[str, Any]:
+    """Snapshot of what the commander can see at a planning call.
+
+    ``signals`` is the session's PassiveSignalBoard (passive_signals.py), or None.
+    """
     hyps = _hypotheses(brain)
     findings = list((brain or {}).get("confirmed_findings") or []) if isinstance(brain, Mapping) else []
-    return {
+    marks = {
         "trace_len": sum(1 for _ in trace or []),
         "hypotheses": {hid: h["status"] for hid, h in hyps.items()},
         "findings": [str(f)[:160] for f in findings][-200:],
         "candidates": _candidate_keys(brain)[-200:],
     }
+    if signals is not None:
+        marks["signals"] = signals.ranks()
+    return marks
 
 
 def _step_line(step: Mapping[str, Any]) -> str:
@@ -61,8 +67,13 @@ def _step_line(step: Mapping[str, Any]) -> str:
     return f"- {name} [{mark}]" + (f": {detail}" if detail else "")
 
 
-def format_round_delta(prev: Optional[Mapping[str, Any]], trace: List[Any], brain: Any) -> str:
-    """The "since your last round" block, or "" on the first round."""
+def format_round_delta(prev: Optional[Mapping[str, Any]], trace: List[Any], brain: Any,
+                       signals: Any = None) -> str:
+    """The "since your last round" block, or "" on the first round.
+
+    With a PassiveSignalBoard, high/medium traffic leads that are new or more
+    severe since the last round are listed too, framed as untrusted data.
+    """
     if not isinstance(prev, Mapping) or "trace_len" not in prev:
         return ""
     steps = [s for s in list(trace or [])[int(prev.get("trace_len") or 0):] if isinstance(s, Mapping)]
@@ -97,6 +108,19 @@ def format_round_delta(prev: Optional[Mapping[str, Any]], trace: List[Any], brai
     new_candidates = [c for c in _candidate_keys(brain) if c not in old_candidates]
     if new_candidates:
         lines.append(f"New finding candidates awaiting verification: {len(new_candidates)}")
+
+    if signals is not None:
+        from app.services.agent.passive_signals import format_leads, new_leads
+
+        leads_text = format_leads(new_leads(signals, prev.get("signals")))
+        if leads_text:
+            try:
+                from app.services.agent.content_shield import frame_untrusted
+
+                leads_text = frame_untrusted(leads_text)
+            except Exception:
+                pass
+            lines.append(leads_text)
 
     if not lines:
         return (

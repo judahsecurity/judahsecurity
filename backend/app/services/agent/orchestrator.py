@@ -2422,12 +2422,22 @@ class AgentOrchestrator:
                         or getattr(getattr(self, "tool_manager", None), "_engagement_brain", None)
                         or state.get("engagement_brain") or {}
                     )
+                    signal_board = None
+                    if self.tool_manager is not None:
+                        from app.services.agent.evidence_store import evidence_store
+                        from app.services.agent.passive_signals import board_for, signals_enabled
+
+                        if signals_enabled():
+                            signal_board = board_for(evidence_store(self.tool_manager))
                     delta = format_round_delta(
                         state.get("planner_round_marks"), merged_trace, round_brain,
+                        signals=signal_board,
                     )
                     if delta:
                         steer_prompt = delta + "\n\n" + steer_prompt
-                    self._round_marks[str(session_id or "")] = round_marks(merged_trace, round_brain)
+                    self._round_marks[str(session_id or "")] = round_marks(
+                        merged_trace, round_brain, signals=signal_board,
+                    )
                 except Exception:
                     logger.debug("round delta skipped", exc_info=True)
             if operator_steers:

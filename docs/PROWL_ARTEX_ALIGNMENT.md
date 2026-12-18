@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a and 7b shipped). Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a, 7b and the 7c traffic leads shipped). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -788,6 +788,39 @@ anonymous says nothing about a logged-in user").
 |---|---|---|
 | `passive_signals.go`: zero-LLM leads from recorded traffic for scope hosts (error excerpts, route templates, parameter names). Each round shows only **new** or more severe leads. | `traffic_index.py` and HAR ingest hold the traffic, but nothing turns it into leads unless a model reads it. | Add a deterministic pass over the traffic index: stack traces and verbose errors, debug or version headers, redirect-like and URL-like parameters, numeric or UUID ids in paths, JWTs, internal hostnames in `Location` and CSP. Emit them as `recon_observations`, which already seed methodology cards. Show the commander only the delta. |
 | `capability.go` + `chain_perceptor.go`: a capability ledger (`held`, `required`, `closed`; actor can *verb* *object*, with proving ids). Rules unlock the next step of a chain when a capability or credential meets its precondition. A host that has had 8 runs with no new fact is flagged as stagnant. | Chains start only from a confirmed finding (`queue_finding_followups`). A credential found mid-hunt is stored in `brain.credentials` but does not unlock anything until the commander notices it. | Add `capabilities` to `EngagementBrain`, written by `independent_verify` and `add_credential`. Re-run the follow-up rules whenever a capability is added, not only when a finding is filed. Track facts per host and down-rank hosts with 8 runs and no new facts in `claim_next`. |
+
+**7c first row shipped** — `passive_signals.py` (`AGENT_PASSIVE_SIGNALS`,
+on). The capability ledger row is still open (step 5).
+
+- **Where it runs.** `EvidenceStore.record` reads every `http_exchange` it
+  records (and the persisted ones it reloads on resume) once, after the
+  traffic index. Nothing is sent and no model is called. It never raises
+  into recording.
+- **Rules** (kind, severity → suggested specialist): `sql_error` (high →
+  sqli), `stack_trace` (medium → server_injection), `path_disclosure` (low),
+  `debug_header` (medium) and `version_header` (low) → vuln_triage,
+  `redirect_param` (medium, high when a 30x `Location` echoes the value →
+  ssrf), `object_id` in the path (medium → api_authz), `jwt` in a request
+  or response body (medium, high for `alg: none` → auth_logic; only `alg` is
+  kept, never the token), `internal_host` in `Location`, CSP or the body
+  (medium → ssrf).
+- **Board.** Leads are kept per session on the evidence store, keyed by kind
+  + host + route template (`/orders/{id}`) + parameter, with hit counts, up
+  to 5 evidence ids and at most 300 leads. Excerpts are clipped to 140
+  characters.
+- **Commander.** The "Since your last round" block lists high and medium
+  leads that are new, or more severe, since the last round (at most 8),
+  framed as untrusted data. Each lead is shown once. `list_passive_signals`
+  (min_severity, host, kind, limit) returns the whole board, low leads
+  included.
+- **Cost.** The SQL, stack-trace and internal-host regexes only run in short
+  windows around the first 3 hits of each anchor word. A 200 KB response
+  costs about 3.5 ms either way. A real error that comes after 3 harmless
+  hits of every one of its anchor words is missed.
+
+Not done: leads don't create hypothesis cards on their own, and specialists
+don't see them in their projection yet; the commander decides what to
+dispatch.
 
 #### 7d. Worker write-back
 

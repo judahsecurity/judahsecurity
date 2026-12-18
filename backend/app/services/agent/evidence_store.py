@@ -265,6 +265,9 @@ class EvidenceStore:
             self._remember(record, historical=True)
             if index is not None and record.get("kind") == "http_exchange":
                 index.add(record)  # idempotent; back-fills an index made before this one
+                from app.services.agent.passive_signals import observe_record
+
+                observe_record(self, record)
         self._evict()
 
     def pin(self, ids: Any) -> list[str]:
@@ -420,6 +423,9 @@ class EvidenceStore:
                 os.replace(temporary, path)
         if kind == "http_exchange":
             self.index().add(record)
+            from app.services.agent.passive_signals import observe_record
+
+            observe_record(self, record)
             from app.services.agent.action_ledger import active_run_id, append_action
 
             request = clean.get("request", {}) if isinstance(clean, dict) else {}

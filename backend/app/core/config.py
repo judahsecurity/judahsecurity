@@ -435,6 +435,9 @@ class Settings(BaseSettings):
     # Close a new hypothesis card that only repeats a killed one
     # (scoped_negatives.py); reopening needs reopen_reason + new_evidence.
     AGENT_KILLED_VARIANT_GUARD: bool = True
+    # Deterministic leads from recorded traffic, shown to the commander when
+    # new or more severe (passive_signals.py).
+    AGENT_PASSIVE_SIGNALS: bool = True
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;
