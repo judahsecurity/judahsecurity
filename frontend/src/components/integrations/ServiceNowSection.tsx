@@ -33,6 +33,7 @@ import {
   Shield,
   ArrowLeftRight,
   Download,
+  Building2,
 } from 'lucide-react';
 import { api, getApiErrorMessage, type ServiceNowIntegration } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
@@ -103,6 +104,7 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [pulling, setPulling] = useState(false);
+  const [syncingApps, setSyncingApps] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; http_status?: number; table_api_ok?: boolean } | null>(null);
   const [activeTab, setActiveTab] = useState<'endpoint' | 'auto' | 'sync'>('endpoint');
@@ -186,6 +188,33 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
       toast({ title: 'Pull failed', description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setPulling(false);
+    }
+  }
+
+  async function handleSyncApps() {
+    setSyncingApps(true);
+    try {
+      const result = await api.syncBusinessApps(selectedOrgId);
+      const links = result.links;
+      let description = `${result.synced} business applications synced.`;
+      if (links?.error) {
+        description += ` Assets were not linked: ${links.error}`;
+      } else if (links) {
+        description += ` ${links.linked ?? 0} assets linked from CMDB relationships`;
+        if (links.kept_analyst_link) description += `, ${links.kept_analyst_link} analyst links kept`;
+        if (links.unlinked) description += `, ${links.unlinked} stale links cleared`;
+        description += '.';
+        if (links.complete === false) description += ` Partial CMDB walk${links.note ? ` (${links.note})` : ''}: no links were cleared.`;
+      }
+      toast({
+        title: links?.error ? 'Business apps synced, linking failed' : 'Business apps synced',
+        description,
+        variant: links?.error ? 'destructive' : undefined,
+      });
+    } catch (err) {
+      toast({ title: 'Business app sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+    } finally {
+      setSyncingApps(false);
     }
   }
 
@@ -354,6 +383,16 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                   Pull statuses
                 </Button>
               )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleSyncApps}
+                disabled={syncingApps}
+                title="Pull business applications from the CMDB and link assets to them through CMDB relationships"
+              >
+                {syncingApps ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Building2 className="h-4 w-4 mr-2" />}
+                Sync business apps
+              </Button>
               <Button size="sm" variant="outline" onClick={openSetup}>
                 <Settings2 className="h-4 w-4 mr-2" />Edit
               </Button>

@@ -117,7 +117,7 @@ def check_org_access(db: Session, user: User, asset_id: int) -> bool:
     return user.organization_id == asset.organization_id
 
 
-def business_app_summary(app: Any, *, inherited: bool = False) -> dict:
+def business_app_summary(app: Any, *, inherited: bool = False, link_source: Optional[str] = None) -> dict:
     return {
         "id": app.id,
         "app_id": app.app_id,
@@ -127,6 +127,8 @@ def business_app_summary(app: Any, *, inherited: bool = False) -> dict:
         "owner": app.owner,
         "external_url": app.external_url,
         "inherited_from_asset": inherited,
+        # "cmdb" when the link came from ServiceNow CMDB relationships.
+        "link_source": link_source,
     }
 
 
@@ -149,7 +151,9 @@ def build_vuln_response(
             from app.models.business_application import BusinessApplication
             app_id = vuln.business_app_id or (getattr(vuln.asset, "business_app_id", None) if vuln.asset else None)
             app = db.query(BusinessApplication).filter(BusinessApplication.id == app_id).first() if app_id else None
-            d["business_app"] = business_app_summary(app, inherited=vuln.business_app_id is None) if app else None
+            inherited = vuln.business_app_id is None
+            source = getattr(vuln.asset, "business_app_link_source", None) if inherited and vuln.asset else "manual"
+            d["business_app"] = business_app_summary(app, inherited=inherited, link_source=source) if app else None
 
     # Latest asset screenshot for analyst visual context on the findings page
     screenshot_id = getattr(vuln.asset, "latest_screenshot_id", None) if vuln.asset else None

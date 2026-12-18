@@ -278,3 +278,98 @@ def test_paged_organization_sync_keeps_reachability_across_pages(graph, monkeypa
         assert [p["assets"] for p in paths] == [["Internet", "8.8.4.4", "10.0.0.5", "i-0paged"]]
         assert paths[0]["target_cve"] == "CVE-2025-0009"
     engine.dispose()
+
+
+# ── Business layer: (:Asset)-[:SUPPORTS]->(:BusinessApplication) ──────────────
+
+class FakeAppDb:
+    """Just enough of a Session for graph_business.sync_app_nodes."""
+
+    def __init__(self, apps):
+        self.apps = apps
+
+    def query(self, _model):
+        apps = self.apps
+
+        class Q:
+            def filter(self, *_):
+                return self
+
+            def all(self):
+                return apps
+
+        return Q()
+
+
+def make_app(id, level, name, org=ORG):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=id, organization_id=org, name=name, app_id=f"APM{id}", criticality_level=level,
+                           business_criticality=f"{level} - x", owner="Pat", operational_status="Operational",
+                           source="servicenow", external_url=None)
+
+
+def sync_business(graph, assets, apps, org=ORG):
+    from app.services.graph_business import sync_app_nodes, sync_asset_links
+
+    with graph.session() as session:
+        sync_app_nodes(session, FakeAppDb(apps), org)
+        sync_asset_links(session, org, assets)
+
+
+def supports(graph, asset_id):
+    return graph.query(
+        "MATCH (:Asset {asset_id: $id})-[r:SUPPORTS]->(b:BusinessApplication) RETURN b.app_pk AS pk, r.source AS src",
+        {"id": asset_id},
+    )
+
+
+def test_attack_paths_carry_business_tier_and_rank_by_it(graph):
+    vip, vm, site = scenario()
+    site.vulnerabilities = [make_vuln(203, Severity.CRITICAL, None)]  # shorter path, also critical
+    vm.business_app_id, vm.business_app_link_source = 900, "cmdb"
+    sync(graph, [vip, vm, site], full=True)
+    sync_business(graph, [vip, vm, site], [make_app(900, 1, "Payments")])
+
+    paths = graph.get_attack_paths(ORG)
+
+    # Tier 1 first even though its path is longer; unlinked site is assumed tier 3.
+    assert [p["assets"][-1] for p in paths] == ["i-0abc", "www.example.com"]
+    assert paths[0]["business_app"] == {"id": 900, "name": "Payments", "app_id": "APM900", "criticality_level": 1}
+    assert (paths[0]["business_tier"], paths[0]["business_tier_assumed"]) == (1, False)
+    assert (paths[1]["business_app"], paths[1]["business_tier"], paths[1]["business_tier_assumed"]) == (None, 3, True)
+    assert supports(graph, 2) == [{"pk": 900, "src": "cmdb"}]
+
+
+def test_relinking_moves_the_edge_and_unlinking_removes_it(graph):
+    vip, vm, site = scenario()
+    apps = [make_app(900, 1, "Payments"), make_app(901, 3, "Marketing")]
+    vm.business_app_id = 900  # legacy analyst link: no source recorded
+    sync(graph, [vip, vm, site], full=True)
+    sync_business(graph, [vm], apps)
+    assert supports(graph, 2) == [{"pk": 900, "src": "manual"}]
+
+    vm.business_app_id, vm.business_app_link_source = 901, "cmdb"
+    sync_business(graph, [vm], apps)
+    assert supports(graph, 2) == [{"pk": 901, "src": "cmdb"}]
+
+    vm.business_app_id = None
+    sync_business(graph, [vm], apps)
+    assert supports(graph, 2) == []
+
+
+def test_removed_apps_are_pruned_and_apps_stay_in_their_org(graph):
+    vip, vm, site = scenario()
+    vm.business_app_id = 900
+    other = make_asset(9, org=OTHER_ORG, value="other.example.org", ips=["9.9.9.9"])
+    other.business_app_id = 900  # wrong-org id must not create a cross-tenant edge
+    sync(graph, [vip, vm, site], full=True)
+    sync(graph, [other], org=OTHER_ORG, full=True)
+    sync_business(graph, [vm], [make_app(900, 1, "Payments")])
+    sync_business(graph, [other], [], org=OTHER_ORG)
+    assert supports(graph, 9) == []
+    assert supports(graph, 2) == [{"pk": 900, "src": "manual"}]
+
+    sync_business(graph, [vm], [])  # Payments retired in ServiceNow
+    assert graph.query("MATCH (b:BusinessApplication) RETURN count(b) AS n") == [{"n": 0}]
+    assert supports(graph, 2) == []

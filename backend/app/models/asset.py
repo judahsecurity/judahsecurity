@@ -171,6 +171,10 @@ class Asset(Base):
     netblock_id = Column(Integer, ForeignKey("netblocks.id"), nullable=True)  # Associated netblock if any
     # Business application this asset serves; findings on it inherit the link.
     business_app_id = Column(Integer, ForeignKey("business_applications.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Who set business_app_id: "cmdb" (ServiceNow CMDB relationships) or
+    # "manual" (an analyst). Unset with a link means an analyst link made
+    # before CMDB linking existed. CMDB never overwrites an analyst link.
+    business_app_link_source = Column(String(20), nullable=True)
     
     # Hosting classification (for IPs discovered via DNS resolution)
     # This helps distinguish between owned infrastructure vs cloud-hosted ephemeral IPs

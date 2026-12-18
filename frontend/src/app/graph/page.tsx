@@ -1190,6 +1190,19 @@ export default function GraphPage() {
                             {path.target_cve && (
                               <Badge variant="outline" className="text-xs text-red-500 border-red-500">{path.target_cve}</Badge>
                             )}
+                            {path.business_tier && (
+                              <Badge
+                                variant="outline"
+                                className={`text-xs ${path.business_tier <= 2 && !path.business_tier_assumed ? 'text-orange-500 border-orange-500' : ''}`}
+                                title={path.business_tier_assumed
+                                  ? 'No ServiceNow business application linked — impact assumed medium'
+                                  : `ServiceNow business application ${path.business_app?.app_id || ''}`}
+                              >
+                                {path.business_tier_assumed
+                                  ? 'Tier 3 (assumed — no business app)'
+                                  : `Tier ${path.business_tier} · ${path.business_app?.name || 'business app'}`}
+                              </Badge>
+                            )}
                           </div>
                           <div className="mt-2 text-xs text-muted-foreground flex items-center gap-1 flex-wrap">
                             {path.nodes?.map((node: any, i: number) => (

@@ -27,6 +27,7 @@ from app.models.vulnerability import Vulnerability
 from app.models.port_service import PortService
 from app.models.technology import Technology
 from app.services.graph_identity import canonical_script_url, script_key
+from app.services.graph_business import sync_app_nodes, sync_asset_links
 from app.services.graph_connectivity import (
     REACHABILITY_PATHS_QUERY,
     ConnectivitySync,
@@ -127,6 +128,7 @@ class GraphService:
                 "CREATE CONSTRAINT asset_id IF NOT EXISTS FOR (a:Asset) REQUIRE a.asset_id IS UNIQUE",
                 "CREATE CONSTRAINT ip_address IF NOT EXISTS FOR (i:IP) REQUIRE i.address IS UNIQUE",
                 "CREATE CONSTRAINT internet_org IF NOT EXISTS FOR (i:Internet) REQUIRE i.organization_id IS UNIQUE",
+                "CREATE CONSTRAINT business_app_pk IF NOT EXISTS FOR (b:BusinessApplication) REQUIRE b.app_pk IS UNIQUE",
                 "CREATE CONSTRAINT port_id IF NOT EXISTS FOR (p:Port) REQUIRE p.port_id IS UNIQUE",
                 "CREATE CONSTRAINT service_name IF NOT EXISTS FOR (s:Service) REQUIRE s.name IS UNIQUE",
                 "CREATE CONSTRAINT service_observation_id IF NOT EXISTS FOR (s:ServiceObservation) REQUIRE s.port_id IS UNIQUE",
@@ -248,6 +250,13 @@ class GraphService:
             
             with self.session() as session:
                 connectivity = ConnectivitySync(session, organization_id)
+                # Business layer: application nodes first, SUPPORTS edges per page
+                business_ok = True
+                try:
+                    sync_app_nodes(session, db, organization_id)
+                except Exception as exc:  # noqa: BLE001 — never fail the inventory sync
+                    business_ok = False
+                    logger.warning(f"Business application sync error for org {organization_id}: {exc}")
                 while True:
                     # Eager-load relationships for a bounded page. Loading the
                     # whole organization retains every ORM object in memory for
@@ -268,6 +277,11 @@ class GraphService:
                         connectivity.add_assets(assets)
                     except Exception as exc:  # noqa: BLE001 — never fail the inventory sync
                         logger.warning(f"Connectivity sync error for org {organization_id}: {exc}")
+                    if business_ok:
+                        try:
+                            sync_asset_links(session, organization_id, assets)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(f"Business link sync error for org {organization_id}: {exc}")
                     last_asset_id = assets[-1].id
                     db.expunge_all()
                     del assets
@@ -1623,6 +1637,11 @@ def sync_asset_to_graph(asset_id: int, organization_id: int) -> bool:
                     sync_connectivity(session, organization_id, [asset])
                 except Exception as exc:  # noqa: BLE001
                     logger.debug(f"Connectivity sync error for asset {asset_id}: {exc}")
+                try:
+                    sync_app_nodes(session, db, organization_id, [asset.business_app_id])
+                    sync_asset_links(session, organization_id, [asset])
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(f"Business link sync error for asset {asset_id}: {exc}")
             
             logger.info(f"Synced asset {asset_id} to graph")
             return True
@@ -1630,6 +1649,33 @@ def sync_asset_to_graph(asset_id: int, organization_id: int) -> bool:
             db.close()
     except Exception as e:
         logger.warning(f"Failed to sync asset {asset_id} to graph: {e}")
+        return False
+
+
+def sync_business_layer(organization_id: int, asset_ids: list[int]) -> bool:
+    """Refresh business application nodes and the SUPPORTS edges of the given
+    assets — run after a ServiceNow sync so attack paths show new tiers
+    without waiting for the next full graph sync."""
+    try:
+        graph = get_graph_service()
+        if not graph._connected:
+            return False
+        db = SessionLocal()
+        try:
+            with graph.session() as session:
+                sync_app_nodes(session, db, organization_id)
+                for i in range(0, len(asset_ids), GRAPH_SYNC_BATCH_SIZE):
+                    chunk = asset_ids[i : i + GRAPH_SYNC_BATCH_SIZE]
+                    assets = db.query(Asset).filter(
+                        Asset.organization_id == organization_id, Asset.id.in_(chunk)
+                    ).all()
+                    sync_asset_links(session, organization_id, assets)
+                    db.expunge_all()
+            return True
+        finally:
+            db.close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Business layer graph refresh failed for org {organization_id}: {e}")
         return False
 
 

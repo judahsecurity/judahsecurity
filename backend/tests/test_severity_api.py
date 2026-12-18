@@ -35,6 +35,9 @@ def client(monkeypatch):
     Session = sessionmaker(bind=engine)
     import app.db.database as database
     monkeypatch.setattr(database, "SessionLocal", Session)  # background backfill sessions
+    from app.services import graph_service
+    graph_refreshes = []
+    monkeypatch.setattr(graph_service, "sync_business_layer", lambda *args: graph_refreshes.append(args))
     s = Session()
     s.add_all([Organization(id=1, name="Acme"), Organization(id=2, name="Globex")])
     s.add(Netblock(organization_id=1, inetnum="145.97.0.0 - 145.97.255.255", start_ip="145.97.0.0",
@@ -71,7 +74,10 @@ def client(monkeypatch):
     app.dependency_overrides[deps.get_current_active_user] = lambda: analyst
     app.dependency_overrides[deps.require_analyst] = lambda: analyst
     app.dependency_overrides[deps.require_admin] = lambda: analyst
-    return TestClient(app)
+    test_client = TestClient(app)
+    test_client.graph_refreshes = graph_refreshes
+    test_client.session_factory = Session
+    return test_client
 
 
 def test_analyst_flow(client):
@@ -113,6 +119,25 @@ def test_analyst_flow(client):
     assert [r["id"] for r in rows] == [100]
     assert rows[0]["sev_score"] == pytest.approx(view["score"])
     assert rows[0]["business_app"]["app_id"] == "APM0001234" and rows[0]["business_app"]["inherited_from_asset"]
+
+
+def test_analyst_link_sticks_until_handed_back_to_cmdb(client):
+    res = client.put("/business-apps/assets/10", json={"business_app_id": 5}).json()
+    assert res["link_source"] == "manual"
+    assert client.graph_refreshes == [(1, [10])]  # attack paths pick up the new tier
+    row = client.get("/vulnerabilities/100").json()
+    assert row["business_app"]["link_source"] == "manual"
+
+    # Clearing is also an analyst decision: CMDB must not re-link the asset.
+    res = client.put("/business-apps/assets/10", json={"business_app_id": None}).json()
+    assert (res["business_app"], res["link_source"]) == (None, "manual")
+
+    # Handing it back keeps the current link until the next CMDB sync decides.
+    client.put("/business-apps/assets/10", json={"business_app_id": 5})
+    res = client.put("/business-apps/assets/10", json={"follow_cmdb": True}).json()
+    assert (res["business_app"]["id"], res["link_source"]) == (5, "cmdb")
+    row = client.get("/vulnerabilities/100").json()
+    assert row["business_app"]["link_source"] == "cmdb"
 
 
 def test_cannot_link_another_orgs_app(client):

@@ -79,6 +79,10 @@ def test_graph_sync_processes_bounded_pages(monkeypatch):
     monkeypatch.setattr(graph_service, "ConnectivitySync", RecordingConnectivity)
     monkeypatch.setattr(graph_service, "load_wiz_endpoints", lambda db, org_id: [])
     monkeypatch.setattr(graph_service, "load_exposure_path_steps", lambda db, org_id: [])
+    link_pages = []
+    monkeypatch.setattr(graph_service, "sync_app_nodes", lambda session, db, org_id: 0)
+    monkeypatch.setattr(graph_service, "sync_asset_links",
+                        lambda session, org_id, assets: link_pages.append([a.id for a in assets]))
 
     @contextmanager
     def fake_session():
@@ -93,6 +97,7 @@ def test_graph_sync_processes_bounded_pages(monkeypatch):
     assert [len(page) for page in connectivity.pages] == [200, 200, 5]
     assert [asset_id for page in connectivity.pages for asset_id in page] == list(range(1, 406))
     assert connectivity.finished == {"full": True}
+    assert [len(page) for page in link_pages] == [200, 200, 5]
     assert db.page_sizes == [200, 200, 200, 200]
     assert db.last_ids == [0, 200, 400, 405]
     assert db.expunge_count == 3
