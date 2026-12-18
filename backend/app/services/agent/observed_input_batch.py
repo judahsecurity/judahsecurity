@@ -878,6 +878,17 @@ async def run_observed_input_batch(
             ceiling_reached = True
             break
 
+    # CRLF and NoSQL have scripted probes too; give them the checks and time
+    # the SQLi/XSS slice left. They used to wait for an LLM specialist that
+    # never chose them (0 of 13 CRLF and 0 of 14 NoSQL checks in one run).
+    if not ceiling_reached and len(results) < max_checks:
+        extra = await run_extra_class_pass(
+            manager, target=active_target, max_checks=max_checks - len(results),
+            deadline=deadline, post_approved=post_approved,
+        )
+        results.extend(extra["results"])
+        ceiling_reached = ceiling_reached or extra["request_ceiling_reached"]
+
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
     return {
         "processed": len(results), "policy_blocked": policy_blocked,
@@ -895,3 +906,137 @@ async def run_observed_input_batch(
         # spent: report them as not run, never as failed or clean.
         "request_ceiling_reached": ceiling_reached,
     }
+
+
+# Classes with a scripted single-input probe tool, beyond the SQLi/XSS slice.
+EXTRA_CLASS_TOOLS = {
+    "crlf": "scoped_response_probe_assigned",
+    "nosql": "scoped_injection_probe_assigned",
+}
+
+
+def _extra_class_shape_ok(cell: dict[str, Any], post_approved: Any) -> bool:
+    method = str(cell.get("method") or "").upper()
+    location, _, name = str(cell.get("parameter") or "").partition(":")
+    if not name:
+        return False
+    from app.services.agent.parameter_inventory import is_harness_parameter
+
+    if is_harness_parameter(name):
+        return False
+    if method == "GET" and location == "query":
+        return True
+    # NoSQL also probes form and JSON bodies, on an operator-approved path.
+    return (cell.get("test_type") == "nosql" and method == "POST"
+            and location in {"body_form", "body_json"}
+            and bool(cell.get("capture_id"))
+            and cell.get("observation_source") == "browser_traffic"
+            and bool(post_approved(str(cell.get("path") or ""))))
+
+
+def pending_extra_class_cells(brain: Any, *, target: str = "",
+                              post_approved: Any = lambda _path: False) -> list[dict[str, Any]]:
+    """Open CRLF/NoSQL input cells that have not had their scripted probe."""
+    active_origin = _origin(target) if target else ""
+    scheme = urlsplit(active_origin).scheme if active_origin else ""
+    cells = brain.get("coverage_cells", []) if isinstance(brain, dict) else getattr(brain, "coverage_cells", [])
+    now = time.time()
+    out = [
+        cell for cell in cells
+        if isinstance(cell, dict)
+        and cell.get("test_type") in EXTRA_CLASS_TOOLS
+        and cell.get("source") == "parameter_inventory"
+        and cell.get("observation_source") in OBSERVED_INPUT_SOURCES
+        and (cell.get("status") in CELL_OPEN
+             or (cell.get("status") == "leased" and float(cell.get("lease_deadline") or 0) <= now))
+        and not cell.get("extra_pass_at")
+        and not cell.get("probe_artifact_ids") and not cell.get("candidate_id")
+        and (not active_origin
+             or _origin(f"{scheme}://{cell.get('host') or ''}") == active_origin)
+        and _extra_class_shape_ok(cell, post_approved)
+    ]
+    # Alternate classes and spread across paths before deepening one input.
+    seen_paths: Counter = Counter()
+    ordered = []
+    for cell in sorted(out, key=lambda c: (int(c.get("attempts") or 0), str(c.get("path") or ""),
+                                          str(c.get("parameter") or ""), str(c.get("test_type")))):
+        ordered.append((seen_paths[(cell.get("path"), cell.get("test_type"))], cell))
+        seen_paths[(cell.get("path"), cell.get("test_type"))] += 1
+    return [cell for _rank, cell in sorted(ordered, key=lambda pair: pair[0])]
+
+
+async def run_extra_class_pass(
+    manager: Any, *, target: str, max_checks: int, deadline: float,
+    post_approved: Any = lambda _path: False,
+) -> dict[str, Any]:
+    """Run the CRLF/NoSQL probe once per open observed input, within budget."""
+    from app.services.agent.request_budget import active as active_request_budget
+
+    results: list[dict[str, Any]] = []
+    ceiling_reached = False
+    while len(results) < max_checks and time.monotonic() < deadline - 5:
+        budget = active_request_budget()
+        if budget is not None and budget.exhausted:
+            ceiling_reached = True
+            break
+        brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
+        # Only classes this manager can probe; never lease what it cannot run.
+        pending = [cell for cell in pending_extra_class_cells(
+                       brain, target=target, post_approved=post_approved)
+                   if callable(getattr(manager, EXTRA_CLASS_TOOLS[cell["test_type"]], None))]
+        if not pending:
+            break
+        selected = pending[0]
+        test_type = str(selected["test_type"])
+        specialist = str(selected.get("specialist") or "injection")
+        leases = claim_coverage_cell_leases(
+            brain, [specialist],
+            allowed_observation_sources=OBSERVED_INPUT_SOURCES,
+            allowed_test_types=frozenset({test_type}),
+            allowed_cell_ids=frozenset({selected["id"]}),
+            lease_seconds=max(60, int(deadline - time.monotonic()) + 60),
+        )
+        lease = leases.get(specialist)
+        cell = next(row for row in brain.coverage_cells if row["id"] == selected["id"])
+        # Marked before the call, so a crash or refusal never loops on it.
+        cell["extra_pass_at"] = time.time()
+        manager._engagement_brain = brain.to_dict()
+        if not lease:
+            results.append({"coverage_cell_id": cell["id"], "test_type": test_type,
+                            "outcome": "unattempted", "reason": "lease_unavailable",
+                            "evidence_id": "", "candidate_id": "",
+                            "handoff_failed": False, "candidate_handoff_pending": False})
+            continue
+        tool = getattr(manager, EXTRA_CLASS_TOOLS[test_type])
+        try:
+            outcome = await tool(coverage_cell_id=cell["id"], coverage_lease_id=lease.id)
+        except Exception as exc:  # A probe failure leaves the cell open, not clean.
+            logger.warning("extra-class probe %s failed on %s", test_type, cell["id"], exc_info=True)
+            outcome = {"success": False, "error": f"{type(exc).__name__}"}
+        if isinstance(outcome, str):
+            try:
+                outcome = json.loads(outcome)
+            except ValueError:
+                outcome = {"success": False, "error": "unreadable tool result"}
+        success = bool(outcome.get("success"))
+        if not success:
+            live = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
+            current = next((row for row in live.coverage_cells if row.get("id") == cell["id"]), None)
+            if current and current.get("lease_id") == lease.id:
+                release_coverage_cell_lease(
+                    live, lease, reason=f"{test_type} first pass: {outcome.get('error') or 'failed'}",
+                )
+                manager._engagement_brain = live.to_dict()
+        error = str(outcome.get("error") or "")
+        results.append({
+            "coverage_cell_id": cell["id"], "test_type": test_type,
+            "outcome": ("proof_signal" if outcome.get("proof_confirmed")
+                        else "tested" if success else "unattempted"),
+            "reason": error, "evidence_id": str(outcome.get("evidence_id") or ""),
+            "candidate_id": "", "handoff_failed": False,
+            "candidate_handoff_pending": bool(outcome.get("proof_confirmed")),
+        })
+        if "request_ceiling_reached" in error:
+            ceiling_reached = True
+            break
+    return {"results": results, "request_ceiling_reached": ceiling_reached}

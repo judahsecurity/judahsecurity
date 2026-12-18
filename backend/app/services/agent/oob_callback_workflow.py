@@ -130,6 +130,19 @@ def _inject_callback(
 
     if location == "raw":
         raw = _placeholder_from_entity(str(body or ""))
+        if (CALLBACK_PLACEHOLDER not in raw and CALLBACK_HOST_PLACEHOLDER not in raw
+                and raw.lstrip().startswith("<")):
+            # A plain XML body: build the external entity server-side (into
+            # the element named by ``field``, else the first text node).
+            from app.services.agent.scoped_assessment.xml_entity import inject_callback_entity
+
+            try:
+                raw = inject_callback_entity(raw, field)
+            except ValueError:
+                pass
+            else:
+                if not any(k.lower() == "content-type" for k in request_headers):
+                    request_headers["Content-Type"] = "application/xml"
         if CALLBACK_PLACEHOLDER not in raw and CALLBACK_HOST_PLACEHOLDER not in raw:
             raise ValueError(
                 f"raw callback bodies must contain {CALLBACK_PLACEHOLDER} where the callback "

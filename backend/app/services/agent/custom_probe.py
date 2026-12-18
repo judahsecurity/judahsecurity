@@ -420,6 +420,9 @@ from contextvars import ContextVar
 # The persistent probe-runner workspace for the current hunt task, set by the
 # hunt engine around each worker. Empty means each call starts fresh.
 current_sandbox_workspace: ContextVar[str] = ContextVar("current_sandbox_workspace", default="")
+# Requests already answered identically twice in this assessment; probe-egress
+# serves these without contacting the target (see egress.request_fingerprint).
+current_replay_cache: ContextVar[list] = ContextVar("current_replay_cache", default=[])
 
 
 def sandbox_workspace_id(session_id: str, hunt_nonce: str, task_id: str) -> str:
@@ -570,6 +573,7 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
                 "(AGENT_PROBE_RUNNER_URL / AGENT_PROBE_RUNNER_TOKEN)"}
     payload = {
         **job,
+        **({"replay_cache": current_replay_cache.get()} if current_replay_cache.get() else {}),
         "allowed_hosts": hosts,
         "oob_suffixes": list(OOB_HOST_SUFFIXES) if oob_allowed else [],
         "timeout_sec": timeout_sec,
@@ -620,6 +624,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
         "requests_sent": result.get("requests_sent")
             if isinstance(result.get("requests_sent"), int) else None,
+        "requests_replayed": result.get("requests_replayed")
+            if isinstance(result.get("requests_replayed"), int) else 0,
         "workspace_bytes": result.get("workspace_bytes")
             if isinstance(result.get("workspace_bytes"), int) else None,
         "allowed_hosts": hosts,

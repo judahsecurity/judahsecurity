@@ -3952,7 +3952,9 @@ def record_surface_coverage(
 ) -> Dict[str, Any]:
     status = (status or "tested_clean").strip().lower()
     if status not in _COVERAGE_STATUSES:
-        raise ValueError(f"Unknown coverage status: {status}")
+        raise ValueError(
+            f"Unknown coverage status: {status}; use one of {', '.join(_COVERAGE_STATUSES)}"
+        )
     if status in {"skipped", "inconclusive"} and not (reason or "").strip():
         raise ValueError(f"{status} coverage requires a reason")
     path = (path or brain.target or "/").strip() or "/"
@@ -4372,3 +4374,123 @@ def _maybe_extract_encryption_key(
         valid_on=[target] if target else [],
         notes=(title[:200] or "JS-leaked client encryption_key") + " (redact in findings)",
     )
+
+
+# ---------------------------------------------------------------------------
+# Hypothesis contradictions: a confirmed finding disproves a "negative".
+# ---------------------------------------------------------------------------
+
+# Vulnerability classes, keyed by the tokens that name them in a test type,
+# candidate class or title.
+_VULN_CLASS_PATTERNS = {
+    "sqli": re.compile(r"\bsqli\b|sql[\s_-]*injection|\bsql\b", re.I),
+    "xss": re.compile(r"\bxss\b|cross[\s_-]*site[\s_-]*scripting", re.I),
+    "ssti": re.compile(r"\bssti\b|template[\s_-]*injection|\bcsti\b", re.I),
+    "cmdi": re.compile(r"\bcmdi\b|command[\s_-]*injection|\brce\b|os[\s_-]*command", re.I),
+    "nosql": re.compile(r"\bnosql", re.I),
+    "xxe": re.compile(r"\bxxe\b|xml[\s_-]*external[\s_-]*entit", re.I),
+    "crlf": re.compile(r"\bcrlf\b|header[\s_-]*injection|response[\s_-]*splitting", re.I),
+    "ldap": re.compile(r"\bldap[\s_-]*injection", re.I),
+    "xpath": re.compile(r"\bxpath[\s_-]*injection", re.I),
+}
+
+# Classes each specialist's hypothesis speaks for. The threat-model
+# "injection" hypothesis covers SQL, OS, template and HTML contexts alike.
+_SPECIALIST_CLASSES = {
+    "injection": frozenset(_VULN_CLASS_PATTERNS),
+    "sqli": frozenset({"sqli"}),
+    "xss": frozenset({"xss"}),
+    "nosql": frozenset({"nosql"}),
+    "ssti": frozenset({"ssti"}),
+    "xxe": frozenset({"xxe"}),
+    "crlf": frozenset({"crlf"}),
+}
+
+
+def vulnerability_classes(*texts: Any) -> set[str]:
+    """Classes named by any of ``texts`` (test types, classes, titles)."""
+    joined = " ".join(str(t or "") for t in texts)
+    return {name for name, pattern in _VULN_CLASS_PATTERNS.items() if pattern.search(joined)}
+
+
+def _hypothesis_path(brain: EngagementBrain, hypothesis: Hypothesis) -> str:
+    """The hypothesis's path, or "" when it is site-wide."""
+    target = (hypothesis.target or "").strip()
+    if not target or target.rstrip("/") == (brain.target or "").strip().rstrip("/"):
+        return ""
+    key = surface_key("GET", target)
+    path = key.split(" ", 1)[1]
+    path = "/" + path.split("/", 1)[1] if not path.startswith("/") else path
+    return "" if path.rstrip("/") == "" else path.rstrip("/")
+
+
+def _signal_in_scope(scope_path: str, signal_target: str) -> bool:
+    if not scope_path:
+        return True
+    key = surface_key("GET", signal_target or "/").split(" ", 1)[1]
+    path = "/" + key.split("/", 1)[1] if not key.startswith("/") else key
+    path = path.rstrip("/") or "/"
+    return path == scope_path or path.startswith(scope_path + "/")
+
+
+def contradicting_signals(brain: EngagementBrain, hypothesis: Hypothesis) -> List[str]:
+    """Confirmed results that disprove calling ``hypothesis`` negative.
+
+    A confirmed candidate or a coverage cell recorded as a finding counts when
+    it was raised against this hypothesis, or when its vulnerability class is
+    one the hypothesis speaks for and it lies within the hypothesis's scope
+    (site-wide hypotheses cover every path).
+    """
+    classes = _SPECIALIST_CLASSES.get((hypothesis.specialist or "").strip().lower(), frozenset())
+    scope = _hypothesis_path(brain, hypothesis)
+    out: List[str] = []
+
+    def _matches(hyp_id: str, target: str, *texts: Any) -> bool:
+        if hyp_id and hyp_id == hypothesis.id:
+            return True
+        return bool(classes & vulnerability_classes(*texts)) and _signal_in_scope(scope, target)
+
+    for cand in brain.candidates or []:
+        if not isinstance(cand, dict) or cand.get("status") != "confirmed":
+            continue
+        if _matches(str(cand.get("hypothesis_id") or ""), str(cand.get("target") or ""),
+                    cand.get("test_type"), cand.get("vulnerability_class"), cand.get("title")):
+            out.append(f"confirmed candidate {cand.get('id')}: {str(cand.get('title') or '')[:160]}")
+    for cell in brain.coverage_cells or []:
+        if not isinstance(cell, dict) or cell.get("status") != "finding":
+            continue
+        if _matches(str(cell.get("hypothesis_id") or ""), str(cell.get("path") or ""),
+                    cell.get("test_type")):
+            out.append(
+                f"coverage finding {cell.get('id')}: {cell.get('test_type')} "
+                f"{cell.get('method') or 'GET'} {cell.get('path')} {cell.get('parameter') or ''}".strip()
+            )
+    return out
+
+
+def promote_hypotheses_for_confirmed(brain: EngagementBrain, candidate: Dict[str, Any]) -> List[str]:
+    """Mark site-wide hypotheses of the candidate's class proven.
+
+    Called after independent verification confirms ``candidate``. Path-scoped
+    hypotheses are left alone: a finding on one page says nothing about
+    another. Returns the ids promoted.
+    """
+    classes = vulnerability_classes(
+        candidate.get("test_type"), candidate.get("vulnerability_class"), candidate.get("title"),
+    )
+    if not classes:
+        return []
+    promoted: List[str] = []
+    for hyp in brain.hypotheses:
+        if hyp.status == "proven" or hyp.id == candidate.get("hypothesis_id"):
+            continue
+        spoken = _SPECIALIST_CLASSES.get((hyp.specialist or "").strip().lower(), frozenset())
+        if not (spoken & classes) or _hypothesis_path(brain, hyp):
+            continue
+        update_hypothesis(
+            brain, hyp.id, status="proven",
+            evidence=f"Proven by confirmed candidate {candidate.get('id')}: "
+                     f"{str(candidate.get('title') or '')[:200]}",
+        )
+        promoted.append(hyp.id)
+    return promoted
