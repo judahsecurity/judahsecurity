@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.models.asset import Asset, AssetType
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ class WaybackURLsService:
             
             # Run waybackurls with domain as stdin
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE

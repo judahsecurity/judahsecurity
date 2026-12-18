@@ -10,6 +10,14 @@ the Aegis Vanguard Docker image. Strategies:
                         URLs / host:port pairs, then re-probe those endpoints
 
 Returns a verdict dict compatible with FindingValidation / handle_validate_finding.
+
+Scope (q5): every probe goes only to targets inside the finding's
+organization scope (``target_scope.OrgTargetScope``: never-list, asset rules,
+RoE, in-scope assets). HTTP probes use the pinned, scope-checked transport
+(``target_scope.scoped_client_kwargs``), never environment proxies, and follow
+redirects by hand with every hop checked. Without an organization, or when
+its scope cannot be read, nothing is probed and the verdict is
+``needs_more_evidence``.
 """
 
 from __future__ import annotations
@@ -23,7 +31,6 @@ import subprocess
 import xml.etree.ElementTree as ET
 from typing import Any, Optional
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -48,16 +55,115 @@ def _tcp_open(host: str, port: int, timeout: float = 3.0) -> bool:
         return False
 
 
-def _http_probe(url: str, timeout: float = 5.0) -> dict[str, Any]:
-    """Cheap unauthenticated GET — enough to confirm Elasticsearch/CouchDB-style exposure."""
-    out: dict[str, Any] = {"url": url, "ok": False, "status": None, "snippet": None, "error": None}
+_PROBE_REDIRECTS = 5
+_PROBE_BODY = 512
+
+
+def _load_scope(finding: dict) -> tuple[Any, str]:
+    """Blocking: the finding's organization scope, or ``(None, reason)``."""
+    org = finding.get("organization_id")
+    if not org:
+        return None, "the finding has no organization to check targets against"
+    from app.db.database import SessionLocal
+    from app.services.target_scope import OrgTargetScope
+
+    db = SessionLocal()
     try:
-        req = Request(url, method="GET", headers={"User-Agent": "asm-finding-revalidator/1.0"})
-        with urlopen(req, timeout=timeout) as resp:  # noqa: S310 — intentional live re-test
-            body = resp.read(512)
-            out["ok"] = True
-            out["status"] = getattr(resp, "status", None) or resp.getcode()
-            out["snippet"] = body.decode("utf-8", errors="replace")[:240]
+        return OrgTargetScope.load(db, int(org)), ""
+    except Exception as exc:
+        logger.warning("revalidation: org scope could not be loaded (%s)", type(exc).__name__)
+        return None, f"the organization's scope could not be checked ({type(exc).__name__})"
+    finally:
+        db.close()
+
+
+def _scope_refusal(scope: Any, target: Any) -> Optional[str]:
+    """Why ``target`` (URL, host:port or host) must not be probed, or None."""
+    if scope is None:
+        return "no organization scope to check the target against"
+    try:
+        ok, why = scope.check(target)
+    except Exception as exc:  # a scope check that fails refuses
+        return f"scope check failed ({type(exc).__name__})"
+    return None if ok else (why or "outside the organization's scope")
+
+
+def _hop_refusal(url: str, scope: Any) -> Optional[str]:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "unparsable redirect target"
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "redirect target is not an absolute http(s) URL"
+    if parsed.username or parsed.password:
+        return "redirect target carries credentials"
+    return _scope_refusal(scope, url)
+
+
+def _scope_unavailable(finding: dict, why: str, method: str = "scope_check") -> dict[str, Any]:
+    return {
+        "verdict": "needs_more_evidence",
+        "confidence": "low",
+        "is_false_positive": False,
+        "still_open": None,
+        "logical_mismatch": False,
+        "recommended_severity": finding.get("severity") or "info",
+        "reasoning": f"Native revalidation sent nothing: {why}.",
+        "evidence": "scope_unavailable",
+        "template_logic_issue": None,
+        "method": method,
+        "probes": [],
+    }
+
+
+async def _http_probe(url: str, timeout: float = 5.0, *, scope: Any) -> dict[str, Any]:
+    """Cheap unauthenticated GET — enough to confirm Elasticsearch/CouchDB-style exposure.
+
+    Pinned, scope-checked transport; no environment proxies; redirects
+    followed by hand (at most five) with every hop checked; at most 512 bytes
+    of body read. A 4xx/5xx answer is not ``ok`` (as with urllib before)."""
+    import httpx
+
+    from app.services.target_scope import scoped_client_kwargs
+
+    out: dict[str, Any] = {"url": url, "ok": False, "status": None, "snippet": None, "error": None}
+    why = _hop_refusal(url, scope)
+    if why:
+        out["error"] = f"not probed: {why}"[:200]
+        out["out_of_scope"] = True
+        return out
+    try:
+        async with httpx.AsyncClient(timeout=timeout, verify=False,  # noqa: S501 — reachability probe
+                                     follow_redirects=False, trust_env=False,
+                                     **scoped_client_kwargs(scope)) as client:
+            current = url
+            for hop in range(_PROBE_REDIRECTS + 1):
+                async with client.stream("GET", current, headers={
+                        "User-Agent": "asm-finding-revalidator/1.0"}) as resp:
+                    body = b""
+                    async for chunk in resp.aiter_bytes():
+                        body += chunk
+                        if len(body) >= _PROBE_BODY:
+                            break
+                    status = resp.status_code
+                    location = resp.headers.get("location")
+                    final_url = str(resp.url)
+                if resp.is_redirect and location:
+                    nxt = str(httpx.URL(final_url).join(location))
+                    blocked = _hop_refusal(nxt, scope)
+                    if blocked:
+                        out["redirect_blocked"] = f"redirect to {nxt[:200]} not followed: {blocked}"[:300]
+                        break
+                    if hop < _PROBE_REDIRECTS:
+                        current = nxt
+                        continue
+                    out["redirect_blocked"] = "too many redirects"
+                break
+        out["status"] = status
+        out["ok"] = status < 400
+        out["snippet"] = body[:_PROBE_BODY].decode("utf-8", errors="replace")[:240]
+        if not out["ok"]:
+            out["error"] = f"HTTP {status}"
     except Exception as e:
         out["error"] = str(e)[:200]
     return out
@@ -157,19 +263,36 @@ def _extract_endpoints(finding: dict) -> list[dict[str, Any]]:
     return endpoints[:40]
 
 
-def _probe_endpoints(endpoints: list[dict[str, Any]], timeout: float = 3.0) -> list[dict[str, Any]]:
+def _split_by_scope(endpoints: list[dict[str, Any]], scope: Any
+                    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(in_scope, skipped)``: endpoints outside the scope are never probed."""
+    kept, skipped = [], []
+    for ep in endpoints:
+        target = ep["url"] if ep["kind"] == "url" else f"{ep['host']}:{ep['port']}"
+        why = _scope_refusal(scope, target)
+        if why:
+            skipped.append({**ep, "reason": why[:200]})
+        else:
+            kept.append(ep)
+    return kept, skipped
+
+
+async def _probe_endpoints(endpoints: list[dict[str, Any]], timeout: float = 3.0, *,
+                           scope: Any) -> list[dict[str, Any]]:
     results = []
     for ep in endpoints:
         if ep["kind"] == "url":
-            http = _http_probe(ep["url"], timeout=max(timeout, 5.0))
+            http = await _http_probe(ep["url"], timeout=max(timeout, 5.0), scope=scope)
             results.append({**ep, "reachable": bool(http.get("ok")), "http": http})
             continue
         host, port = ep["host"], ep["port"]
-        open_ = _tcp_open(host, port, timeout=timeout)
+        if _scope_refusal(scope, f"{host}:{port}"):
+            continue  # _split_by_scope already reported it
+        open_ = await asyncio.to_thread(_tcp_open, host, port, timeout)
         row: dict[str, Any] = {**ep, "reachable": open_, "tcp_open": open_}
         if open_ and port in _HTTPISH_PORTS:
             scheme = "https" if port in (443, 8443, 9443) else "http"
-            http = _http_probe(f"{scheme}://{host}:{port}/", timeout=max(timeout, 5.0))
+            http = await _http_probe(f"{scheme}://{host}:{port}/", timeout=max(timeout, 5.0), scope=scope)
             row["http"] = http
             # For exposure-style findings, any TCP open counts; HTTP success strengthens.
             if http.get("ok"):
@@ -178,7 +301,8 @@ def _probe_endpoints(endpoints: list[dict[str, Any]], timeout: float = 3.0) -> l
     return results
 
 
-def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]]) -> dict[str, Any]:
+def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]], scope: Any = None
+                              ) -> dict[str, Any]:
     """Use the same Nmap state check as Ports for scanner-generated findings."""
     metadata = finding.get("metadata") or {}
     tcp_endpoints = [ep for ep in endpoints if ep["kind"] == "tcp"]
@@ -207,8 +331,14 @@ def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]]) ->
             cmd.insert(1, "-6")
     except ValueError:
         pass
+    refused = _scope_refusal(scope, host)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        if refused:
+            raise PermissionError(refused)
+        from app.core.subprocess_env import scanner_env
+
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=45,
+                                env=scanner_env("nmap"))
         if result.returncode != 0:
             raise RuntimeError((result.stderr or "nmap_failed")[:200])
         root = ET.fromstring(result.stdout)
@@ -218,6 +348,9 @@ def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]]) ->
              and p.find("state") is not None),
             "unknown",
         )
+    except PermissionError as exc:
+        state = "refused"
+        error = f"outside the organization's scope ({str(exc)[:200]})"
     except (FileNotFoundError, subprocess.TimeoutExpired, ET.ParseError, RuntimeError) as exc:
         state = "unknown"
         error = type(exc).__name__
@@ -225,7 +358,10 @@ def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]]) ->
         error = None
 
     endpoint = f"{host}:{port}/{protocol}"
-    if state == "open":
+    if state == "refused":
+        verdict, confidence, still_open = "needs_more_evidence", "low", None
+        reasoning = f"{host} was not scanned: {error}."
+    elif state == "open":
         verdict, confidence, still_open = "confirmed", "high", True
         reasoning = f"Nmap confirms {endpoint} is open from the scanner network."
     elif state in ("filtered", "closed"):
@@ -255,15 +391,21 @@ def _revalidate_port_exposure(finding: dict, endpoints: list[dict[str, Any]]) ->
     }
 
 
-async def revalidate_port_exposure(finding: dict) -> Optional[dict[str, Any]]:
-    """Check the one port claimed by a network exposure finding with Nmap."""
+async def revalidate_port_exposure(finding: dict, *, scope: Any = None) -> Optional[dict[str, Any]]:
+    """Check the one port claimed by a network exposure finding with Nmap.
+
+    The host must be inside the finding's organization scope (loaded when
+    ``scope`` is not given); otherwise nothing is scanned and the port state
+    is ``refused``."""
     detected_by = (finding.get("detected_by") or "").lower()
     source_kind = (finding.get("source_kind") or "").lower()
     endpoints = await asyncio.to_thread(_extract_endpoints, finding)
     tcp_endpoints = [ep for ep in endpoints if ep["kind"] == "tcp"]
     if detected_by != "port_scanner" and not (source_kind == "network_service" and len(tcp_endpoints) == 1):
         return None
-    verdict = await asyncio.to_thread(_revalidate_port_exposure, finding, endpoints)
+    if scope is None:
+        scope, _why = await asyncio.to_thread(_load_scope, finding)
+    verdict = await asyncio.to_thread(_revalidate_port_exposure, finding, endpoints, scope)
     verdict["detected_by"] = detected_by
     verdict["source_kind"] = source_kind
     if detected_by != "port_scanner" and verdict["port_state"] == "open":
@@ -362,7 +504,7 @@ def _verdict_from_probes(
     }
 
 
-async def _revalidate_nuclei(finding: dict) -> Optional[dict[str, Any]]:
+async def _revalidate_nuclei(finding: dict, scope: Any = None) -> Optional[dict[str, Any]]:
     template_yaml = finding.get("template_yaml")
     template_id = finding.get("template_id")
     target = finding.get("target") or finding.get("asset")
@@ -370,6 +512,10 @@ async def _revalidate_nuclei(finding: dict) -> Optional[dict[str, Any]]:
         return None
     if not template_yaml and not template_id:
         return None
+    refused = _scope_refusal(scope, target)
+    if refused:
+        return _scope_unavailable(finding, f"the target {str(target)[:200]} is outside the "
+                                  f"organization's scope ({refused})", method="nuclei_template_replay")
 
     try:
         from app.services.custom_template_ai import recheck_template_against_target
@@ -477,7 +623,7 @@ def _in_asset_scope(url: str, asset_host: str) -> bool:
     return bool(host and asset_host and (host == asset_host or host.endswith("." + asset_host)))
 
 
-async def _replay_recorded_proof(finding: dict) -> Optional[dict[str, Any]]:
+async def _replay_recorded_proof(finding: dict, scope: Any = None) -> Optional[dict[str, Any]]:
     """Replay the proof request bound to the finding; None when none is bound.
 
     The verdict comes from finding_retest.run_replay: the original request
@@ -494,6 +640,7 @@ async def _replay_recorded_proof(finding: dict) -> Optional[dict[str, Any]]:
     from app.services.agent.finding_evidence import verify_bindings
     from app.services.agent.finding_retest import run_replay
     from app.services.agent.replay_vault import unseal
+    from app.services.target_scope import scoped_client_kwargs
 
     asset_host = _scope_host(finding.get("asset") or "")
     tampered = verify_bindings({"evidence": {"bindings": bindings}})
@@ -501,14 +648,19 @@ async def _replay_recorded_proof(finding: dict) -> Optional[dict[str, Any]]:
     async def send(plan):
         if not _in_asset_scope(plan.url, asset_host):
             return {"skip": f"{_scope_host(plan.url) or plan.url} is outside the finding's asset {asset_host}"}
+        refused = _hop_refusal(plan.url, scope)
+        if refused:
+            return {"skip": f"{_scope_host(plan.url) or plan.url} is outside the organization's scope: {refused}"}
         if plan.identity not in ("", "anonymous"):
             return {"skip": (f"the proof was sent as test identity '{plan.identity}'; the Validate "
                              "button replays only unauthenticated proofs. Ask the agent to retest "
                              f"finding {finding.get('id')} with that login.")}
         url, method, body = plan.url, plan.method, plan.body or None
         headers = {**plan.headers, "User-Agent": plan.headers.get("User-Agent") or "asm-finding-revalidator/1.0"}
+        # q5: pinned, scope-checked transport (every hop), no environment proxies.
         async with httpx.AsyncClient(timeout=_PROOF_REPLAY_TIMEOUT, verify=False,  # noqa: S501
-                                     follow_redirects=False) as client:
+                                     follow_redirects=False, trust_env=False,
+                                     **scoped_client_kwargs(scope)) as client:
             for _ in range(_PROOF_REPLAY_REDIRECTS + 1):
                 async with client.stream(method, url, headers=headers, content=body) as resp:
                     chunks, size = [], 0
@@ -520,7 +672,7 @@ async def _replay_recorded_proof(finding: dict) -> Optional[dict[str, Any]]:
                     location = resp.headers.get("location")
                     if resp.is_redirect and location:
                         nxt = str(resp.url.join(location))
-                        if not _in_asset_scope(nxt, asset_host):
+                        if not _in_asset_scope(nxt, asset_host) or _hop_refusal(nxt, scope):
                             return {"status": resp.status_code,
                                     "body": b"".join(chunks).decode("utf-8", "replace")}
                         url = nxt
@@ -573,34 +725,45 @@ def _application_level(detected_by: str, source_kind: str) -> bool:
     return detected_by in _APPLICATION_DETECTORS
 
 
-async def revalidate_finding(finding: dict) -> dict[str, Any]:
+async def revalidate_finding(finding: dict, *, scope: Any = None) -> dict[str, Any]:
     """
     Revalidate one finding using scanner-native tools and stored reproduction data.
 
     ``finding`` is the same payload shape built by handle_validate_finding.
+    ``scope`` (an ``OrgTargetScope``) is loaded from the finding's
+    ``organization_id`` when not given; without one nothing is probed.
     """
     detected_by = (finding.get("detected_by") or "").lower()
     source_kind = (finding.get("source_kind") or "").lower()
 
+    if scope is None:
+        scope, why = await asyncio.to_thread(_load_scope, finding)
+        if scope is None:
+            verdict = _scope_unavailable(finding, why)
+            verdict["detected_by"] = detected_by
+            verdict["source_kind"] = source_kind
+            return verdict
+
     # 1) Nuclei / template-based detectors — replay the exact template when possible.
     if finding.get("template_id") or finding.get("template_yaml"):
-        nuclei_verdict = await _revalidate_nuclei(finding)
+        nuclei_verdict = await _revalidate_nuclei(finding, scope)
         if nuclei_verdict:
             return nuclei_verdict
 
     # 2) Findings with a recorded proof request: replay exactly that request
     #    (and its baseline control) instead of guessing from the write-up.
-    proof_verdict = await _replay_recorded_proof(finding)
+    proof_verdict = await _replay_recorded_proof(finding, scope)
     if proof_verdict:
         proof_verdict["detected_by"] = detected_by
         proof_verdict["source_kind"] = source_kind
         return proof_verdict
 
     # 3) Port / agent / manual / generic — probe reproduction endpoints from stored steps.
-    port_verdict = await revalidate_port_exposure(finding)
+    port_verdict = await revalidate_port_exposure(finding, scope=scope)
     if port_verdict:
         return port_verdict
     endpoints = await asyncio.to_thread(_extract_endpoints, finding)
+    endpoints, skipped = _split_by_scope(endpoints, scope)
     method = {
         "network_service": "port_replay",
         "manual": "steps_replay",
@@ -612,8 +775,18 @@ async def revalidate_finding(finding: dict) -> dict[str, Any]:
     elif detected_by in ("agent", "llm_red_team"):
         method = "agent_steps_replay"
 
-    probes = await asyncio.to_thread(_probe_endpoints, endpoints)
-    verdict = _verdict_from_probes(finding, probes, method=method)
+    probes = await _probe_endpoints(endpoints, scope=scope)
+    if skipped and not probes:
+        verdict = _scope_unavailable(
+            finding, f"all {len(skipped)} reproduction endpoint(s) are outside the organization's "
+            f"scope (e.g. {skipped[0].get('url') or skipped[0].get('host')}: {skipped[0]['reason']})",
+            method=method)
+    else:
+        verdict = _verdict_from_probes(finding, probes, method=method)
+    if skipped:
+        verdict["skipped_out_of_scope"] = [
+            {"target": ep.get("url") or f"{ep.get('host')}:{ep.get('port')}", "reason": ep["reason"]}
+            for ep in skipped[:20]]
     if verdict.get("verdict") == "confirmed" and _application_level(detected_by, source_kind):
         # A reachable URL says nothing about whether an IDOR, injection or
         # logic flaw still works. Leave it open for a real retest (auto mode
@@ -634,5 +807,5 @@ async def revalidate_finding(finding: dict) -> dict[str, Any]:
         )
     verdict["detected_by"] = detected_by
     verdict["source_kind"] = source_kind
-    verdict["endpoint_count"] = len(endpoints)
+    verdict["endpoint_count"] = len(endpoints) + len(skipped)
     return verdict

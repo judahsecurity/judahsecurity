@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_
 from sqlalchemy.exc import SQLAlchemyError
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -892,7 +893,7 @@ async def test_network_connectivity(
     # Ping test (may not work in all containers)
     try:
         proc = subprocess.run(
-            ["ping", "-c", "1", "-W", "3", target],
+            ["ping", "-c", "1", "-W", "3", target], env=scanner_env("ping"),
             capture_output=True,
             text=True,
             timeout=5
@@ -907,7 +908,7 @@ async def test_network_connectivity(
     # Quick naabu test
     try:
         proc = subprocess.run(
-            ["naabu", "-host", target, "-p", "80,443", "-scan-type", "c", "-silent", "-json"],
+            ["naabu", "-host", target, "-p", "80,443", "-scan-type", "c", "-silent", "-json"], env=scanner_env("naabu"),
             capture_output=True,
             text=True,
             timeout=30
@@ -1624,7 +1625,7 @@ async def verify_port(
     
     try:
         result = subprocess.run(
-            cmd,
+            cmd, env=scanner_env(cmd),
             capture_output=True,
             text=True,
             timeout=60  # 60 second timeout

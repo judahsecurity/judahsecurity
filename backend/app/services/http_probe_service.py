@@ -82,10 +82,14 @@ async def _probe_single_host(
         url = f"{scheme}://{host}"
         
         try:
+            from app.services.target_scope import platform_client_kwargs
+
+            # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
             async with httpx.AsyncClient(
                 timeout=timeout,
                 follow_redirects=True,
-                verify=False  # Allow self-signed certs
+                verify=False,  # Allow self-signed certs
+                **platform_client_kwargs(),
             ) as client:
                 response = await client.get(
                     url,

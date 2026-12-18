@@ -2015,7 +2015,21 @@ async def probe_assets_live(
     
     if not assets:
         return {"probed": 0, "live": 0, "message": "No assets to probe"}
-    
+
+    # q5: only assets inside the organization's scope are probed (an asset
+    # marked out of scope, or excluded by asset rules or the RoE, is not), the
+    # connection is pinned and every redirect hop is checked; no environment
+    # proxies. Fails closed (403) when the scope cannot be read.
+    from app.services.target_scope import refuse_unless_in_scope, scoped_client_kwargs
+
+    org_scope = refuse_unless_in_scope(db, organization_id=organization_id, targets=[],
+                                       action="assets.probe_live", user=current_user)
+    skipped_out_of_scope = [a.value for a in assets if not org_scope.check(a.value)[0]]
+    assets = [a for a in assets if org_scope.check(a.value)[0]]
+    if not assets:
+        return {"probed": 0, "live": 0, "skipped_out_of_scope": len(skipped_out_of_scope),
+                "message": "No in-scope assets to probe"}
+
     # Probe each asset using Python httpx
     async def probe_single(asset):
         """Probe a single asset for HTTP response."""
@@ -2028,7 +2042,9 @@ async def probe_assets_live(
                 async with httpx.AsyncClient(
                     timeout=10.0,
                     follow_redirects=True,
-                    verify=False  # Don't fail on self-signed certs
+                    verify=False,  # Don't fail on self-signed certs
+                    trust_env=False,
+                    **scoped_client_kwargs(org_scope),
                 ) as client:
                     response = await client.get(url)
                     result["is_live"] = True
@@ -2079,6 +2095,7 @@ async def probe_assets_live(
     return {
         "probed": len(assets),
         "live": live_count,
+        "skipped_out_of_scope": len(skipped_out_of_scope),
         "message": f"Found {live_count} live assets out of {len(assets)} probed"
     }
 

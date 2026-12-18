@@ -31,6 +31,7 @@ from typing import Awaitable, Callable, Iterable, Optional
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +333,7 @@ async def _run_graphql_cop(ep: GraphQLEndpoint) -> list[GraphQLFinding]:
         return []
     try:
         proc = await asyncio.create_subprocess_exec(
-            "graphql-cop", "-t", ep.url, "-o", "json",
+            "graphql-cop", "-t", ep.url, "-o", "json", env=scanner_env("graphql-cop"),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -390,8 +391,12 @@ async def scan_graphql_endpoints(
 
     await _progress(10, "Discovering GraphQL endpoints")
 
+    from app.services.target_scope import platform_client_kwargs
+
+    # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
     async with httpx.AsyncClient(
         verify=False,
+        **platform_client_kwargs(),
         headers={"User-Agent": "ASM-GraphQL-Scanner/1.0"},
         timeout=httpx.Timeout(float(timeout)),
         limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),

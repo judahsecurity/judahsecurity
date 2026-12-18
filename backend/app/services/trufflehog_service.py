@@ -31,6 +31,7 @@ import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Awaitable, Callable, Iterable, Optional
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +69,11 @@ def _have_binary() -> bool:
     return shutil.which(TRUFFLEHOG_BINARY) is not None
 
 
-async def _run(args: list[str], timeout: int) -> tuple[int, str, str]:
+async def _run(args: list[str], timeout: int, *, secrets: Optional[dict] = None) -> tuple[int, str, str]:
+    """``secrets`` go into the child's environment, never onto its command
+    line (q5: a ``--token`` argument shows in process listings)."""
     proc = await asyncio.create_subprocess_exec(
-        TRUFFLEHOG_BINARY, *args,
+        TRUFFLEHOG_BINARY, *args, env=scanner_env(TRUFFLEHOG_BINARY, secrets),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -175,6 +178,7 @@ async def run_trufflehog(
                 pass
 
     args: list[str] = [source_type]
+    secrets: dict = {}
 
     if source_type == "git":
         args.append(source_name)
@@ -185,7 +189,8 @@ async def run_trufflehog(
     elif source_type == "github":
         token = os.environ.get("GITHUB_TOKEN")
         if token:
-            args.extend(["--token", token])
+            # trufflehog reads GITHUB_TOKEN itself; never put it in argv.
+            secrets["GITHUB_TOKEN"] = token
         # ``--org`` or ``--user`` -- fall back to ``--org`` if caller passes a plain slug.
         if "/" in source_name:
             args.extend(["--repo", f"https://github.com/{source_name.strip('/')}.git"])
@@ -217,7 +222,7 @@ async def run_trufflehog(
     await _progress(20, f"Running trufflehog {source_type}")
 
     try:
-        rc, out, err = await _run(args, timeout=timeout)
+        rc, out, err = await _run(args, timeout=timeout, secrets=secrets)
     except asyncio.TimeoutError:
         result.errors.append(f"trufflehog timed out after {timeout}s")
         result.duration_seconds = (datetime.utcnow() - start).total_seconds()

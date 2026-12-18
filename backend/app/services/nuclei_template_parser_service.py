@@ -33,6 +33,7 @@ from typing import Optional, List, Dict, Any
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from enum import Enum
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -405,7 +406,7 @@ class NucleiTemplateParser:
         """Update Nuclei templates to latest version."""
         try:
             result = subprocess.run(
-                ["nuclei", "-update-templates"],
+                ["nuclei", "-update-templates"], env=scanner_env("nuclei"),
                 capture_output=True,
                 text=True,
                 timeout=300,

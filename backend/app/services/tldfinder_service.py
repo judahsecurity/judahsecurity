@@ -17,6 +17,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from typing import List, Optional, Set
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ class TLDFinderService:
 
         try:
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

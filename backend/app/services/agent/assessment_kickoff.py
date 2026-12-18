@@ -203,6 +203,40 @@ async def _record(recorder: Optional[Recorder], url: str, resp: Any, text: str) 
         logger.debug("kickoff exchange not recorded: %s", exc)
 
 
+async def _get_capped(client: Any, url: str, *, timeout: float, body_limit: int) -> tuple:
+    """GET ``url`` and read at most ``body_limit`` characters of its body.
+
+    q5: the body is streamed and reading stops at the cap (a few bytes over,
+    for a multi-byte character cut at the edge), so a target answering with
+    a huge or endless body cannot hold the kickoff or its memory. Clients
+    without ``stream`` (test doubles) keep the plain ``get``."""
+    stream = getattr(client, "stream", None)
+    if stream is None:
+        resp = await client.get(url, follow_redirects=False, timeout=timeout)
+        try:
+            return resp, (resp.text or "")[:body_limit]
+        except Exception:
+            return resp, ""
+    byte_cap = body_limit * 4 + 4  # UTF-8: at most four bytes a character
+    async with stream("GET", url, follow_redirects=False, timeout=timeout) as resp:
+        chunks, size = [], 0
+        try:
+            async for chunk in resp.aiter_bytes():
+                chunks.append(chunk)
+                size += len(chunk)
+                if size >= byte_cap:
+                    break
+        except Exception:
+            pass
+    raw = b"".join(chunks)[:byte_cap]
+    encoding = getattr(resp, "charset_encoding", None) or "utf-8"
+    try:
+        text = raw.decode(encoding, errors="replace")
+    except LookupError:
+        text = raw.decode("utf-8", errors="replace")
+    return resp, text[:body_limit]
+
+
 async def _fetch(
     client: Any,
     url: str,
@@ -221,12 +255,8 @@ async def _fetch(
         for hop in range(_MAX_REDIRECTS + 1):
             # Redirects are followed by hand so every hop is scope checked;
             # the transport judges each connection's address (never-list, RoE).
-            resp = await client.get(current, follow_redirects=False, timeout=timeout)
-            text = ""
-            try:
-                text = (resp.text or "")[: max(0, int(body_limit))]
-            except Exception:
-                text = ""
+            resp, text = await _get_capped(client, current, timeout=timeout,
+                                           body_limit=max(0, int(body_limit)))
             await _record(recorder, current, resp, text)
             status = int(getattr(resp, "status_code", 0) or 0)
             location = ""

@@ -31,6 +31,7 @@ from app.services.js_client_signing_secrets import (
 )
 from app.services.katana_service import KatanaService
 from app.services.secret_safety import safe_source_url, secret_descriptor, secret_fingerprint
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,8 @@ def _fetch_range_tail(
         resp = client.get(
             url,
             headers={"Range": f"bytes=-{int(tail_bytes)}"},
-            follow_redirects=True,
+            # q5: the tail of the same file only; a redirect (anywhere) is no tail.
+            follow_redirects=False,
             timeout=timeout,
         )
         if resp.status_code in (200, 206) and resp.content:
@@ -145,7 +147,7 @@ def _run_gitleaks_no_git(source_dir: str, timeout: int = 180) -> Tuple[List[Dict
     ]
     try:
         proc = subprocess.run(
-            cmd,
+            cmd, env=scanner_env(cmd),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -285,7 +287,11 @@ def scan_js_urls_for_secrets(
     with tempfile.TemporaryDirectory(prefix="js_secrets_") as tmp:
         files_dir = f"{tmp}/files"
         os.makedirs(files_dir, exist_ok=True)
-        with httpx.Client(headers={"User-Agent": "JudahSecurity-JS-Secrets/1.0"}) as client:
+        from app.services.target_scope import platform_sync_client_kwargs
+
+        # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
+        with httpx.Client(headers={"User-Agent": "JudahSecurity-JS-Secrets/1.0"},
+                          **platform_sync_client_kwargs(verify=True)) as client:
             for url in parsed:
                 body, err, meta = _fetch_url(
                     client, url, max_bytes, timeout, same_origin_only=same_origin_only,

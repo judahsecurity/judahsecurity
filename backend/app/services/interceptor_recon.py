@@ -33,6 +33,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urljoin, urlparse
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ class InterceptorCLI:
         argv += [a for a in args if a is not None]
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv,
+                *argv, env=scanner_env(argv),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )

@@ -6,14 +6,25 @@ from app.services import finding_revalidation_service as svc
 
 
 def _run(monkeypatch, detected_by, reachable=True):
-    monkeypatch.setattr(svc, "revalidate_port_exposure", lambda finding: _none())
-    monkeypatch.setattr(svc, "_probe_endpoints", lambda endpoints: [
-        {**(e if isinstance(e, dict) else {"url": e}), "reachable": reachable} for e in endpoints])
+    monkeypatch.setattr(svc, "revalidate_port_exposure", lambda finding, **kw: _none())
+
+    async def probe(endpoints, **kw):
+        return [{**(e if isinstance(e, dict) else {"url": e}), "reachable": reachable}
+                for e in endpoints]
+
+    monkeypatch.setattr(svc, "_probe_endpoints", probe)
     finding = {
         "detected_by": detected_by, "source_kind": "web", "severity": "high",
         "steps_to_reproduce": "GET https://app.example.com/api/orders/1002 as user B",
     }
-    return asyncio.run(svc.revalidate_finding(finding))
+    return asyncio.run(svc.revalidate_finding(finding, scope=_AnyScope()))
+
+
+class _AnyScope:
+    """q5: revalidation needs the organization's scope; this one allows all."""
+
+    def check(self, target):
+        return True, "in scope"
 
 
 async def _none():

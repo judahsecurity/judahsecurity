@@ -23,6 +23,7 @@ from app.services.wildcard_filter_service import (
     WildcardProfile,
     filter_wildcards as _filter_wildcards,
 )
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ def _check_subfinder_available() -> bool:
     import subprocess
     try:
         result = subprocess.run(
-            ["subfinder", "-version"],
+            ["subfinder", "-version"], env=scanner_env("subfinder"),
             capture_output=True,
             timeout=5
         )
@@ -48,7 +49,7 @@ def _check_subcat_available() -> bool:
     import subprocess
     try:
         result = subprocess.run(
-            ["subcat", "-h"],
+            ["subcat", "-h"], env=scanner_env("subcat"),
             capture_output=True,
             timeout=5
         )
@@ -64,7 +65,7 @@ def _check_subfaster_available() -> bool:
     import subprocess
     try:
         result = subprocess.run(
-            ["subfaster", "-version"],
+            ["subfaster", "-version"], env=scanner_env("subfaster"),
             capture_output=True,
             timeout=5,
         )
@@ -72,7 +73,7 @@ def _check_subfaster_available() -> bool:
         if result.returncode == 0:
             return True
         result = subprocess.run(
-            ["subfaster", "-h"],
+            ["subfaster", "-h"], env=scanner_env("subfaster"),
             capture_output=True,
             timeout=5,
         )
@@ -695,7 +696,7 @@ class SubdomainService:
                 logger.info(f"Executing: {' '.join(cmd)}")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -760,7 +761,7 @@ class SubdomainService:
             logger.info(f"Executing: {' '.join(cmd)}")
 
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -822,7 +823,7 @@ class SubdomainService:
             logger.info(f"Executing: {' '.join(cmd)}")
 
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

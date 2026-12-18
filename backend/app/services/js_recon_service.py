@@ -43,6 +43,7 @@ from typing import Awaitable, Callable, Iterable, Optional
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +341,7 @@ async def _run_jsluice(url: str, body: str) -> list[JSFinding]:
     async def _run(subcmd: str) -> str:
         try:
             proc = await asyncio.create_subprocess_exec(
-                "jsluice", subcmd, "-",
+                "jsluice", subcmd, "-", env=scanner_env("jsluice"),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -558,9 +559,13 @@ async def run_js_recon(
 
     await _progress(10, "Discovering scripts")
 
+    from app.services.target_scope import platform_client_kwargs
+
+    # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
     async with httpx.AsyncClient(
         http2=True,
         verify=False,
+        **platform_client_kwargs(),
         headers={"User-Agent": "ASM-JS-Recon/1.0"},
         timeout=httpx.Timeout(30.0),
         limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),

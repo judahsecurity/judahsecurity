@@ -23,6 +23,7 @@ import shutil
 import tempfile
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +254,7 @@ async def run_astf(args: Any) -> Dict[str, Any]:
         logger.info("ASTF: %s (timeout=%ss)", " ".join(cmd[:6]), timeout)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

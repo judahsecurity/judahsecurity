@@ -37,7 +37,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services.agent.run_archive_package import (
     ArchiveError, build_package, derive_ed25519_seed, derive_hmac_key, hmac_manifest, key_id,
@@ -883,11 +883,14 @@ def _restore_evidence(organization_id: int, session_id: str, members: Dict[str, 
 
 def batch_archive(organization_id: Optional[int], *, older_than_days: Optional[int] = None,
                   trim: bool, created_by: str, limit: int = BATCH_LIMIT,
-                  session_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+                  session_ids: Optional[List[str]] = None,
+                  checkpoint: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
     """Archive finished, not yet archived runs (admin).
 
     Either the runs untouched for ``older_than_days`` days, or (f4a) the
-    runs named in ``session_ids`` (org-checked; unknown ids are skipped)."""
+    runs named in ``session_ids`` (org-checked; unknown ids are skipped).
+    ``checkpoint`` (q5, the scheduler's lease check) runs before each run is
+    archived; whatever it raises stops the batch."""
     from app.models.agent_conversation import AgentConversation
     from app.models.agent_run_objects import AgentRunArchive
 
@@ -920,6 +923,8 @@ def batch_archive(organization_id: Optional[int], *, older_than_days: Optional[i
                           if s not in archived][:max(1, min(int(limit), 200))]
     done, failed = [], []
     for org, sid in candidates:
+        if checkpoint is not None:
+            checkpoint()
         try:
             done.append(archive_session(org, sid, created_by=created_by, trim=trim))
         except ArchiveConflict as exc:
@@ -983,7 +988,8 @@ def _delete_row(db: Any, row: Any) -> Dict[str, Any]:
     return out
 
 
-def delete_archives(organization_id: int, archive_ids: List[int]) -> Dict[str, Any]:
+def delete_archives(organization_id: int, archive_ids: List[int], *,
+                    checkpoint: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
     """Delete archives of the org by id: package first, then the row.
 
     Held archives are refused. A run whose transcript is still trimmed by the
@@ -997,6 +1003,8 @@ def delete_archives(organization_id: int, archive_ids: List[int]) -> Dict[str, A
         rows = {r.id: r for r in db.query(AgentRunArchive).filter(
             AgentRunArchive.id.in_(ids), AgentRunArchive.organization_id == int(organization_id)).all()}
         for archive_id in ids:
+            if checkpoint is not None:
+                checkpoint()  # q5: a scheduled purge stops once its lease is lost
             row = rows.get(archive_id)
             if row is None:
                 refused.append({"id": archive_id, "reason": "not found"})
@@ -1016,7 +1024,8 @@ def delete_archives(organization_id: int, archive_ids: List[int]) -> Dict[str, A
 
 
 def purge_expired(organization_id: int, retention_days: int, *, limit: int = 200,
-                  now: Optional[datetime] = None) -> Dict[str, Any]:
+                  now: Optional[datetime] = None,
+                  checkpoint: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
     """Retention: delete the org's archives older than N days that are not held."""
     from app.models.agent_run_objects import AgentRunArchive
 
@@ -1028,7 +1037,8 @@ def purge_expired(organization_id: int, retention_days: int, *, limit: int = 200
             AgentRunArchive.organization_id == int(organization_id),
             AgentRunArchive.created_at < cutoff,
             AgentRunArchive.hold.is_(False)).order_by(AgentRunArchive.id).limit(int(limit)).all()]
-    result = delete_archives(organization_id, ids) if ids else {"deleted": [], "refused": []}
+    result = (delete_archives(organization_id, ids, checkpoint=checkpoint) if ids
+              else {"deleted": [], "refused": []})
     result["cutoff"] = cutoff.isoformat()
     return result
 

@@ -148,9 +148,12 @@ class ScopeSentryClient:
         return normalize_tasks(self._page(ENDPOINTS["tasks"], page, size, search))
 
     def iter_assets(self, asset_type: str, filt: Dict[str, Any], *, page_size: int,
-                    max_items: int) -> Tuple[List[Dict[str, Any]], bool]:
+                    max_items: int, checkpoint: Optional[Callable[[], None]] = None,
+                    ) -> Tuple[List[Dict[str, Any]], bool]:
         items: List[Dict[str, Any]] = []
         for page in range(1, 10_000):
+            if checkpoint is not None:
+                checkpoint()  # q5: a scheduled sync stops once its lease is lost
             data = self._page(ENDPOINTS[asset_type], page, page_size, "", filt)
             batch = extract_list(data)
             if not batch:
@@ -351,8 +354,15 @@ def merge_items(db: Session, organization_id: int, asset_type: str, items: Itera
         report["imported"] += 1
 
 
-def sync_integration(db: Session, integration: Any, *, client: Optional[ScopeSentryClient] = None) -> Dict[str, Any]:
-    """Pull the configured projects/tasks and merge in-scope assets. Commits."""
+def sync_integration(db: Session, integration: Any, *, client: Optional[ScopeSentryClient] = None,
+                     checkpoint: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+    """Pull the configured projects/tasks and merge in-scope assets. Commits.
+
+    ``checkpoint`` (q5, the scheduler's lease check) runs before each page,
+    each merge and the commit. When it raises ``LeaseLost`` the session is
+    rolled back and the error propagates: nothing is written."""
+    from app.services.lease_keeper import LeaseLost
+
     report: Dict[str, Any] = {"ok": False, "imported": 0, "skipped": 0, "out_of_scope_count": 0,
                               "out_of_scope": [], "fetched": {}, "truncated": [], "error": None}
     stats = MergeStats()
@@ -369,12 +379,21 @@ def sync_integration(db: Session, integration: Any, *, client: Optional[ScopeSen
         for asset_type in integration.asset_types or ["subdomain", "asset"]:
             if asset_type not in MAPPERS:
                 continue
-            items, truncated = client.iter_assets(asset_type, filt, page_size=size, max_items=cap)
+            if checkpoint is not None:
+                items, truncated = client.iter_assets(asset_type, filt, page_size=size, max_items=cap,
+                                                      checkpoint=checkpoint)
+            else:
+                items, truncated = client.iter_assets(asset_type, filt, page_size=size, max_items=cap)
             report["fetched"][asset_type] = len(items)
             if truncated:
                 report["truncated"].append(asset_type)
+            if checkpoint is not None:
+                checkpoint()
             merge_items(db, integration.organization_id, asset_type, items, scope, stats, report)
         report["ok"] = True
+    except LeaseLost:
+        db.rollback()
+        raise
     except ScopeSentryError as exc:
         db.rollback()
         report["error"] = str(exc)
@@ -390,6 +409,12 @@ def sync_integration(db: Session, integration: Any, *, client: Optional[ScopeSen
     integration.last_sync_ok = report["ok"]
     integration.last_error = report["error"]
     integration.last_sync_stats = {k: v for k, v in report.items() if k != "out_of_scope"}
+    if checkpoint is not None:
+        try:
+            checkpoint()
+        except LeaseLost:
+            db.rollback()
+            raise
     db.commit()
     return report
 

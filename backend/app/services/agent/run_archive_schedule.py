@@ -23,6 +23,13 @@ archives older than N days in the same lease-guarded pass, package first and
 then the row (``run_archive.purge_expired``). Archives under legal hold are
 never purged. An org with retention on but archiving off is still due, and
 only purges.
+
+q5: while the pass runs, a :class:`~app.services.lease_keeper.LeaseKeeper`
+renews the lease every ``HEARTBEAT_SECONDS`` (a DB call in its own thread,
+with a timeout). The pass checks the lease before each run it archives and
+each archive it purges; once a renewal fails, times out or finds the lease
+taken, or the local deadline passes, the pass stops, writes no result and
+gives the lease back only if it still holds it.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import asyncio
 import logging
 import os
 import socket
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -38,6 +46,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 3600
+HEARTBEAT_SECONDS = 60.0
 WORKER_ID = f"{socket.gethostname()[:32]}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 LIMITS = {"older_than_days": (1, 3650), "interval_hours": (1, 24 * 30), "max_per_pass": (1, 200),
           "retention_days": (0, 36500)}
@@ -159,6 +168,29 @@ def acquire(organization_id: int, now: Optional[datetime] = None,
                 "retention_days": int(row.retention_days or 0)}
 
 
+def renew(organization_id: int, worker_id: str = WORKER_ID) -> bool:
+    """Extend this worker's lease (blocking). False when it is no longer ours."""
+    model = _model()
+    with _session() as db:
+        changed = (db.query(model).filter(model.organization_id == int(organization_id),
+                                          model.lease_owner == worker_id)
+                   .update({"lease_until": datetime.utcnow() + timedelta(seconds=LEASE_SECONDS)},
+                           synchronize_session=False))
+        db.commit()
+        return changed == 1
+
+
+def abandon(organization_id: int, *, worker_id: str = WORKER_ID) -> bool:
+    """Drop a lease this worker still holds after it stopped early (no reschedule)."""
+    model = _model()
+    with _session() as db:
+        changed = (db.query(model).filter(model.organization_id == int(organization_id),
+                                          model.lease_owner == worker_id)
+                   .update({"lease_owner": None, "lease_until": None}, synchronize_session=False))
+        db.commit()
+        return changed == 1
+
+
 def release(organization_id: int, result: Dict[str, Any], *, interval_hours: int,
             now: Optional[datetime] = None, worker_id: str = WORKER_ID) -> bool:
     model = _model()
@@ -188,36 +220,59 @@ def run_org(organization_id: int, *, now: Optional[datetime] = None,
     """One lease-guarded pass for one org (blocking). None when not taken."""
     from app.services import platform_audit
     from app.services.agent import run_archive
+    from app.services.lease_keeper import LeaseKeeper, LeaseLost
 
+    granted_at = time.monotonic()
     lease = acquire(organization_id, now, worker_id)
     if lease is None:
         return None
-    try:
-        if lease.get("enabled", True):
-            batch = run_archive.batch_archive(
-                organization_id, older_than_days=lease["older_than_days"], trim=lease["trim"],
-                created_by="system:archive-scheduler", limit=lease["max_per_pass"])
-        else:
-            batch = {}
-        summary = _summary(batch)
-        outcome = "success" if not summary["failed"] else "partial"
-    except Exception as exc:
-        logger.exception("scheduled archive pass failed for org %s", organization_id)
-        summary = {"archived": 0, "skipped": 0, "failed": 0, "error": str(exc)[:300]}
-        outcome = "failure"
-    if lease.get("retention_days"):
+    keeper = LeaseKeeper(lambda: renew(organization_id, worker_id), lease_seconds=LEASE_SECONDS,
+                         interval=HEARTBEAT_SECONDS, granted_at=granted_at,
+                         name=f"archive-schedule-{organization_id}")
+    lost = None
+    with keeper:
         try:
-            purged = run_archive.purge_expired(organization_id, lease["retention_days"])
-            summary["purged"] = len(purged["deleted"])
-            summary["purge_refused"] = purged["refused"][:10]
-            if purged["refused"]:
-                outcome = "partial" if outcome == "success" else outcome
+            if lease.get("enabled", True):
+                batch = run_archive.batch_archive(
+                    organization_id, older_than_days=lease["older_than_days"], trim=lease["trim"],
+                    created_by="system:archive-scheduler", limit=lease["max_per_pass"],
+                    checkpoint=keeper.check)
+            else:
+                batch = {}
+            summary = _summary(batch)
+            outcome = "success" if not summary["failed"] else "partial"
+        except LeaseLost as exc:
+            lost = str(exc)
+            summary = {"archived": 0, "skipped": 0, "failed": 0}
+            outcome = "failure"
         except Exception as exc:
-            logger.exception("archive retention purge failed for org %s", organization_id)
-            summary["purge_error"] = str(exc)[:300]
-            outcome = "partial" if outcome == "success" else outcome
-    release(organization_id, summary, interval_hours=lease["interval_hours"], now=now,
-            worker_id=worker_id)
+            logger.exception("scheduled archive pass failed for org %s", organization_id)
+            summary = {"archived": 0, "skipped": 0, "failed": 0, "error": str(exc)[:300]}
+            outcome = "failure"
+        if lease.get("retention_days") and not lost:
+            try:
+                purged = run_archive.purge_expired(organization_id, lease["retention_days"],
+                                                   checkpoint=keeper.check)
+                summary["purged"] = len(purged["deleted"])
+                summary["purge_refused"] = purged["refused"][:10]
+                if purged["refused"]:
+                    outcome = "partial" if outcome == "success" else outcome
+            except LeaseLost as exc:
+                lost = str(exc)
+                outcome = "failure"
+            except Exception as exc:
+                logger.exception("archive retention purge failed for org %s", organization_id)
+                summary["purge_error"] = str(exc)[:300]
+                outcome = "partial" if outcome == "success" else outcome
+    if lost:
+        # Another worker may own the org now: write no result, reschedule nothing.
+        logger.warning("scheduled archive pass stopped for org %s: %s", organization_id, lost)
+        summary["error"] = f"stopped: the lease was lost ({lost})"[:300]
+        summary["lease_lost"] = True
+        abandon(organization_id, worker_id=worker_id)
+    else:
+        release(organization_id, summary, interval_hours=lease["interval_hours"], now=now,
+                worker_id=worker_id)
     try:
         platform_audit.record(
             "agent.run.archive_scheduled", organization_id=organization_id,
@@ -250,5 +305,5 @@ async def schedule_loop(interval: float = 300.0) -> None:
         await asyncio.sleep(interval)
 
 
-__all__ = ["get", "save", "view", "acquire", "release", "run_org", "process_due",
+__all__ = ["get", "save", "view", "acquire", "renew", "abandon", "release", "run_org", "process_due",
            "schedule_loop", "due_organizations"]

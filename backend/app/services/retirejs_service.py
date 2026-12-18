@@ -23,6 +23,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ def _run_retire(source_dir: str, timeout: int = 180) -> Tuple[List[Dict[str, Any
         "--exitwith", "0",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, env=scanner_env(cmd), capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return [], "retire timed out"
     except Exception as e:  # noqa: BLE001
@@ -193,7 +194,11 @@ def scan_js_urls_for_vulns(
     with tempfile.TemporaryDirectory(prefix="retirejs_") as tmp:
         files_dir = os.path.join(tmp, "files")
         os.makedirs(files_dir, exist_ok=True)
-        with httpx.Client(headers={"User-Agent": "JudahSecurity-RetireJS/1.0"}) as client:
+        from app.services.target_scope import platform_sync_client_kwargs
+
+        # q5: pinned and scope-checked inside a scan job; no env proxies.
+        with httpx.Client(headers={"User-Agent": "JudahSecurity-RetireJS/1.0"},
+                          **platform_sync_client_kwargs(verify=True)) as client:
             for url in parsed:
                 body, err = _fetch_url(client, url, max_bytes, timeout)
                 if err or body is None:

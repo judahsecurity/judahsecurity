@@ -40,6 +40,7 @@ from typing import Iterable, Optional
 import dns.exception
 import dns.resolver
 import httpx
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -376,8 +377,12 @@ async def _resolve_cname_chain(hostname: str, timeout: float = 3.0) -> list[str]
 
 async def _probe_http(hostname: str, timeout: float = 8.0) -> tuple[Optional[int], str]:
     urls = [f"https://{hostname}", f"http://{hostname}"]
+    from app.services.target_scope import platform_client_kwargs
+
+    # q5: in a scan job, pinned and every hop (redirects included) checked
+    # against the organization's scope; never environment proxies.
     async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=True, verify=False
+        timeout=timeout, follow_redirects=True, verify=False, **platform_client_kwargs()
     ) as client:
         for url in urls:
             try:
@@ -551,7 +556,7 @@ async def _subjack_engine(hostnames: list[str]) -> dict[tuple[str, str], Takeove
             loop = asyncio.get_running_loop()
             proc = await loop.run_in_executor(
                 None,
-                lambda: subprocess.run(cmd, capture_output=True, text=True, timeout=900),
+                lambda: subprocess.run(cmd, env=scanner_env(cmd), capture_output=True, text=True, timeout=900),
             )
         except subprocess.TimeoutExpired:
             logger.warning("subjack timed out")

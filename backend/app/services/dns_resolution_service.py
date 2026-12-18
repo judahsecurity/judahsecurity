@@ -26,6 +26,7 @@ from app.services.geolocation_service import (
     GeoProvider,
     get_geolocation_service_for_org,
 )
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ class DNSResolutionService:
         """Check if dnsx is available."""
         try:
             result = subprocess.run(
-                ['dnsx', '-version'],
+                ['dnsx', '-version'], env=scanner_env('dnsx'),
                 capture_output=True,
                 text=True,
                 timeout=10
@@ -97,7 +98,7 @@ class DNSResolutionService:
         """Check if httpx (ProjectDiscovery) is available."""
         try:
             result = subprocess.run(
-                ['httpx', '-version'],
+                ['httpx', '-version'], env=scanner_env('httpx'),
                 capture_output=True,
                 text=True,
                 timeout=10
@@ -159,7 +160,7 @@ class DNSResolutionService:
             
             # Run dnsx
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -279,7 +280,7 @@ class DNSResolutionService:
             
             # Run httpx
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )

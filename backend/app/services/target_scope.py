@@ -35,6 +35,8 @@ non-blocking, cached form the agent's tools use.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ipaddress
 import logging
 import threading
@@ -378,6 +380,92 @@ def scoped_client_kwargs(scope: Optional["OrgTargetScope"], extra_hosts: Iterabl
         return {}
     return {"transport": pinned_transport_factory(scope, verify=verify)(),
             "event_hooks": {"request": [redirect_guard(scope, extra_hosts)]}}
+
+
+def scoped_sync_client_kwargs(scope: Optional["OrgTargetScope"], *, verify: Any = False) -> dict:
+    """``httpx.Client`` (synchronous) form of :func:`scoped_client_kwargs` (q5)."""
+    if scope is None:
+        return {}
+    import httpx
+
+    from app.services.pinned_transport import pinned_transport
+
+    def hook(request):
+        ok, reason = scope.check(str(request.url))
+        if not ok:
+            raise httpx.ConnectError(
+                f"Refused {request.url.host}: outside the organization's scope ({reason})",
+                request=request)
+
+    return {"transport": pinned_transport(scope_pinner(scope), asynchronous=False, verify=verify),
+            "event_hooks": {"request": [hook]}}
+
+
+# ---------------------------------------------------------------------------
+# platform scan jobs (q5)
+# ---------------------------------------------------------------------------
+#
+# Scanner-worker jobs (takeover, GraphQL, JS recon, jsluice, JS secrets) send
+# HTTP requests from service code several calls below the job. The job sets
+# the organization's scope here once; every client those services create then
+# takes the pinned, per-hop-checked transport and ignores environment
+# proxies. The worker fails a job closed when the scope cannot be loaded.
+
+_platform_scope: "contextvars.ContextVar[Optional[OrgTargetScope]]" = contextvars.ContextVar(
+    "platform_scan_scope", default=None)
+
+
+@contextlib.contextmanager
+def platform_scope(scope: Optional["OrgTargetScope"]):
+    """Hold service HTTP clients created inside this block to ``scope``."""
+    token = _platform_scope.set(scope)
+    try:
+        yield scope
+    finally:
+        _platform_scope.reset(token)
+
+
+def current_platform_scope() -> Optional["OrgTargetScope"]:
+    return _platform_scope.get()
+
+
+def platform_client_kwargs(*, verify: Any = False) -> dict:
+    """``httpx.AsyncClient`` options for a service request to a scan target:
+    never environment proxies; inside :func:`platform_scope`, the pinned
+    transport and the per-hop scope hook."""
+    out: dict = {"trust_env": False}
+    out.update(scoped_client_kwargs(_platform_scope.get(), verify=verify))
+    return out
+
+
+def platform_sync_client_kwargs(*, verify: Any = False) -> dict:
+    """``httpx.Client`` form of :func:`platform_client_kwargs`."""
+    out: dict = {"trust_env": False}
+    out.update(scoped_sync_client_kwargs(_platform_scope.get(), verify=verify))
+    return out
+
+
+def platform_check(url: str) -> Optional[str]:
+    """Why ``url`` is outside the job's scope (None inside it or with no job scope)."""
+    scope = _platform_scope.get()
+    if scope is None:
+        return None
+    ok, reason = scope.check(url)
+    return None if ok else reason
+
+
+def load_org_scope(organization_id: Any) -> Optional["OrgTargetScope"]:
+    """Blocking: the organization's scope, or None (no org, or unreadable)."""
+    if organization_id in (None, ""):
+        return None
+    db = _db()
+    try:
+        return OrgTargetScope.load(db, int(organization_id))
+    except Exception as exc:
+        logger.warning("org scope load failed (%s)", type(exc).__name__)
+        return None
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------

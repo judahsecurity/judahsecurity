@@ -10,6 +10,7 @@ from app.db.database import get_db
 from app.api.deps import get_current_active_user
 from app.models.user import User
 from app.models.api_config import APIConfig
+from app.core.subprocess_env import scanner_env
 
 router = APIRouter(prefix="/tools", tags=["Tools"])
 
@@ -346,7 +347,7 @@ def check_cli_tool(tool_config: dict) -> dict:
             # Try to get version
             try:
                 proc = subprocess.run(
-                    tool_config["check_command"],
+                    tool_config["check_command"], env=scanner_env(tool_config["check_command"]),
                     capture_output=True,
                     text=True,
                     timeout=5
@@ -512,7 +513,7 @@ async def test_tool(
     
     try:
         proc = subprocess.run(
-            test_commands[tool_id],
+            test_commands[tool_id], env=scanner_env(test_commands[tool_id]),
             capture_output=True,
             text=True,
             timeout=30

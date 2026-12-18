@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import List, Optional, Dict, Any
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +289,7 @@ class SSLCertificateService:
             logger.info(f"Running tlsx on {len(hosts)} hosts")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )

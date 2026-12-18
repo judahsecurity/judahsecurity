@@ -14,7 +14,7 @@ import logging
 import os
 import tempfile
 from typing import List, Optional
-from app.core.subprocess_env import minimal_env
+from app.core.subprocess_env import minimal_env, scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +24,21 @@ def _check_chaos_available() -> bool:
     import subprocess
     try:
         result = subprocess.run(
-            ["chaos", "-version"],
+            ["chaos", "-version"], env=scanner_env("chaos"),
             capture_output=True,
             timeout=5
         )
         return result.returncode == 0
     except Exception:
         return False
+
+
+def _chaos_env(api_key: str) -> dict:
+    """The chaos client's environment: PATH, HOME and the key it reads
+    (``PDCP_API_KEY``), never the key on the command line, where any local
+    user sees it in the process list (q5), and nothing else of the backend's
+    environment (q1)."""
+    return minimal_env({"PDCP_API_KEY": api_key})
 
 
 def _get_pdcp_api_key() -> Optional[str]:
@@ -128,14 +136,13 @@ class ChaosService:
                 "-d", domain,
                 "-count",
                 "-silent",
-                "-key", api_key
             ]
 
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=minimal_env({"PDCP_API_KEY": api_key})
+                env=_chaos_env(api_key)
             )
 
             stdout, stderr = await asyncio.wait_for(
@@ -207,7 +214,6 @@ class ChaosService:
                 "-d", domain,
                 "-o", output_path,
                 "-silent",
-                "-key", api_key
             ]
 
             logger.info(f"Querying Chaos dataset for {domain}")
@@ -216,7 +222,7 @@ class ChaosService:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=minimal_env({"PDCP_API_KEY": api_key})
+                env=_chaos_env(api_key)
             )
 
             stdout, stderr = await asyncio.wait_for(
@@ -307,7 +313,6 @@ class ChaosService:
                 "-dL", domain_path,
                 "-o", output_path,
                 "-silent",
-                "-key", api_key
             ]
 
             logger.info(f"Querying Chaos dataset for {len(domains)} domains")
@@ -316,7 +321,7 @@ class ChaosService:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=minimal_env({"PDCP_API_KEY": api_key})
+                env=_chaos_env(api_key)
             )
 
             stdout, stderr = await asyncio.wait_for(
@@ -350,7 +355,7 @@ class ChaosService:
                 lease.record_success()
 
         except asyncio.TimeoutError:
-            logger.warning(f"Chaos batch query timed out")
+            logger.warning("Chaos batch query timed out")
             if lease:
                 lease.record_failure("timeout", kind="transient")
         except Exception as e:

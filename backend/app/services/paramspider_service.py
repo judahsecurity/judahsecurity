@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Set, Tuple
 from urllib.parse import urlparse, parse_qs
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +189,7 @@ class ParamSpiderService:
             logger.info(f"Running ParamSpider on {domain}: {' '.join(cmd)}")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=work_dir,

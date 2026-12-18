@@ -17,6 +17,12 @@ process and, at most every ``AGENT_DREAMER_INTERVAL_SECONDS`` and at most
    ``inferred`` and unverified) and the hints as graph ``hint`` nodes with
    ``origin=dreamer``, advances the cursor and releases the lease.
 
+q5: the lease is renewed every ``HEARTBEAT_SECONDS`` while the pass runs (a
+DB call in its own thread, with a timeout). When a renewal fails, times out
+or finds the lease taken, or the local deadline passes, the model call is
+cancelled and nothing is published; the publish step also re-checks, under a
+row lock, that this worker still holds an unexpired lease.
+
 Dreamer output never becomes a finding, never sends traffic, never changes
 the run's budget or state, and is labelled ``dreamer-unverified`` wherever
 the planner sees it. A failed pass leaves the cursor where it was.
@@ -32,6 +38,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
@@ -47,6 +54,7 @@ EXCERPT_CHARS = 600
 MAX_OUT_FACTS = 5
 MAX_OUT_HINTS = 5
 LEASE_SECONDS = 300
+HEARTBEAT_SECONDS = 30.0
 CALL_TIMEOUT_SECONDS = 120
 _WORKER_ID = f"{os.getpid()}-{os.urandom(4).hex()}"
 
@@ -192,6 +200,10 @@ def _release(db: Any, state_id: int, *, generation: int, error: str = "",
     row = db.query(model).filter(model.id == state_id).first()
     if row is None:
         return False
+    if row.lease_owner != _WORKER_ID:
+        # q5: the lease was lost (and maybe taken by another worker): this
+        # pass writes nothing, not even its run count.
+        return False
     current = bool(row.enabled) and int(row.generation or 0) == generation \
         and row.lease_owner == _WORKER_ID
     stamp = now()
@@ -214,6 +226,17 @@ def _release(db: Any, state_id: int, *, generation: int, error: str = "",
             row.last_output = output
     db.commit()
     return current
+
+
+def _renew(state_id: int) -> bool:
+    """Extend this worker's lease (blocking). False when it is no longer ours."""
+    model = _model()
+    with engine_store.session() as s:
+        changed = (s.query(model).filter(model.id == state_id, model.lease_owner == _WORKER_ID)
+                   .update({"lease_until": now() + timedelta(seconds=LEASE_SECONDS)},
+                           synchronize_session=False))
+        s.commit()
+        return changed == 1
 
 
 def _redact(text: Any) -> str:
@@ -393,6 +416,7 @@ async def run_pass(organization_id: int, session_id: str, *, llm: Any = None) ->
                                         cursor_fact_id=lease["cursor_fact_id"], db=s)
             return lease, activity
 
+    granted_at = time.monotonic()
     try:
         lease, activity = await asyncio.to_thread(_take)
     except Exception as exc:
@@ -401,7 +425,45 @@ async def run_pass(organization_id: int, session_id: str, *, llm: Any = None) ->
     if lease is None:
         return {"status": "skipped"}
 
+    from app.services.lease_keeper import LeaseKeeper, LeaseLost, cancel_task_threadsafe
+
+    lost: Dict[str, str] = {}
+    holder: Dict[str, Any] = {}
+
+    def on_lost(why: str) -> None:
+        lost["reason"] = why
+        cancel = holder.get("cancel")
+        if cancel is not None:
+            cancel(why)
+
+    keeper = LeaseKeeper(lambda: _renew(lease["id"]), lease_seconds=LEASE_SECONDS,
+                         interval=HEARTBEAT_SECONDS, granted_at=granted_at,
+                         name=f"dreamer-{session_id}", on_lost=on_lost)
+    work = asyncio.ensure_future(_work(organization_id, session_id, lease, activity, llm, keeper))
+    holder["cancel"] = cancel_task_threadsafe(asyncio.get_running_loop(), work)
+    keeper.start()
+    try:
+        # asyncio.wait does not re-raise the work's own cancellation (a lost
+        # lease); a cancellation of this pass itself still propagates.
+        try:
+            await asyncio.wait({work})
+        except asyncio.CancelledError:
+            work.cancel()
+            raise
+        if work.cancelled():
+            return {"status": "lost_lease", "error": lost.get("reason", "cancelled")}
+        try:
+            return work.result()
+        except LeaseLost as exc:
+            return {"status": "lost_lease", "error": str(exc)}
+    finally:
+        await asyncio.to_thread(keeper.stop)
+
+
+async def _work(organization_id: int, session_id: str, lease: Dict[str, Any],
+                activity: Dict[str, Any], llm: Any, keeper: Any) -> Dict[str, Any]:
     def _finish(**kwargs):
+        keeper.check()
         with engine_store.session() as s:
             return _release(s, lease["id"], generation=lease["generation"], **kwargs)
 
@@ -428,17 +490,22 @@ async def run_pass(organization_id: int, session_id: str, *, llm: Any = None) ->
         if dropped["facts"] or dropped["hints"]:
             logger.info("dreamer %s: dropped %d fact(s) and %d hint(s) without a verified "
                         "citation", session_id, dropped["facts"], dropped["hints"])
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
         logger.info("dreamer pass failed for %s: %s", session_id, type(exc).__name__)
         await asyncio.to_thread(_finish, error=f"model call failed: {type(exc).__name__}")
         return {"status": "error", "error": type(exc).__name__}
 
     def _commit():
+        keeper.check()
         with engine_store.session() as s:
             model = _model()
-            row = s.query(model).filter(model.id == lease["id"]).first()
-            if row is None or not row.enabled or int(row.generation or 0) != lease["generation"] \
-                    or row.lease_owner != _WORKER_ID:
+            row = s.query(model).filter(model.id == lease["id"]).with_for_update().first()
+            if row is None or row.lease_owner != _WORKER_ID or row.lease_until is None \
+                    or row.lease_until <= now():
+                return None  # q5: the lease is gone; another worker may own the session
+            if not row.enabled or int(row.generation or 0) != lease["generation"]:
                 _release(s, lease["id"], generation=lease["generation"], error="toggled during pass")
                 return None
         written = publish(organization_id, session_id, output)

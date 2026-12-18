@@ -36,6 +36,7 @@ from typing import Iterable, Optional
 
 import dns.exception
 import dns.resolver
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +289,7 @@ async def run_puredns(
             result = await loop.run_in_executor(
                 None,
                 lambda: subprocess.run(
-                    cmd,
+                    cmd, env=scanner_env(cmd),
                     capture_output=True,
                     text=True,
                     timeout=timeout_seconds,
