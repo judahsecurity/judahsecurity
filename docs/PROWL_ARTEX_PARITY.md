@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1, k2, m1, m2, n1, q2 and q3, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`, `m1-depth-finish.md`, `m2-browser-harvest.md`, `n1-upload-exec.md`, `q2-passive-leads.md`, `q3-android-depth.md`; q-batches follow the `9c5069c6` re-audit of 49 upstream commits), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1, k2, m1, m2, n1, q1, q2 and q3, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`, `m1-depth-finish.md`, `m2-browser-harvest.md`, `n1-upload-exec.md`, `q1-security-fixes.md`, `q2-passive-leads.md`, `q3-android-depth.md`; q-batches follow the `9c5069c6` re-audit of 49 upstream commits), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 92 | 14 | 75 | 0 | 0 | 3 |
+| Agent engine | 93 | 14 | 76 | 0 | 0 | 3 |
 | Traffic, evidence, control | 77 | 12 | 64 | 1 | 0 | 0 |
 | Platform, integrations | 78 | 9 | 69 | 0 | 0 | 0 |
-| **Total** | **247** | **35** | **208** | **1** | **0** | **3** |
+| **Total** | **248** | **35** | **209** | **1** | **0** | **3** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -222,6 +222,7 @@ accepts target approvals).
 | E88 | Upload-to-execution test (operator grant) | DONE | n1 (depth audit G8): `upload_exec.py` `test_upload_execution`, off unless the run's `assessment_policy.upload_exec_allowed` grant is set (audited; not in the ARTEX profile); fixed arithmetic-only canaries for PHP/JSP/ASP/ASPX/SSI, result never in the uploaded bytes, proof needs the computed value plus a `.txt` source control, verifier repeats with fresh numbers; every canary in the cleanup ledger, residuals reported. Left: multipart POST only, DELETE-route cleanup only |
 | E89 | Chain perceptor in the planner input | DONE | q2: `chain_perceptor.py`, `AGENT_PLANNER_CHAIN_LEADS` on; host-scoped complete and one-step-away chains from proven hypotheses and confirmed candidates, skips queued ones, up to 6 of each per turn |
 | E90 | Information-gain stagnation warning | DONE | q2: `stagnation.py`, `AGENT_STAGNATION_WARNING` on; planner-only pivot advice at 6 host attempts or 3 repeats of one specialist without gain; never ends a run |
+| E92 | Platform-refusal claims checked against refusals actually issued | DONE | q1: `refusal_ledger.py`, `AGENT_PLATFORM_CLAIM_CHECK` on; dispatcher codes, scope/egress denials and the request ceiling are recorded; a fact claiming a refusal with no ledger match is downgraded to unverified target text (homoglyph/markdown folding), and `record_planning_wait` refuses waits citing such claims |
 | E93 | Android device playbook | DONE | q3: own-text `skill_packs/android_device/SKILL.md`, shown to the mobile specialists and summarised for the main agent only when `AGENT_ADB_ACCESS` and `AGENT_ANDROID_DEVICE_PLAYBOOK` are on |
 | E94 | Learned world-model sidecar scoring recorded exchanges | SKIP | ARTEX `6d23ef6b`/`9c5069c6`: ships untrained, no published gain over simple baselines, PyTorch sidecar and cross-org training archive conflict with tenant isolation; Prowl's deterministic `blind_diff`, `identity_diff`, `constant_gate`, passive leads and blind spots cover the same signal |
 | E85 | Automatic identity authorization matrix | DONE | k1 (depth audit G3): `identity_matrix.py`, `AGENT_IDENTITY_MATRIX` on (inert without registered identities), cap `AGENT_IDENTITY_MATRIX_MAX_CELLS`=400; anonymous plus every registered identity on writes, object-id, tenant and admin-like operations; backfills both ways; keeps completion and route-exhaustion open; failed logins close cells with one reason. m1: auto replay of recorded baselines as each actor (`identity_matrix_replay.py`, 60 per run, 8 per wave; writes only where `AGENT_ALLOW_WRITES` and write rules allow, never DELETE; differentials become pending candidates, never published) and automatic `no_identity_with_role:<role>` skips. No UI |
