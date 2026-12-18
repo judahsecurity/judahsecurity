@@ -114,6 +114,27 @@ follows no redirects and only reaches those fixed third-party hosts.
 - External discovery returns 403 when the organization's scope cannot be
   read, unless `run_http_probe` is false.
 
+### subjack and puredns under the r2 CLI egress job
+
+r2 holds network CLIs to a per-job pinning proxy through `scanner_env` and
+a job context variable. Two launches built their environment inside a
+`run_in_executor` lambda, which does not carry context variables. As a
+result, `scanner_env` never saw the job:
+
+- **subjack** in `takeover_scanner_service._subjack_engine`. It ran
+  unpinned, although r2 lists it as "refused when a scope applies".
+- **puredns** in `wildcard_filter_service`.
+
+Both now build the environment in the caller's context and run through
+`asyncio.to_thread`. Inside a scoped job, subjack is refused and the engine
+returns no findings, with a warning. A refused puredns falls back to the
+in-process wildcard filter, as it does on any other puredns failure.
+
+Tests:
+
+- `test_subjack_environment_is_built_in_the_jobs_context`
+- `test_subjack_is_refused_inside_a_scoped_cli_egress_job`
+
 ## 2. ASTF bearer token off the command line
 
 The ASTF CLI (picocli) reads no token from the environment. Its config file
@@ -228,6 +249,7 @@ did not finish within its 20 s deadline.
 
 - **Item 1:**
   - `app/services/target_scope.py`
+  - `app/services/wildcard_filter_service.py` (puredns context)
   - `app/services/{takeover_scanner,graphql_scanner,js_recon,jsluice,js_url_secrets,retirejs,http_probe}_service.py`
   - `app/services/agent/tools.py`
   - `app/services/mcp/server.py`
@@ -241,6 +263,9 @@ did not finish within its 20 s deadline.
   - New: `test_r1_pinned_clients.py`, `test_r1_astf_argv.py`,
     `test_r1_network_guard.py`
   - Changed: `test_q5_scoped_fetches.py`. The no-scope kwargs now raise.
+  - Changed after merging r2: `test_r2_cli_egress_wiring.py::test_no_job_changes_nothing`.
+    Under the guard, the ambient proxy variables point at loopback, so the
+    test now compares against the process environment instead.
 
 ## Left out
 

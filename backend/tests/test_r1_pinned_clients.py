@@ -333,3 +333,45 @@ def test_http_probe_skips_out_of_scope_hosts(world, wire):  # noqa: F811
     assert "org-a.test" in hosts and "evil.test" not in hosts
     assert "evil.test" not in wire.lookups
     assert out["hosts_live"] == 1
+
+
+# ---------------------------------------------------------------------------
+# subjack under the r2 CLI egress job (coordinator follow-up)
+# ---------------------------------------------------------------------------
+
+def test_subjack_environment_is_built_in_the_jobs_context(monkeypatch):
+    """subjack ran in ``run_in_executor``, which drops context variables, so
+    ``scanner_env`` never saw the r2 job and subjack ran unpinned."""
+    import contextvars
+
+    from app.services import takeover_scanner_service as tk
+
+    marker = contextvars.ContextVar("r1_marker", default=None)
+    seen, launched = [], []
+    monkeypatch.setattr(tk, "_subjack_available", lambda: True)
+    monkeypatch.setattr(tk, "scanner_env", lambda cmd: seen.append(marker.get()) or {})
+    monkeypatch.setattr(tk.subprocess, "run", lambda *a, **k: launched.append(a) or SimpleNamespace(
+        returncode=0, stderr="", stdout=""))
+
+    async def main():
+        marker.set("in-job")
+        return await tk._subjack_engine(["app.example.com"])
+
+    asyncio.run(main())
+    assert seen == ["in-job"] and launched
+
+
+def test_subjack_is_refused_inside_a_scoped_cli_egress_job(monkeypatch):
+    from app.services import cli_egress
+    from app.services import takeover_scanner_service as tk
+
+    launched = []
+    monkeypatch.setattr(tk, "_subjack_available", lambda: True)
+    monkeypatch.setattr(tk.subprocess, "run", lambda *a, **k: launched.append(a))
+    monkeypatch.setattr(cli_egress, "enabled", lambda: True)
+
+    async def main():
+        with cli_egress.scope_job(Scope("example.com")):
+            return await tk._subjack_engine(["app.example.com"])
+
+    assert asyncio.run(main()) == {} and launched == []

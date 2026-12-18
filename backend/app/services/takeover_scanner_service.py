@@ -553,11 +553,18 @@ async def _subjack_engine(hostnames: list[str]) -> dict[tuple[str, str], Takeove
             "-v3",
             "-m",
         ]
+        # r1: build the environment here, in the job's context, so the r2 CLI
+        # egress job applies (subjack cannot be proxied: refused inside a
+        # scoped job). ``run_in_executor`` did not carry the context, so the
+        # lambda saw no job and subjack ran unpinned.
         try:
-            loop = asyncio.get_running_loop()
-            proc = await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(cmd, env=scanner_env(cmd), capture_output=True, text=True, timeout=900),
+            env = scanner_env(cmd)
+        except Exception as exc:
+            logger.warning("subjack not run: %s", exc)
+            return {}
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run, cmd, env=env, capture_output=True, text=True, timeout=900,
             )
         except subprocess.TimeoutExpired:
             logger.warning("subjack timed out")

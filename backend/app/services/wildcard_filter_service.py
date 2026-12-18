@@ -285,15 +285,12 @@ async def run_puredns(
             cmd.extend(["--resolvers", resolvers_file])
 
         try:
-            loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(
-                    cmd, env=scanner_env(cmd),
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                ),
+            # r1: the environment is built in the caller's context (the r2 CLI
+            # egress job), which ``run_in_executor`` does not carry.
+            env = scanner_env(cmd)
+            result = await asyncio.to_thread(
+                subprocess.run, cmd, env=env, capture_output=True, text=True,
+                timeout=timeout_seconds,
             )
         except subprocess.TimeoutExpired:
             logger.warning("puredns timed out after %ss — falling back", timeout_seconds)
