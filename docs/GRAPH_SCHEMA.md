@@ -98,6 +98,30 @@ NAT: it never produces an inbound edge.
 Not yet modeled: CDN/WAF → origin (no origin data is stored), firewall and
 ACL hops (NetBrain path calculation), and cloud identity hops (Wiz).
 
+### Network configuration evidence (NetBrain)
+
+NetBrain assessments are stored on the finding
+(`vulnerability.metadata["netbrain_exposure"]`) and projected on every asset
+sync, and again for the assessed assets after each NetBrain run:
+
+```
+(Asset)-[:IDENTIFIED_AS {source:'netbrain', basis}]->(NetworkDevice)
+(NetworkDevice)-[:MANAGED_AT]->(IP)
+(Vulnerability)-[:PREREQUISITE_EVIDENCE {source:'netbrain', verdict, evidence:'reported', ...}]->(NetworkDevice)
+```
+
+`verdict` is `prerequisite_present`, `prerequisite_absent` or `unknown`. The
+edge also carries `reason`, `configuration_time`, `configuration_age_hours`,
+`configuration_sha256`, `exploitable_transports`, `analysis` and
+`evaluated_at`. Configuration text is never copied into the graph. Each sync
+replaces the asset's and its findings' earlier NetBrain edges, so a device
+that stops matching leaves no stale link. `query_graph(kind="finding")`
+returns these as `prerequisites`.
+
+These are configuration facts about a device, not reachability: they do not
+add or remove `CAN_REACH` edges. ACL and firewall hops from NetBrain path
+calculation are still to come.
+
 ## Business layer
 
 ```
@@ -187,6 +211,14 @@ those organizations to rebuild their IP edges on their own nodes.
 - `is_cdn` (boolean)
 - `is_internet_facing` (boolean) – true for publicly routable IPs
 - `is_live` (boolean) – responded to probes
+- `organization_id` (number)
+
+### NetworkDevice
+Unique per `(organization_id, source, device_id)`.
+- `device_id`, `hostname`, `name`, `management_ip` (strings)
+- `source` (string) – `netbrain`
+- `integration_id` (number)
+- `last_seen` (string)
 - `organization_id` (number)
 
 ### Port

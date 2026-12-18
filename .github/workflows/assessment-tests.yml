@@ -65,10 +65,10 @@ jobs:
       - name: Run graph reachability tests against Neo4j
         # -rs lists skips; a skipped live-graph test here means the service broke.
         run: |
-          python -m pytest backend/tests/test_graph_connectivity_neo4j.py -o addopts= -q -rs | tee /tmp/neo4j-tests.log
+          python -m pytest backend/tests/test_graph_connectivity_neo4j.py backend/tests/test_graph_netbrain_neo4j.py -o addopts= -q -rs | tee /tmp/neo4j-tests.log
           if grep -q "SKIPPED" /tmp/neo4j-tests.log; then echo "Neo4j tests were skipped" >&2; exit 1; fi
       - name: Run backend and harness regression suites
-        run: python -m pytest backend/tests harness/tests -o addopts= -q --ignore=backend/tests/test_graph_connectivity_neo4j.py
+        run: python -m pytest backend/tests harness/tests -o addopts= -q --ignore=backend/tests/test_graph_connectivity_neo4j.py --ignore=backend/tests/test_graph_netbrain_neo4j.py
       - name: Validate production Compose configuration
         run: docker compose config --quiet
 

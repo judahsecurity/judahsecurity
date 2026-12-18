@@ -28,6 +28,8 @@ For supported CVEs, an assessment:
 5. Optionally changes an open finding to `MITIGATED` with reason **exploit prerequisite absent**.
 6. Reopens only mitigations previously managed by NetBrain when the prerequisite appears or the evidence becomes unavailable or stale.
 
+After each assessment run, the assessed assets are re-synced to the Neo4j graph. The finding links to the matched device with a `PREREQUISITE_EVIDENCE` edge that carries the verdict and configuration provenance, and the device links to its management IP (see `docs/GRAPH_SCHEMA.md`). A graph failure does not fail the assessment; the next organization graph sync catches up.
+
 Automatic mitigation and continuous reassessment are separate settings. Start in evidence-only mode, validate device matching, then enable automatic mitigation.
 
 ## API
