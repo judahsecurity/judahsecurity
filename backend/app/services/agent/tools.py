@@ -679,6 +679,28 @@ def _hunt_blindspots(session_id: Any) -> Any:
     return observation_blindspots.collect_for_session(org_id, session_id)
 
 
+def _hunt_passive_leads(manager: Any) -> Any:
+    """(page, remaining, book) of passive traffic leads for one hunt round (q2).
+
+    Blocking (reads the evidence store): the hunt engine calls it in a worker
+    thread, which carries the run's organization and session context."""
+    from app.services.agent import passive_signals
+
+    if not passive_signals.enabled():
+        return [], 0, None
+    return passive_signals.next_page(manager)
+
+
+def _hunt_chain_leads(manager: Any, env: Any) -> str:
+    """Host-scoped chain leads for the hunt planner (q2, E89); "" when none."""
+    from app.services.agent import chain_perceptor
+
+    brain = getattr(manager, "_engagement_brain", None) or {}
+    if not chain_perceptor.has_proven(brain):
+        return ""
+    return chain_perceptor.block_for_brain(brain, env)
+
+
 def _discovery_refusal(manager: Any, text: str) -> str:
     from app.services.agent.discovery_gate import refusal_for_claim
 
@@ -8066,6 +8088,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             technique=technique,
             max_payloads=max_payloads,
             collaborator_url=collaborator_url,
+            # q2: never provision a collaborator session without the run's grant.
+            allow_oob=bool(getattr(self, "_oob_callbacks_allowed", False)),
         )
         return json.dumps(result, indent=2)
 
@@ -13098,6 +13122,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         seed_js_coverage_cells(brain, cmap if isinstance(cmap, dict) else {})
         from app.services.agent.runtime_mapper import ingest_capability_map_operations
         ingest_capability_map_operations(brain, cmap if isinstance(cmap, dict) else {})
+        # q2 (T75/T76): passive traffic leads seed hypotheses under canonical
+        # classes; access gaps mark their identity-matrix cells as priority.
+        from app.services.agent import passive_signals
+
+        await asyncio.to_thread(passive_signals.seed_for_manager, self, brain)
         planning = await self._plan_brain_hypotheses(brain)
         followup_planning = self._refresh_followups(brain, sync_inventory, reset=reset)
         graph = sync_graph_from_brain(brain)
@@ -14156,6 +14185,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             from app.services.agent.independent_verify import lift_hunt_findings
 
             lift_hunt_findings(self, report)
+            new_candidates = [cid for cid in _pending_ids() if cid not in pending_before]
             if getattr(settings, "AGENT_HUNT_VERIFY_INLINE", True):
                 fresh = [cid for cid in _pending_ids()
                          if cid not in pending_before and cid not in verify_scheduled]
@@ -14167,7 +14197,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     "key_findings": list(getattr(report, "key_findings", []) or []),
                     "facts": list(getattr(report, "facts", []) or []),
                     "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
-                    "leads": list(getattr(report, "leads", []) or [])}
+                    "leads": list(getattr(report, "leads", []) or []),
+                    "new_candidates": len(new_candidates)}
 
         from app.services.agent.prior_findings import ensure_prior_findings
 
@@ -14237,6 +14268,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             discovery_refusal=lambda text: _discovery_refusal(self, text),
             # h1: open observation blind spots from record_fact scopes.
             blindspots=lambda: _hunt_blindspots(session_id),
+            # q2: passive traffic leads (T75/T76), host-scoped chain leads (E89).
+            passive_leads=lambda: _hunt_passive_leads(self),
+            chain_leads=lambda env: _hunt_chain_leads(self, env),
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)

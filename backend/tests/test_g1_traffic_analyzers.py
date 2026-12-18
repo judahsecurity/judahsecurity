@@ -400,7 +400,7 @@ def test_ai_app_security_pack_loads_and_is_wired():
     assert pack["name"] == "ai_app_security" and len(pack["description"]) > 30
     body = pack["body"]
     for topic in ("RAG", "MCP", "Indirect prompt injection", "out-of-band canary",
-                  "A refusal is a result"):
+                  "Is the refusal enforced on the server?"):
         assert topic in body, topic
     assert "ai_surface" in SPECIALIST_SKILL_PACKS["agent_tools"]
     profile = next(p for p in DEFAULT_SPECIALISTS if p.name == "agent_tools")

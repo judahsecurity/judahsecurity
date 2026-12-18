@@ -708,6 +708,9 @@ These tools implement specialized offensive test workflows and require the explo
     # n7 device access (AGENT_ADB_ACCESS) and reverse engineering (AGENT_RE_TOOLS).
     from app.services.agent import device_re_tools
     tools += device_re_tools.tool_docs()
+    # q3 (E93): Android device playbook digest, only with ADB access on.
+    from app.services.agent import android_playbook
+    tools += android_playbook.lead_block()
 
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.

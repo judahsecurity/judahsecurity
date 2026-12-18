@@ -1895,26 +1895,40 @@ def seed_android_coverage_cells(brain: Any, surface: dict[str, Any],
         brain.coverage_cells.append(cell)
         added.append(cell)
     if dropped:
-        reason = (f"{dropped} of {len(wanted)} Android coverage cells were not seeded (cap "
-                  f"{MAX_ANDROID_CELLS} per APK, {MAX_COVERAGE_CELLS} per run); review the "
-                  "omitted components, links, providers and secrets before calling coverage "
-                  "complete")
-        marker = _new_cell(brain, method="REVIEW", path="/coverage-seeding-incomplete", host=host,
-                           identity="static", parameter="endpoint", test_type="coverage_incomplete",
-                           source="android_surface", reason=reason, vector=VECTOR_ANDROID_STATIC)
-        marker["seed_dropped"] = dropped
-        prior = next((c for c in brain.coverage_cells if c.get("id") == marker["id"]), None)
-        if prior is None:
-            # Appended past the cap on purpose: it is what keeps coverage open.
-            brain.coverage_cells.append(marker)
+        marker = note_android_seed_drops(brain, package, dropped, len(wanted))
+        if marker is not None:
             added.append(marker)
-        else:
-            prior["reason"], prior["seed_dropped"] = reason, dropped
-            if prior.get("status") in CELL_TERMINAL:
-                prior["status"] = marker.get("status")
     if report is not None:
         report.update(wanted=len(wanted), added=len(added), dropped=dropped)
     return added
+
+
+def note_android_seed_drops(brain: Any, package: str, dropped: int,
+                            total: int) -> dict[str, Any] | None:
+    """Keep coverage open when Android seeding left cells out (q1).
+
+    Adds (or updates and reopens) one open ``coverage_incomplete`` cell for
+    the app, past the cell cap on purpose: it is what keeps coverage from
+    reading as complete. Returns the cell when it was newly added."""
+    if dropped <= 0 or not package:
+        return None
+    reason = (f"{dropped} of {total} Android coverage cells were not seeded (cap "
+              f"{MAX_ANDROID_CELLS} per APK, {MAX_COVERAGE_CELLS} per run); review the omitted "
+              "components, links, providers, endpoints and secrets before calling coverage "
+              "complete")
+    marker = _new_cell(brain, method="REVIEW", path="/coverage-seeding-incomplete",
+                       host=android_cell_host(package), identity="static", parameter="endpoint",
+                       test_type="coverage_incomplete", source="android_surface", reason=reason,
+                       vector=VECTOR_ANDROID_STATIC)
+    marker["seed_dropped"] = dropped
+    prior = next((c for c in brain.coverage_cells if c.get("id") == marker["id"]), None)
+    if prior is None:
+        brain.coverage_cells.append(marker)
+        return marker
+    prior["reason"], prior["seed_dropped"] = reason, dropped
+    if prior.get("status") in CELL_TERMINAL:
+        prior["status"] = marker.get("status")
+    return None
 
 
 def coverage_vector_summary(cells: Iterable[dict[str, Any]]) -> dict[str, Any]:

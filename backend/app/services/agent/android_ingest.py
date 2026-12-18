@@ -4,10 +4,14 @@ Blocking (database) half of the ``ingest_android_surface`` agent tool:
 
 * registers (or refreshes) the org's ``APP`` asset for the package (T56): a
   coverage-only scope root whose value is ``android:<package>``, never a host;
-* adds a host from the package as an asset only when it is in scope: under
-  an in-scope org domain / RoE ``scope_in`` rule (the P13b import scope, which
-  also honours every RoE ``scope_out`` exclusion) or under a host registered
-  for this assessment session, and not a known third-party SDK host;
+* adds a host from the package as an asset only when it is in scope: the
+  organization target scope (``target_scope.OrgTargetScope``: never-list,
+  asset block / allow rules, RoE ``scope_in`` / ``scope_out``, hosts the
+  inventory marks out of scope, in-scope assets) extended with the hosts
+  registered for this assessment session, and not a known third-party SDK
+  host;
+* (q3) turns in-scope API endpoints into ``API_ENDPOINT`` assets and lists
+  the rest as discovered, not tested (``android_depth.ingest_endpoints``);
 * records every other host (out of scope or third-party) as a fact with
   ``origin=ingest`` linked to the app asset, or as an agent note when
   ``AGENT_ANDROID_INGEST_FACTS`` is off (or the fact store refuses);
@@ -18,7 +22,6 @@ Coverage cells are seeded by the caller on the run's engagement brain with
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 from typing import Any, Dict, Iterable, List
 
@@ -32,20 +35,18 @@ MAX_HOST_RECORDS = 150
 
 
 def _scope(db: Any, organization_id: int, session_hosts: Iterable[str], session_id: str = ""):
-    from app.services.import_scope import ImportScope, normalize_host
+    """The organization's target scope (``target_scope.OrgTargetScope``) plus this
+    run's scope hosts, or None when it cannot be read (every host is then refused).
 
-    # f6: asset block/allow rules (org + this run) apply; fail closed.
-    scope = ImportScope.load(db, int(organization_id), session_id or None)
-    for raw in session_hosts or []:
-        host = normalize_host(str(raw or "").lstrip("*."))
-        if not host:
-            continue
-        try:
-            ipaddress.ip_address(host)
-            scope.ips.add(host)
-        except ValueError:
-            scope.roots.add(host)
-    return scope
+    q3: this used the bulk-import scope (``ImportScope``) alone, which skips the
+    never-list (cloud metadata, loopback, link-local, ``*.internal``), the
+    asset inventory's explicit out-of-scope hosts and the "RoE enabled without
+    an accepted document" refusal, so an APK naming such a host could turn it
+    into an in-scope asset.
+    """
+    from app.services.agent.android_depth import load_scope
+
+    return load_scope(db, organization_id, session_hosts, session_id)
 
 
 def _ensure_host_asset(db: Any, organization_id: int, host: str, app_asset: Any,
@@ -116,6 +117,7 @@ def ingest_surface(organization_id: int, session_id: str, surface: Dict[str, Any
     """Register the app asset, in-scope host assets and host facts. Commits; audited."""
     from app.core.config import settings
     from app.services import platform_audit
+    from app.services.agent import android_depth
     from app.services.app_assets import upsert_app_asset
 
     if surface.get("schema") != "android_surface.v1":
@@ -125,7 +127,8 @@ def ingest_surface(organization_id: int, session_id: str, surface: Dict[str, Any
     use_facts = bool(getattr(settings, "AGENT_ANDROID_INGEST_FACTS", True))
     in_scope: List[str] = []
     out_of_scope: List[Dict[str, Any]] = []
-    created_assets = facts = notes = 0
+    created_assets = facts = notes = asset_capped = 0
+    run_only: List[str] = []
     with engine_store.session() as db:
         app_asset, app_created = upsert_app_asset(
             db, organization_id, bundle_id=package, platform="android",
@@ -144,16 +147,26 @@ def ingest_surface(organization_id: int, session_id: str, surface: Dict[str, Any
             if host.get("third_party"):
                 out_of_scope.append({**host, "reason": f"third-party SDK host ({host.get('sdk')})"})
                 continue
-            ok, reason = scope.check(name)
+            ok, reason = android_depth.check_host(scope, name)
             if not ok:
                 out_of_scope.append({**host, "reason": reason})
                 continue
+            in_scope.append(name)
+            if not android_depth.org_admits(scope, name):
+                # q3: admitted only through this run's scope. Creating an
+                # in-scope organization asset would widen every later run.
+                run_only.append(name)
+                continue
             if created_assets >= MAX_NEW_ASSETS:
-                out_of_scope.append({**host, "reason": "new asset limit reached"})
+                asset_capped += 1
                 continue
             _row, created = _ensure_host_asset(db, organization_id, name, app_asset, package)
             created_assets += int(created)
-            in_scope.append(name)
+        endpoints: Dict[str, Any] = {"in_scope": [], "discovered": [], "assets_created": 0,
+                                     "assets_capped": 0, "run_scope_only": 0}
+        if android_depth.endpoints_enabled():
+            endpoints = android_depth.ingest_endpoints(db, organization_id, scope, surface,
+                                                       app_asset, package)
         app_asset_id = app_asset.id
         db.commit()  # assets are kept even if a host record below is refused
         for host in out_of_scope[:MAX_HOST_RECORDS]:
@@ -178,15 +191,29 @@ def ingest_surface(organization_id: int, session_id: str, surface: Dict[str, Any
         detail={"session_id": session_id, "app_asset_id": app_asset_id, "app_created": app_created,
                 "in_scope_hosts": len(in_scope), "assets_created": created_assets,
                 "out_of_scope_hosts": len(out_of_scope), "facts": facts, "notes": notes,
+                "api_endpoints_in_scope": len(endpoints["in_scope"]),
+                "api_endpoints_discovered_not_tested": len(endpoints["discovered"]),
+                "endpoint_assets_created": endpoints["assets_created"],
                 "sha256": (surface.get("apk") or {}).get("sha256")})
     return {
         "app_asset_id": app_asset_id, "app_asset_created": app_created,
         "app_asset_value": f"android:{package}",
         "in_scope_hosts": in_scope[:50], "assets_created": created_assets,
+        "run_scope_only_hosts": run_only[:50], "host_assets_capped": asset_capped,
         "out_of_scope_hosts": [{"host": h["host"], "reason": h["reason"]} for h in out_of_scope[:25]],
         "out_of_scope_total": len(out_of_scope),
         "facts_recorded": facts, "notes_recorded": notes,
         "host_records_capped": len(out_of_scope) > MAX_HOST_RECORDS,
+        "host_records_omitted": max(0, len(out_of_scope) - MAX_HOST_RECORDS),
+        "api_endpoints_in_scope": len(endpoints["in_scope"]),
+        "endpoint_assets_created": endpoints["assets_created"],
+        "endpoint_assets_capped": endpoints["assets_capped"],
+        "api_endpoints_run_scope_only": endpoints["run_scope_only"],
+        "api_endpoints_discovered_not_tested": [
+            {"url": e["url"], "reason": e["reason"]} for e in endpoints["discovered"][:25]],
+        "api_endpoints_discovered_not_tested_total": len(endpoints["discovered"]),
+        # Internal: the caller seeds coverage cells from these and drops the key.
+        "_in_scope_endpoints": endpoints["in_scope"],
     }
 
 

@@ -195,7 +195,7 @@ def test_ensure_session_registers_when_empty(monkeypatch):
 
     ish._SESSIONS.clear()
 
-    def fake_register(server=None, token=None):
+    def fake_register(server=None, token=None, owner=None):
         return {
             "success": True,
             "session_id": "new1",

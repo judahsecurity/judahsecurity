@@ -55,3 +55,16 @@ def test_no_marker_without_drops():
     added = seed_android_coverage_cells(brain, _surface(3), report=report)
     assert report["dropped"] == 0
     assert not [c for c in added if c["test_type"] == "coverage_incomplete"]
+
+
+def test_depth_omissions_share_the_marker():
+    from app.services.agent.coverage_cells import note_android_seed_drops
+
+    brain = _brain()
+    marker = note_android_seed_drops(brain, "com.example.big", 7, 300)
+    assert marker is not None and marker["seed_dropped"] == 7
+    assert marker["status"] not in CELL_TERMINAL
+    assert note_android_seed_drops(brain, "com.example.big", 9, 300) is None  # updated, not added
+    assert [c["seed_dropped"] for c in brain.coverage_cells
+            if c["test_type"] == "coverage_incomplete"] == [9]
+    assert note_android_seed_drops(brain, "com.example.big", 0, 300) is None

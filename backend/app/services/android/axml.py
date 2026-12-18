@@ -65,6 +65,10 @@ ANDROID_ATTR_IDS: Dict[int, str] = {
     0x0101000E: "enabled",
     0x0101000F: "debuggable",
     0x01010010: "exported",
+    0x01010012: "taskAffinity",
+    0x0101001D: "launchMode",
+    0x01010024: "value",
+    0x01010025: "resource",
     0x01010018: "authorities",
     0x0101001B: "grantUriPermissions",
     0x01010026: "mimeType",
@@ -75,6 +79,7 @@ ANDROID_ATTR_IDS: Dict[int, str] = {
     0x0101002B: "pathPrefix",
     0x0101002C: "pathPattern",
     0x01010202: "targetActivity",
+    0x01010204: "allowTaskReparenting",
     0x0101020C: "minSdkVersion",
     0x0101021B: "versionCode",
     0x0101021C: "versionName",
@@ -82,9 +87,11 @@ ANDROID_ATTR_IDS: Dict[int, str] = {
     0x01010271: "maxSdkVersion",
     0x01010272: "testOnly",
     0x01010280: "allowBackup",
+    0x010104EB: "fullBackupContent",
     0x010104EC: "usesCleartextTraffic",
     0x010104EE: "autoVerify",
     0x01010527: "networkSecurityConfig",
+    0x0101063E: "dataExtractionRules",
 }
 
 MAX_STRINGS = 200_000

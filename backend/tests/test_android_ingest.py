@@ -120,16 +120,20 @@ def test_ingest_registers_app_scoped_hosts_facts_and_cells(maker):
         assert all(f.origin == "ingest" and f.asset_ids == [app_asset.id] for f in facts)
     assert [a for a in maker.audits if a[0] == "asset.ingest_android_surface"]
 
-    cells = tools._engagement_brain["coverage_cells"]
-    vectors = {c["vector"] for c in cells}
-    assert vectors == {"android_static", "device"}
-    assert out["coverage_cells_added"] == len(cells)
+    all_cells = tools._engagement_brain["coverage_cells"]
+    vectors = {c["vector"] for c in all_cells}
+    # q3: in-scope API endpoints of the APK also get web cells.
+    assert vectors == {"android_static", "device", "web"}
+    assert out["coverage_cells_added"] == len(all_cells)
+    cells = [c for c in all_cells if c["vector"] != "web"]
     types = {c["test_type"] for c in cells}
     # g1: app-level review classes are seeded for every APK (native_code: the
     # sample bundles native libraries).
     assert types == {"exported_component", "deeplink", "provider_access", "insecure_config",
                      "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto",
-                     "webview", "native_code"}
+                     "webview", "native_code",
+                     # q3: allowBackup on with no backup rules file
+                     "backup_rules"}
     assert all(c["host"] == "android:com.example.shop" for c in cells)
     assert all(c["requires_device"] == (c["vector"] == "device") for c in cells)
 
@@ -150,7 +154,8 @@ def test_ingest_honours_roe_exclusion(maker):
     out = _call(_Tools(), "ingest_android_surface", path="shop.apk")
     assert "staging.example.test" not in out["in_scope_hosts"]
     reasons = {h["host"]: h["reason"] for h in out["out_of_scope_hosts"]}
-    assert reasons["staging.example.test"] == "matches excluded rule staging.example.test"
+    assert reasons["staging.example.test"] == (
+        "excluded by the Rules of Engagement rule staging.example.test")
 
 
 def test_out_of_scope_hosts_become_notes_when_facts_off(maker, monkeypatch):

@@ -191,6 +191,7 @@ class Intent:
     retry_of: str = ""
     fact_seq: int = 0          # facts that existed when the task was accepted
     after: str = ""            # a task that must yield a positive fact first (chains)
+    gained: bool = False       # q2: the task produced a new finding candidate
 
     def key(self) -> tuple:
         return (self.specialist, self.target.split("#")[0], self.parameter.strip().lower())
@@ -650,6 +651,8 @@ class HuntEngine:
         planner_backoff: float = PLANNER_BACKOFF_SECONDS,
         discovery_refusal: Optional[Callable[[str], str]] = None,
         blindspots: Optional[Callable[[], Any]] = None,
+        passive_leads: Optional[Callable[[], Any]] = None,
+        chain_leads: Optional[Callable[[Any], str]] = None,
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -700,6 +703,15 @@ class HuntEngine:
         # round in a worker thread (blocking DB read) and rendered as data.
         self._blindspots = blindspots
         self._blindspot_items: Any = ([], 0)
+        # q2: passive traffic leads (a page per round, marked shown only after
+        # a round that produced a plan), chain leads and the stagnation
+        # warning. All planner-only data blocks.
+        self._passive_leads = passive_leads
+        self._passive_page: List[Any] = []
+        self._passive_remaining = 0
+        self._passive_book: Any = None
+        self._passive_fact_ids: Dict[str, str] = {}
+        self._chain_leads = chain_leads
         self.facts: List[Fact] = []
         self._fact_keys: set = set()
         self.todo: List[Dict[str, Any]] = []
@@ -888,6 +900,9 @@ class HuntEngine:
         blindspots = self._blindspot_view(env)
         if blindspots:
             prompt += "\n" + blindspots + "\n"
+        for block in (self._passive_view(env), self._chain_view(env), self._stagnation_view(env)):
+            if block:
+                prompt += "\n" + block + "\n"
         return prompt
 
     def _accept(self, row: Dict[str, Any]) -> Optional[Intent]:
@@ -1132,12 +1147,76 @@ class HuntEngine:
             logger.debug("hunt blind spot render skipped", exc_info=True)
             return ""
 
+    async def _refresh_passive(self) -> None:
+        self._passive_page, self._passive_remaining, self._passive_book = [], 0, None
+        if self._passive_leads is None:
+            return
+        try:
+            result = await asyncio.to_thread(self._passive_leads)
+        except Exception:
+            logger.debug("hunt passive leads skipped", exc_info=True)
+            return
+        if not (isinstance(result, tuple) and len(result) == 3):
+            return
+        page, remaining, book = result
+        for lead in page or []:
+            if lead.id in self._passive_fact_ids:
+                continue
+            fact = self.add_fact(
+                summary=(f"Passive lead {lead.id} ({lead.klass}, {lead.severity}): {lead.method} "
+                         f"{lead.target} - {lead.detail} (from recorded traffic; not evidence)"),
+                source="passive_lead", confidence="inferred", target=lead.target,
+                parameter=lead.param, evidence_ids=[lead.evidence_id] if lead.evidence_id else [],
+                key="passive:" + lead.id, verify_evidence=False)
+            if fact is not None:
+                self._passive_fact_ids[lead.id] = fact.id
+        self._passive_page = list(page or [])
+        self._passive_remaining = int(remaining or 0)
+        self._passive_book = book
+
+    def _passive_view(self, env: Any) -> str:
+        if not self._passive_page:
+            return ""
+        try:
+            from app.services.agent.passive_signals import render
+
+            return render(self._passive_page, self._passive_remaining, env,
+                          fact_ids=self._passive_fact_ids)
+        except Exception:
+            logger.debug("hunt passive lead render skipped", exc_info=True)
+            return ""
+
+    def _chain_view(self, env: Any) -> str:
+        if self._chain_leads is None:
+            return ""
+        try:
+            return self._chain_leads(env) or ""
+        except Exception:
+            logger.debug("hunt chain leads skipped", exc_info=True)
+            return ""
+
+    def _stagnation_view(self, env: Any) -> str:
+        from app.services.agent.stagnation import hunt_block
+
+        return hunt_block(self.prior_routes + self.intents, self.facts, env)
+
+    def _settle_passive(self, planned: bool) -> None:
+        book = self._passive_book
+        if book is None:
+            return
+        try:
+            book.commit() if planned else book.rollback()
+        except Exception:
+            logger.debug("passive lead paging failed", exc_info=True)
+
     async def _plan_round(self) -> int:
         self.rounds += 1
         self._lead_event.clear()
         self._sync_facts()
         await self._refresh_blindspots()
+        await self._refresh_passive()
         text = await self._call_planner()
+        self._settle_passive(text is not None)
         if text is None:
             return 0
         self._planner_failed = False
@@ -1228,6 +1307,7 @@ class HuntEngine:
             intent.verdict = str(report.get("verdict") or "")
             intent.summary = str(report.get("summary") or "")
             intent.key_findings = [str(x) for x in report.get("key_findings") or []][:8]
+            intent.gained = bool(report.get("new_candidates"))
             self._record_worker_facts(intent, report)
         except asyncio.CancelledError:
             intent.status = "cancelled"

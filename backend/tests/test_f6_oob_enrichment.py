@@ -157,7 +157,9 @@ def test_interactsh_register_uses_and_enforces_pin(world, monkeypatch):
     token = current_organization_id.set(ORG)
     try:
         assert interactsh_service.register()["success"]
-        assert calls[-1] == ("register", {"server": "oast.example.com", "token": "pinned-token-123"})
+        # q2: the RPC carries the owner; outside an agent session it is unbound.
+        assert calls[-1] == ("register", {"server": "oast.example.com", "token": "pinned-token-123",
+                                          "owner": ""})
         refused = interactsh_service.register("oast.attacker.example")
         assert not refused["success"] and "pins" in refused["error"]
         refused = interactsh_service.ensure_session(None, "other")
@@ -188,7 +190,7 @@ def test_ensure_session_does_not_reuse_default_server_session(monkeypatch):
     monkeypatch.setattr(interactsh_service, "_reap_locked", lambda: None)
     registered = []
     monkeypatch.setattr(interactsh_service, "register",
-                        lambda server=None, token=None: registered.append(server) or {"success": True})
+                        lambda server=None, token=None, owner=None: registered.append(server) or {"success": True})
     interactsh_service.ensure_session("oast.example.com")
     assert registered == ["oast.example.com"]
 

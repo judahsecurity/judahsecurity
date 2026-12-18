@@ -361,8 +361,8 @@ def test_android_scope_uses_run_rules(world):
     _add_rule(world, action="block", kind="exact_host", pattern="push.example.test",
               session_id="run-a")
     with world.factory() as db:
-        assert not _scope(db, ORG, ["push.example.test"], "run-a").allows("push.example.test")
-        assert _scope(db, ORG, ["push.example.test"], "run-b").allows("push.example.test")
+        assert not _scope(db, ORG, ["push.example.test"], "run-a").check("push.example.test")[0]
+        assert _scope(db, ORG, ["push.example.test"], "run-b").check("push.example.test")[0]
 
 
 # --- routes -----------------------------------------------------------------------
