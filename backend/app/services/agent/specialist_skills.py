@@ -681,6 +681,14 @@ def skill_pack_for(specialist: str, organization_id: Optional[int] = None,
         "risk_assessor": ("risk_assessment",),
     }.get(specialist) or ()
     try:
+        # q3 (E93): the Android device playbook for the mobile lanes, only when
+        # ADB access is on (android_playbook.visible()).
+        from app.services.agent.android_playbook import specialist_packs
+
+        extra = tuple(extra) + specialist_packs(specialist)
+    except Exception:
+        _log_skill_failure("android device playbook")
+    try:
         from app.core.config import settings as _settings
 
         if getattr(_settings, "AGENT_FIELD_DISCIPLINE_PACK", False) and specialist not in (

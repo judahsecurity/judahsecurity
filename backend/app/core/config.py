@@ -943,6 +943,15 @@ class Settings(BaseSettings):
     # ingest_android_surface stores out-of-scope / third-party hosts as facts;
     # off: as agent notes (category android_host).
     AGENT_ANDROID_INGEST_FACTS: bool = True
+    # q3 (docs/parity/q3-android-depth.md): ingest_android_surface turns
+    # in-scope API endpoints from the APK into API_ENDPOINT assets and web
+    # coverage cells (out-of-scope ones are discovered, not tested). Additive;
+    # the ingest tool itself stays confirm-gated.
+    AGENT_ANDROID_API_ENDPOINTS: bool = True
+    # q3 (E93): the android_device playbook goes to the main agent and the
+    # mobile specialists when ADB access is on for the run (AGENT_ADB_ACCESS,
+    # off by default); otherwise only its short "needs operator approval" note.
+    AGENT_ANDROID_DEVICE_PLAYBOOK: bool = True
     # Repeater history: analyst replays kept per session (newest N).
     AGENT_REPLAY_HISTORY_MAX: int = 50
     # P13a engine memory. Additive persistence and read-only tools default on;

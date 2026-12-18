@@ -25,6 +25,7 @@ import io
 import re
 import struct
 import zipfile
+import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMA = "re_archive.v1"
@@ -88,15 +89,29 @@ def parse_dex(data: bytes) -> Dict[str, Any]:
     if type_ids_off + 4 * type_ids_size > size or class_defs_off + 32 * class_defs_size > size:
         raise ArchiveError("dex type/class tables out of bounds")
     strings: List[str] = []
+    # q3: every string used to be searched for its NUL to the end of the file;
+    # string ids that share one long unterminated run made that quadratic.
+    # Each search is now bounded by the declared length (MUTF-8 needs at most
+    # three bytes per UTF-16 unit) and the total scan by a work budget.
+    budget = 4 * size + (1 << 20)
+    cache: Dict[int, str] = {}
     for i in range(string_ids_size):
         (offset,) = struct.unpack_from("<I", data, string_ids_off + 4 * i)
         if offset >= size:
             raise ArchiveError("dex string data out of bounds")
-        _utf16_len, pos = _uleb128(data, offset)
-        end = data.find(b"\x00", pos)
+        if offset in cache:
+            strings.append(cache[offset])
+            continue
+        utf16_len, pos = _uleb128(data, offset)
+        window = min(3 * utf16_len + 1, 1 << 18)
+        end = data.find(b"\x00", pos, pos + window)
+        budget -= (end - pos) if end >= 0 else window
         if end < 0:
             raise ArchiveError("unterminated dex string")
-        strings.append(_mutf8(data[pos:end]))
+        if budget < 0:
+            raise ArchiveError("dex string table exceeds the work budget")
+        cache[offset] = _mutf8(data[pos:end])
+        strings.append(cache[offset])
     types: List[str] = []
     for i in range(type_ids_size):
         (sidx,) = struct.unpack_from("<I", data, type_ids_off + 4 * i)
@@ -189,8 +204,15 @@ def _read_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int, budget: _
     if budget.read + info.file_size > MAX_READ_TOTAL:
         budget.note("total read budget reached; remaining members skipped")
         return None
-    with zf.open(info) as handle:
-        data = handle.read(info.file_size + 1)
+    try:
+        with zf.open(info) as handle:
+            data = handle.read(info.file_size + 1)
+    except (zipfile.BadZipFile, NotImplementedError, OSError, EOFError, RuntimeError,
+            zlib.error) as exc:
+        # q3: a corrupt or unsupported member used to raise out of analyze()
+        # (BadZipFile / zlib.error are not ValueErrors), failing the tool.
+        budget.note(f"{info.filename}: unreadable ({type(exc).__name__})")
+        return None
     if len(data) > info.file_size:
         budget.note(f"{info.filename}: larger than declared, skipped")
         return None

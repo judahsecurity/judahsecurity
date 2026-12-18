@@ -21,8 +21,10 @@ import re
 import shutil
 import subprocess
 import sys
+import struct
 import tempfile
 import zipfile
+import zlib
 
 WORK = os.environ.get("REA_WORK", "/tmp/rea")
 JADX = os.environ.get("JADX_BIN", "/opt/jadx/bin/jadx")
@@ -81,38 +83,69 @@ def _clip(text: str) -> str:
     return text if len(text) <= MAX_OUTPUT else text[:MAX_OUTPUT] + "\n[clipped]"
 
 
+MAX_DEX_FILES = 32
+MAX_DEX_READ_TOTAL = 256 * 1024 * 1024
+
+
 def _class_names(path: str) -> list:
+    """Class names from .class entries and dex class_defs, bounded.
+
+    q3: dex members were read without a total cap (50 000 members of up to
+    64 MiB each) and a corrupt member raised zlib.error out of the server.
+    """
     names = []
+    dex_files = read_total = 0
     with zipfile.ZipFile(path) as zf:
         for info in zf.infolist()[:50000]:
             if info.filename.endswith(".class"):
                 names.append(info.filename[:-6].replace("/", "."))
             elif info.filename.endswith(".dex") and info.file_size < 64 * 1024 * 1024:
-                names.extend(_dex_classes(zf.read(info)))
+                if dex_files >= MAX_DEX_FILES or read_total + info.file_size > MAX_DEX_READ_TOTAL:
+                    continue
+                if info.file_size > 1024 * 1024 and info.file_size > 200 * max(info.compress_size, 1):
+                    continue  # compression ratio above 200:1 (zip bomb guard)
+                try:
+                    data = zf.read(info)
+                except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error):
+                    continue
+                dex_files += 1
+                read_total += len(data)
+                names.extend(_dex_classes(data))
     return sorted(set(names))
 
 
 def _dex_classes(data: bytes) -> list:
-    import struct
+    """Class descriptors of one dex file; hostile offsets end the walk, never the server.
 
+    q3: an out-of-range offset raised IndexError / struct.error (not caught by
+    ``handle``), which ended the server loop; a string without a terminator
+    was searched to the end of the file once per class.
+    """
     if not data.startswith(b"dex\n") or len(data) < 0x70:
         return []
+    size = len(data)
     sids, soff, tids, toff = struct.unpack_from("<4I", data, 0x38)
     cdefs, coff = struct.unpack_from("<2I", data, 0x60)
     out = []
     for i in range(min(cdefs, 200000)):
+        if coff + 32 * i + 4 > size:
+            break
         tidx = struct.unpack_from("<I", data, coff + 32 * i)[0]
-        if tidx >= tids:
+        if tidx >= tids or toff + 4 * tidx + 4 > size:
             continue
         sidx = struct.unpack_from("<I", data, toff + 4 * tidx)[0]
-        if sidx >= sids:
+        if sidx >= sids or soff + 4 * sidx + 4 > size:
             continue
-        off = struct.unpack_from("<I", data, soff + 4 * sidx)[0]
-        pos = off
-        while data[pos] & 0x80:
+        pos = struct.unpack_from("<I", data, soff + 4 * sidx)[0]
+        for _ in range(5):  # uleb128 length
+            if pos >= size:
+                break
             pos += 1
-        pos += 1
-        end = data.find(b"\x00", pos)
+            if not data[pos - 1] & 0x80:
+                break
+        end = data.find(b"\x00", pos, pos + 1024)
+        if end < 0:
+            continue
         desc = data[pos:end].decode("utf-8", "replace")
         if desc.startswith("L") and desc.endswith(";"):
             out.append(desc[1:-1].replace("/", "."))
@@ -252,6 +285,9 @@ def handle(message: dict):
             result = {"content": [{"type": "text", "text": json.dumps(data)}], "isError": False}
         except (ToolError, ValueError, OSError, zipfile.BadZipFile, subprocess.TimeoutExpired) as exc:
             result = {"content": [{"type": "text", "text": f"error: {exc}"[:2000]}], "isError": True}
+        except Exception as exc:  # q3: hostile input must fail the call, not the server
+            result = {"content": [{"type": "text", "text": f"error: {type(exc).__name__}"[:2000]}],
+                      "isError": True}
     elif method == "ping":
         result = {}
     elif mid is None:
