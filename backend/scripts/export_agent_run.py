@@ -23,7 +23,7 @@ from typing import Any, Dict, Optional
 
 CANDIDATE_FIELDS = ("id", "title", "vulnerability_class", "severity", "target", "status",
                     "review_status", "reproduction", "proof_packet", "receipt", "specialist", "verifier_summary",
-                    "parameter", "evidence_ids")
+                    "parameter", "evidence_ids", "verified_at")
 
 
 def _find_run(db: Any, session_id: Optional[str], target: Optional[str]):
@@ -115,6 +115,64 @@ def _graph_summary(cmap: Dict[str, Any], brain: Dict[str, Any], session_id: str)
         return graph_summary(build_graph(cmap, brain, session_id=session_id))
     except Exception as exc:  # the export must not fail on the graph
         return {"error": type(exc).__name__}
+
+
+def _seconds_between(start: Any, end: Any) -> Optional[float]:
+    """Seconds from ``start`` to ``end``; either may be a datetime or ISO text.
+    Naive values are UTC (the run ledger stores naive UTC)."""
+    from datetime import datetime, timezone
+
+    def _parse(value: Any) -> Optional[datetime]:
+        if isinstance(value, datetime):
+            parsed = value
+        else:
+            try:
+                parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    a, b = _parse(start), _parse(end)
+    return round((b - a).total_seconds(), 1) if a and b else None
+
+
+def _cost_summary(snapshot: Dict[str, Any], brain: Dict[str, Any],
+                  run_info: Dict[str, Any]) -> Dict[str, Any]:
+    """Spend and time against what the run confirmed."""
+    confirmed = [c for c in brain.get("candidates") or []
+                 if isinstance(c, dict) and c.get("status") == "confirmed"]
+    spend = snapshot.get("reported_cost_usd")
+    try:
+        spend = round(float(spend), 4) if spend is not None else None
+    except (TypeError, ValueError):
+        spend = None
+    started = run_info.get("started_at")
+    to_confirm = sorted(
+        s for s in (_seconds_between(started, c.get("verified_at")) for c in confirmed
+                    if c.get("verified_at"))
+        if s is not None and s >= 0
+    ) if started else []
+    return {
+        "spend_usd": spend,
+        "confirmed": len(confirmed),
+        "usd_per_confirmed": round(spend / len(confirmed), 4) if spend and confirmed else None,
+        "seconds_to_first_confirmed": to_confirm[0] if to_confirm else None,
+    }
+
+
+def _gate_summary(brain: Dict[str, Any]) -> Dict[str, Any]:
+    """How often each Prowl code gate fired, and what passive leads became."""
+    events = brain.get("gate_events") if isinstance(brain.get("gate_events"), dict) else {}
+    hypotheses = [h for h in brain.get("hypotheses") or [] if isinstance(h, dict)]
+    passive = [h for h in hypotheses if h.get("source") == "passive_signal"]
+    return {
+        "events": {str(k): int(v or 0) for k, v in sorted(events.items())},
+        "hypotheses": dict(Counter(str(h.get("status") or "open") for h in hypotheses)),
+        "reopened": sum(1 for h in hypotheses if h.get("reopen_log")),
+        "blindspots_open": sum(1 for h in hypotheses
+                               if h.get("status") == "killed" and h.get("untested_dimensions")),
+        "passive_leads": dict(Counter(str(h.get("status") or "open") for h in passive)),
+    }
 
 
 def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
@@ -211,6 +269,8 @@ def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -
             for a in actions if a.event in ("failed", "interrupted")
         ][:60],
         "notes": [str(n)[:300] for n in (brain.get("notes") or [])[-20:]],
+        "cost": _cost_summary(snapshot, brain, run_info),
+        "gates": _gate_summary(brain),
     }
 
 

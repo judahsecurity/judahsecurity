@@ -1200,9 +1200,14 @@ def record_coverage_cell(
     reason: str = "",
     coverage_cell_id_value: str = "",
     coverage_lease_id: str = "",
+    advisory: bool = False,
     **trace: Any,
 ) -> dict[str, Any]:
-    """Upsert one exact cell and enforce lease ownership when a lease is cited."""
+    """Upsert one exact cell and enforce lease ownership when a lease is cited.
+
+    An ``advisory`` write only annotates: a terminal or leased cell keeps its
+    status, reason and lease, and gains the cited evidence IDs.
+    """
     migrate_coverage_cells(brain)
     proposed = _new_cell(
         brain,
@@ -1264,6 +1269,14 @@ def record_coverage_cell(
     existing = next(
         (c for c in brain.coverage_cells if c.get("id") == proposed["id"]), None
     )
+    if advisory and existing and (
+        existing.get("status") in CELL_TERMINAL or existing.get("lease_id")
+    ):
+        if evidence_id:
+            existing["evidence_ids"] = list(
+                dict.fromkeys([*(existing.get("evidence_ids") or []), evidence_id])
+            )
+        return existing
     # A stale or sibling lease no longer refuses the receipt (it used to raise
     # "Coverage lease is missing, expired, or belongs to another executor"):
     # the test ran, so its coverage is recorded and the cell's lease cleared.

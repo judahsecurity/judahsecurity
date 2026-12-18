@@ -396,3 +396,40 @@ def test_planner_cannot_send_more_work_to_a_confirmed_input():
     blocked = [r for r in summary["rejected"]
                if r["reason"] == "input already has a confirmed finding of this class"]
     assert {r["title"] for r in blocked} == {"dump tables", "explore it"}
+
+
+# --- Phase 6 (docs/PROWL_ARTEX_GAPS.md): goal last, rejections fed back, one recovery ---
+
+
+def test_goal_is_the_last_thing_the_planner_reads():
+    plan = _plan_sequence()
+    asyncio.run(_engine(plan, _worker([])).run())
+    prompt = plan.calls["prompts"][0].rstrip()
+    assert prompt.endswith("every task must serve it): Assess " + SCOPE)
+    assert prompt.count("Assess " + SCOPE) == 1
+
+
+def test_rejected_tasks_get_one_recovery_round_with_reasons():
+    ran = []
+    bad = {"intents": [{"title": "off scope", "specialist": "sqli",
+                        "target": "https://evil.test/x", "parameter": "p", "objective": "o"}]}
+    good = {"intents": [{"title": "SQLi on category", "specialist": "sqli",
+                         "target": f"{SCOPE}/catalog?category=Gin", "parameter": "category",
+                         "objective": "boolean"}]}
+    plan = _plan_sequence(bad, good)
+    summary = asyncio.run(_engine(plan, _worker(ran)).run())
+    assert summary["recoveries"] == 1 and summary["rejected_total"] == 1
+    second = plan.calls["prompts"][1]
+    assert "off scope: target outside the session scope" in second
+    assert 'did not set "done"' in second
+    assert ran == ["T1"]
+
+
+def test_only_one_recovery_round_per_idle_streak():
+    empty = {"done": False, "intents": []}
+    plan = _plan_sequence(empty, empty, empty, empty)
+    summary = asyncio.run(_engine(plan, _worker([])).run())
+    assert plan.calls["n"] == 2
+    assert summary["stop_reason"] == "idle"
+    assert 'did not set "done"' not in plan.calls["prompts"][0]
+    assert summary["recoveries"] == 1 and summary["rejected_total"] == 0

@@ -129,3 +129,29 @@ def test_issue_types_without_a_check_say_so(tmp_path):
     # The hygiene issues have checks now (hygiene_checks.py).
     assert _rows(card)["GJ-HSTS"]["likely_cause"] != "Prowl has no check for this issue type yet"
     assert card["warning"] == ""
+
+
+def test_cost_and_gates_are_scored_and_compared(tmp_path):
+    export = _prowl_export(
+        tmp_path, CANDIDATES,
+        cost={"spend_usd": 6.0, "confirmed": 2, "usd_per_confirmed": 3.0,
+              "seconds_to_first_confirmed": 540.0},
+        gates={"events": {"killed_variant_refused": 3, "proof_indicator_refused": 1},
+               "passive_leads": {"killed": 2, "proven": 1}, "blindspots_open": 4},
+    )
+    card = sc.score_run(sc.load_run(export), sc.load_ground_truth())
+    # One core issue is proven (GJ-SQLI-CATALOG verified): $6 / 1.
+    assert card["cost"]["usd_per_core_proven"] == 6.0
+    text = sc.format_scorecard(card)
+    assert "$6.00 spent; $6.00 per proven core issue" in text
+    assert "first confirmed after 9.0 min" in text
+    assert "killed_variant_refused=3" in text and "proof_indicator_refused=1" in text
+    assert "Passive leads by outcome: killed=2, proven=1" in text
+    assert "untested identities/methods: 4" in text
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    other = sc.score_run(sc.load_run(_prowl_export(bare, CANDIDATES[:1])), sc.load_ground_truth())
+    assert other["cost"]["usd_per_core_proven"] is None
+    assert "Cost:" not in sc.format_scorecard(other)
+    table = sc.format_comparison(card, other)
+    assert "gate killed_variant_refused" in table and "usd per proven issue" in table

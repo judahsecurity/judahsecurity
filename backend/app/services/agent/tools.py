@@ -6531,6 +6531,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 raw_requests=raw_requests(self), sealer=seal,
             )
             if errors:
+                self._count_indicator_refusals(errors)
                 db.rollback()
                 return json.dumps({"error": "nothing was bound", "details": errors[:5]})
             vuln.metadata_ = meta
@@ -6860,6 +6861,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 raw_requests=raw_requests(self), sealer=seal,
             )
             if errors:
+                self._count_indicator_refusals(errors)
                 db.rollback()
                 return "Error: nothing was recorded: " + "; ".join(errors[:5])
             outcome = RetestOutcome(verdict=verdict)
@@ -12279,9 +12281,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     f"status {base_ex['response']['status']}→{mut_ex['response']['status']}; "
                     f"len {base_ex['response']['length']}→{mut_ex['response']['length']}"
                 )
-                update_hypothesis(brain, hypothesis_id, status=status, evidence=evidence)
+                hyp = update_hypothesis(brain, hypothesis_id, status=status, evidence=evidence)
                 self._engagement_brain = brain.to_dict()
-                out["hypothesis_update"] = {"id": hypothesis_id, "status": status}
+                # A killed hypothesis stays killed: a comparison is not new
+                # evidence for reopening it.
+                out["hypothesis_update"] = {
+                    "id": hypothesis_id,
+                    "status": getattr(hyp, "status", status),
+                }
             except Exception as exc:
                 out["hypothesis_update_error"] = str(exc)
 
@@ -12417,10 +12424,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         status: str,
         evidence: str = "",
         evidence_ids: Optional[List[str]] = None,
+        reopen_reason: str = "",
+        new_evidence_ids: Optional[List[str]] = None,
     ) -> str:
-        """Mark a hypothesis open|in_progress|proven|killed with evidence."""
+        """Mark a hypothesis open|in_progress|proven|killed with evidence.
+
+        A killed hypothesis reopens only with reopen_reason and new_evidence_ids
+        (evidence IDs the kill did not cite).
+        """
         from app.services.agent.engagement_brain import (
             engagement_brain_from_dict,
+            count_gate_event,
+            reopen_refusal,
             update_hypothesis as _update,
         )
 
@@ -12442,6 +12457,26 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     or r["hypothesis_id"] != hypothesis_id
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
+        if status in ("open", "in_progress"):
+            brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            current = next(
+                (h for h in brain.hypotheses if hypothesis_id in (h.id, h.title)), None
+            )
+            if current is not None:
+                from app.services.agent.evidence_store import evidence_store
+
+                records = evidence_store(self).records
+                known_new = [i for i in (new_evidence_ids or []) if records.get(i)]
+                refusal = reopen_refusal(current, status, reopen_reason, known_new)
+                if refusal:
+                    count_gate_event(brain, "reopen_refused")
+                    self._engagement_brain = brain.to_dict()
+                    return json.dumps({"error": refusal}, indent=2)
+                new_evidence_ids = known_new
+        method = ""
+        if status == "killed":
+            request = (rows[0].get("payload") or {}).get("request") or {}
+            method = str(request.get("method") or "") if isinstance(request, dict) else ""
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         if status == "killed":
             from app.services.agent.engagement_brain import contradicting_signals
@@ -12456,7 +12491,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                               "a negative. Leave it for independent verification to mark proven.",
                     "contradictions": contradictions[:10],
                 }, indent=2)
-        hyp = _update(brain, hypothesis_id, status=status, evidence=evidence)
+        hyp = _update(
+            brain, hypothesis_id, status=status, evidence=evidence,
+            evidence_ids=evidence_ids if status == "killed" else None, method=method,
+            reopen_reason=reopen_reason, new_evidence_ids=new_evidence_ids,
+        )
         if not hyp:
             return json.dumps(
                 {"error": f"hypothesis not found: {hypothesis_id}", "known": [h.id for h in brain.hypotheses]},
@@ -13342,10 +13381,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
+            from app.services.agent.engagement_brain import count_gate_event
+
+            count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
+            count_gate_event(brain_after, "planner_tasks_rejected",
+                             int(summary.get("rejected_total") or 0))
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,
                 "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+
+    def _count_indicator_refusals(self, errors: List[str]) -> None:
+        """Count proof bindings refused because the indicator was not in the
+        recorded response (finding_evidence.indicator_missing)."""
+        refused = sum(1 for e in errors if "does not appear verbatim" in str(e))
+        brain = getattr(self, "_engagement_brain", None)
+        if not refused or not isinstance(brain, dict):
+            return
+        from app.services.agent.engagement_brain import count_gate_event
+
+        brain = dict(brain)
+        count_gate_event(brain, "proof_indicator_refused", refused)
+        self._engagement_brain = brain
 
     def _cheap_llm(self):
         """Resolve a specialist/verifier LLM the same provider-aware way the main
@@ -14881,7 +14938,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             for field_name in (
                 "application_operations", "authorization_matrix", "proof_receipts",
                 "candidates", "coverage", "coverage_cells", "proof_escalations",
-                "verification_receipts",
+                "verification_receipts", "gate_events",
             ):
                 value = getattr(live, field_name, None)
                 if value:

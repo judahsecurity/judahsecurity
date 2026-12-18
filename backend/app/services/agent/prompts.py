@@ -634,7 +634,7 @@ These tools implement specialized offensive test workflows and require the explo
 - **sync_engagement_brain**: Seed observation→methodology hypothesis cards AND a threat model from the capability map (call after deep_crawl / ingest_urls_into_map).
 - **build_threat_model**: Explicit threat-model bootstrap. source=auto|url|map|code. URL uses the crawl map (or a bare URL); code inventories a local checkout (never executes target code). Optional repo_path, languages, frameworks, owner_notes, rebuild.
 - **get_threat_model** / **update_threat_model**: Read or refine a threat row (status, likelihood, controls, deprioritize_reason) after an owner interview.
-- **update_hypothesis**: Mark hypothesis open|in_progress|proven|killed with evidence.
+- **update_hypothesis**: Mark hypothesis open|in_progress|proven|killed with evidence. A killed hypothesis reopens only with reopen_reason and new_evidence_ids the kill did not cite; a restated variant of a killed idea is not added.
 - **queue_finding_followups**: After a confirmed finding, enqueue chain cards; optional **cve_id** / **cwe_ids** boost related methodology cards (CVE→CWE loop-back).
 - **get_methodology_progress**: Assessment checklist — ready_for_coverage_spray / ready_to_complete / blockers. Also lists open procedure packs.
 - **lookup_methodology_procedure**: Load short Burp-style HOW-TO packs for a methodology_id (CSRF, IDOR, XSS, session tokens, …). Call when an open card needs concrete steps. Args: methodology_id or methodology_ids.

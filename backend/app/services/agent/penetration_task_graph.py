@@ -722,7 +722,10 @@ def apply_executor_summary(
             node.status, hyp_status = NODE_RETRY, "in_progress"
         node.evidence = evidence
         _release_lease(node)
-        update_hypothesis(brain, node.id, status=hyp_status, evidence=evidence)
+        update_hypothesis(
+            brain, node.id, status=hyp_status, evidence=evidence,
+            evidence_ids=node.evidence_ids,
+        )
 
     _recompute_readiness(graph)
     brain.task_graph = graph.to_dict()

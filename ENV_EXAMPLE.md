@@ -280,6 +280,8 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # cell's class sent to that parameter, no candidate) at most every N seconds;
 # 0 turns it off and leaves coverage to record_surface_coverage.
 # AGENT_COVERAGE_FROM_TRAFFIC_SECONDS=30
+# Leads from recorded traffic, zero requests (passive_signals.py); leads only, never findings.
+# AGENT_PASSIVE_SIGNALS=true
 
 # Planner decisions through native tool calling (a forced submit_decision call
 # checked against the decision schema) instead of JSON parsed out of text.

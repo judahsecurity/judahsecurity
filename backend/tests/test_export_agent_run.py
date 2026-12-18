@@ -108,3 +108,31 @@ def test_a_session_with_several_runs_is_exported_whole(monkeypatch, tmp_path, ca
     assert listing[1].startswith("gj-long") and "runs=2" in listing[1]
     assert "(confirmed 1)" in listing[1]
     assert export_agent_run.export_run(target="ginandjuice.shop")["snapshot_found"] is False
+
+
+def test_export_prices_the_run_and_counts_gates():
+    from scripts.export_agent_run import _cost_summary, _gate_summary
+
+    brain = {
+        "candidates": [
+            {"id": "c1", "status": "confirmed", "verified_at": "2026-12-01T10:12:00+00:00"},
+            {"id": "c2", "status": "confirmed", "verified_at": "2026-12-01T10:05:00Z"},
+            {"id": "c3", "status": "refuted"},
+        ],
+        "hypotheses": [
+            {"id": "h1", "status": "killed", "untested_dimensions": ["identity:admin"]},
+            {"id": "h2", "status": "killed", "untested_dimensions": []},
+            {"id": "h3", "status": "open", "source": "passive_signal"},
+            {"id": "h4", "status": "killed", "source": "passive_signal", "reopen_log": [{"at": "x"}]},
+        ],
+        "gate_events": {"reopen_refused": 2, "killed_variant_refused": 1},
+    }
+    cost = _cost_summary({"reported_cost_usd": "4.5"}, brain, {"started_at": "2026-12-01 10:00:00"})
+    assert cost == {"spend_usd": 4.5, "confirmed": 2, "usd_per_confirmed": 2.25,
+                    "seconds_to_first_confirmed": 300.0}
+    assert _cost_summary({}, {}, {})["usd_per_confirmed"] is None
+    gates = _gate_summary(brain)
+    assert gates["events"] == {"killed_variant_refused": 1, "reopen_refused": 2}
+    assert gates["hypotheses"] == {"killed": 3, "open": 1}
+    assert gates["blindspots_open"] == 1 and gates["reopened"] == 1
+    assert gates["passive_leads"] == {"open": 1, "killed": 1}
