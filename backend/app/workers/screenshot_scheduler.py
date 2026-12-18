@@ -60,13 +60,9 @@ class ScreenshotScheduler:
         }
         
         try:
-            # Check if EyeWitness is available
-            status = self.service.check_installation()
-            if not status["installed"]:
-                logger.error(f"EyeWitness not available: {status.get('error')}")
-                results["errors"].append(f"EyeWitness not available: {status.get('error')}")
-                return results
-            
+            # r2: captures use the pinned Playwright path; EyeWitness only
+            # while browser pinning is off (capture_scoped_screenshots). A
+            # schedule that cannot be captured records the reason.
             # Get all active schedules that are due
             now = datetime.utcnow()
             schedules = db.query(ScreenshotSchedule).filter(
@@ -173,9 +169,9 @@ class ScreenshotScheduler:
             jitter=schedule.jitter
         )
         
-        results = await self.service.capture_screenshots(
-            urls, schedule.organization_id, config
-        )
+        results, skip_reason = await self._capture(db, urls, schedule.organization_id, config)
+        if skip_reason:
+            raise RuntimeError(skip_reason)
         
         # Process results
         successful = 0
@@ -289,9 +285,10 @@ class ScreenshotScheduler:
             
             # Capture with default config
             config = EyeWitnessConfig()
-            screenshot_results = await self.service.capture_screenshots(
-                urls, org.id, config
-            )
+            screenshot_results, skip_reason = await self._capture(db, urls, org.id, config)
+            if skip_reason:
+                results["errors"].append(f"Organization {org.id}: {skip_reason}")
+                continue
             
             # Process results
             for result in screenshot_results:
@@ -340,6 +337,19 @@ class ScreenshotScheduler:
             
             db.commit()
     
+    async def _capture(self, db: Session, urls: list, organization_id: int, config) -> tuple:
+        """``(results, skip_reason)``: only URLs in the organization's scope
+        (none when it cannot be read), pinned (r2; the scheduler used to visit
+        every monitored asset with EyeWitness, unchecked and unpinned)."""
+        from app.services.screenshot_service import capture_scoped_screenshots
+        from app.services.target_scope import load_org_scope
+
+        scope = await asyncio.to_thread(load_org_scope, organization_id)
+        results, _engine, reason = await capture_scoped_screenshots(
+            urls, organization_id, scope=scope, timeout=getattr(config, "timeout", 30),
+            eyewitness_config=config, service=self.service)
+        return results, reason
+
     def _calculate_next_run(self, schedule: ScreenshotSchedule) -> datetime:
         """Calculate the next run time based on frequency."""
         now = datetime.utcnow()

@@ -228,6 +228,9 @@ class FfufService:
             logger.info(f"Running ffuf on {url}")
             
             # Run ffuf
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,

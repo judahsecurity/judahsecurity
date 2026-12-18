@@ -64,6 +64,31 @@ async def _tenant_scan_scope() -> Optional[Dict[str, Any]]:
     return {"scope": scope, "extra_hosts": _call_approved.get()}
 
 
+async def _cli_egress_job(tool_name: str, org_id):
+    """The CLI egress job of one agent tool call (r2): the organization's
+    scope, the run's scope (when the agent gate saw the call) and the hosts
+    approved for it. A no-op without an organization or with enforcement off;
+    when the scope cannot be read, every network CLI of the call is refused."""
+    import contextlib
+
+    from app.services import cli_egress, target_scope
+
+    if org_id in (None, "") or not target_scope.agent_enforced() or not cli_egress.enabled():
+        return contextlib.nullcontext()
+    await target_scope.ensure_loaded(org_id)
+    scope, loaded = target_scope.cached_scope(org_id)
+    from app.services.agent.tool_target_scope import _call_approved, call_run_scope
+
+    run = call_run_scope()  # as the agent gate does, on the loop
+    extra = set(_call_approved.get())
+    run_hosts = None
+    if run is not None:
+        run_hosts, grants = run
+        extra |= set(grants)
+    return cli_egress.scope_job(scope if loaded else None, extra_hosts=extra, run_hosts=run_hosts,
+                                label=f"agent {tool_name}")
+
+
 # Help commands should return quickly; use short timeout so missing binaries fail fast
 MCP_HELP_TIMEOUT = 15
 
@@ -1717,10 +1742,49 @@ class MCPServer:
         never the backend's secrets (``SECRET_KEY``, ``DATABASE_URL``, model
         keys). A caller passing ``env`` gets exactly that environment.
         """
-        from app.core.subprocess_env import scanner_env
+        from app.core.subprocess_env import PROXY_VARS, scanner_env
+        from app.services import cli_egress
 
-        if env is None:
-            env = scanner_env(command)
+        # r2: inside an agent tool call the scanner goes through the call's
+        # pinning proxy (flags or env); a tool that cannot be held to the
+        # scope runs only on checked addresses, or is refused.
+        pinned = None
+        try:
+            command = cli_egress.wire(command)
+            if cli_egress.current() is not None and cli_egress.mode_for(command) == cli_egress.ADDRESSES:
+                pinned = await cli_egress.apin_argv(command)
+                command = pinned.argv
+            if env is None:
+                env = scanner_env(command)
+            elif not any(env.get(name) for name in PROXY_VARS):
+                # An explicit env with its own proxy is the operator's
+                # assessment proxy (xsstrike); otherwise hold it to the scope.
+                env = cli_egress.apply_env(command, dict(env))
+        except cli_egress.EgressRefused as exc:
+            if pinned is not None:
+                pinned.cleanup()
+            refused = f" Refused targets: {'; '.join(pinned.refused[:5])}." if pinned and pinned.refused else ""
+            return {
+                "success": False,
+                "output": f"Blocked by CLI egress pinning: {exc}.{refused}",
+                "error": "cli_egress_refused",
+                "exit_code": -1,
+            }
+        try:
+            result = await MCPServer._run_command_pinned(command, timeout, max_output_chars,
+                                                         success_exit_codes, capture_discovery_urls,
+                                                         capture_partial_on_timeout, env)
+            if pinned is not None and pinned.refused and isinstance(result.get("output"), str):
+                result["output"] = ("[cli egress] targets not scanned (refused by the scope): "
+                                    + "; ".join(pinned.refused[:10]) + "\n" + result["output"])
+            return result
+        finally:
+            if pinned is not None:
+                pinned.cleanup()
+
+    @staticmethod
+    async def _run_command_pinned(command, timeout, max_output_chars, success_exit_codes,
+                                  capture_discovery_urls, capture_partial_on_timeout, env):
         ok_codes = success_exit_codes or {0}
         process = None
         # A background tool execution keeps a bounded live tail of output.
@@ -2952,7 +3016,10 @@ class MCPServer:
         # 4. Handler
         start = time.monotonic()
         try:
-            result = await tool.handler(**arguments)
+            # r2: network CLIs this call launches go through a pinning proxy
+            # held to the run's scope; closed when the call returns.
+            with await _cli_egress_job(name, org_id):
+                result = await tool.handler(**arguments)
         except Exception as e:
             logger.error("Tool execution error %s: %s", name, e)
             result = {"success": False, "output": "", "error": str(e), "exit_code": -1}

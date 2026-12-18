@@ -1099,6 +1099,16 @@ class Settings(BaseSettings):
     # (--host-resolver-rules); EyeWitness, which cannot be pinned, is not used
     # as a fallback for scoped captures. EGRESS_PINNING=false also turns it off.
     SCREENSHOT_PIN_BROWSER: bool = True
+    # r2: network CLIs launched by the backend or the scanner worker (nuclei,
+    # httpx, katana, ffuf, whatweb, curl, ...) under a target scope (agent
+    # call: run scope; platform job: the organization's scope) go through a
+    # per-job local pinning proxy (services/cli_egress.py). Tools that cannot
+    # be proxied run only with scope-checked addresses, or are refused.
+    # EGRESS_PINNING=false also turns it off.
+    CLI_EGRESS_PINNING: bool = True
+    CLI_EGRESS_MAX_CONNECTIONS: int = 64
+    CLI_EGRESS_IDLE_SECONDS: int = 120
+    CLI_EGRESS_MAX_LIFETIME_SECONDS: int = 6 * 3600
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.

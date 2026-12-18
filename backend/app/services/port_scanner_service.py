@@ -133,6 +133,21 @@ class ScanResult:
         return len([h for h in self.hosts_found if h.is_live])
 
 
+def _rename_pinned(ports: List["PortResult"], names: dict) -> List["PortResult"]:
+    """r2: results of a scan run on pinned addresses, under the names they
+    were resolved for (one result per name)."""
+    from dataclasses import replace
+
+    out: List[PortResult] = []
+    for port in ports:
+        found = names.get(port.ip) or names.get(port.host)
+        if not found:
+            out.append(port)
+            continue
+        out.extend(replace(port, host=name) for name in found)
+    return out
+
+
 class PortScannerService:
     """
     Unified service for running port scans with multiple tools.
@@ -577,6 +592,18 @@ class PortScannerService:
             result.errors.append("No valid targets to scan")
             return result
         
+        # r2: naabu cannot be proxied. Inside a scoped job its names are
+        # resolved once and checked, and it scans only those addresses.
+        from app.services import cli_egress
+
+        valid_targets, pinned_names, pin_refused = await cli_egress.apin_targets(valid_targets)
+        if pin_refused:
+            result.errors.append(f"Skipped {len(pin_refused)} target(s) refused by the scope: "
+                                 + "; ".join(pin_refused[:5]))
+        if not valid_targets:
+            result.errors.append("No valid targets to scan")
+            return result
+
         with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as targets_file:
             targets_file.write("\n".join(valid_targets))
             targets_path = targets_file.name
@@ -663,14 +690,16 @@ class PortScannerService:
                         if line:
                             try:
                                 data = json.loads(line)
-                                result.ports_found.append(PortResult(
-                                    host=data.get("host", ""),
-                                    ip=data.get("ip", data.get("host", "")),
-                                    port=data.get("port", 0),
-                                    protocol=data.get("protocol", "tcp"),
-                                    state="open",
-                                    scanner="naabu"
-                                ))
+                                host = data.get("host", "")
+                                for name in (pinned_names.get(host) or [host]):
+                                    result.ports_found.append(PortResult(
+                                        host=name,
+                                        ip=data.get("ip", host),
+                                        port=data.get("port", 0),
+                                        protocol=data.get("protocol", "tcp"),
+                                        state="open",
+                                        scanner="naabu"
+                                    ))
                             except json.JSONDecodeError:
                                 pass
             
@@ -1261,8 +1290,20 @@ class PortScannerService:
         if ports == "-" or ports == "all":
             ports = "1-65535"
 
+        # r2: nmap cannot be proxied. Inside a scoped job its names are
+        # resolved once and checked, and it scans only those addresses.
+        from app.services import cli_egress
+
+        scan_targets, pinned_names, pin_refused = await cli_egress.apin_targets(targets)
+        if pin_refused:
+            result.errors.append(f"Skipped {len(pin_refused)} target(s) refused by the scope: "
+                                 + "; ".join(pin_refused[:5]))
+        if not scan_targets:
+            result.errors.append("No valid targets to scan")
+            return result
+
         with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as targets_file:
-            targets_file.write("\n".join(targets))
+            targets_file.write("\n".join(scan_targets))
             targets_path = targets_file.name
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.xml', delete=False) as output_file:
@@ -1332,6 +1373,8 @@ class PortScannerService:
             # Parse XML output
             if os.path.exists(output_path):
                 result.ports_found = self._parse_nmap_xml(output_path)
+                if pinned_names:
+                    result.ports_found = _rename_pinned(result.ports_found, pinned_names)
                 logger.info(f"Parsed {len(result.ports_found)} ports from nmap XML output")
             else:
                 logger.warning(f"Nmap output file not found: {output_path}")

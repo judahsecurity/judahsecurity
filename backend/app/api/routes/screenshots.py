@@ -334,14 +334,6 @@ async def capture_bulk_screenshots(
     
     service = get_eyewitness_service()
     
-    # Check installation
-    install_status = service.check_installation()
-    if not install_status["installed"]:
-        raise HTTPException(
-            status_code=503,
-            detail=f"EyeWitness not available: {install_status.get('error', 'Not installed')}"
-        )
-    
     # Build asset query
     query = db.query(Asset).filter(
         Asset.organization_id == request.organization_id,
@@ -426,7 +418,21 @@ async def capture_bulk_screenshots(
         jitter=request.jitter
     )
     
-    results = await service.capture_screenshots(urls, request.organization_id, config)
+    # r2: the pinned Playwright path; EyeWitness (which cannot be pinned) only
+    # while browser pinning is off. Otherwise nothing is captured and the
+    # reason is returned instead of an unpinned run.
+    from app.services.screenshot_service import capture_scoped_screenshots
+
+    results, _engine, skip_reason = await capture_scoped_screenshots(
+        urls, request.organization_id, scope=shot_scope, timeout=request.timeout,
+        eyewitness_config=config, service=service)
+    if skip_reason:
+        scan.status = ScanStatus.FAILED
+        scan.completed_at = datetime.utcnow()
+        scan.error_message = skip_reason[:1000]
+        scan.results = {"total": 0, "successful": 0, "failed": len(urls), "skipped_reason": skip_reason}
+        db.commit()
+        raise HTTPException(status_code=503, detail=skip_reason)
     
     # Process results and create screenshot records
     successful = 0

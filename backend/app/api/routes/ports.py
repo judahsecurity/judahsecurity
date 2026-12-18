@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_
 from sqlalchemy.exc import SQLAlchemyError
 from app.core.subprocess_env import scanner_env
+from app.services import cli_egress
 
 logger = logging.getLogger(__name__)
 
@@ -841,7 +842,9 @@ def get_scanner_status(
 @router.get("/scanners/network-test")
 async def test_network_connectivity(
     target: str = Query("8.8.8.8", description="Target to test connectivity"),
-    current_user: User = Depends(get_current_active_user)
+    organization_id: Optional[int] = Query(None, description="superusers: the organization whose scope applies"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Test network connectivity from the scanner container.
@@ -850,10 +853,24 @@ async def test_network_connectivity(
     - DNS resolution problems
     - Firewall blocking
     - Network timeouts
+
+    r2: the target must be in the caller organization's scope (it was open to
+    any user for any host, loopback and metadata included). The name is
+    resolved once and every address checked; the TCP test connects to that
+    address, and ping / naabu run on it through the CLI egress job.
     """
-    import subprocess
+    import asyncio
     import socket
-    
+    import subprocess
+
+    from app.api.tenancy import resolve_org_id
+    from app.services.pinned_transport import EgressRefused
+    from app.services.target_scope import refuse_unless_in_scope, scope_pinner, target_host
+
+    org = resolve_org_id(current_user, organization_id)
+    scope = refuse_unless_in_scope(db, organization_id=org, targets=[target],
+                                   action="ports.network_test", user=current_user)
+    host = target_host(target)
     results = {
         "target": target,
         "dns_resolution": None,
@@ -861,66 +878,59 @@ async def test_network_connectivity(
         "ping": None,
         "errors": []
     }
-    
-    # DNS resolution test
+
+    # DNS resolution test (one lookup, every address checked against the scope)
+    addresses: list = []
     try:
-        resolved_ips = socket.gethostbyname_ex(target)
-        results["dns_resolution"] = {
-            "success": True,
-            "hostname": resolved_ips[0],
-            "aliases": resolved_ips[1],
-            "ips": resolved_ips[2]
-        }
-    except socket.gaierror as e:
+        addresses = await asyncio.to_thread(scope_pinner(scope).addresses, host, 443)
+        results["dns_resolution"] = {"success": True, "hostname": host, "aliases": [],
+                                     "ips": addresses}
+    except EgressRefused as e:
         results["dns_resolution"] = {"success": False, "error": str(e)}
-        results["errors"].append(f"DNS resolution failed: {e}")
-    
-    # TCP connectivity test on common ports
-    test_ports = [80, 443, 22]
-    for port in test_ports:
+        results["errors"].append(f"DNS resolution refused or failed: {e}")
+        return results
+
+    def tcp_test(address: str, port: int) -> dict:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(5)
-            result = sock.connect_ex((target, port))
-            results["tcp_connectivity"][port] = {
-                "success": result == 0,
-                "state": "open" if result == 0 else "closed/filtered"
-            }
-            sock.close()
+            code = sock.connect_ex((address, port))
+            return {"success": code == 0, "state": "open" if code == 0 else "closed/filtered"}
         except Exception as e:
-            results["tcp_connectivity"][port] = {"success": False, "error": str(e)}
-    
-    # Ping test (may not work in all containers)
-    try:
-        proc = subprocess.run(
-            ["ping", "-c", "1", "-W", "3", target], env=scanner_env("ping"),
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        results["ping"] = {
-            "success": proc.returncode == 0,
-            "output": proc.stdout[:500] if proc.returncode == 0 else proc.stderr[:500]
-        }
-    except Exception as e:
-        results["ping"] = {"success": False, "error": str(e)}
-    
-    # Quick naabu test
-    try:
-        proc = subprocess.run(
-            ["naabu", "-host", target, "-p", "80,443", "-scan-type", "c", "-silent", "-json"], env=scanner_env("naabu"),
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        results["naabu_test"] = {
-            "success": proc.returncode == 0,
-            "output": proc.stdout[:1000] if proc.stdout else None,
-            "errors": proc.stderr[:500] if proc.stderr else None
-        }
-    except Exception as e:
-        results["naabu_test"] = {"success": False, "error": str(e)}
-    
+            return {"success": False, "error": str(e)}
+        finally:
+            sock.close()
+
+    # TCP connectivity test on common ports, to the checked address
+    for port in [80, 443, 22]:
+        results["tcp_connectivity"][port] = await asyncio.to_thread(tcp_test, addresses[0], port)
+
+    with cli_egress.scope_job(scope, label="ports.network_test"):
+        address = addresses[0]
+        for key, cmd, timeout in (
+            ("ping", ["ping", "-c", "1", "-W", "3", address], 5),
+            ("naabu_test", ["naabu", "-host", address, "-p", "80,443", "-scan-type", "c",
+                            "-silent", "-json"], 30),
+        ):
+            try:
+                cli_egress.vouch(address, host)
+                proc = await asyncio.to_thread(subprocess.run, cmd, env=scanner_env(cmd),
+                                               capture_output=True, text=True, timeout=timeout)
+                if key == "ping":
+                    results[key] = {
+                        "success": proc.returncode == 0,
+                        "output": proc.stdout[:500] if proc.returncode == 0 else proc.stderr[:500]
+                    }
+                else:
+                    results[key] = {
+                        "success": proc.returncode == 0,
+                        "output": proc.stdout[:1000] if proc.stdout else None,
+                        "errors": proc.stderr[:500] if proc.stderr else None
+                    }
+            except Exception as e:
+                results[key] = {"success": False, "error": str(e)}
+
     return results
 
 
@@ -985,32 +995,34 @@ async def run_port_scan(
 
     try:
         # Run scan based on scanner type
-        if request.scanner == ScannerType.NAABU:
-            result = await scanner_service.scan_with_naabu(
-                targets=request.targets,
-                ports=request.ports,
-                top_ports=request.top_ports,
-                rate=request.rate,
-                exclude_cdn=request.exclude_cdn
-            )
-        elif request.scanner == ScannerType.MASSCAN:
-            result = await scanner_service.scan_with_masscan(
-                targets=request.targets,
-                ports=request.ports or "1-65535",
-                rate=request.rate
-            )
-        elif request.scanner == ScannerType.NMAP:
-            result = await scanner_service.scan_with_nmap(
-                targets=request.targets,
-                ports=request.ports,
-                scan_type=request.nmap_scan_type,
-                service_detection=request.service_detection,
-                os_detection=request.os_detection,
-                timing=request.timing,
-                scripts=request.nse_scripts or None,
-            )
-        else:
-            raise HTTPException(status_code=400, detail=f"Unknown scanner: {request.scanner}")
+        # r2: the scanners run in a CLI egress job held to the organization's scope
+        async with cli_egress.org_job(request.organization_id, label="ports route scan"):
+            if request.scanner == ScannerType.NAABU:
+                result = await scanner_service.scan_with_naabu(
+                    targets=request.targets,
+                    ports=request.ports,
+                    top_ports=request.top_ports,
+                    rate=request.rate,
+                    exclude_cdn=request.exclude_cdn
+                )
+            elif request.scanner == ScannerType.MASSCAN:
+                result = await scanner_service.scan_with_masscan(
+                    targets=request.targets,
+                    ports=request.ports or "1-65535",
+                    rate=request.rate
+                )
+            elif request.scanner == ScannerType.NMAP:
+                result = await scanner_service.scan_with_nmap(
+                    targets=request.targets,
+                    ports=request.ports,
+                    scan_type=request.nmap_scan_type,
+                    service_detection=request.service_detection,
+                    os_detection=request.os_detection,
+                    timing=request.timing,
+                    scripts=request.nse_scripts or None,
+                )
+            else:
+                raise HTTPException(status_code=400, detail=f"Unknown scanner: {request.scanner}")
 
         # Import results if requested
         import_summary = {"ports_imported": 0, "ports_updated": 0, "assets_created": 0}
@@ -1191,18 +1203,20 @@ async def scan_asset_ports(
     
     try:
         # Run scan
-        if scanner == ScannerType.NAABU:
-            result = await scanner_service.scan_with_naabu(targets=targets, ports=ports)
-        elif scanner == ScannerType.MASSCAN:
-            result = await scanner_service.scan_with_masscan(targets=targets, ports=ports or "1-65535")
-        elif scanner == ScannerType.NMAP:
-            result = await scanner_service.scan_with_nmap(
-                targets=targets, 
-                ports=ports,
-                service_detection=service_detection
-            )
-        else:
-            raise HTTPException(status_code=400, detail=f"Unknown scanner: {scanner}")
+        # r2: the scanners run in a CLI egress job held to the organization's scope
+        async with cli_egress.org_job(asset.organization_id, label="ports route scan"):
+            if scanner == ScannerType.NAABU:
+                result = await scanner_service.scan_with_naabu(targets=targets, ports=ports)
+            elif scanner == ScannerType.MASSCAN:
+                result = await scanner_service.scan_with_masscan(targets=targets, ports=ports or "1-65535")
+            elif scanner == ScannerType.NMAP:
+                result = await scanner_service.scan_with_nmap(
+                    targets=targets, 
+                    ports=ports,
+                    service_detection=service_detection
+                )
+            else:
+                raise HTTPException(status_code=400, detail=f"Unknown scanner: {scanner}")
         
         # Import results for this specific asset
         import_summary = {"ports_imported": 0, "ports_updated": 0, "errors": []}
@@ -1450,32 +1464,34 @@ async def scan_and_generate_findings(
     
     try:
         # Run port scan
-        if request.scanner == ScannerType.NAABU:
-            result = await scanner_service.scan_with_naabu(
-                targets=request.targets,
-                ports=request.ports,
-                top_ports=request.top_ports,
-                rate=request.rate,
-                exclude_cdn=request.exclude_cdn
-            )
-        elif request.scanner == ScannerType.MASSCAN:
-            result = await scanner_service.scan_with_masscan(
-                targets=request.targets,
-                ports=request.ports or "1-65535",
-                rate=request.rate
-            )
-        elif request.scanner == ScannerType.NMAP:
-            result = await scanner_service.scan_with_nmap(
-                targets=request.targets,
-                ports=request.ports,
-                scan_type=request.nmap_scan_type,
-                service_detection=request.service_detection,
-                os_detection=request.os_detection,
-                timing=request.timing,
-                scripts=request.nse_scripts or None,
-            )
-        else:
-            raise HTTPException(status_code=400, detail=f"Unknown scanner: {request.scanner}")
+        # r2: the scanners run in a CLI egress job held to the organization's scope
+        async with cli_egress.org_job(request.organization_id, label="ports route scan"):
+            if request.scanner == ScannerType.NAABU:
+                result = await scanner_service.scan_with_naabu(
+                    targets=request.targets,
+                    ports=request.ports,
+                    top_ports=request.top_ports,
+                    rate=request.rate,
+                    exclude_cdn=request.exclude_cdn
+                )
+            elif request.scanner == ScannerType.MASSCAN:
+                result = await scanner_service.scan_with_masscan(
+                    targets=request.targets,
+                    ports=request.ports or "1-65535",
+                    rate=request.rate
+                )
+            elif request.scanner == ScannerType.NMAP:
+                result = await scanner_service.scan_with_nmap(
+                    targets=request.targets,
+                    ports=request.ports,
+                    scan_type=request.nmap_scan_type,
+                    service_detection=request.service_detection,
+                    os_detection=request.os_detection,
+                    timing=request.timing,
+                    scripts=request.nse_scripts or None,
+                )
+            else:
+                raise HTTPException(status_code=400, detail=f"Unknown scanner: {request.scanner}")
 
         # Import results
         import_summary = scanner_service.import_results_to_assets(
@@ -1607,8 +1623,9 @@ async def verify_port(
     from app.api.tenancy import resolve_org_id
     from app.services.target_scope import refuse_unless_in_scope
 
-    refuse_unless_in_scope(db, organization_id=resolve_org_id(current_user, request.organization_id),
-                           targets=[ip], action="ports.verify", user=current_user)
+    verify_scope = refuse_unless_in_scope(
+        db, organization_id=resolve_org_id(current_user, request.organization_id),
+        targets=[ip], action="ports.verify", user=current_user)
 
     # Build nmap command
     # -Pn: Skip host discovery (assume host is up)
@@ -1624,12 +1641,15 @@ async def verify_port(
     ]
     
     try:
-        result = subprocess.run(
-            cmd, env=scanner_env(cmd),
-            capture_output=True,
-            text=True,
-            timeout=60  # 60 second timeout
-        )
+        # r2: nmap cannot be proxied; inside the job it runs only on this
+        # scope-checked address.
+        with cli_egress.scope_job(verify_scope, label="ports.verify"):
+            result = subprocess.run(
+                cmd, env=scanner_env(cmd),
+                capture_output=True,
+                text=True,
+                timeout=60  # 60 second timeout
+            )
         
         output = result.stdout
         
