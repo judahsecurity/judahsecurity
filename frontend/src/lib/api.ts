@@ -1586,6 +1586,19 @@ class ApiClient {
     return response.data;
   }
 
+  async getCmdbGap(limit = 100) {
+    const response = await this.client.get('/business-apps/cmdb-gap', { params: { limit } });
+    return response.data as {
+      asset_id: number;
+      asset: string;
+      asset_type: string;
+      in_scope: boolean;
+      top_priority: 'critical' | 'high' | 'medium' | 'low' | 'info' | null;
+      max_opes: number | null;
+      open_findings: number;
+    }[];
+  }
+
   async linkAssetBusinessApp(assetId: number, businessAppId: number | null) {
     const response = await this.client.put(`/business-apps/assets/${assetId}`, { business_app_id: businessAppId });
     return response.data;

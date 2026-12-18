@@ -610,7 +610,46 @@ def _apply_effective(db: Session, vuln: Any, org_name: Optional[str]) -> Dict[st
     vuln.sev_status = view["status"]
     vuln.sev_pending = len(view["needs_analyst"])
     vuln.sev_evaluated_at = datetime.utcnow()
+    # Final priority reads the same inputs (Oracle, Delphi, business app), so
+    # it refreshes whenever they change.
+    try:
+        from app.services.final_priority import apply as apply_final_priority
+
+        apply_final_priority(vuln, db)
+    except Exception as exc:  # noqa: BLE001 — never fail severity scoring over it
+        logger.warning("Final priority failed for vuln %s: %s", getattr(vuln, "id", None), exc)
     return view
+
+
+def run_final_priority_backfill(session_factory, limit: int = 1000) -> Dict[str, int]:
+    """Give findings scored before final priority existed (or by an older
+    grid version) a final priority, without a full severity re-evaluation
+    (which could start the severity agent)."""
+    from app.models.vulnerability import Vulnerability
+    from app.services.final_priority import VERSION, apply as apply_final_priority
+
+    db = session_factory()
+    done = 0
+    try:
+        vulns = (
+            db.query(Vulnerability)
+            .filter(or_(Vulnerability.final_priority_version.is_(None),
+                        Vulnerability.final_priority_version != VERSION))
+            .order_by(Vulnerability.id)
+            .limit(limit)
+            .all()
+        )
+        for vuln in vulns:
+            with db.no_autoflush:
+                apply_final_priority(vuln, db)
+            done += 1
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.warning("Final priority backfill failed: %s", exc)
+    finally:
+        db.close()
+    return {"selected": done}
 
 
 def evaluate_finding(db: Session, vuln: Any) -> Dict[str, Any]:

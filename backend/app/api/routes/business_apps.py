@@ -53,6 +53,65 @@ def list_business_apps(
     return [business_app_summary(a) for a in apps]
 
 
+@router.get("/cmdb-gap")
+def cmdb_gap_queue(
+    limit: int = Query(50, ge=1, le=500),
+    org_id: Optional[int] = Query(None, description="Organization (admins only)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Assets with open findings and no linked business application (Decision
+    4), most urgent first: highest final priority among their findings, then
+    the strongest exploitability, then the number of open findings. Their
+    impact is assumed tier 3 until someone links them."""
+    from sqlalchemy import case, func
+
+    from app.api.routes.integrations import _resolve_org_id
+
+    organization_id = _resolve_org_id(current_user, org_id)
+    level_rank = case(
+        (Vulnerability.final_priority == "critical", 0),
+        (Vulnerability.final_priority == "high", 1),
+        (Vulnerability.final_priority == "medium", 2),
+        (Vulnerability.final_priority == "low", 3),
+        (Vulnerability.final_priority == "info", 4),
+        else_=5,
+    )
+    rows = (
+        db.query(
+            Asset.id, Asset.value, Asset.asset_type, Asset.in_scope,
+            func.min(level_rank).label("best_rank"),
+            func.max(Vulnerability.oracle_opes_score).label("max_opes"),
+            func.count(Vulnerability.id).label("open_findings"),
+        )
+        .join(Vulnerability, Vulnerability.asset_id == Asset.id)
+        .filter(
+            Asset.organization_id == organization_id,
+            Asset.business_app_id.is_(None),
+            Vulnerability.business_app_id.is_(None),
+            Vulnerability.status.in_([VulnerabilityStatus.OPEN, VulnerabilityStatus.IN_PROGRESS]),
+        )
+        .group_by(Asset.id, Asset.value, Asset.asset_type, Asset.in_scope)
+        .order_by("best_rank", func.max(Vulnerability.oracle_opes_score).desc().nullslast(),
+                  func.count(Vulnerability.id).desc())
+        .limit(limit)
+        .all()
+    )
+    levels = ["critical", "high", "medium", "low", "info", None]
+    return [
+        {
+            "asset_id": r.id,
+            "asset": r.value,
+            "asset_type": getattr(r.asset_type, "value", r.asset_type),
+            "in_scope": bool(r.in_scope),
+            "top_priority": levels[int(r.best_rank)],
+            "max_opes": r.max_opes,
+            "open_findings": r.open_findings,
+        }
+        for r in rows
+    ]
+
+
 @router.post("/sync")
 async def sync_from_servicenow(
     background: BackgroundTasks,

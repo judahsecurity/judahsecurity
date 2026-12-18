@@ -207,6 +207,20 @@ interface Finding {
   sev_exploit_realism?: string | null;
   sev_score?: number | null;
   sev_level?: string | null;
+  final_priority?: 'critical' | 'high' | 'medium' | 'low' | 'info' | null;
+  final_priority_due_at?: string | null;
+  cmdb_gap?: boolean | null;
+  final_priority_detail?: {
+    level: string | null;
+    exploitability: string | null;
+    exploitability_source: 'oracle' | 'delphi' | null;
+    exploitability_reason: string;
+    impact_tier: number;
+    impact_assumed: boolean;
+    impact_reason: string;
+    sla_days: number | null;
+    due_at: string | null;
+  } | null;
   sev_status?: 'triaged' | 'needs_analyst' | 'incomplete' | null;
   sev_pending?: number | null;
   business_app?: BusinessAppSummary | null;
@@ -319,6 +333,24 @@ function effectivePriority(finding: {
   if (opes) return opes === 'urgent' ? 'critical' : opes;
   const sev = (finding.severity || 'info').toLowerCase();
   return sev === 'info' ? 'informational' : sev;
+}
+
+/** Final priority (exploitability × business tier) when the backend has set
+ *  it; until then, the older OPES-or-scanner-severity view. */
+function displayPriority(finding: {
+  severity?: string;
+  final_priority?: string | null;
+  oracle?: { opes_category?: string; opes_score?: number | null } | null;
+}): string {
+  if (finding.final_priority) return finding.final_priority === 'info' ? 'informational' : finding.final_priority;
+  return effectivePriority(finding);
+}
+
+function priorityExplanation(finding: { final_priority_detail?: Finding['final_priority_detail'] }): string | undefined {
+  const d = finding.final_priority_detail;
+  if (!d || !d.level) return undefined;
+  const due = d.due_at ? `, fix by ${new Date(d.due_at).toLocaleDateString()}` : d.level === 'low' ? ', backlog' : '';
+  return `${d.exploitability} (${d.exploitability_reason}) × tier ${d.impact_tier} (${d.impact_reason}) → ${d.level}${due}`;
 }
 
 function priorityBadgeLabel(category: string): string {
@@ -1893,9 +1925,12 @@ export default function FindingsPage() {
     })
     .sort((a, b) => {
       if (sortMode === 'opes') {
-        const aRank = opesSortRank[effectivePriority(a)] ?? 5;
-        const bRank = opesSortRank[effectivePriority(b)] ?? 5;
+        const aRank = opesSortRank[displayPriority(a)] ?? 5;
+        const bRank = opesSortRank[displayPriority(b)] ?? 5;
         if (aRank !== bRank) return aRank - bRank;
+        const aDue = a.final_priority_due_at ? Date.parse(a.final_priority_due_at) : Infinity;
+        const bDue = b.final_priority_due_at ? Date.parse(b.final_priority_due_at) : Infinity;
+        if (aDue !== bDue) return aDue - bDue;
         const aScore = a.oracle?.opes_score ?? -1;
         const bScore = b.oracle?.opes_score ?? -1;
         if (aScore !== bScore) return bScore - aScore;
@@ -2460,10 +2495,20 @@ export default function FindingsPage() {
                     <TableCell className="text-sm" title={finding.assigned_to || undefined}>
                       <span className="block truncate">{finding.assigned_to || '—'}</span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell title={priorityExplanation(finding)}>
                       {(() => {
-                        const label = priorityBadgeLabel(effectivePriority(finding));
-                        return <Badge className={cn('w-fit capitalize', getSeverityBadgeClass(label === 'info' ? 'info' : label))}>{label}</Badge>;
+                        const label = priorityBadgeLabel(displayPriority(finding));
+                        return (
+                          <div className="flex flex-col gap-0.5">
+                            <Badge className={cn('w-fit capitalize', getSeverityBadgeClass(label === 'info' ? 'info' : label))}>{label}</Badge>
+                            {finding.final_priority_due_at && (
+                              <span className="text-[10px] text-muted-foreground">
+                                due {new Date(finding.final_priority_due_at).toLocaleDateString()}
+                              </span>
+                            )}
+                            {finding.cmdb_gap && <span className="text-[10px] text-amber-400">no business app</span>}
+                          </div>
+                        );
                       })()}
                     </TableCell>
                     <TableCell className="capitalize">
@@ -2562,21 +2607,33 @@ export default function FindingsPage() {
               <div className="flex items-center gap-2 flex-wrap pr-8">
                 {(() => {
                   const priority = selectedFinding
-                    ? effectivePriority(selectedFinding)
+                    ? displayPriority(selectedFinding)
                     : 'info';
                   const label = priorityBadgeLabel(priority);
                   const score = selectedFinding?.oracle?.opes_score;
                   return (
-                    <Badge className={getSeverityBadgeClass(label === 'info' ? 'info' : label)}>
+                    <Badge
+                      className={getSeverityBadgeClass(label === 'info' ? 'info' : label)}
+                      title={selectedFinding ? priorityExplanation(selectedFinding) : undefined}
+                    >
                       {label}
                       {score != null ? ` · OPES ${score.toFixed(1)}` : ''}
                     </Badge>
                   );
                 })()}
+                {selectedFinding?.final_priority_detail?.level && (
+                  <Badge variant="outline" className="font-normal" title={priorityExplanation(selectedFinding)}>
+                    {selectedFinding.final_priority_detail.exploitability} × tier {selectedFinding.final_priority_detail.impact_tier}
+                    {selectedFinding.final_priority_detail.impact_assumed ? ' (assumed)' : ''}
+                    {selectedFinding.final_priority_due_at
+                      ? ` · fix by ${new Date(selectedFinding.final_priority_due_at).toLocaleDateString()}`
+                      : ''}
+                  </Badge>
+                )}
                 {selectedFinding?.oracle?.opes_category &&
                   selectedFinding.severity &&
                   selectedFinding.severity.toLowerCase() !==
-                    priorityBadgeLabel(effectivePriority(selectedFinding)) && (
+                    priorityBadgeLabel(displayPriority(selectedFinding)) && (
                     <Badge variant="outline" className="text-muted-foreground">
                       Scanner: {selectedFinding.severity}
                     </Badge>

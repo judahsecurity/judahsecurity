@@ -191,6 +191,9 @@ def build_vuln_response(
         oracle_gate = vuln.metadata_.get("oracle_gate")
         if oracle_gate:
             d["oracle_gate"] = oracle_gate
+        final_priority = vuln.metadata_.get("final_priority")
+        if final_priority:
+            d["final_priority_detail"] = final_priority
         agent_detection = vuln.metadata_.get("agent_detection")
         if agent_detection:
             d["agent_detection"] = agent_detection
@@ -318,9 +321,14 @@ def list_vulnerabilities(
         description="Filter by severity triage status: needs_analyst, triaged, incomplete, or not_evaluated",
     ),
     business_app_id: Optional[int] = Query(None, description="Filter by business application"),
+    final_priority: Optional[str] = Query(
+        None, description="Filter by final priority (critical/high/medium/low/info), or 'unscored'",
+    ),
+    cmdb_gap: Optional[bool] = Query(None, description="Only findings whose asset has no business application"),
     sort: Optional[str] = Query(
         None,
-        description="'risk' orders by severity-evaluation score; default orders by OPES priority",
+        description="'priority' orders by final priority then due date; 'risk' by severity-evaluation "
+                    "score; default orders by OPES priority",
     ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
@@ -374,7 +382,28 @@ def list_vulnerabilities(
             )
         )
 
-    if sort == "risk":
+    if final_priority:
+        fp = final_priority.strip().lower()
+        query = query.filter(Vulnerability.final_priority.is_(None) if fp == "unscored"
+                             else Vulnerability.final_priority == fp)
+    if cmdb_gap is not None:
+        query = query.filter(Vulnerability.cmdb_gap.is_(cmdb_gap))
+
+    if sort == "priority":
+        ordering = (
+            case(
+                (Vulnerability.final_priority == "critical", 0),
+                (Vulnerability.final_priority == "high", 1),
+                (Vulnerability.final_priority == "medium", 2),
+                (Vulnerability.final_priority == "low", 3),
+                (Vulnerability.final_priority == "info", 4),
+                else_=5,
+            ),
+            Vulnerability.final_priority_due_at.asc().nullslast(),
+            Vulnerability.oracle_opes_score.desc().nullslast(),
+            Vulnerability.created_at.desc(),
+        )
+    elif sort == "risk":
         ordering = (
             Vulnerability.sev_score.desc().nullslast(),
             Vulnerability.oracle_opes_score.desc().nullslast(),

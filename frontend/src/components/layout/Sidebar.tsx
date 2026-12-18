@@ -20,6 +20,7 @@ import {
   ServerCrash,
   CalendarClock,
   Wrench,
+  Unlink,
   FileText,
   GitBranch,
   GitFork,
@@ -58,6 +59,7 @@ const navigationGroups = [
       { name: 'Detection Patterns', href: '/detection-patterns', icon: ShieldOff },
       { name: 'Exceptions', href: '/exceptions', icon: FileText },
       { name: 'Remediation', href: '/remediation', icon: Wrench },
+      { name: 'CMDB Gaps', href: '/cmdb-gap', icon: Unlink },
     ],
   },
   {
