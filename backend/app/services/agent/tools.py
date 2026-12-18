@@ -3950,6 +3950,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         referenced = result.get("evidence_ids")
         evidence_ids = referenced if isinstance(referenced, list) else []
         failure_code = str(result.get("error") or "")
+        try:
+            # q1: remember refusals the harness itself issued, so a fact or
+            # planning wait that claims one can be checked (refusal_ledger).
+            from urllib.parse import urlsplit
+
+            from app.services.agent.refusal_ledger import record_tool_result
+
+            record_tool_result(tool_name, result,
+                               host=(urlsplit(str(target)).hostname or "") if "://" in str(target)
+                               else "")
+        except Exception:
+            logger.debug("refusal ledger record skipped", exc_info=True)
         if failure_code in {"assessment_scope_denied", "invalid_browser_args",
                             "blocked_by_guard", "invalid_coverage_lease"}:
             # The action ledger excludes raw arguments and output. A stable
@@ -5945,9 +5957,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     "--limit", str(limit),
                     "--sort-desc", sort_by,
                 ]
-                env = dict(os.environ)
-                if api_key:
-                    env["PDCP_API_KEY"] = api_key
+                # q1: the CLI gets PATH, HOME and the key only, not the
+                # backend's secrets (SECRET_KEY, DATABASE_URL, provider keys).
+                from app.core.subprocess_env import minimal_env
+
+                env = minimal_env({"PDCP_API_KEY": api_key})
                 output = await _run_vulnx_binary(cmd, env=env)
                 if output and output.strip():
                     return _format_vulnx_search_output(output, query)
@@ -8190,7 +8204,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.injection_payloads import INTERESTING_PARAM_NAMES
 
         try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False) as client:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True,
+                                         **self._target_client_options()) as client:
                 resp = await client.get(url)
         except Exception as e:
             return json.dumps({"error": f"Failed to fetch {url}: {e}"})
@@ -9806,8 +9821,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if isinstance(cmap, dict):
                 origin = str(cmap.get("target") or "")
             origin = origin or (getattr(self, "_fallback_target", None) or "") or url
+        from app.services.agent.assessment_scope import scope_check
+
         result = await run_fetch(bundle_url=url, base_url=origin, dry_run=bool(dry_run),
-                                 offset=offset)
+                                 offset=offset, check=scope_check(self))
         fetched_urls = [
             str(row.get("url"))
             for row in (result.get("fetched") or [])
@@ -9849,7 +9866,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 parsed = [p.strip() for p in blob.replace(",", "\n").splitlines() if p.strip()]
         if not parsed:
             parsed = self._js_urls_from_map()
-        result = await run_extract(parsed, origin_host=self._origin_host())
+        from app.services.agent.assessment_scope import scope_check
+
+        result = await run_extract(parsed, origin_host=self._origin_host(), check=scope_check(self))
         origin = ""
         cmap = getattr(self, "_capability_map", None) or {}
         if isinstance(cmap, dict):
@@ -9901,7 +9920,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         target = str(cmap.get("target") or cmap.get("scope") or "") if isinstance(cmap, dict) else ""
         parts = urlsplit(target)
         origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme in {"http", "https"} and parts.netloc else ""
-        result = await run_scan(parsed, origin_host=origin or self._origin_host())
+        from app.services.agent.assessment_scope import scope_check
+
+        result = await run_scan(parsed, origin_host=origin or self._origin_host(),
+                                check=scope_check(self))
         if origin and result.get("analyzed_urls") and isinstance(cmap, dict):
             from app.services.agent.coverage_cells import seed_js_coverage_cells
             from app.services.agent.engagement_brain import engagement_brain_from_dict
@@ -10072,6 +10094,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             )
         return "\n".join(blocks)[:_tool_output_max_chars()]
 
+    def _target_client_options(self, *, governed: bool = True) -> dict:
+        """httpx client options for a tool's direct target request (q1).
+
+        The assessment transport (pinned: never-list, RoE exclusions; the
+        assessment proxy; no environment proxies) with the run's scope checked
+        before every request, redirect hops included. TLS stays unverified as
+        these probes always were, unless an assessment proxy needs its CA."""
+        from app.services.agent.assessment_proxy import scoped_assessment_options
+        from app.services.agent.assessment_scope import scope_check
+
+        return scoped_assessment_options(check=scope_check(self), verify=False, governed=governed)
+
     async def _fetch_homepage(self, url: str) -> tuple:
         from app.services.agent.passive_stack import origin_from_url
 
@@ -10093,10 +10127,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 return "", {}, f"{target} (fetch failed: {e})"
         try:
             async with httpx.AsyncClient(
-                verify=False,
                 headers={"User-Agent": _agent_user_agent()},
                 follow_redirects=True,
                 timeout=15.0,
+                **self._target_client_options(),
             ) as client:
                 resp = await client.get(target if target.endswith("/") else target + "/")
                 html = (resp.text or "")[:250_000]
@@ -10170,7 +10204,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         raw = host or url or args or kwargs.get("target") or ""
         if not str(raw).strip():
             raw = getattr(self, "_fallback_target", None) or ""
-        result = await probe_anonymous_pull(str(raw).strip())
+        from app.services.agent.assessment_scope import scope_check
+
+        result = await probe_anonymous_pull(str(raw).strip(), check=scope_check(self))
         return json.dumps(result, indent=2, default=str)[:_tool_output_max_chars()]
 
     async def compact_context(self) -> str:
@@ -11339,7 +11375,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         baseline_status = None
         baseline_length = 0
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **self._target_client_options()) as client:
                 br = await client.get(url, headers=base_headers)
                 baseline_status = br.status_code
                 baseline_length = len(br.content)
@@ -11350,7 +11386,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         async def probe_one(p: Dict) -> Dict:
             try:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **self._target_client_options()) as client:
                     method = p.get("method", "GET")
                     if method == "POST":
                         resp = await client.post(p["url"], headers=p["headers"])
@@ -11586,7 +11622,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             probe_hdrs = {header_name: canary_value, "Cache-Control": "no-cache", "Pragma": "no-cache"}
             probe_url = busted(url)
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **self._target_client_options()) as client:
                     # Poison probe on a unique cache key
                     r1 = await client.get(probe_url, headers={**probe_hdrs, "User-Agent": _agent_user_agent()})
                     body1 = r1.text[:4000]
@@ -11625,7 +11661,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         # Fat GET probe: inject query param into body for GET request
         fat_get_result = None
         try:
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **self._target_client_options()) as client:
                 r = await client.request("GET", busted(url), content=f"utm_content={canary}",
                                          headers={"Content-Length": str(len(f"utm_content={canary}")),
                                                   "Content-Type": "application/x-www-form-urlencoded"})
@@ -11696,7 +11732,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         async def one_request(idx: int) -> Dict[str, Any]:
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True,
+                                             **self._target_client_options(governed=False)) as client:
                     req_start = _time.monotonic()
                     if method in ("POST", "PUT", "PATCH"):
                         resp = await client.request(method, url, json=body, headers=headers)
@@ -11804,7 +11841,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 "/auth/realms/", "/auth/oauth2/callback", "/login/oauth/callback",
             ]
             discovered_endpoints: List[str] = []
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **self._target_client_options()) as client:
                 for p in saml_paths:
                     probes_run += 1
                     try:
@@ -11824,7 +11861,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         # 2. OAuth state parameter check
         if "oauth_bypass" in active:
             oauth_paths = ["/oauth/authorize", "/oauth2/authorize", "/connect/authorize", "/auth/realms/"]
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **self._target_client_options()) as client:
                 for p in oauth_paths:
                     probes_run += 1
                     try:
@@ -11853,7 +11890,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         if "oidc_misconfig" in active:
             probes_run += 1
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, **self._target_client_options()) as client:
                     r = await client.get(f"{url}/.well-known/openid-configuration")
                     if r.status_code == 200:
                         try:
@@ -12016,7 +12053,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 await _asyncio.sleep(delay_seconds)
                 try:
                     payload = {username_field: username, password_field: password}
-                    async with httpx.AsyncClient(timeout=15, verify=False, follow_redirects=True) as client:
+                    async with httpx.AsyncClient(timeout=15, follow_redirects=True, **self._target_client_options()) as client:
                         resp = await client.post(login_url, json=payload,
                                                  headers={"Content-Type": "application/json",
                                                           "User-Agent": _agent_user_agent()})

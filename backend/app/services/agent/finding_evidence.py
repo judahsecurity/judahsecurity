@@ -182,14 +182,52 @@ def _inflate_bounded(raw: bytes, coding: str,
     return None, False
 
 
+def _unbrotli_bounded(raw: bytes, max_bytes: int = MAX_DECODED_BYTES
+                      ) -> Tuple[Optional[bytes], bool]:
+    """One layer of Brotli, capped at ``max_bytes`` (q1). ``(None, False)``
+    when it does not decode or the ``brotli`` module is missing."""
+    try:
+        import brotli
+    except ImportError:
+        return None, False
+    try:
+        decoder = brotli.Decompressor()
+        out = decoder.process(raw, output_buffer_limit=max_bytes)
+        if len(out) >= max_bytes:
+            return out[:max_bytes], False
+        if not decoder.is_finished():
+            # Stored text that merely carries a "br" header, or a cut stream:
+            # partial output from it is not the body.
+            return None, False
+        return out, True
+    except Exception:  # brotli.error, or a body that is not Brotli at all
+        return None, False
+
+
 def _inflate(raw: bytes, coding: str) -> Optional[bytes]:
     """One layer of gzip or deflate (zlib or bare), capped; None when it does not decode."""
     return _inflate_bounded(raw, coding)[0]
 
 
+def _raw_candidates(text: str) -> List[bytes]:
+    """The bytes a stored compressed body may be: base64, or latin-1 text."""
+    candidates: List[bytes] = []
+    compact = re.sub(r"\s+", "", text)
+    if compact and _B64.match(text) and len(compact) % 4 == 0:
+        try:
+            candidates.append(base64.b64decode(compact, validate=True))
+        except ValueError:
+            pass
+    try:
+        candidates.append(text.encode("latin-1"))
+    except UnicodeEncodeError:
+        pass
+    return candidates
+
+
 def decode_stored_body(body: Any, headers: Any,
                        max_bytes: int = MAX_DECODED_BYTES) -> Tuple[Optional[str], str, bool]:
-    """``(text, note, complete)`` of a stored HTTP body with gzip/deflate undone.
+    """``(text, note, complete)`` of a stored HTTP body with gzip/deflate/br undone.
 
     Capture pipelines usually store the already-decoded text but keep the
     ``Content-Encoding`` header, so a body that does not decompress is used as
@@ -200,7 +238,16 @@ def decode_stored_body(body: Any, headers: Any,
     text = body if isinstance(body, str) else ("" if body is None else str(body))
     coding = _content_encoding(headers)
     looks_gzip = text[:2] == "\x1f\x8b"
-    if coding in ("gzip", "deflate", "x-gzip") or looks_gzip:
+    if coding == "br":
+        for raw in _raw_candidates(text):
+            out, complete = _unbrotli_bounded(raw, max_bytes)
+            if out is not None:
+                decoded = out.decode("utf-8", "replace")
+                if "\x00" in decoded:
+                    return None, "br body is binary", complete
+                return decoded, "br decoded" + ("" if complete else " (cut at the size cap)"), complete
+        note = "stored decoded"
+    elif coding in ("gzip", "deflate", "x-gzip") or looks_gzip:
         coding = "gzip" if coding in ("x-gzip", "") else coding
         candidates: List[bytes] = []
         compact = re.sub(r"\s+", "", text)
@@ -221,7 +268,7 @@ def decode_stored_body(body: Any, headers: Any,
                     return None, f"{coding} body is binary", complete
                 return decoded, f"{coding} decoded" + ("" if complete else " (cut at the size cap)"), complete
         note = "stored decoded"
-    elif coding and coding not in ("gzip", "deflate"):
+    elif coding and coding not in ("gzip", "deflate", "br"):
         note = f"content-encoding {coding} not decoded; checked as stored"
     else:
         note = ""

@@ -5677,6 +5677,7 @@
   "agentDefs.adminRequired": "Admin-Zugriff erforderlich",
   "agentDefs.loadFailed": "Agenten konnten nicht geladen werden",
   "agentDefs.saveFailed": "Agent konnte nicht gespeichert werden",
+  "agentDefs.conflict": "Dieser Agent wurde an anderer Stelle geändert. Die neueste Version wurde neu geladen; wenden Sie Ihre Änderung erneut an.",
   "agentDefs.saved": "Agent gespeichert",
   "agentDefs.newAgent": "Neuer eigener Agent",
   "agentDefs.custom": "eigen",

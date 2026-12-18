@@ -250,6 +250,15 @@ sandbox:
     maxWorkers: 16
     startSeconds: 120
     maxLifetimeSeconds: 86400
+    # Landlock filesystem policy for each job in a worker (probe_sandbox/
+    # landlock.py): best_effort applies it when the node's kernel and the
+    # runtime's seccomp profile allow the syscalls and otherwise runs with
+    # container isolation only (reported as ABI 0); required refuses jobs
+    # instead; off never applies it. Workers carry the mode as the label
+    # sandbox.prowl.io/landlock and are replaced when it changes. gVisor and
+    # some RuntimeDefault profiles hide the syscalls: check a job's
+    # "landlock" report (abi > 0) before relying on required.
+    landlock: best_effort
     runtimeClassName: ""
     nodeSelector: {}
     tolerations: []

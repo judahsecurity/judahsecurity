@@ -52,6 +52,16 @@ SANDBOX_JOB_REQUESTS = 100
 METERED_EXECUTE_TOOLS = frozenset({"execute_deep_crawl", "execute_browser"})
 
 
+def _note_refusal(reason: str) -> None:
+    """q1: record the ceiling refusal in the session's refusal ledger."""
+    try:
+        from app.services.agent import refusal_ledger
+
+        refusal_ledger.record("budget", reason=reason, code="request_ceiling_reached")
+    except Exception:
+        pass
+
+
 class RequestBudgetExhausted(RuntimeError):
     """The operator's request ceiling (or discovery's share of it) is spent."""
 
@@ -129,11 +139,13 @@ class RequestBudget:
             with self._lock:
                 if self.used >= self._cap():
                     self.refused += 1
+                    _note_refusal("request ceiling reached")
                     raise RequestBudgetExhausted(
                         f"Request ceiling reached: {self.used}/{self.limit} target requests used. "
                         "No further target traffic is sent in this run.")
                 if phase == DISCOVERY and self.discovery_used >= self.discovery_limit:
                     self.refused += 1
+                    _note_refusal("discovery share of the request ceiling spent")
                     raise RequestBudgetExhausted(
                         f"Discovery share of the request ceiling is spent ({self.discovery_used}/"
                         f"{self.discovery_limit}); the remaining {self.limit - self.used} requests are "

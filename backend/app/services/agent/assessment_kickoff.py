@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 from urllib.parse import urljoin, urlparse
 
 logger = logging.getLogger(__name__)
@@ -141,6 +141,68 @@ async def _emit(thought: str) -> None:
         pass
 
 
+_MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+HopCheck = Callable[[str], Optional[str]]
+Recorder = Callable[[Dict[str, Any]], Any]
+
+
+def same_host_check(seed_url: str) -> HopCheck:
+    """Default hop check: only the seed's own host (exact, no subdomains)."""
+    seed_host = (urlparse(seed_url).hostname or "").lower().rstrip(".")
+
+    def check(url: str) -> Optional[str]:
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+        if host and host == seed_host:
+            return None
+        return f"{host or '?'} is not the kickoff seed host"
+
+    return check
+
+
+def _hop_refusal(url: str, check: Optional[HopCheck]) -> Optional[str]:
+    """Why a redirect target must not be fetched, or None."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "unparsable redirect target"
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "redirect target is not an absolute http(s) URL"
+    if parsed.username or parsed.password:
+        return "redirect target carries credentials"
+    if check is None:
+        return "no scope check configured"
+    try:
+        return check(url)
+    except Exception as exc:  # a scope check that raises refuses
+        return str(exc)[:200] or type(exc).__name__
+
+
+async def _record(recorder: Optional[Recorder], url: str, resp: Any, text: str) -> None:
+    """Record one kickoff exchange like other agent traffic (best effort)."""
+    if recorder is None:
+        return
+    try:
+        headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()}
+    except Exception:
+        headers = {}
+    exchange = {
+        "request": {"method": "GET", "url": url, "identity": "anonymous",
+                    "headers": {"user-agent": _default_user_agent()}, "body": "", "body_len": 0},
+        "response": {"status": int(getattr(resp, "status_code", 0) or 0),
+                     "url": str(getattr(resp, "url", url)), "headers": headers,
+                     "body": text, "body_preview": text[:4000], "length": len(text)},
+        "source": "assessment_kickoff",
+    }
+    try:
+        result = recorder(exchange)
+        if asyncio.iscoroutine(result):
+            await result
+    except Exception as exc:
+        logger.debug("kickoff exchange not recorded: %s", exc)
+
+
 async def _fetch(
     client: Any,
     url: str,
@@ -148,14 +210,41 @@ async def _fetch(
     timeout: float = 8.0,
     body_limit: int = _PATH_BODY_LIMIT,
     keep_headers: bool = False,
+    hop_check: Optional[HopCheck] = None,
+    recorder: Optional[Recorder] = None,
 ) -> Dict[str, Any]:
     try:
-        resp = await client.get(url, follow_redirects=True, timeout=timeout)
+        current = url
+        redirect_blocked = ""
+        resp = None
         text = ""
-        try:
-            text = (resp.text or "")[: max(0, int(body_limit))]
-        except Exception:
+        for hop in range(_MAX_REDIRECTS + 1):
+            # Redirects are followed by hand so every hop is scope checked;
+            # the transport judges each connection's address (never-list, RoE).
+            resp = await client.get(current, follow_redirects=False, timeout=timeout)
             text = ""
+            try:
+                text = (resp.text or "")[: max(0, int(body_limit))]
+            except Exception:
+                text = ""
+            await _record(recorder, current, resp, text)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            location = ""
+            try:
+                location = str(resp.headers.get("location") or "")
+            except Exception:
+                location = ""
+            if status not in _REDIRECT_STATUSES or not location:
+                break
+            nxt = urljoin(str(getattr(resp, "url", current) or current), location.strip())
+            why = _hop_refusal(nxt, hop_check)
+            if why:
+                redirect_blocked = f"redirect to {nxt[:200]} not followed: {why}"
+                break
+            if hop == _MAX_REDIRECTS:
+                redirect_blocked = "too many redirects"
+                break
+            current = nxt
         title = ""
         m = re.search(r"<title[^>]*>([^<]{1,120})</title>", text, re.I)
         if m:
@@ -176,6 +265,8 @@ async def _fetch(
             "snippet": re.sub(r"\s+", " ", text)[:180] if text else "",
             "content_type": ctype,
         }
+        if redirect_blocked:
+            out["redirect_blocked"] = redirect_blocked
         if product:
             out["product"] = product
         if keep_headers:
@@ -293,10 +384,22 @@ def _format_tech_line(label: str, techs: Sequence[Any], *, with_version: bool) -
     return f"  Tech ({label}): " + ", ".join(names[:24])
 
 
-async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
+async def run_assessment_kickoff(
+    seed_url: str,
+    *,
+    hop_check: Optional[HopCheck] = None,
+    recorder: Optional[Recorder] = None,
+) -> Dict[str, Any]:
     """
     Fast parallel probes. Always returns a dict with ``brief`` for the LLM.
     Soft-fails — never raises into the agent loop.
+
+    Requests go through the assessment transport (connect-time pinning:
+    never-list, RoE address exclusions, scope-request pins; the assessment
+    proxy when configured; environment proxies ignored). A redirect is
+    followed only when ``hop_check`` (default: the seed's own host) accepts
+    the next URL. ``recorder`` receives each exchange for the session's
+    evidence store.
     """
     base = _normalize_base(seed_url)
     empty = {
@@ -331,19 +434,41 @@ async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
         }
 
     root: Dict[str, Any] = {}
+    if hop_check is None:
+        hop_check = same_host_check(base)
+    seed_refused = _hop_refusal(base + "/", hop_check)
+    if seed_refused:
+        return {
+            **empty,
+            "brief": f"Kickoff skipped for {base}: {seed_refused}",
+        }
     try:
-        from app.services.agent.request_budget import DISCOVERY, httpx_event_hooks
+        from app.services.agent.assessment_proxy import scoped_assessment_options
+        from app.services.agent.request_budget import DISCOVERY
 
+        try:
+            from app.services.agent.assessment_proxy_bootstrap import (
+                ensure_assessment_proxy_ready,
+            )
+
+            await ensure_assessment_proxy_ready(base + "/")
+        except Exception as exc:
+            logger.debug("kickoff proxy readiness: %s", exc)
+        # Redirects are followed by hand in _fetch (each hop scope checked and
+        # recorded); unverified TLS stays as before unless a proxy is set.
+        options = scoped_assessment_options(verify=False, phase=DISCOVERY)
         async with httpx.AsyncClient(
-            verify=False,
             headers={"User-Agent": _default_user_agent()},
-            event_hooks=httpx_event_hooks(DISCOVERY),
+            follow_redirects=False,
+            **options,
         ) as client:
             root = await _fetch(
                 client,
                 base + "/",
                 body_limit=_ROOT_BODY_LIMIT,
                 keep_headers=True,
+                hop_check=hop_check,
+                recorder=recorder,
             )
             hits.append({
                 "kind": "root",
@@ -355,13 +480,15 @@ async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
                 "error": root.get("error"),
                 "content_type": root.get("content_type"),
                 "product": root.get("product"),
+                "redirect_blocked": root.get("redirect_blocked"),
             })
 
             async def _one(path: str) -> Dict[str, Any]:
                 return {
                     "kind": "path",
                     "path": path,
-                    **(await _fetch(client, urljoin(base + "/", path))),
+                    **(await _fetch(client, urljoin(base + "/", path),
+                                hop_check=hop_check, recorder=recorder)),
                 }
 
             host_label = urlparse(base).netloc.split(":")[0]
@@ -443,6 +570,11 @@ async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
     lines = [
         f"KICKOFF RECON (fast — before Interceptor crawl) for {base}:",
         f"  Root: status={hits[0].get('status') if hits else '?'} title={hits[0].get('title') if hits else ''}",
+        *(
+            [f"  Root redirect: {hits[0]['redirect_blocked']}"]
+            if hits and hits[0].get("redirect_blocked")
+            else []
+        ),
         _format_tech_line("wappalyzer", wapp_techs, with_version=True),
         _format_tech_line("whatruns", wr_techs, with_version=False),
     ]

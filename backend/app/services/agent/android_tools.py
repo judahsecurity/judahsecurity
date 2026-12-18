@@ -130,12 +130,23 @@ class AndroidSurfaceTools:
             return json.dumps({"ok": False, "error": str(exc)[:300]})
         endpoints = summary.pop("_in_scope_endpoints", None) or []
         brain = engagement_brain_from_dict(brain_dict if isinstance(brain_dict, dict) else None)
-        added = seed_android_coverage_cells(brain, surface)
+        seed_report: Dict[str, Any] = {}
+        added = seed_android_coverage_cells(brain, surface, report=seed_report)
         # q3: API endpoint web cells, code anchors and static-fact cells.
         from app.services.agent.android_depth import seed_depth_cells
 
         depth = seed_depth_cells(brain, surface, endpoints)
         added = list(added) + list(depth["added"])
+        # q1: depth cells left out at a cap keep coverage open too.
+        dropped = int(seed_report.get("dropped", 0)) + int(depth["omitted"] or 0)
+        if depth["omitted"]:
+            from app.services.agent.coverage_cells import note_android_seed_drops
+
+            marker = note_android_seed_drops(
+                brain, str((surface.get("app") or {}).get("package") or ""), dropped,
+                int(seed_report.get("wanted", 0)) + len(depth["added"]) + int(depth["omitted"]))
+            if marker is not None:
+                added.append(marker)
         from app.services.agent import device_gate
 
         gate = await device_gate.prime(org_id, session_id)
@@ -146,6 +157,11 @@ class AndroidSurfaceTools:
         return json.dumps({
             "ok": True, "package": (surface.get("app") or {}).get("package"), **summary,
             "coverage_cells_added": len(added), "coverage_cells_by_vector": by_vector,
+            "coverage_cells_dropped": dropped,
+            **({"coverage_incomplete": (
+                f"{dropped} coverage cells were not seeded (cap); an open "
+                "coverage_incomplete cell keeps coverage open until the omitted surface is "
+                "reviewed.")} if dropped else {}),
             "depth_cells_omitted": depth["omitted"],
             "review_cells_with_code_anchors": depth["annotated"],
             "device_configured": bool(gate.get("device")),

@@ -29,6 +29,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
+from app.services.agent.llm_content import reply_text
 from urllib.parse import urlparse
 
 from app.core.config import settings
@@ -819,7 +820,7 @@ def run_connection_test(profile: Any) -> dict:
         llm = build_profile_chat_model(profile, temperature=0, max_tokens=16, timeout=30,
                                        max_retries=0, use_cache=False)
         reply = llm.invoke([HumanMessage(content="Connection test. Reply with the single word: ok")])
-        text = reply.content if isinstance(reply.content, str) else str(reply.content)
+        text = reply_text(reply)
         return {
             "ok": True,
             "latency_ms": int((time.monotonic() - started) * 1000),

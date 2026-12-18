@@ -28,6 +28,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Optional
+
+from app.services.agent.llm_content import reply_text
 from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
@@ -196,7 +198,7 @@ async def call_llm(system_prompt: str, user_prompt: str, max_tokens: int = 4096)
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
         ])
-        return response.content
+        return reply_text(response)
 
     if openai_available:
         from langchain_openai import ChatOpenAI
@@ -210,7 +212,7 @@ async def call_llm(system_prompt: str, user_prompt: str, max_tokens: int = 4096)
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
         ])
-        return response.content
+        return reply_text(response)
 
     from fastapi import HTTPException
     raise HTTPException(

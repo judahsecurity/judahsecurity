@@ -26,6 +26,11 @@ from app.services.agent.scheduled_hunt import continuation_plan, notify_emails
 
 logger = logging.getLogger(__name__)
 _LEASE_SECONDS = 120
+# Renewal cadence. A turn stops one interval before its lease (as last
+# renewed, measured from when that renewal was sent) could lapse, so
+# recover_expired on another worker never sees a lapsed lease while the turn
+# still runs.
+_HEARTBEAT_SECONDS = 30.0
 _RECOVERY_READ_ONLY = {
     "assessment_kickoff", "execute_subfinder", "execute_dnsx", "execute_httpx",
     "execute_wafw00f", "execute_whatweb", "spawn_recon_workers",
@@ -234,21 +239,54 @@ def _update_owned(work_id: str, owner: str, **values: Any) -> bool:
         return True
 
 
-async def _heartbeat(work_id: str, owner: str, stop: asyncio.Event) -> None:
+def _lease_deadline(sent_at: float) -> float:
+    """Monotonic time by which a turn renewed at ``sent_at`` must have stopped."""
+    margin = min(_HEARTBEAT_SECONDS, _LEASE_SECONDS / 2)
+    return sent_at + _LEASE_SECONDS - margin
+
+
+async def _heartbeat(work_id: str, owner: str, stop: asyncio.Event, on_lost: Any,
+                     *, deadline: float) -> None:
+    """Renew the lease until ``stop``; call ``on_lost(reason)`` and return when
+    a renewal fails, times out or finds the lease gone, or the local deadline
+    (lease as last renewed, from its send time, minus one interval) passes.
+
+    The DB call runs off the event loop with a timeout, so a stalled database
+    cannot stall the deadline."""
     while not stop.is_set():
+        now = time.monotonic()
+        if now >= deadline:
+            on_lost("lease deadline passed without a confirmed renewal")
+            return
         try:
-            await asyncio.wait_for(stop.wait(), timeout=30)
+            await asyncio.wait_for(stop.wait(), timeout=min(_HEARTBEAT_SECONDS, deadline - now))
+            return
         except asyncio.TimeoutError:
-            try:
-                renewed = _update_owned(
-                    work_id, owner,
-                    lease_until=datetime.utcnow() + timedelta(seconds=_LEASE_SECONDS),
-                )
-            except Exception:
-                logger.exception("Autonomy lease heartbeat failed for %s", work_id)
-                return
-            if not renewed:
-                return
+            pass
+        now = time.monotonic()
+        if now >= deadline:
+            on_lost("lease deadline passed without a confirmed renewal")
+            return
+        sent_at = now
+        try:
+            renewed = await asyncio.wait_for(asyncio.to_thread(
+                _update_owned, work_id, owner,
+                lease_until=datetime.utcnow() + timedelta(seconds=_LEASE_SECONDS),
+            ), timeout=max(0.01, min(_HEARTBEAT_SECONDS, deadline - now)))
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            logger.warning("Autonomy lease renewal timed out for %s", work_id)
+            on_lost("lease renewal timed out")
+            return
+        except Exception:
+            logger.exception("Autonomy lease heartbeat failed for %s", work_id)
+            on_lost("lease renewal failed")
+            return
+        if not renewed:
+            on_lost("lease is no longer owned by this worker")
+            return
+        deadline = _lease_deadline(sent_at)
 
 
 def _finish(work_id: str, owner: str, *, status: str, reason: str, answer: str = "",
@@ -294,6 +332,11 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
         authorized, reason = _authorized(db, row)
         remaining_seconds = row.max_total_seconds - (datetime.utcnow() - row.created_at).total_seconds()
         remaining_usd = row.price_limit_usd - row.spent_usd
+        # The claim's lease runs from before this read; measure the local
+        # deadline from the lease the database holds.
+        lease_left = ((row.lease_until - datetime.utcnow()).total_seconds()
+                      if row.lease_until else 0.0)
+        claim_sent_at = time.monotonic() + min(lease_left, _LEASE_SECONDS) - _LEASE_SECONDS
         target, prompt, session_id = row.target, row.prompt, row.session_id
         organization_id, user_id, turns = row.organization_id, row.user_id, row.turns
         max_turns = row.max_turns
@@ -308,7 +351,18 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
 
     _, todos = build_initial_objective("tester_process", target)
     stop = asyncio.Event()
-    heartbeat = asyncio.create_task(_heartbeat(work_id, owner, stop))
+    lost: dict[str, Any] = {"reason": "", "turn": None}
+
+    def on_lost(why: str) -> None:
+        # Stop the turn: another worker may reclaim this work once the lease
+        # lapses, and a worker without the lease must not keep acting.
+        lost["reason"] = why
+        turn_task = lost["turn"]
+        if turn_task is not None and not turn_task.done():
+            turn_task.cancel()
+
+    heartbeat = asyncio.create_task(_heartbeat(
+        work_id, owner, stop, on_lost, deadline=_lease_deadline(claim_sent_at)))
     try:
         orchestrator = await get_agent_orchestrator()
         from app.services.agent.autonomy_limits import (
@@ -327,7 +381,9 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
         soft_budget = max(1.0, remaining_seconds - settle_reserve_seconds(remaining_seconds))
         try:
             turn_started_at = time.time()
-            response = await asyncio.wait_for(orchestrator.invoke(
+            if lost["reason"]:
+                return {"id": work_id, "status": "lost_lease", "stop_reason": lost["reason"]}
+            turn = asyncio.ensure_future(asyncio.wait_for(orchestrator.invoke(
                 question=prompt,
                 user_id=str(user_id),
                 organization_id=int(organization_id),
@@ -337,7 +393,18 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
                 max_iterations=30,
                 price_limit_usd=remaining_usd,
                 turn_budget_seconds=soft_budget,
-            ), timeout=max(1.0, remaining_seconds + SETTLE_HARD_GRACE_SECONDS))
+            ), timeout=max(1.0, remaining_seconds + SETTLE_HARD_GRACE_SECONDS)))
+            lost["turn"] = turn
+            try:
+                response = await turn
+            except asyncio.CancelledError:
+                if lost["reason"] and turn.cancelled():
+                    # The heartbeat stopped the turn; this worker no longer
+                    # owns the item, so it records nothing (recover_expired
+                    # reconciles it once the lease lapses).
+                    logger.warning("Durable turn %s stopped: %s", work_id, lost["reason"])
+                    return {"id": work_id, "status": "lost_lease", "stop_reason": lost["reason"]}
+                raise
         finally:
             current_autonomy_recon_gate.reset(gate_token)
             current_autonomy_limits.reset(token)

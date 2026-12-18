@@ -25,6 +25,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, Optional, Tuple
+
+from app.services.agent.llm_content import llm_text
 from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -1818,7 +1820,7 @@ async def _wrap_up_specialist(
         )
         if directive is not None and directive.max_spend_usd:
             report.reported_spend_usd += cost
-        text = getattr(response, "content", "") or ""
+        text = llm_text(getattr(response, "content", ""))
         messages.append(AIMessage(content=text))
         payload = _extract_json(text)
         if not payload:
@@ -2693,7 +2695,7 @@ async def _run_specialist_body(
             report.stop_reason = "blocked"
             break
 
-        text = getattr(response, "content", "") or ""
+        text = llm_text(getattr(response, "content", ""))
         messages.append(AIMessage(content=text))
 
         payload = _extract_json(text)
@@ -3135,8 +3137,9 @@ def _stringify_tool_result(result: Any) -> str:
     return str(result)[:3000]
 
 
-def _extract_json(text: str) -> Optional[dict]:
+def _extract_json(text: Any) -> Optional[dict]:
     """Parse the first top-level JSON object from ``text``, tolerating code fences."""
+    text = llm_text(text)
     if not text:
         return None
     text = text.strip()

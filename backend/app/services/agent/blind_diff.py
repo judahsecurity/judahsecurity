@@ -262,7 +262,10 @@ def _raw_meta_after(text: str, pos: int, stem: str, canary: str) -> List[str]:
 
 
 def reflections(base: List[Dict[str, Any]], probes: List[Dict[str, Any]],
-                canary: str) -> Dict[str, Any]:
+                canary: str, *, complete: bool = True) -> Dict[str, Any]:
+    """Where ``canary`` comes back. With ``complete`` False (a body is a
+    truncated preview) body reflections and transformed (stem) matches are
+    skipped: what the missing part holds is unknown (q1)."""
     stem = _stem(canary)
     if len(stem) < MIN_STEM or stem == canary:
         stem_note = "" if stem == canary else (
@@ -270,6 +273,10 @@ def reflections(base: List[Dict[str, Any]], probes: List[Dict[str, Any]],
         stem = ""
     else:
         stem_note = ""
+    if not complete:
+        stem = ""
+        stem_note = ("a body is a truncated preview: body reflections and transformed matches "
+                     "were not checked; header reflections only")
     if stem and any(stem in b["text"] or any(stem in str(v) for v in b["headers"].values())
                     for b in base):
         stem_note = "the canary's leading letters already occur in a baseline; partial matches ignored"
@@ -309,6 +316,8 @@ def reflections(base: List[Dict[str, Any]], probes: List[Dict[str, Any]],
                                                   160)})
 
             scan(value, on_header)
+        if not complete:
+            continue
         body = probe["text"]
         is_json = "json" in probe["ctype"] or (
             ta.json_object(body) is not None and "html" not in probe["ctype"])
@@ -362,19 +371,25 @@ def blind_diff(store: Any, baseline_ids: Any, probe_ids: Any, false_ids: Any = N
     for s in base + probes + falses:
         if not s["complete"]:
             limitations.append(f"{s['stats']['id']}: response body is a truncated preview")
+    complete = all(s["complete"] for s in base + probes + falses)
     paths = {ta.url_path(s["url"]) for s in base + probes + falses}
     if len(paths) > 1:
         limitations.append("the exchanges hit different paths: compare one endpoint at a time")
     out: Dict[str, Any] = {
         "ok": True,
         "baseline": [s["stats"] for s in base], "probes": [s["stats"] for s in probes],
-        "boolean": boolean_oracle(base, probes, falses),
+        # q1: no boolean verdict from partial bodies: the difference (or the
+        # sameness) may sit in the part that was not kept.
+        "boolean": boolean_oracle(base, probes, falses) if complete else None,
         "timing": timing_oracle(base, probes),
     }
+    if not complete:
+        limitations.append("boolean oracle omitted: compare complete bodies (re-record the "
+                           "exchanges below the preview size, or read their full bodies)")
     if falses:
         out["false_probes"] = [s["stats"] for s in falses]
     if str(canary or "").strip():
-        out["reflection"] = reflections(base, probes, str(canary).strip()[:200])
+        out["reflection"] = reflections(base, probes, str(canary).strip()[:200], complete=complete)
     out["limitations"] = limitations
     out["note"] = ("Oracles over recorded traffic, not a verdict. An anomaly is a lead: repeat "
                    "the probes, and prove impact (data read, OOB callback, executed script) "

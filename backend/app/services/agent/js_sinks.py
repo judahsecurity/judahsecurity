@@ -68,8 +68,11 @@ async def scan_js_sinks(
     *,
     origin_host: str = "",
     timeout: float = 12.0,
+    check=None,
 ) -> Dict[str, Any]:
     import httpx
+
+    from app.services.agent.assessment_proxy import scoped_assessment_options
 
     urls = [str(u).strip() for u in urls if str(u).strip().startswith(("http://", "https://"))][:MAX_URLS]
     if not urls:
@@ -82,7 +85,8 @@ async def scan_js_sinks(
     analyzed_urls: List[str] = []
     analyzed = 0
     errors: List[str] = []
-    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout,
+                                 **scoped_assessment_options(check=check)) as client:
         for url in urls:
             parsed = urlparse(url)
             if (not parsed.hostname or parsed.username or parsed.password or

@@ -143,25 +143,7 @@ def json_dumps_safe(obj, **kwargs):
     return json.dumps(obj, cls=DateTimeEncoder, **kwargs)
 
 
-def llm_text(content: Any) -> str:
-    """Normalize LangChain message content (str | list | None) to a string."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: List[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict):
-                parts.append(str(block.get("text") or block.get("content") or ""))
-            else:
-                text = getattr(block, "text", None)
-                if text:
-                    parts.append(str(text))
-        return "\n".join(p for p in parts if p)
-    return str(content)
+from app.services.agent.llm_content import llm_text  # noqa: E402,F401 - re-exported
 
 
 # Keys whose values are credentials/secrets and must never be persisted to the
@@ -999,6 +981,37 @@ class AgentOrchestrator:
     # LANGGRAPH NODES
     # =========================================================================
     
+    def _kickoff_hop_check(self):
+        """Kickoff URLs (seed and every redirect hop) must be in the run's scope."""
+        manager = self.tool_manager
+
+        def check(url: str):
+            from app.services.agent.assessment_scope import assert_url_in_scope
+
+            try:
+                assert_url_in_scope(manager, url)
+            except ValueError as exc:
+                return str(exc)[:200]
+            return None
+
+        return check
+
+    def _kickoff_recorder(self):
+        """Record kickoff exchanges in the session evidence store (off the loop)."""
+        manager = self.tool_manager
+
+        async def record(exchange: dict) -> None:
+            from app.services.agent.evidence_store import evidence_store
+
+            store = evidence_store(manager)
+            url = str((exchange.get("request") or {}).get("url") or "")
+            status = int((exchange.get("response") or {}).get("status") or 0)
+            await asyncio.to_thread(store.record, "http_exchange", exchange, target=url,
+                                    identity="anonymous", test_type="assessment_kickoff",
+                                    success=0 < status < 400)
+
+        return record
+
     async def _initialize_node(self, state: AgentState, config=None) -> dict:
         """Initialize state for new conversation."""
         user_id = state.get("user_id", "unknown")
@@ -1132,7 +1145,11 @@ class AgentOrchestrator:
                 await append_action_async(active_run_id.get(), kickoff_action_id, "started",
                               "assessment_kickoff", target=seed)
                 queue_action_id = uuid.uuid4().hex
-                kickoff_coro = run_assessment_kickoff(seed)
+                kickoff_coro = run_assessment_kickoff(
+                    seed,
+                    hop_check=self._kickoff_hop_check(),
+                    recorder=self._kickoff_recorder(),
+                )
                 acr_seed = False
                 cve_only = False
                 try:
@@ -5836,7 +5853,7 @@ class AgentOrchestrator:
         messages = state.get("messages", [])
         for msg in reversed(messages):
             if isinstance(msg, AIMessage):
-                final_answer = msg.content
+                final_answer = llm_text(msg.content)
                 break
         
         step = state.get("_current_step", {})

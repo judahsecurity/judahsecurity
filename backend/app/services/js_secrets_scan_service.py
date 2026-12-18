@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services.agent.llm_content import reply_text
+
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -195,7 +197,7 @@ async def analyze_url_for_sensitive_data(url: str, content: str, llm) -> UrlScan
         from langchain_core.messages import HumanMessage
         msg = HumanMessage(content=prompt)
         response = await llm.ainvoke([msg])
-        response_text = getattr(response, "content", None) or str(response)
+        response_text = reply_text(response)
         findings = _parse_findings_from_llm(response_text, url)
         return UrlScanResult(
             url=url,

@@ -48,7 +48,11 @@ async def run_script(
         script_path.write_text(source, encoding="utf-8")
         cmd = ["python3", str(script_path)]
 
-    env = os.environ.copy()
+    # q1: a workflow script is operator-authored code; it gets PATH, HOME and
+    # its own inputs, never the platform's SECRET_KEY, DATABASE_URL or keys.
+    from app.core.subprocess_env import minimal_env
+
+    env = minimal_env(inherit=("LANG", "LC_ALL", "TZ", "PYTHONPATH", "VIRTUAL_ENV"))
     env["WORKFLOW_IN"] = str(in_dir)
     env["WORKFLOW_OUT"] = str(out_dir)
     if env_extra:

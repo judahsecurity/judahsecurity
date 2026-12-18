@@ -264,3 +264,17 @@ def prepare_browser_scope(manager, spec: dict, *, fallback_target: str = "") -> 
         raise ValueError("Browser actions must stay on one origin per call")
     bounded["allowed_origin"] = str(urls[0])
     return bounded
+
+
+def scope_check(manager):
+    """``check(url) -> reason | None`` for ``scoped_assessment_options``: the
+    run's assessment scope (``assert_url_in_scope``) for every request."""
+
+    def check(url: str):
+        try:
+            assert_url_in_scope(manager, url)
+        except ValueError as exc:
+            return str(exc) or "outside the assessment scope"
+        return None
+
+    return check

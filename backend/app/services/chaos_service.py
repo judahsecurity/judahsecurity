@@ -14,6 +14,7 @@ import logging
 import os
 import tempfile
 from typing import List, Optional
+from app.core.subprocess_env import minimal_env
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +135,7 @@ class ChaosService:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env={**os.environ, "PDCP_API_KEY": api_key}
+                env=minimal_env({"PDCP_API_KEY": api_key})
             )
 
             stdout, stderr = await asyncio.wait_for(
@@ -215,7 +216,7 @@ class ChaosService:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env={**os.environ, "PDCP_API_KEY": api_key}
+                env=minimal_env({"PDCP_API_KEY": api_key})
             )
 
             stdout, stderr = await asyncio.wait_for(
@@ -315,7 +316,7 @@ class ChaosService:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env={**os.environ, "PDCP_API_KEY": api_key}
+                env=minimal_env({"PDCP_API_KEY": api_key})
             )
 
             stdout, stderr = await asyncio.wait_for(

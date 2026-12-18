@@ -139,13 +139,14 @@ async def _record_write_response(response) -> None:
                      source="http_client")
 
 
-def assessment_httpx_options(*, governed: bool = True) -> dict:
+def assessment_httpx_options(*, governed: bool = True, phase: str | None = None) -> dict:
     """Keyword arguments for an ``httpx.AsyncClient`` that sends target traffic.
 
     With an egress profile other than ``passthrough`` the client gets a
     governed transport (proxy and TLS settings move onto it). Pass
     ``governed=False`` only for a probe whose correctness needs requests to
-    leave together (the race probe's bounded burst).
+    leave together (the race probe's bounded burst). ``phase`` is the request
+    budget phase the requests count against (default: testing).
 
     Either way the client carries the request-budget hooks, rejects the
     assessment proxy's own error pages, and records writes it sends.
@@ -160,7 +161,7 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     options = {"verify": verify, "trust_env": False}
     import httpx
 
-    hooks = httpx_event_hooks()
+    hooks = httpx_event_hooks(phase) if phase else httpx_event_hooks()
     if proxy_url:
         hooks["response"] = [_reject_proxy_error_page]
     if traffic_shaping.enabled():
@@ -213,6 +214,42 @@ def pin_assessment_options(options: dict) -> dict:
     out["transport"] = pinned_transport.pinned_transport(
         assessment_pinner(), asynchronous=True, verify=options.get("verify", True), trust_env=False)
     return out
+
+
+class AssessmentScopeRefused(RuntimeError):
+    """A request (the first, or a redirect hop) left the assessment scope."""
+
+
+def scoped_assessment_options(*, check=None, verify=None, phase: str | None = None,
+                              governed: bool = True) -> dict:
+    """``httpx.AsyncClient`` options for target traffic with a scope check per request.
+
+    The assessment transport (pinning: never-list, RoE address exclusions,
+    scope-request pins; the assessment proxy; no environment proxies) plus a
+    request hook that runs ``check(url)`` before every request the client
+    sends, each redirect hop included. ``check`` returns a refusal reason or
+    None, or raises ``ValueError`` (``assert_url_in_scope``); either refuses
+    with :class:`AssessmentScopeRefused`. ``verify=False`` keeps a caller's
+    unverified TLS when no assessment proxy is configured (a proxy always
+    needs its CA bundle)."""
+    options = assessment_httpx_options(governed=governed, phase=phase)
+    if verify is False and not assessment_proxy_url() and "transport" not in options:
+        options["verify"] = False
+    options = pin_assessment_options(options)
+    if check is not None:
+        async def _scope_hook(request) -> None:
+            url = str(request.url)
+            try:
+                why = check(url)
+            except ValueError as exc:
+                why = str(exc) or "outside the assessment scope"
+            if why:
+                raise AssessmentScopeRefused(f"{url[:200]} refused: {why}"[:400])
+
+        hooks = {key: list(value) for key, value in (options.get("event_hooks") or {}).items()}
+        hooks["request"] = [_scope_hook] + hooks.get("request", [])
+        options["event_hooks"] = hooks
+    return options
 
 
 def _proxy_error_page_handler():

@@ -28,7 +28,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -60,6 +60,10 @@ class DefinitionPayload(BaseModel):
     skills: Optional[List[str]] = None
     mcp_servers: Optional[List[str]] = None
     note: str = Field(default="", max_length=200)
+    # q1: optimistic concurrency. The version the editor loaded (0 for a
+    # built-in never customised); a save against a newer version is refused
+    # with 409 instead of overwriting another admin's change.
+    base_version: Optional[int] = Field(default=None, ge=0)
 
 
 class CreatePayload(DefinitionPayload):
@@ -91,9 +95,23 @@ def _audit(action: str, user: User, org: int, target: str, detail: Dict[str, Any
     record(action, user=user, organization_id=org, target=target[:120], detail=detail)
 
 
-def _row(db: Session, org: int, key: str) -> Optional[AgentDefinition]:
-    return db.query(AgentDefinition).filter(AgentDefinition.organization_id == org,
-                                            AgentDefinition.key == key).first()
+def _row(db: Session, org: int, key: str, *, lock: bool = False) -> Optional[AgentDefinition]:
+    query = db.query(AgentDefinition).filter(AgentDefinition.organization_id == org,
+                                             AgentDefinition.key == key)
+    if lock:
+        query = query.with_for_update()
+    return query.first()
+
+
+def _check_base_version(row: Optional[AgentDefinition], base_version: Optional[int]) -> None:
+    """409 when the editor's loaded version is not the stored one (q1)."""
+    if base_version is None:
+        return
+    current = int(row.version or 0) if row is not None else 0
+    if int(base_version) != current:
+        raise HTTPException(status_code=409, detail=(
+            f"This agent changed since it was loaded (now version {current}, loaded "
+            f"{int(base_version)}). Reload it and apply your edit again."))
 
 
 def _kind(key: str) -> Optional[str]:
@@ -234,10 +252,11 @@ def get_definition(key: str, organization_id: Optional[int] = None, db: Session 
 def save_definition(key: str, body: DefinitionPayload, organization_id: Optional[int] = None,
                     db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
     org = _org(current_user, organization_id)
-    row = _row(db, org, key)
+    row = _row(db, org, key, lock=True)
+    if row is None and not _kind(key):
+        raise HTTPException(status_code=404, detail="Unknown agent")
+    _check_base_version(row, body.base_version)
     if row is None:
-        if not _kind(key):
-            raise HTTPException(status_code=404, detail="Unknown agent")
         row = AgentDefinition(organization_id=org, key=key, kind="builtin",
                               created_by=_by(current_user), version=0)
         db.add(row)
@@ -250,10 +269,13 @@ def save_definition(key: str, body: DefinitionPayload, organization_id: Optional
 
 
 @router.delete("/definitions/{key}", status_code=204)
-def delete_definition(key: str, organization_id: Optional[int] = None, db: Session = Depends(get_db),
-                      current_user: User = Depends(require_admin)):
+def delete_definition(key: str, organization_id: Optional[int] = None,
+                      base_version: Optional[int] = Query(default=None, ge=0),
+                      db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
     org = _org(current_user, organization_id)
-    row = _row(db, org, key)
+    row = _row(db, org, key, lock=True)
+    if row is not None or _kind(key):
+        _check_base_version(row, base_version)
     if row is None:
         if _kind(key):
             return Response(status_code=204)

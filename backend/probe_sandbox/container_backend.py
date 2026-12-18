@@ -36,6 +36,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 LABEL = "prowl.sandbox"
 LABEL_SESSION = "prowl.session_key"
 LABEL_OWNER = "prowl.owner"
+# q1: the Landlock mode a worker was started with; a worker whose mode is not
+# the dispatcher's current one is replaced before it runs another job.
+LABEL_LANDLOCK = "prowl.landlock"
+LANDLOCK_MODES = ("off", "best_effort", "required")
+
+
+def landlock_mode(value: Any) -> str:
+    """A PROBE_LANDLOCK value as the worker reads it (landlock.mode()):
+    an unknown value fails closed to ``required``."""
+    text = str(value or "best_effort").strip().lower().replace("-", "_")
+    return text if text in LANDLOCK_MODES else "required"
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -96,7 +107,7 @@ class Settings:
         self.dns_pin = _env_flag("PROBE_DNS_PIN", False)
         self.resolv_conf = os.environ.get("PROBE_WORKER_RESOLV_CONF", "").strip()
         # n2 (P78): the workers' Landlock mode (landlock.py).
-        self.landlock = os.environ.get("PROBE_LANDLOCK", "best_effort").strip() or "best_effort"
+        self.landlock = landlock_mode(os.environ.get("PROBE_LANDLOCK", "best_effort"))
 
 
 class DockerError(RuntimeError):
@@ -484,7 +495,8 @@ def worker_spec(settings: Settings, session_key: str, token: str,
         "Env": [f"PROBE_RUNNER_TOKEN_SHA256={token_sha256(token)}", "PROBE_WORKER_MODE=1",
                 f"PROBE_IMAGE_REF={settings.image}", "PROBE_MAX_CONCURRENT=2",
                 "PROBE_WORKSPACE_ROOT=/tmp/ws", "PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers"],
-        "Labels": {LABEL: "worker", LABEL_SESSION: session_key, LABEL_OWNER: settings.owner},
+        "Labels": {LABEL: "worker", LABEL_SESSION: session_key, LABEL_OWNER: settings.owner,
+                   LABEL_LANDLOCK: landlock_mode(settings.landlock)},
         "NetworkDisabled": False,
         "HostConfig": {
             "NetworkMode": settings.network,
@@ -503,7 +515,7 @@ def worker_spec(settings: Settings, session_key: str, token: str,
             "RestartPolicy": {"Name": "no"},
         },
     }
-    spec["Env"].append(f"PROBE_LANDLOCK={settings.landlock}")
+    spec["Env"].append(f"PROBE_LANDLOCK={landlock_mode(settings.landlock)}")
     spec["Env"].append(f"PROBE_EGRESS_HOST={settings.egress_alias}")
     if network:
         spec["HostConfig"]["NetworkMode"] = network
@@ -584,15 +596,18 @@ def _aliases(info: Dict[str, Any], network: str) -> List[str]:
 
 
 class Worker:
-    __slots__ = ("session_key", "container_id", "address", "token", "last_used", "busy")
+    __slots__ = ("session_key", "container_id", "address", "token", "last_used", "busy",
+                 "landlock")
 
-    def __init__(self, session_key: str, container_id: str, address: str, token: str) -> None:
+    def __init__(self, session_key: str, container_id: str, address: str, token: str,
+                 landlock: str = "") -> None:
         self.session_key = session_key
         self.container_id = container_id
         self.address = address
         self.token = token
         self.last_used = time.time()
         self.busy = 0
+        self.landlock = landlock
 
 
 class SessionContainers:
@@ -679,7 +694,8 @@ class SessionContainers:
             if network:
                 self._drop_network(network)
             raise
-        return Worker(session_key, container_id, base, token)
+        return Worker(session_key, container_id, base, token,
+                      landlock=landlock_mode(self.settings.landlock))
 
     # -- n2: per-session networks -------------------------------------------
     def _per_session(self) -> bool:
@@ -760,13 +776,35 @@ class SessionContainers:
         status, data = self.engine.request("GET", f"/networks?filters={quote(query)}")
         return data if status < 300 and isinstance(data, list) else []
 
+    def _stale_mode(self, worker: Worker) -> bool:
+        """q1: started under another Landlock mode than the current one."""
+        return worker.landlock != landlock_mode(self.settings.landlock)
+
     def ensure(self, session_key: str) -> Worker:
         while True:
+            replace = None
             with self._lock:
                 worker = self._workers.get(session_key)
-                if worker is not None:
+                if worker is not None and self._stale_mode(worker):
+                    if worker.busy:
+                        raise DockerError(
+                            f"the session's worker runs Landlock mode {worker.landlock or '?'} "
+                            f"but {landlock_mode(self.settings.landlock)} is configured; it is "
+                            "replaced once its running job ends (retry)")
+                    replace = worker
+                elif worker is not None:
                     worker.last_used = self._clock()
                     return worker
+            if replace is not None:
+                # Only the worker goes; the session's MCP containers stay.
+                with self._lock:
+                    if self._workers.get(session_key) is replace:
+                        self._workers.pop(session_key, None)
+                self._remove(replace.container_id)
+                continue
+            with self._lock:
+                if session_key in self._workers:
+                    continue
                 waiting = self._starting.get(session_key)
                 if waiting is None:
                     if len(self._workers) + len(self._starting) >= self.settings.max_workers:

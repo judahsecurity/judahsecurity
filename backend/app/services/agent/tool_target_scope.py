@@ -89,7 +89,7 @@ _TARGET_FLAGS = frozenset({
     "-domain", "-h", "--hostname",
 })
 # Tools where ``-d`` / ``-h`` mean something else (data, help).
-_NOT_TARGET_FLAG = {"execute_curl": {"-d", "-h"}, "execute_sqlmap": {"-d", "-h"},
+_NOT_TARGET_FLAG = {"execute_curl": {"-d", "-h", "-u"}, "execute_sqlmap": {"-d", "-h"},
                     "execute_ffuf": {"-d"}, "execute_hydra": {"-d", "-h"},
                     "execute_nmap": {"-d", "-h"}, "execute_masscan": {"-d", "-h"}}
 # Flags whose value is never a destination (headers, data, output, wordlists).
@@ -98,6 +98,12 @@ _VALUE_FLAGS = frozenset({
     "--data-binary", "-b", "--cookie", "-o", "-oX", "-oN", "-oG", "-oA", "-w", "-t",
     "-tags", "-p", "--ports", "-e", "--referer", "-r", "-mc", "-fc", "-fs", "-x",
 })
+# q1: per-tool flags whose value is request data or credentials, never a
+# destination (a callback URL in a body is not where this request goes).
+_TOOL_VALUE_FLAGS = {"execute_curl": frozenset({
+    "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
+    "--json", "-F", "--form", "--form-string", "-u", "--user", "-T", "--upload-file",
+})}
 # Flags whose value is where the traffic actually goes (proxy, DNS override).
 _REDIRECT_FLAGS = frozenset({
     "-x", "--proxy", "-proxy", "-http-proxy", "--preproxy", "--socks4", "--socks4a",
@@ -203,6 +209,7 @@ def extract_cli_targets(tool_name: str, args: str) -> List[str]:
     except ValueError:
         tokens = text.split()
     skip = _NOT_TARGET_FLAG.get(tool_name, set())
+    tool_values = _TOOL_VALUE_FLAGS.get(tool_name, frozenset())
     positional = tool_name in POSITIONAL_TOOLS
     redirect = (_REDIRECT_FLAGS - _NOT_REDIRECT_FLAG.get(tool_name, set())) \
         | _EXTRA_REDIRECT_FLAG.get(tool_name, set())
@@ -224,7 +231,7 @@ def extract_cli_targets(tool_name: str, args: str) -> List[str]:
                         out.append(host)
                 i += 1 if eq else 2
                 continue
-            if flag in _VALUE_FLAGS and not eq:
+            if (flag in _VALUE_FLAGS or flag in tool_values) and not eq:
                 i += 2
                 continue
             i += 1

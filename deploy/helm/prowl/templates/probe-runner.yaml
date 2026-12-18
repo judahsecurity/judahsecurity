@@ -121,6 +121,11 @@ spec:
             - {name: PROBE_MAX_WORKERS, value: {{ $w.maxWorkers | quote }}}
             - {name: PROBE_KUBE_START_SECONDS, value: {{ $w.startSeconds | quote }}}
             - {name: PROBE_KUBE_WORKER_MAX_SECONDS, value: {{ $w.maxLifetimeSeconds | quote }}}
+            {{- $landlock := default "best_effort" $w.landlock }}
+            {{- if not (has $landlock (list "best_effort" "required" "off")) }}
+            {{- fail "sandbox.worker.landlock must be best_effort, required or off" }}
+            {{- end }}
+            - {name: PROBE_LANDLOCK, value: {{ $landlock | quote }}}
             {{- with $w.runtimeClassName }}
             - {name: PROBE_KUBE_RUNTIME_CLASS, value: {{ . | quote }}}
             {{- end }}

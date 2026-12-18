@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     # never-list (metadata, link-local, unspecified, multicast), RoE
     # exclusions and scope-request pins are always enforced at connect time.
     AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = True
+    # q1: a fact or planning wait that claims a platform refusal (scope,
+    # guard, approval, budget) must match a refusal the harness issued in the
+    # session (refusal_ledger); otherwise the fact is stored as unverified
+    # target text and the wait is refused. On by default (fails closed).
+    AGENT_PLATFORM_CLAIM_CHECK: bool = True
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7

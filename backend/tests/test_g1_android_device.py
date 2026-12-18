@@ -69,7 +69,7 @@ def test_seed_review_cells_per_class():
     assert by["weak_crypto"] == {"android_static"}
     assert by["native_code"] == {"android_static"}
     assert "android_static" in by["hardcoded_secret"]
-    assert set(by) <= set(ANDROID_TEST_TYPES) and len(ANDROID_TEST_TYPES) == 10
+    assert set(by) <= set(ANDROID_TEST_TYPES) and len(ANDROID_TEST_TYPES) == 11
     again = seed_android_coverage_cells(brain, extract_surface(_signal_apk()))
     assert again == []
     # without markers: runtime classes get only the device cell; no native cell

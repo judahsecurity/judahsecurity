@@ -41,7 +41,9 @@ controls still apply.
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
@@ -121,29 +123,68 @@ _BROAD = frozenset({
 _RAW_BROAD_GLOB = re.compile(r"(?:^|\s)[\"']?(?:/|~/?|\$\{?HOME\}?/?)\*?[\"']?(?=\s|$|[;&|)])")
 
 
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _collapse(path: str) -> str:
+    """Normalise a literal path the way the kernel resolves it lexically:
+    repeated slashes collapse (a leading "//" too), "." segments drop and
+    ".." segments climb (``/tmp/../etc`` is ``/etc``; ``/..`` is ``/``)."""
+    if not path:
+        return path
+    p = re.sub(r"/{2,}", "/", path)
+    if p.startswith(("/", "~")):
+        p = posixpath.normpath(p)
+        if p.startswith("//"):
+            p = p[1:]
+    return p
+
+
 def _norm_path(text: str) -> str:
     p = text.strip().strip("\"'").lower()
-    while len(p) > 1 and (p.endswith("/*") or p.endswith("/.") or p.endswith("/")):
-        p = p[:-2] if p.endswith(("/*", "/.")) else p[:-1]
-    if p in ("/*", "/."):
-        p = "/"
     p = re.sub(r"/{2,}", "/", p)
-    if p.startswith("~/") and p.count("/") == 1 and len(p) == 2:
+    # Trailing globs over a directory's entries name the directory itself:
+    # "/etc/*", "/etc/.*", "/./*" and "/" + "*" all reach the directory.
+    while len(p) > 1 and (p.endswith(("/*", "/.*", "/.", "/"))):
+        if p.endswith("/.*"):
+            p = p[:-3]
+        elif p.endswith(("/*", "/.")):
+            p = p[:-2]
+        else:
+            p = p[:-1]
+        p = p or "/"
+    if p in ("", "/*", "/.", "/.*"):
+        p = "/"
+    p = _collapse(p)
+    if p in ("~/", "~/."):
         p = "~"
     return p
+
+
+def _glob_broad(p: str) -> bool:
+    """A literal glob that matches a broad path (``/e?c``, ``/u*``, ``/*/*``)."""
+    if not _GLOB_CHARS.search(p) or not p.startswith("/"):
+        return False
+    return any(fnmatch.fnmatchcase(b, p) for b in _BROAD if b.startswith("/") and b != "/")
 
 
 def _broad_word(word: shell_split.Word, raw: str) -> str:
     """MATCH if this word names a broad path, POSSIBLE if it might, else ''."""
     if word.literal:
         p = _norm_path(word.text)
-        if p in _BROAD or re.fullmatch(r"~[a-z_][\w-]*", p) or re.fullmatch(r"/home/[^/]+", p):
+        if (p in _BROAD or re.fullmatch(r"~[a-z_][\w-]*", p) or re.fullmatch(r"/home/[^/]+", p)
+                or _glob_broad(p)):
             return MATCH
         return ""
     # Expansions are dropped from Word.text: "$D"/* reads as "/*".
     text = word.text.strip()
     if text in ("", "/", "/*", "*", "~", "~/", "~/*"):
         return MATCH if _RAW_BROAD_GLOB.search(raw) else POSSIBLE
+    # A glob word (no expansion) keeps its text: "/./*", "/u*", "/*/*".
+    p = _norm_path(text)
+    if p in _BROAD or _glob_broad(p) or re.fullmatch(r"/home/[^/]+", p):
+        token = re.compile(r"(?:^|\s)[\"']?" + re.escape(text) + r"[\"']?(?=\s|$|[;&|)])")
+        return MATCH if token.search(raw) else POSSIBLE
     return ""
 
 
@@ -234,7 +275,7 @@ def _disk_format(line: _Line) -> Optional[str]:
         prog = _prog(cmd)
         if prog.startswith("mkfs") or prog in _FORMATTERS:
             return _snippet(cmd)
-        if prog == "mkswap" and any(_DEVICE.match(w.text) for w in _args(cmd) if w.literal):
+        if prog == "mkswap" and any(_is_device(w.text) for w in _args(cmd) if w.literal):
             return _snippet(cmd)
         if prog in ("sgdisk", "gdisk") and any(w.text in ("--zap-all", "-Z", "--clear", "-o")
                                                for w in _args(cmd)):
@@ -242,21 +283,27 @@ def _disk_format(line: _Line) -> Optional[str]:
     return None
 
 
+def _is_device(text: str) -> bool:
+    """``_DEVICE`` on the lexically normalised path (``/dev//sda``, ``/dev/./sda``,
+    ``/tmp/../dev/sda`` are ``/dev/sda``)."""
+    return bool(_DEVICE.match(_collapse(str(text or "").strip().strip("\"'"))))
+
+
 def _device_overwrite(line: _Line) -> Optional[str]:
     for cmd in line.commands:
         prog = _prog(cmd)
         words = [w.text for w in _args(cmd) if w.literal]
-        if prog == "dd" and any(t.startswith("of=") and _DEVICE.match(t[3:]) for t in words):
+        if prog == "dd" and any(t.startswith("of=") and _is_device(t[3:]) for t in words):
             return _snippet(cmd)
-        if prog in ("shred", "wipe", "scrub") and any(_DEVICE.match(t) for t in words):
+        if prog in ("shred", "wipe", "scrub") and any(_is_device(t) for t in words):
             return _snippet(cmd)
         operands = [t for t in words if not t.startswith("-")]
-        if prog == "cp" and operands and _DEVICE.match(operands[-1]):
+        if prog == "cp" and operands and _is_device(operands[-1]):
             return _snippet(cmd)
-        if prog == "tee" and any(_DEVICE.match(t) for t in operands):
+        if prog == "tee" and any(_is_device(t) for t in operands):
             return _snippet(cmd)
         for _op, target in cmd.redirects or []:
-            if _DEVICE.match(str(target)) or str(target) == "/proc/sysrq-trigger":
+            if _is_device(str(target)) or _collapse(str(target)) == "/proc/sysrq-trigger":
                 return _snippet(cmd) + f" > {target}"
     return None
 
@@ -401,7 +448,7 @@ def _archive_exfil(line: _Line) -> Optional[str]:
             if prog in _ARCHIVERS and any(_broad_word(w, line.raw) == MATCH for w in words
                                           if not w.text.startswith("-") or not w.literal):
                 source_stage = cmd.stage if source_stage is None else min(source_stage, cmd.stage)
-            elif prog == "dd" and any(w.text.startswith("if=/dev/") and _DEVICE.match(w.text[3:])
+            elif prog == "dd" and any(w.text.startswith("if=") and _is_device(w.text[3:])
                                       for w in words):
                 source_stage = cmd.stage if source_stage is None else min(source_stage, cmd.stage)
         if source_stage is None:

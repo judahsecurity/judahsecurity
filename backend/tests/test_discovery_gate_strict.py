@@ -101,6 +101,7 @@ def test_lazy_chunks_page_beyond_sixty_with_a_hard_cap(monkeypatch):
 
     def client(**kwargs):
         kwargs.pop("verify", None)
+        kwargs.pop("transport", None)  # q1: the pinned assessment transport
         return real(transport=httpx.MockTransport(handler), **kwargs)
 
     monkeypatch.setattr(lazy_chunks.httpx, "AsyncClient", client)
