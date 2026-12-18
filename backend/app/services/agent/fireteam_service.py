@@ -1909,8 +1909,9 @@ async def _run_specialist_body(
         suffix_parts.append(skill_pack)
     from app.services.agent.proof_policy import PROOF_GUIDANCE
     suffix_parts.append(PROOF_GUIDANCE)
-    from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE
+    from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE, FINDING_QUALITY_GUIDANCE
     suffix_parts.append(APPLICATION_ASSESSMENT_GUIDANCE)
+    suffix_parts.append(FINDING_QUALITY_GUIDANCE)
     from app.services.agent.prompts import HUNT_DISCIPLINE_GUIDANCE, hunt_discipline_enabled
     if hunt_discipline_enabled():
         suffix_parts.append(HUNT_DISCIPLINE_GUIDANCE)

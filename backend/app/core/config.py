@@ -445,6 +445,9 @@ class Settings(BaseSettings):
     # (missing binary, TLS interception, proxy refusal) instead of hunting for
     # a workaround (fireteam_service.environment_failure).
     AGENT_STOP_ON_ENVIRONMENT_FAILURE: bool = True
+    # Cap standalone enumeration/timing/CORS findings at low unless they name
+    # what they chain into (finding_gate.cap_standalone_oracle_severity).
+    AGENT_ORACLE_SEVERITY_CAP: bool = True
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;

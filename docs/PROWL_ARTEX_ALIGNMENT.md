@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a, 7b, 7d and the 7c traffic leads shipped). Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a, 7b, 7d, 7e and the 7c traffic leads shipped; the capability ledger is open). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -888,6 +888,36 @@ ARTEX's worker gates that Prowl lacks:
   absence of signal. "An empty sweep is a scanner failure until its output
   proves otherwise": check the scanner's completion trailer before a
   negative counts toward the completion gate.
+
+**7e shipped.**
+
+- **Proof basis** was already there as `verification_level`:
+  `exploit_verified` (set only by the independent verifier) and
+  `source_verified` (static, capped at medium). No second field was added.
+- **Measured impact.** `create_finding(measured_impact=...)` stores
+  `metadata_.measured_impact = {text, measured}`, where `measured` says
+  whether the text carries a count ("3 of 20", "412 records"). It is never
+  refused.
+- **Oracle cap** (`AGENT_ORACLE_SEVERITY_CAP`, on). A finding whose title
+  claims user/account enumeration, a timing oracle or permissive CORS is
+  filed at low unless `chains_into` names `account_takeover`, `auth_bypass`
+  or `mass_data_exposure`. The cap is applied after the publish gate, so the
+  finding is still verified at the severity it claimed; the cap and its
+  reason go to `metadata_.severity_cap`, and `not_demonstrated` says why.
+- **Scanner failures.** A scanner step reported as successful whose output
+  shows it never ran (root required, unknown flag, no templates, a panic or
+  traceback) does not count in `normalized_tools_run`, so it cannot satisfy
+  the completion gate (`tester_loop.scanner_run_failed`).
+- **Guidance.** `FINDING_QUALITY_GUIDANCE` goes to the commander (after the
+  cached template, not inside it) and to every specialist: end-to-end PoC,
+  measured impact, the oracle rule, testing bounds (own objects first, then
+  at most three you don't own, list every touched id) and the four verdicts
+  (proven, presumed, unreachable, not found; never "not vulnerable" from an
+  absence of signal).
+
+Not done: the "at most three non-owned objects" bound is guidance, not
+enforced in the authz proof tools, and coverage statuses keep their
+existing names rather than the four verdicts.
 
 #### Order and measurement
 

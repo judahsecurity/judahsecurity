@@ -5954,6 +5954,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
           Complete is blocked while RA is pending.
         Default/weak login alone is not a finding until privileged impact is proven.
         If demonstrated_chain is omitted, the last live execute_* calls against this target are attached.
+        - measured_impact: the attacker outcome as a count with its denominator
+          ("3 of 20 payloads returned other-tenant rows; 17 rejected"), plus what
+          the defense blocked. Stored with measured=true/false; never refused.
+        - chains_into: for user/account enumeration, timing oracles and permissive
+          CORS, the outcome the oracle leads to (account_takeover | auth_bypass |
+          mass_data_exposure, or {"outcome", "evidence"}). Without it such a
+          finding is capped at low.
         - verification_level: pass "source_verified" for a static/source-only (SAST) finding
           with a reachable-exploit argument but no runtime reproduction. Such findings are
           capped at medium severity until a runtime proof upgrades them. A finding confirmed
@@ -6008,6 +6015,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             )
             if not valid_claim:
                 return mismatch
+
+        # A low-impact oracle (enumeration, timing, permissive CORS) is a
+        # finding at medium+ only when it names what it chains into (ARTEX 7e).
+        # Applied after the publish gate, so the oracle is still verified at
+        # the severity it claimed and only filed lower.
+        from app.services.agent.finding_gate import (
+            CHAIN_OUTCOMES,
+            cap_standalone_oracle_severity,
+            normalize_measured_impact,
+        )
+
+        oracle_requested = (severity or "info").strip().lower()
+        severity, oracle_capped, oracle_class = cap_standalone_oracle_severity(
+            title, severity, kwargs.get("chains_into"))
+        if oracle_capped and not not_demonstrated:
+            not_demonstrated = (f"Standalone {oracle_class.replace('_', ' ')}: no chain into "
+                                f"{', '.join(CHAIN_OUTCOMES)} shown; severity capped at low.")
+        measured_impact = normalize_measured_impact(kwargs.get("measured_impact"))
 
         # Label how the finding was verified, and bound an un-exploited source
         # finding so a SAST lead cannot be filed as high/critical without a
@@ -6247,7 +6272,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                                             "published": severity,
                                             "reason": "source_verified findings are "
                                             "capped at medium without a runtime proof"}
-                           if severity_capped else None,
+                           if severity_capped else
+                           {"requested": oracle_requested, "published": severity,
+                            "reason": f"standalone {oracle_class} without chains_into"}
+                           if oracle_capped else None,
+                           "measured_impact": measured_impact,
+                           "chains_into": kwargs.get("chains_into") or None,
                            "trace": trace_metadata,
                            "fingerprint": fingerprint or None,
                            "regression_of": regression_of,

@@ -10,6 +10,7 @@ from __future__ import annotations
 from app.services.agent.proof_policy import PROOF_GUIDANCE
 
 import hashlib
+import re
 import time
 from typing import Any, Dict, Optional, Tuple
 
@@ -221,3 +222,77 @@ def consume_or_check_receipt(
     if receipt.get("verdict") != "SUBMIT":
         return False, f"JUDGE GATE: receipt exists but verdict={receipt.get('verdict')}"
     return True, f"gate_ok:{key}"
+
+
+# ---------------------------------------------------------------------------
+# Finding quality (ARTEX phase 7e)
+# ---------------------------------------------------------------------------
+
+# Low-impact oracles are not standalone findings: they matter only when they
+# chain into account takeover, an authentication bypass or mass data exposure.
+_ORACLE_CLASSES = (
+    ("user_enumeration", re.compile(
+        r"\b(?:user(?:name)?|account|email|login|member)s?\s*(?:name\s*)?"
+        r"(?:enumeration|enumerable|existence|discovery oracle)\b|"
+        r"\b(?:account|user|email)\s+existence\b|\benumerat\w*\s+(?:of\s+)?(?:valid\s+)?"
+        r"(?:user|account|email)", re.I)),
+    ("timing_oracle", re.compile(
+        r"\btiming\s+(?:oracle|side[- ]channel|difference|attack|discrepanc)|"
+        r"\bresponse[- ]time\s+(?:difference|oracle|discrepanc)", re.I)),
+    ("permissive_cors", re.compile(
+        r"\bCORS\b|cross[- ]origin resource sharing|Access-Control-Allow-Origin", re.I)),
+)
+CHAIN_OUTCOMES = ("account_takeover", "auth_bypass", "mass_data_exposure")
+
+
+def standalone_oracle_class(title: Optional[str]) -> str:
+    """The low-impact oracle class a finding title claims, or ""."""
+    for name, pattern in _ORACLE_CLASSES:
+        if pattern.search(title or ""):
+            return name
+    return ""
+
+
+def cap_standalone_oracle_severity(
+    title: Optional[str], severity: Optional[str], chains_into: Any = None,
+) -> Tuple[str, bool, str]:
+    """Cap a standalone oracle at ``low`` unless it names what it chains into.
+
+    ``chains_into`` must name one of ``CHAIN_OUTCOMES`` (as a string, or a
+    dict with ``outcome``) for the claimed severity to stand; the proof of
+    that chain is held to the usual medium+ gates. Returns
+    ``(effective_severity, was_capped, oracle_class)``.
+    ``AGENT_ORACLE_SEVERITY_CAP`` (default on) turns the cap off.
+    """
+    normalized = (severity or "info").strip().lower()
+    oracle = standalone_oracle_class(title)
+    if not oracle or normalized not in _GATE_SEVERITIES:
+        return normalized, False, oracle
+    try:
+        from app.core.config import settings
+
+        if not bool(getattr(settings, "AGENT_ORACLE_SEVERITY_CAP", True)):
+            return normalized, False, oracle
+    except Exception:
+        pass
+    outcome = chains_into.get("outcome") if isinstance(chains_into, dict) else chains_into
+    if str(outcome or "").strip().lower() in CHAIN_OUTCOMES:
+        return normalized, False, oracle
+    return "low", True, oracle
+
+
+_MEASUREMENT = re.compile(
+    r"\b\d+\s*(?:of|/|out of)\s*\d+\b|\b\d+\s*(?:records?|rows?|accounts?|users?|objects?|"
+    r"files?|requests?|payloads?|variants?|tenants?|commands?|keys?|tokens?|items?)\b", re.I)
+
+
+def normalize_measured_impact(value: Any) -> Optional[Dict[str, Any]]:
+    """{"text", "measured"} for a measured-impact claim, or None when absent.
+
+    ``measured`` says whether the text carries a count (``3 of 20``,
+    ``412 records``). Unmeasured text is kept but flagged, never refused.
+    """
+    text = " ".join(str(value or "").split())[:1000]
+    if not text:
+        return None
+    return {"text": text, "measured": bool(_MEASUREMENT.search(text))}
