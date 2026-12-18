@@ -417,7 +417,8 @@ def test_rejected_tasks_get_one_recovery_round_with_reasons():
                          "target": f"{SCOPE}/catalog?category=Gin", "parameter": "category",
                          "objective": "boolean"}]}
     plan = _plan_sequence(bad, good)
-    asyncio.run(_engine(plan, _worker(ran)).run())
+    summary = asyncio.run(_engine(plan, _worker(ran)).run())
+    assert summary["recoveries"] == 1 and summary["rejected_total"] == 1
     second = plan.calls["prompts"][1]
     assert "off scope: target outside the session scope" in second
     assert 'did not set "done"' in second
@@ -431,3 +432,4 @@ def test_only_one_recovery_round_per_idle_streak():
     assert plan.calls["n"] == 2
     assert summary["stop_reason"] == "idle"
     assert 'did not set "done"' not in plan.calls["prompts"][0]
+    assert summary["recoveries"] == 1 and summary["rejected_total"] == 0

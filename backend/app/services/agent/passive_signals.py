@@ -250,7 +250,7 @@ def queue_passive_leads(brain: Any, records: Iterable[Mapping[str, Any]],
 
     ``scanned`` holds record ids already read and is updated in place.
     """
-    from app.services.agent.engagement_brain import add_hypothesis
+    from app.services.agent.engagement_brain import add_hypothesis, count_gate_event
 
     existing = {h.id for h in brain.hypotheses}
     added: List[Any] = []
@@ -275,6 +275,7 @@ def queue_passive_leads(brain: Any, records: Iterable[Mapping[str, Any]],
             existing.add(hyp.id)
             if add_hypothesis(brain, hyp):
                 added.append(hyp)
+    count_gate_event(brain, "passive_leads_queued", len(added))
     return added
 
 

@@ -626,6 +626,7 @@ class HuntEngine:
         # One immediate re-plan when a round queues nothing without "done"
         # (ARTEX's report_planning_wait recovery); reset when work is queued.
         self._recovered = False
+        self.recoveries = 0
         self._recovery_note = ""
         self.stop_reason = ""
         self._queue: asyncio.Queue[Intent] = asyncio.Queue()
@@ -1041,6 +1042,7 @@ class HuntEngine:
                 # The planner queued nothing and did not say it is done: one
                 # immediate re-plan, told so, before the hunt goes idle.
                 self._recovered = True
+                self.recoveries += 1
                 self._recovery_note = (
                     "Your last round queued no task and did not set \"done\". Nothing is "
                     "running. Either send at least one task grounded in a fact (fixing any "
@@ -1154,6 +1156,8 @@ class HuntEngine:
             "tasks": [i.brief() for i in self.intents],
             "by_status": by_status,
             "rejected": self.rejected[:20],
+            "rejected_total": len(self.rejected),
+            "recoveries": self.recoveries,
             "facts": [f.brief() for f in self.facts][-60:],
             "todo": list(self.todo),
             "stop_reason": self.stop_reason,

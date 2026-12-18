@@ -870,3 +870,20 @@ def test_killed_hypothesis_reopens_only_with_new_evidence():
     # Proof always wins over a kill.
     brain2 = _killed_brain()
     assert update_hypothesis(brain2, "h-idor", status="proven").status == "proven"
+
+
+def test_gates_are_counted_and_survive_the_snapshot():
+    from app.services.agent.engagement_brain import add_hypothesis, count_gate_event
+
+    brain = _killed_brain()
+    assert brain.gate_events.get("hypothesis_killed") == 1
+    add_hypothesis(brain, _hyp("h-bola", "BOLA on another user's order"))
+    update_hypothesis(brain, "h-idor", status="in_progress")
+    assert brain.gate_events["killed_variant_refused"] == 1
+    assert brain.gate_events["reopen_refused"] == 1
+    restored = engagement_brain_from_dict(brain.to_dict())
+    assert restored.gate_events == brain.gate_events
+    as_dict = {}
+    count_gate_event(as_dict, "passive_leads_queued", 3)
+    count_gate_event(as_dict, "passive_leads_queued", 0)
+    assert as_dict == {"gate_events": {"passive_leads_queued": 3}}

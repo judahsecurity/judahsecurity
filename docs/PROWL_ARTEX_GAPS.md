@@ -19,7 +19,8 @@ places where Prowl still accepts the model's word.
 | 3 Chains from verified proof | done | 046f1c0 |
 | 4 Verbatim proof indicators | done (shadow-flag decisions wait on Phase 0) | 9c8b906 |
 | 5 Passive traffic signals | done | c986656 |
-| 6 Goal anchor + planning recovery | done | this commit |
+| 6 Goal anchor + planning recovery | done | 60f0a44 |
+| 7 Price runs, count gate refusals | done | this commit |
 
 Phases 1, 3 and 5 add work per run; Phase 2 removes repeats. Their net effect on requests,
 cost and verified findings is unknown until Phase 0 runs.
@@ -290,6 +291,31 @@ would add prose, not proof.
 - only one recovery round per idle streak
 
 The commander's goal anchor has no unit test, because the think node needs a full run.
+
+## Phase 7: price the run and count what the gates refused — done
+
+**Problem.** The Gin & Juice scorecard (`harness/local_harness/benchmark/ginandjuice_scorecard.py`)
+already scores recall against `ground_truth/GINANDJUICE.json`, but not what a run cost. And
+Phases 1, 2, 4, 5 and 6 each added a check that can drop real work, with no record of how
+often it fired. A change could raise recall by spending more, or a gate could refuse a real
+bug, and the scorecard would not show it.
+
+**Change.**
+- `engagement_brain.gate_events` (saved in the snapshot) counts each gate through
+  `count_gate_event`: `killed_variant_refused`, `reopen_refused`, `hypothesis_killed`,
+  `kill_left_blindspot`, `proof_indicator_refused`, `passive_leads_queued`,
+  `planner_recoveries`, `planner_tasks_rejected`.
+- `scripts/export_agent_run.py` adds `cost` (spend, spend per confirmed candidate, seconds to
+  the first confirmed candidate) and `gates` (the counts, hypothesis outcomes, open
+  blindspots, what passive leads became).
+- The scorecard prints both, prices the run per proven core issue, and lines them up in
+  `--compare`.
+
+**Not covered.** Requests sent are not in the snapshot, so the card has no requests-per-finding
+figure yet.
+
+**Reading it.** A gate with a high count next to a missed issue of the same class is the first
+place to look for a refusal that cost recall.
 
 ## Not planned
 

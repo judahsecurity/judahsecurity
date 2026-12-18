@@ -137,6 +137,9 @@ class EngagementBrain:
     # Facts, tried routes and to-do carried from one hunt to the next
     # (hunt_engine.HuntEngine.memory).
     hunt_memory: Dict[str, Any] = field(default_factory=dict)
+    # How often each code gate fired this session (count_gate_event): the
+    # run export reads it so a scorecard can show what the gates refused.
+    gate_events: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -170,6 +173,7 @@ class EngagementBrain:
             "followup_proposals": list(self.followup_proposals or []),
             "assignment_chains": list(self.assignment_chains or []),
             "hunt_memory": dict(self.hunt_memory or {}),
+            "gate_events": dict(self.gate_events or {}),
         }
 
 
@@ -258,6 +262,31 @@ def killed_variant_of(brain: "EngagementBrain", hyp: "Hypothesis") -> Optional["
     return None
 
 
+GATE_EVENTS = (
+    "killed_variant_refused",   # add_hypothesis: restated a killed idea
+    "reopen_refused",           # update_hypothesis: reopen without new evidence
+    "hypothesis_killed",        # a hypothesis was killed
+    "kill_left_blindspot",      # ...under one identity/method, others untested
+    "proof_indicator_refused",  # bind_evidence: indicator not in the response
+    "passive_leads_queued",     # passive_signals: leads from recorded traffic
+    "planner_recoveries",       # hunt_engine: re-plan after an empty round
+    "planner_tasks_rejected",   # hunt_engine: planner tasks refused by code
+)
+
+
+def count_gate_event(brain: Any, name: str, n: int = 1) -> None:
+    """Add ``n`` to ``brain.gate_events[name]``; ``brain`` may be the dict form."""
+    if brain is None or n <= 0:
+        return
+    if isinstance(brain, dict):
+        events = brain.get("gate_events")
+        if not isinstance(events, dict):
+            events = brain["gate_events"] = {}
+    else:
+        events = brain.gate_events
+    events[name] = int(events.get(name) or 0) + int(n)
+
+
 def add_hypothesis(brain: "EngagementBrain", hyp: "Hypothesis") -> bool:
     """Append ``hyp`` unless it restates a killed hypothesis.
 
@@ -270,6 +299,7 @@ def add_hypothesis(brain: "EngagementBrain", hyp: "Hypothesis") -> bool:
             "hypothesis %s (%s) not added: restates killed %s",
             hyp.id, hyp.title[:80], dead.id,
         )
+        count_gate_event(brain, "killed_variant_refused")
         return False
     brain.hypotheses.append(hyp)
     return True
@@ -3008,6 +3038,7 @@ def update_hypothesis(
             refusal = reopen_refusal(h, status, reopen_reason, new_evidence_ids)
             if refusal:
                 logger.info("update_hypothesis: %s", refusal)
+                count_gate_event(brain, "reopen_refused")
                 return h
             if h.status == "killed" and status in ("open", "in_progress"):
                 h.reopen_log = [*h.reopen_log, {
@@ -3036,6 +3067,9 @@ def update_hypothesis(
                 ids = [str(i) for i in (evidence_ids or []) if str(i or "").strip()]
                 h.kill_evidence_ids = ids[:50]
                 h.untested_dimensions = untested_dimensions_for_kill(brain, h, method)
+                count_gate_event(brain, "hypothesis_killed")
+                if h.untested_dimensions:
+                    count_gate_event(brain, "kill_left_blindspot")
                 untested = (
                     f"; untested: {', '.join(h.untested_dimensions)}"
                     if h.untested_dimensions else ""

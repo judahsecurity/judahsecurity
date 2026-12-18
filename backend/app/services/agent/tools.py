@@ -6520,6 +6520,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 raw_requests=raw_requests(self), sealer=seal,
             )
             if errors:
+                self._count_indicator_refusals(errors)
                 db.rollback()
                 return json.dumps({"error": "nothing was bound", "details": errors[:5]})
             vuln.metadata_ = meta
@@ -6849,6 +6850,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 raw_requests=raw_requests(self), sealer=seal,
             )
             if errors:
+                self._count_indicator_refusals(errors)
                 db.rollback()
                 return "Error: nothing was recorded: " + "; ".join(errors[:5])
             outcome = RetestOutcome(verdict=verdict)
@@ -12191,6 +12193,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         """
         from app.services.agent.engagement_brain import (
             engagement_brain_from_dict,
+            count_gate_event,
             reopen_refusal,
             update_hypothesis as _update,
         )
@@ -12222,6 +12225,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 known_new = [i for i in (new_evidence_ids or []) if records.get(i)]
                 refusal = reopen_refusal(current, status, reopen_reason, known_new)
                 if refusal:
+                    count_gate_event(brain, "reopen_refused")
+                    self._engagement_brain = brain.to_dict()
                     return json.dumps({"error": refusal}, indent=2)
                 new_evidence_ids = known_new
         method = ""
@@ -13119,10 +13124,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
+            from app.services.agent.engagement_brain import count_gate_event
+
+            count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
+            count_gate_event(brain_after, "planner_tasks_rejected",
+                             int(summary.get("rejected_total") or 0))
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,
                 "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+
+    def _count_indicator_refusals(self, errors: List[str]) -> None:
+        """Count proof bindings refused because the indicator was not in the
+        recorded response (finding_evidence.indicator_missing)."""
+        refused = sum(1 for e in errors if "does not appear verbatim" in str(e))
+        brain = getattr(self, "_engagement_brain", None)
+        if not refused or not isinstance(brain, dict):
+            return
+        from app.services.agent.engagement_brain import count_gate_event
+
+        brain = dict(brain)
+        count_gate_event(brain, "proof_indicator_refused", refused)
+        self._engagement_brain = brain
 
     def _cheap_llm(self):
         """Resolve a specialist/verifier LLM the same provider-aware way the main
@@ -14658,7 +14681,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             for field_name in (
                 "application_operations", "authorization_matrix", "proof_receipts",
                 "candidates", "coverage", "coverage_cells", "proof_escalations",
-                "verification_receipts",
+                "verification_receipts", "gate_events",
             ):
                 value = getattr(live, field_name, None)
                 if value:
