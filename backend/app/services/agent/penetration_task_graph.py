@@ -320,17 +320,28 @@ def ready_wave(
     *,
     max_specialists: int = 6,
     include_app_mapper: bool = False,
+    endgame: bool = False,
 ) -> List[str]:
-    """Specialist names whose ready nodes can run in this swarm wave."""
+    """Specialist names whose ready nodes can run in this swarm wave.
+
+    With ``endgame`` only follow-through nodes count (see ``claim_next``), and
+    neither the app mapper nor the coverage slot is added.
+    """
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     ready_nodes = [
         n
         for n in graph.nodes.values()
         if n.status == NODE_READY and n.specialist not in _JUDGE_ROLES
+        and (not endgame or is_follow_through(n))
     ]
     ready_nodes.sort(key=lambda n: (pri.get(n.priority, 9), n.attempts, n.title))
 
     selected: List[str] = []
+    if endgame:
+        for n in ready_nodes:
+            if n.specialist and n.specialist not in selected:
+                selected.append(n.specialist)
+        return selected[:max_specialists]
     if include_app_mapper and "app_mapper" not in selected:
         selected.append("app_mapper")
     # Reserve one wave slot for mapped scanner coverage. Otherwise a large
@@ -355,8 +366,12 @@ def claim_task_leases(
     *,
     lease_seconds: int = 3600,
     now: Optional[float] = None,
+    endgame: bool = False,
 ) -> Dict[str, TaskLease]:
-    """Lease one ready hypothesis per specialist for the next executor wave."""
+    """Lease one ready hypothesis per specialist for the next executor wave.
+
+    With ``endgame`` only follow-through nodes are leased.
+    """
     current = time.time() if now is None else float(now)
     wanted = list(dict.fromkeys(str(name) for name in specialists if name))
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -369,6 +384,7 @@ def claim_task_leases(
             and node.status == NODE_READY
             and not node.recovery_required
             and not node.lease_id
+            and (not endgame or is_follow_through(node))
         ]
         candidates.sort(
             key=lambda node: (
@@ -415,12 +431,27 @@ def _is_coverage(node: TaskNode) -> bool:
             or node.methodology_id in _COVERAGE_METHOD_IDS)
 
 
+def _route_key(node: TaskNode) -> str:
+    """The attack route a node belongs to: its finding, else its methodology."""
+    return node.parent_finding or node.methodology_id or ""
+
+
+def is_follow_through(node: TaskNode) -> bool:
+    """Work that drives an evidenced route, rather than opening a new one."""
+    return bool(
+        node.parent_finding
+        or node.source in ("chain", "finding")
+        or node.investigation_depth > 0
+    )
+
+
 def claim_next(
     graph: PenetrationTaskGraph,
     *,
     busy_specialists: Iterable[str] = (),
     lease_seconds: int = 3600,
     now: Optional[float] = None,
+    endgame: bool = False,
 ) -> Optional[TaskLease]:
     """Lease the single best ready node for a free worker, or ``None``.
 
@@ -434,7 +465,16 @@ def claim_next(
     * Coverage keeps a reserved slot, as in ``ready_wave``: while no coverage
       node is running, a ready coverage node goes first, so a large
       high-priority logic backlog cannot starve it.
-    * Otherwise: priority, then fewest attempts, then title and id.
+    * Otherwise: priority, then route diversity, then fewest attempts, then
+      title and id. Route diversity (after ARTEX's planner rule): a node on the
+      same methodology route as a running node waits behind one on a different
+      route, so a wave tries different mechanisms before piling onto one. A
+      node that follows up a finding is exempt: once a route has evidence,
+      going deep on it is the point.
+    * ``endgame`` (little time or spend left): only follow-through nodes are
+      leased (a finding's follow-ups, chain and finding-spawned cards, deeper
+      investigation); broad exploration waits, and with none ready this
+      returns ``None``.
 
     This function does not await, so under asyncio a check-and-lease cannot be
     interleaved with another worker's claim. Callers on threads must hold a lock.
@@ -454,16 +494,27 @@ def claim_next(
         and not node.recovery_required
         and not node.lease_id
     ]
+    if endgame:
+        candidates = [node for node in candidates if is_follow_through(node)]
     if not candidates:
         return None
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    coverage_running = any(
-        _is_coverage(node) for node in graph.nodes.values()
+    running = [
+        node for node in graph.nodes.values()
         if node.status == NODE_RUNNING and node.lease_id
-    )
+    ]
+    coverage_running = any(_is_coverage(node) for node in running)
+    running_routes = {_route_key(node) for node in running} - {""}
+
+    def crowded(node: TaskNode) -> int:
+        if node.parent_finding:
+            return 0
+        return 1 if _route_key(node) in running_routes else 0
+
     candidates.sort(key=lambda node: (
-        0 if (not coverage_running and _is_coverage(node)) else 1,
+        0 if (not endgame and not coverage_running and _is_coverage(node)) else 1,
         pri.get(node.priority, 9),
+        crowded(node),
         node.attempts,
         node.title,
         node.id,

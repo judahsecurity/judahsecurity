@@ -14242,7 +14242,29 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 logger.debug("task graph checkpoint skipped", exc_info=True)
 
         selection_source = "explicit"
-        if auto:
+        endgame = ""
+        if auto and mode == "attack":
+            from app.services.agent.layered_budget import endgame_reason
+
+            endgame = endgame_reason()
+        if endgame:
+            # Little time or spend left (ARTEX planner rule): only follow-through
+            # work on evidenced routes is dispatched; no new exploration.
+            wave = ready_wave(graph, max_specialists=6, endgame=True)
+            if not wave:
+                return json.dumps({
+                    "selection_source": "endgame",
+                    "endgame": endgame,
+                    "dispatched": [],
+                    "next_action": (
+                        "Endgame: no follow-through work is ready, so no new exploration "
+                        "is dispatched. Verify pending candidates, record coverage and "
+                        "write the report."
+                    ),
+                })
+            chosen = wave
+            selection_source = "task_graph_endgame"
+        elif auto:
             open_hyps = [h for h in brain.hypotheses if h.status in ("open", "in_progress")]
             wave = ready_wave(
                 graph,
@@ -14415,7 +14437,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         # methodology card of the same specialist. Claiming that card would
         # let a class probe close unrelated hypothesis work.
         task_leases = (
-            {} if mode == "coverage_followup" else claim_task_leases(graph, chosen)
+            {} if mode == "coverage_followup"
+            else claim_task_leases(graph, chosen, endgame=bool(endgame))
         )
         represented_specialists = {
             node.specialist for node in graph.nodes.values() if node.specialist
@@ -14739,9 +14762,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 _checkpoint_task_graph()
 
             async def _refill_slot():
+                from app.services.agent.layered_budget import endgame_reason
+
                 while True:
-                    lease = claim_next(graph, busy_specialists=used_specialists)
+                    endgame = endgame_reason()
+                    lease = claim_next(graph, busy_specialists=used_specialists,
+                                       endgame=bool(endgame))
                     if lease is None:
+                        if endgame:
+                            logger.info("worker pool: endgame (%s); no follow-through node ready",
+                                        endgame)
                         return None
                     name = lease.specialist
                     used_specialists.add(name)

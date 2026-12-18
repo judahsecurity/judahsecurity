@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a first part shipped). Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a shipped). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -708,7 +708,7 @@ Already matched, so not repeated here: per-node `stop_reason`
 | Route diversity: keep 2–3 routes with different mechanisms open, then go deep on the first route that shows evidence. | Dispatch follows card priority, so several cards for one surface can fill a wave. | In `claim_next`, give a small penalty to a node that shares host+class with a node already running, so one wave covers different mechanisms. |
 | Below 25 % of the time budget, dispatch verification and exploitation only. | The layered budget stops the pool when the next worker can't be afforded, but nothing changes what gets dispatched as the deadline approaches. | Add the endgame rule to `claim_next`: under 25 % of the run's time or spend, lease only nodes that hold a candidate or a proven parent. |
 
-**7a shipped (first part)** — `commander_probe_gate.py`, checked in Joshua's
+**7a shipped** — `commander_probe_gate.py`, checked in Joshua's
 tool node after the loop guard; forced pipeline steps and pilot runs skip it.
 
 | Check | Flag (default) | Behavior |
@@ -716,16 +716,30 @@ tool node after the loop guard; forced pipeline steps and pilot runs skip it.
 | Kickoff duplicates | `AGENT_COMMANDER_RECON_DEDUP` (on) | `execute_httpx`, `execute_wafw00f`, `execute_whatweb`, `execute_wappalyzer` and `execute_subfinder` are refused when every host they name is covered by a queued, running or completed kickoff stream of the matching kind (`recon_workers.stream_for_host`). Hosts compare by hostname plus any non-default port. A failed stream, another host or port, or a list-file input runs as before. The refusal is recorded as a `skipped` action and counts as that scanner having run (`tester_loop.normalized_tools_run`), as does a drained `recon_worker:httpx_tech` / `waf_probe` / `whatweb` / `subdomain_enum` step, so the tool selector stops recommending it. |
 | Commander exploit probes | `AGENT_COMMANDER_PROBE_GATE` (`shadow`; `off`, `enforce`) | With open hypothesis cards, `execute_curl`, `replay_http_request`, `mutate_captured_request`, `mutate_list`, `run_custom_probe`, sqlmap, dalfox, xsstrike, commix, ffuf, `bypass_403` and `test_credential_spray` from the commander are logged (`[commander_probe_gate shadow]`) or, in `enforce`, refused with a pointer to `fireteam_dispatch`. `compare_requests` stays with the commander. Move to `enforce` after the shadow logs show the refused calls were specialist work. |
 
-Prompt: the commander's recon step now says the kickoff streams already cover
-reachability, WAF and tech; the duplicate "Workflow for a web application
-target" list is gone; the target-specific proof bars (Elasticsearch, unauth
-account lookup, settings write, container registry) now come only from their
-methodology cards and hunt notes; and "Joshua is the scheduler" states the
-dispatch rule (up to 4 uncovered directions per wave, different mechanisms
-first, a stated reason for dispatching nothing). `REACT_SYSTEM_PROMPT` is
-16.6 KB (was 18.1 KB). Still open in 7a: skipping unchanged commander rounds,
-the trigger-first user turn, the diversity penalty and the endgame rule in
-`claim_next`, and the cut to under 8 KB.
+Rounds and dispatch:
+
+| Piece | Flag (default) | Behavior |
+|---|---|---|
+| Quiet mode | `AGENT_QUIET_WAIT` (on), `AGENT_QUIET_WAITS_MAX` (20) | A planning round that starts no tool while work is in flight becomes a forced wait on that work instead of another planning call: `wait_tool_execution` on a backgrounded execution that is running or unread, else `wait_recon_workers(collect=False)` on pending recon streams. Up to 60 s, never past the turn's last 30 s, not in pilot mode. The wait's result is the next round's change. (`orchestrator._quiet_wait_args`, in `_guarded_think_node`.) |
+| Round delta | `AGENT_ROUND_DELTA` (on) | Each planning call's user turn opens with "Since your last round": new tool results, new hypothesis cards, card status changes, new confirmed findings and new candidates, or "Nothing changed" with the dispatch rule. Built from data by `round_delta.py`; the marks are kept in state (`planner_round_marks`). The system prompt is unchanged between rounds, so the cached prefix still hits. |
+| Route diversity | always | `claim_next` sorts, within one priority, a node on the same route (its finding, else its methodology) as a running node behind one on a different route. Nodes that follow up a finding are exempt, so an evidenced route still goes deep. |
+| Endgame | `AGENT_ENDGAME_FRACTION` (0.25; 0 = off) | Below that share of the run's spend (the wave's run budget, else the commander's parent budget) or of the turn's wall clock, `claim_next`, `ready_wave` and `claim_task_leases` lease only follow-through nodes: a finding's follow-ups, `chain`/`finding` cards and deeper investigation. An auto attack dispatch with none ready returns `selection_source: "endgame"` and tells the commander to verify, record coverage and report. With the default $20 price limit this starts below $5 left. |
+
+Prompt: `REACT_SYSTEM_PROMPT` is 7.9 KB (was 18.1 KB). The guidelines were
+rewritten without dropping a rule: the scheduler rule (up to 4 uncovered
+directions per wave, different mechanisms first, a stated reason for
+dispatching nothing, exploit probes to specialists), what the kickoff already
+ran, one 8-step web loop instead of three overlapping lists, and short
+sections for CVE questions, phases, unreachable hosts, bulk scans and Ask
+Leo. The target-specific proof bars (Elasticsearch, unauth account lookup,
+settings write, container registry) come only from their methodology cards
+and hunt notes. `PROOF_GUIDANCE` and `APPLICATION_ASSESSMENT_GUIDANCE` are
+unchanged.
+
+Not done: ARTEX also skips a planning round outright when nothing changed and
+no work is in flight. Here that case already ends through the idle-turn limit
+(`AGENT_MAX_IDLE_PLANNING_TURNS`) or the hunt-engine handoff, so it was left
+as is.
 
 #### 7b. Scoped negatives and closed hypotheses
 
