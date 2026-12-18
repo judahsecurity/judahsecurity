@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_active_user, require_analyst
@@ -46,6 +47,7 @@ from app.schemas.threat_intel import CveDetailResponse
 from app.services.threat_intel_timeline import (
     build_cve_timeline,
     first_party_detection_events,
+    first_party_response_status,
     resolve_organization_id,
 )
 from app.services.vuln_intel_feeds import (
@@ -716,16 +718,19 @@ async def _fetch_epss_batch(
 
 # ── DB: Oracle analysis ───────────────────────────────────────────────────────
 
-def _get_oracle_analysis_for_cves(db: Session, cve_ids: list[str]) -> dict[str, dict]:
+def _get_oracle_analysis_for_cves(
+    db: Session, cve_ids: list[str], organization_id: int | None
+) -> dict[str, dict]:
     """
     Look up any existing Oracle enrichment results for these CVE IDs.
 
     Uses the promoted oracle_* columns on vulnerabilities (not legacy
     opes_score / delphi_priority names that are not on the ORM model).
     """
-    if not cve_ids:
+    if not cve_ids or organization_id is None:
         return {}
     try:
+        from app.models.asset import Asset
         from app.models.vulnerability import Vulnerability
 
         rows = (
@@ -737,14 +742,17 @@ def _get_oracle_analysis_for_cves(db: Session, cve_ids: list[str]) -> dict[str, 
                 Vulnerability.severity,
                 Vulnerability.cvss_score,
             )
-            .filter(Vulnerability.cve_id.in_(cve_ids))
+            .join(Asset, Vulnerability.asset_id == Asset.id)
+            .filter(Asset.organization_id == organization_id)
+            .filter(func.upper(Vulnerability.cve_id).in_(cve_ids))
             .all()
         )
         result: dict[str, dict] = {}
         for row in rows:
-            if row.cve_id and row.cve_id not in result:
+            key = str(row.cve_id or "").upper()
+            if key and key not in result and row.oracle_opes_score is not None:
                 sev = row.severity.value if hasattr(row.severity, "value") else row.severity
-                result[row.cve_id] = {
+                result[key] = {
                     "opes_score": row.oracle_opes_score,
                     "opes_category": row.oracle_opes_category,
                     "delphi_priority": row.oracle_attack_path,
@@ -945,12 +953,24 @@ def _build_entry(
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
+def _matches_intel_query(entry: dict[str, Any], query: str) -> bool:
+    """Search the merged feed before its display limit is applied."""
+    needle = query.casefold().strip()
+    if not needle:
+        return True
+    fields = (
+        entry.get("cve_id"), entry.get("vendor_project"), entry.get("product"),
+        entry.get("vulnerability_name"), entry.get("short_description"),
+    )
+    return any(needle in str(value or "").casefold() for value in fields)
+
 @router.get("/emerging")
 async def get_emerging_vulnerabilities(
     days: int = Query(30, ge=0, le=3650, description="KEV entries added in the last N days; 0 = all time"),
     severity: Optional[str] = Query(None, description="Filter by severity (critical,high,medium,low)"),
     detection: Optional[str] = Query(None, description="Filter: nuclei_template | poc_available | remote_no_template | no_detection | unknown"),
     source: Optional[str] = Query(None, description="Filter by source(s): cisa_kev,vulncheck_kev,vulncheck_xdb,enisa_kev,euvd,shadowserver,kevintel (comma-separated)"),
+    query: Optional[str] = Query(None, max_length=120, description="Search CVE, vendor, product, or description across the merged feed"),
     limit: int = Query(500, ge=1, le=2000),
     include_otx: bool = Query(
         False,
@@ -1019,6 +1039,10 @@ async def get_emerging_vulnerabilities(
             "shadowserver": 0,
             "kevintel": 0,
         },
+        "source_fetched_at": {
+            "cisa_kev": (read_json_cache("cisa_kev.json") or {}).get("fetched_at"),
+            "enisa_kev": (read_json_cache("enisa_eukev.json") or {}).get("fetched_at"),
+        },
     }
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(_HTTP_TIMEOUT, connect=5.0)) as client:
@@ -1083,10 +1107,21 @@ async def get_emerging_vulnerabilities(
             row for row in merged_entries
             if _entry_in_window(row, cutoff, days=days)
         ]
+        if query:
+            merged_entries = [row for row in merged_entries if _matches_intel_query(row, query)]
+        if source:
+            required_sources = {part.strip() for part in source.split(",") if part.strip()}
+            merged_entries = [
+                row for row in merged_entries
+                if required_sources.intersection(row.get("kev_sources") or [])
+            ]
+        available_total = len(merged_entries)
+        merged_entries.sort(key=lambda row: _parse_intel_date(row.get("date_added")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
 
         if not merged_entries:
             return {
                 "total": 0,
+                "available_total": 0,
                 "days": days,
                 "entries": [],
                 "summary": empty_summary,
@@ -1128,7 +1163,8 @@ async def get_emerging_vulnerabilities(
         )
 
     # Oracle DB lookup (sync, local DB — no HTTP)
-    oracle_map = _get_oracle_analysis_for_cves(db, cve_ids)
+    oracle_map = _get_oracle_analysis_for_cves(db, cve_ids, organization_id)
+    response_map = first_party_response_status(db, cve_ids, organization_id)
 
     entries = []
     cve_ids_set = set(cve_ids)
@@ -1147,6 +1183,7 @@ async def get_emerging_vulnerabilities(
         except Exception:
             logger.warning("threat-intel skipped malformed row %s", cve_id, exc_info=True)
             continue
+        entry["response_status"] = response_map.get(cve_id)
         entries.append(entry)
 
     # Apply filters
@@ -1206,10 +1243,12 @@ async def get_emerging_vulnerabilities(
         ),
         "otx_deferred": not include_otx,
         "catalog": catalog,
+        "source_fetched_at": empty_summary["source_fetched_at"],
     }
 
     return {
         "total": total,
+        "available_total": available_total,
         "days": days,
         "entries": entries,
         "summary": summary,
@@ -1245,6 +1284,8 @@ async def get_cve_detail(
     Exploit-DB, CXSecurity) + any Oracle analysis on record.
     """
     cve_id = cve_id.upper().strip()
+    if not re.fullmatch(r"CVE-\d{4}-\d{4,}", cve_id):
+        raise HTTPException(status_code=422, detail="Invalid CVE ID")
     organization_id = resolve_organization_id(current_user, organization_id)
     pdcp_key = _get_pdcp_key(db, organization_id)
     nvd_key = resolve_api_key(db, ExternalService.NVD, organization_id) or getattr(settings, "NVD_API_KEY", None)
@@ -1273,7 +1314,8 @@ async def get_cve_detail(
 
     shadowserver = shadowserver_cve_signal(db, organization_id, cve_id)
     exploitation["shadowserver_direct"] = shadowserver
-    oracle = _get_oracle_analysis_for_cves(db, [cve_id]).get(cve_id, {})
+    oracle = _get_oracle_analysis_for_cves(db, [cve_id], organization_id).get(cve_id, {})
+    response_status = first_party_response_status(db, [cve_id], organization_id).get(cve_id)
     detection_events = first_party_detection_events(db, cve_id, organization_id)
     timeline = build_cve_timeline(cve_id, catalog, exploitation, detection_events)
     exploit_intelligence = catalog.get("exploit_intelligence") or {}
@@ -1324,6 +1366,7 @@ async def get_cve_detail(
         "exploit_intelligence": exploit_intelligence,
         "prioritization": prioritization,
         "shadowserver": shadowserver,
+        "response_status": response_status,
         **timeline,
     }
 
@@ -1331,8 +1374,9 @@ async def get_cve_detail(
 @router.post("/analyze/{cve_id}")
 async def analyze_kev_cve(
     cve_id: str,
+    organization_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    _current_user=Depends(get_current_active_user),
+    current_user=Depends(get_current_active_user),
 ):
     """
     Trigger Oracle intrinsic analysis for a CVE from the threat-intel feed.
@@ -1347,6 +1391,9 @@ async def analyze_kev_cve(
     import os
 
     cve_id = cve_id.upper().strip()
+    if not re.fullmatch(r"CVE-\d{4}-\d{4,}", cve_id):
+        raise HTTPException(status_code=422, detail="Invalid CVE ID")
+    organization_id = resolve_organization_id(current_user, organization_id)
     oracle_url = os.getenv("ORACLE_URL", "http://aegis-oracle:8742").rstrip("/")
     oracle_timeout = float(os.getenv("ORACLE_TIMEOUT", "60"))
 
@@ -1398,11 +1445,18 @@ async def analyze_kev_cve(
         "exploitability_tier": _str(exploitation.get("exploitability_tier")),
     }
 
-    # If this CVE exists as a Vulnerability in the DB, persist the result
+    # Record the analysis only on findings belonging to the selected organization.
     try:
+        from app.models.asset import Asset
         from app.models.vulnerability import Vulnerability
-        vuln = db.query(Vulnerability).filter(Vulnerability.cve_id == cve_id).first()
-        if vuln:
+        vulns = (
+            db.query(Vulnerability)
+            .join(Asset, Vulnerability.asset_id == Asset.id)
+            .filter(Asset.organization_id == organization_id)
+            .filter(func.upper(Vulnerability.cve_id) == cve_id)
+            .all()
+        ) if organization_id is not None else []
+        for vuln in vulns:
             meta = dict(vuln.metadata_) if isinstance(vuln.metadata_, dict) else {}
             meta["oracle"] = result
             vuln.metadata_ = meta
@@ -1418,9 +1472,11 @@ async def analyze_kev_cve(
                 vuln.oracle_attack_path = result["attack_path_class"]
             vuln.oracle_enriched_at = datetime.utcnow()
             vuln.oracle_analysis_status = result.get("analysis_status") or "complete"
+        if vulns:
             db.commit()
     except Exception:
-        pass  # non-fatal — return result regardless
+        db.rollback()
+        logger.warning("Could not persist Oracle analysis for %s in organization %s", cve_id, organization_id, exc_info=True)
 
     return result
 
@@ -1552,3 +1608,4 @@ async def get_threat_intel_stats(
             },
         }
     }
+
