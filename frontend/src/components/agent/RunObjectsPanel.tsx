@@ -198,7 +198,7 @@ export function RunObjectsPanel({
     ...(relations?.children ?? []).map((r) => ({ ...r, direction: "child" as const })),
   ];
 
-  const downloadReport = async (format: "md" | "html" | "pdf") => {
+  const downloadReport = async (format: "md" | "html" | "pdf" | "docx") => {
     setBusy(`report-${format}`);
     try {
       const blob = format === "md"
@@ -241,6 +241,11 @@ export function RunObjectsPanel({
               disabled={busy === "report-pdf"} title={t('runReport.pdfHint')}>
               {busy === "report-pdf" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <FileText className="mr-1 h-3.5 w-3.5" />}
               {t('runReport.pdf')}
+            </Button>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => downloadReport("docx")}
+              disabled={busy === "report-docx"} title={t('runReport.docxHint')}>
+              {busy === "report-docx" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <FileText className="mr-1 h-3.5 w-3.5" />}
+              {t('runReport.docx')}
             </Button>
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={refresh} aria-label={t('common.refreshOutcome')}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}

@@ -364,7 +364,7 @@ def _start_server(pages, violations, received, *, websocket_frames=None, accept_
                 violations.append(f"WS {self.path}")
                 return self._reject()
             key = self.headers.get("Sec-WebSocket-Key", "")
-            accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+            accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode(), usedforsecurity=False).digest()).decode()
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")

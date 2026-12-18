@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, Users } from "lucide-react";
+import { Loader2, RefreshCw, RotateCcw, SkipForward, Undo2, Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -13,10 +14,11 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import {
-  api, getApiErrorMessage, type AgentTrafficDetail, type IdentityMatrixCell, type IdentityMatrixCellState,
-  type IdentityMatrixView,
+  api, getApiErrorMessage, type AgentTrafficDetail, type IdentityMatrixCell, type IdentityMatrixCellAction,
+  type IdentityMatrixCellState, type IdentityMatrixView,
 } from "@/lib/api";
 import { useT } from "@/i18n";
+import { useAuth } from "@/store/auth";
 
 type Key = Parameters<ReturnType<typeof useT>>[0];
 
@@ -47,6 +49,24 @@ const STATE_CLASS: Record<IdentityMatrixCellState, string> = {
   skipped: "border-zinc-400/60 text-zinc-500",
 };
 
+const ACTION_LABEL: Record<IdentityMatrixCellAction, Key> = {
+  skip: "identityMatrix.actionSkip",
+  reopen: "identityMatrix.actionReopen",
+  requeue: "identityMatrix.actionRequeue",
+};
+
+const ACTION_HINT: Record<IdentityMatrixCellAction, Key> = {
+  skip: "identityMatrix.actionSkipHint",
+  reopen: "identityMatrix.actionReopenHint",
+  requeue: "identityMatrix.actionRequeueHint",
+};
+
+const ACTION_ICON: Record<IdentityMatrixCellAction, typeof SkipForward> = {
+  skip: SkipForward,
+  reopen: Undo2,
+  requeue: RotateCcw,
+};
+
 /**
  * n3 (k1/m1): the run's identity matrix as an operations x actors grid
  * (anonymous plus every registered identity), with each cell's state, the
@@ -60,6 +80,10 @@ export function IdentityMatrixPanel({ sessionId, runActive }: { sessionId: strin
   const [open, setOpen] = useState<{ op: IdentityMatrixView["operations"][number]; actor: string; cell: IdentityMatrixCell } | null>(null);
   const [evidence, setEvidence] = useState<{ id: string; data: AgentTrafficDetail } | null>(null);
   const [evidenceBusy, setEvidenceBusy] = useState("");
+  const { user } = useAuth();
+  const readOnly = !!user && !user.is_superuser && user.role !== "admin" && user.role !== "analyst";
+  const [reason, setReason] = useState("");
+  const [acting, setActing] = useState<IdentityMatrixCellAction | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -87,6 +111,30 @@ export function IdentityMatrixPanel({ sessionId, runActive }: { sessionId: strin
       toast({ variant: "destructive", title: t("identityMatrix.evidenceFailed"), description: getApiErrorMessage(err) });
     } finally {
       setEvidenceBusy("");
+    }
+  };
+
+  const act = async (action: IdentityMatrixCellAction) => {
+    if (!open) return;
+    if (action === "skip" && !reason.trim()) {
+      toast({ variant: "destructive", title: t("identityMatrix.reasonRequired") });
+      return;
+    }
+    setActing(action);
+    try {
+      const out = await api.identityMatrixCellAction(sessionId, open.cell.cell_id, action, reason.trim());
+      toast({
+        title: out.applied === "next_turn" ? t("identityMatrix.actionQueued") : t("identityMatrix.actionSaved"),
+        description: out.message || undefined,
+      });
+      setOpen(null);
+      setEvidence(null);
+      setReason("");
+      await refresh();
+    } catch (err) {
+      toast({ variant: "destructive", title: t("identityMatrix.actionFailed"), description: getApiErrorMessage(err) });
+    } finally {
+      setActing(null);
     }
   };
 
@@ -189,7 +237,7 @@ export function IdentityMatrixPanel({ sessionId, runActive }: { sessionId: strin
         )}
       </CardContent>
 
-      <Dialog open={open !== null} onOpenChange={(o) => { if (!o) { setOpen(null); setEvidence(null); } }}>
+      <Dialog open={open !== null} onOpenChange={(o) => { if (!o) { setOpen(null); setEvidence(null); setReason(""); } }}>
         <DialogContent className="max-w-2xl">
           {open && (
             <>
@@ -235,6 +283,42 @@ export function IdentityMatrixPanel({ sessionId, runActive }: { sessionId: strin
                     </div>
                   )}
                 </div>
+                {(open.cell.analyst_actions ?? []).length > 0 && (
+                  <div>
+                    <p className="font-medium">{t("identityMatrix.analystHistory")}</p>
+                    <ul className="mt-1 space-y-0.5 text-muted-foreground">
+                      {(open.cell.analyst_actions ?? []).map((a, i) => (
+                        <li key={i} className="break-words">
+                          {t(ACTION_LABEL[a.action])} · {a.by || "-"}{a.reason ? ` · ${a.reason}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {!readOnly && (open.cell.actions ?? []).length > 0 && (
+                  <div className="space-y-2 rounded-md border p-2">
+                    <p className="font-medium">{t("identityMatrix.actionsTitle")}</p>
+                    <Input className="h-8 text-xs" value={reason} maxLength={400}
+                      placeholder={t("identityMatrix.reasonPlaceholder")} aria-label={t("identityMatrix.reasonPlaceholder")}
+                      onChange={(e) => setReason(e.target.value)} />
+                    <div className="flex flex-wrap gap-1">
+                      {(open.cell.actions ?? []).map((action) => {
+                        const Icon = ACTION_ICON[action];
+                        return (
+                          <Button key={action} size="sm" variant="outline" className="h-7 px-2 text-xs"
+                            disabled={acting !== null || (action === "skip" && !reason.trim())}
+                            title={t(ACTION_HINT[action])} onClick={() => act(action)}>
+                            {acting === action ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Icon className="mr-1 h-3 w-3" />}
+                            {t(ACTION_LABEL[action])}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-muted-foreground">
+                      {view?.running ? t("identityMatrix.actionsLiveNote") : t("identityMatrix.actionsSnapshotNote")}
+                    </p>
+                  </div>
+                )}
                 {evidence && (
                   <div className="space-y-1 rounded-md border p-2">
                     <p className="break-all font-mono">{evidence.data.request.method} {evidence.data.request.url}</p>
