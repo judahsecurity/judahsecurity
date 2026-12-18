@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 MAX_LEADS = 150
 MAX_SESSIONS = 64
+# q2: the per-endpoint parameter memory used to grow with every template seen.
+MAX_PARAM_TEMPLATES = 2000
+MAX_PARAMS_PER_TEMPLATE = 64
 _STATIC = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|otf|mp4|webm|mp3)$",
                      re.IGNORECASE)
 _SEGMENT = re.compile(r"^[A-Za-z0-9._~@:+-]{1,64}$")
@@ -88,7 +91,7 @@ class LeadInbox:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._leads: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-        self._params: Dict[Tuple[str, str], set] = {}
+        self._params: "OrderedDict[Tuple[str, str], set]" = OrderedDict()
         self._listeners: List[Callable[[], None]] = []
         self.dropped = 0
 
@@ -118,6 +121,17 @@ class LeadInbox:
             listeners = list(self._listeners)
         self._call(listeners)
         return True
+
+    def add_external(self, key: str, row: Dict[str, Any]) -> bool:
+        """A lead from outside live traffic (q2: a late OOB callback); wakes listeners."""
+        clean = {"summary": str(row.get("summary") or "")[:600],
+                 "target": str(row.get("target") or "")[:2000],
+                 "parameter": str(row.get("parameter") or "")[:200],
+                 "evidence_ids": [str(i) for i in (row.get("evidence_ids") or [])][:6],
+                 "source": str(row.get("source") or "external")[:40]}
+        if not clean["summary"]:
+            return False
+        return self._add(str(key)[:300], clean)
 
     @staticmethod
     def _call(listeners: List[Callable[[], None]]) -> None:
@@ -153,9 +167,14 @@ class LeadInbox:
                 "target": origin + template, "parameter": ",".join(names),
                 "evidence_ids": evidence, "source": "live_traffic",
             }), f"live:5xx:{method}:{template}")
-        seen = self._params.setdefault((method, template), set())
-        new_names = [n for n in names if n not in seen]
-        seen.update(names)
+        with self._lock:
+            seen = self._params.get((method, template))
+            if seen is None:
+                seen = self._params[(method, template)] = set()
+                while len(self._params) > MAX_PARAM_TEMPLATES:
+                    self._params.popitem(last=False)
+            new_names = [n for n in names if n not in seen]
+            seen.update(new_names[:max(0, MAX_PARAMS_PER_TEMPLATE - len(seen))])
         if template not in known:
             key = f"live:endpoint:{method}:{template}"
             return self._key_if(self._add(key, {
@@ -182,7 +201,8 @@ class LeadInbox:
     def facts(self) -> List[Dict[str, Any]]:
         with self._lock:
             rows = list(self._leads.values())
-        return [{"key": row["key"], "summary": row["summary"], "source": "live_traffic",
+        return [{"key": row["key"], "summary": row["summary"],
+                 "source": row.get("source") or "live_traffic",
                  "confidence": "observed", "target": row.get("target", ""),
                  "parameter": row.get("parameter", ""),
                  "evidence_ids": list(row.get("evidence_ids") or [])} for row in rows]

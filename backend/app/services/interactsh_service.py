@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 _DOMAIN_RE = re.compile(r"\b([a-z0-9]{10,}\.(?:oast\.[a-z]+|[a-z0-9.\-]+\.[a-z]{2,}))\b", re.I)
 
 _MAX_SESSIONS = 16
+# q2: one run (owner) may hold at most this many live sessions, so a single
+# tenant cannot take every slot of the shared client pool.
+_MAX_SESSIONS_PER_OWNER = 4
 _SESSION_TTL = 3600  # seconds; idle sessions are reaped after this
 _REGISTER_TIMEOUT = 20  # seconds to wait for the payload domain to appear
 
@@ -55,11 +58,47 @@ class _Session:
     last_used: float = field(default_factory=time.time)
     raw_lines: List[str] = field(default_factory=list)
     read_offset: int = 0  # lines of the JSONL output already returned by poll
+    # q2: "<organization_id>:<agent session id>" of the run that registered it,
+    # or "" for a session started outside an agent run (the admin test route).
+    # Only the same owner can reuse, poll, list or stop it.
+    owner: str = ""
     _reader: Optional[threading.Thread] = None
 
 
 _SESSIONS: Dict[str, _Session] = {}
 _LOCK = threading.Lock()
+
+
+_OWNER_RE = re.compile(r"[0-9A-Za-z_.:-]{1,160}")
+
+
+def _context_owner() -> str:
+    """Owner of the calling agent run, from its context variables; "" outside a run.
+
+    Reads the tool module only when it is already loaded (the API process
+    running an agent), so the standalone RPC worker never imports the agent
+    package; the worker gets the owner in the RPC arguments instead."""
+    import sys
+
+    tools = sys.modules.get("app.services.agent.tools")
+    if tools is None:
+        return ""
+    try:
+        organization_id = tools.current_organization_id.get()
+        session_id = tools.current_session_id.get()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not organization_id or not session_id:
+        return ""
+    return f"{organization_id}:{session_id}"
+
+
+def _owner(owner: Optional[str]) -> str:
+    """The explicit owner, else the calling run's; invalid text binds to nothing usable."""
+    value = _context_owner() if owner is None else str(owner or "")
+    if value and not _OWNER_RE.fullmatch(value):
+        return "invalid:" + uuid.uuid4().hex
+    return value
 
 
 def _truthy(name: str, default: bool = False) -> bool:
@@ -150,6 +189,7 @@ def _persist_session(session: _Session) -> None:
         "created_at": session.created_at,
         "last_used": session.last_used,
         "read_offset": session.read_offset,
+        "owner": session.owner,
     }
     path = Path(session.metadata_file)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -286,13 +326,17 @@ def _pinned(server: Optional[str], token: Optional[str]):
     return server, token, None
 
 
-def register(server: Optional[str] = None, token: Optional[str] = None) -> Dict[str, Any]:
-    """Start an interactsh-client session and return its unique payload domain."""
+def register(server: Optional[str] = None, token: Optional[str] = None,
+             owner: Optional[str] = None) -> Dict[str, Any]:
+    """Start an interactsh-client session and return its unique payload domain.
+
+    The session is bound to ``owner`` (default: the calling agent run)."""
+    owner = _owner(owner)
     server, token, refused = _pinned(server, token)
     if refused:
         return refused
     if _rpc_enabled():
-        return _rpc_call("register", server=server, token=token)
+        return _rpc_call("register", server=server, token=token, owner=owner)
     exe = _binary()
     if not exe:
         return {
@@ -310,6 +354,12 @@ def register(server: Optional[str] = None, token: Optional[str] = None) -> Dict[
             return {
                 "success": False,
                 "error": f"Too many active OOB sessions ({_MAX_SESSIONS}). Stop one first.",
+            }
+        if owner and sum(1 for s in _SESSIONS.values() if s.owner == owner) >= _MAX_SESSIONS_PER_OWNER:
+            return {
+                "success": False,
+                "error": (f"This run already holds {_MAX_SESSIONS_PER_OWNER} OOB sessions. "
+                          "Stop one first."),
             }
 
     sid = uuid.uuid4().hex[:12]
@@ -347,6 +397,7 @@ def register(server: Optional[str] = None, token: Optional[str] = None) -> Dict[
         session_file=session_file,
         metadata_file=metadata_file,
         server=server,
+        owner=owner,
     )
     reader = threading.Thread(target=_drain, args=(session,), daemon=True)
     session._reader = reader
@@ -415,16 +466,24 @@ def _public_session(session: _Session, *, reused: bool = False) -> Dict[str, Any
 def ensure_session(
     server: Optional[str] = None,
     token: Optional[str] = None,
+    owner: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Reuse a live Interactsh session or register a new one."""
+    """Reuse a live Interactsh session of the same owner or register a new one.
+
+    q2: sessions used to be reused across every caller in the process, so one
+    organization's run could be handed (and then poll) another's collaborator
+    session and read its callbacks."""
+    owner = _owner(owner)
     server, token, refused = _pinned(server, token)
     if refused:
         return refused
     if _rpc_enabled():
-        return _rpc_call("ensure_session", server=server, token=token)
+        return _rpc_call("ensure_session", server=server, token=token, owner=owner)
     with _LOCK:
         _reap_locked()
         for session in _SESSIONS.values():
+            if session.owner != owner:
+                continue
             if session.proc.poll() is None and session.payload_domain:
                 # A requested (or pinned) server only reuses a session on that
                 # same server, never one on the client's default server.
@@ -433,7 +492,7 @@ def ensure_session(
                 session.last_used = time.time()
                 _persist_session(session)
                 return _public_session(session, reused=True)
-    return register(server, token)
+    return register(server, token, owner=owner)
 
 
 def _stop_locked_direct(session: _Session) -> None:
@@ -556,6 +615,7 @@ def recover_sessions() -> Dict[str, Any]:
                 created_at=created_at,
                 last_used=last_used,
                 read_offset=max(0, int(metadata.get("read_offset") or 0)),
+                owner=str(metadata.get("owner") or ""),
             )
             reader = threading.Thread(target=_drain, args=(session,), daemon=True)
             session._reader = reader
@@ -590,13 +650,16 @@ def recover_sessions() -> Dict[str, Any]:
     return {"success": True, "recovered": recovered}
 
 
-def poll(session_id: str, only_new: bool = True) -> Dict[str, Any]:
-    """Return interactions captured by a session since the last poll."""
+def poll(session_id: str, only_new: bool = True, owner: Optional[str] = None) -> Dict[str, Any]:
+    """Return interactions captured by a session of this owner since the last poll."""
+    owner = _owner(owner)
     if _rpc_enabled():
-        return _rpc_call("poll", session_id=session_id, only_new=only_new)
+        return _rpc_call("poll", session_id=session_id, only_new=only_new, owner=owner)
 
     with _LOCK:
         session = _SESSIONS.get(session_id)
+    if session is not None and session.owner != owner:
+        session = None  # another run's session reads as unknown
     if not session:
         return {"success": False, "error": f"Unknown or expired session '{session_id}'. Register a new one."}
 
@@ -626,6 +689,7 @@ def poll(session_id: str, only_new: bool = True) -> Dict[str, Any]:
         interactions.append({
             "protocol": evt.get("protocol"),
             "unique_id": evt.get("unique-id") or evt.get("full-id"),
+            "full_id": str(evt.get("full-id") or "")[:255],
             "remote_address": evt.get("remote-address"),
             "timestamp": evt.get("timestamp"),
             "q_type": evt.get("q-type"),
@@ -645,9 +709,10 @@ def poll(session_id: str, only_new: bool = True) -> Dict[str, Any]:
     }
 
 
-def list_sessions() -> Dict[str, Any]:
+def list_sessions(owner: Optional[str] = None) -> Dict[str, Any]:
+    owner = _owner(owner)
     if _rpc_enabled():
-        return _rpc_call("list")
+        return _rpc_call("list", owner=owner)
     with _LOCK:
         _reap_locked()
         sessions = [
@@ -659,15 +724,18 @@ def list_sessions() -> Dict[str, Any]:
                 "age_seconds": int(time.time() - s.created_at),
             }
             for s in _SESSIONS.values()
+            if s.owner == owner
         ]
     return {"success": True, "active_sessions": len(sessions), "sessions": sessions}
 
 
-def stop(session_id: str) -> Dict[str, Any]:
+def stop(session_id: str, owner: Optional[str] = None) -> Dict[str, Any]:
+    owner = _owner(owner)
     if _rpc_enabled():
-        return _rpc_call("stop", session_id=session_id)
+        return _rpc_call("stop", session_id=session_id, owner=owner)
     with _LOCK:
-        ok = _stop_locked(session_id)
+        session = _SESSIONS.get(session_id)
+        ok = session is not None and session.owner == owner and _stop_locked(session_id)
     if not ok:
         return {"success": False, "error": f"Unknown session '{session_id}'"}
     return {"success": True, "stopped": session_id}

@@ -280,8 +280,12 @@ def generate_payloads(
     technique: Optional[str] = None,
     max_payloads: int = 20,
     collaborator_url: Optional[str] = None,
+    allow_oob: bool = True,
 ) -> Dict:
     """Return payloads for a given vulnerability type.
+
+    ``allow_oob=False`` (an agent run without the OOB grant) never provisions an
+    Interactsh session; COLLABORATOR placeholders are left as they are.
 
     Args:
         vuln_type: One of sqli, xss, ssti, cmdi, path_traversal, xxe, ssrf,
@@ -324,7 +328,7 @@ def generate_payloads(
 
     oob_meta = None
     needs_oob = any("COLLABORATOR" in p for p in payloads)
-    if needs_oob and not collaborator_url:
+    if needs_oob and not collaborator_url and allow_oob:
         try:
             from app.services.interactsh_service import ensure_session
 
@@ -350,6 +354,9 @@ def generate_payloads(
         out["reference_url"] = "https://github.com/swisskyrepo/PayloadsAllTheThings/tree/master/SQL%20Injection"
     if collaborator_url:
         out["collaborator_url"] = collaborator_url
+    elif needs_oob and not allow_oob:
+        out["oob_note"] = ("Out-of-band callbacks are not authorized for this run; "
+                           "COLLABORATOR placeholders were left unfilled.")
     if oob_meta and oob_meta.get("success"):
         out["interactsh"] = {
             "session_id": oob_meta.get("session_id"),

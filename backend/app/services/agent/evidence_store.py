@@ -720,7 +720,13 @@ class EvidenceStore:
     ) -> str:
         run = verification_run.get()
         actor_fp = ""
+        traffic_meta: dict = {}
         if kind == "http_exchange" and isinstance(payload, dict):
+            # q2: cookie/JWT/login shape and secret kinds, before redaction
+            # blanks them (hashes, flags and kinds only; traffic_meta.py).
+            from app.services.agent.traffic_meta import safe_compute
+
+            traffic_meta = safe_compute(payload, self.namespace)
             # g1: keyed fingerprint of the credential header values, taken
             # before redaction blanks them, so the traffic analyzers can tell
             # actors apart without ever holding a credential.
@@ -758,6 +764,7 @@ class EvidenceStore:
             "verifier_run_id": verifier_run_id or (run.id if run else ""),
             "finding_id": str(finding_id or ""),
             **({"actor_fp": actor_fp} if actor_fp else {}),
+            **({"traffic_meta": traffic_meta} if traffic_meta else {}),
             "success": bool(success),
             "created_at": time.time(),
             "run_id": run.id if run else "",

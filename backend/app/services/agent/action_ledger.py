@@ -172,6 +172,13 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         db.commit()
         notify = (row.organization_id, row.objective, row.session_id)
     try:
+        # q2: the run is over; stop watching its collaborator session.
+        from app.services.agent.oob_late import stop_run as _stop_oob_watch
+
+        _stop_oob_watch(notify[0], notify[2], reason=f"run {status}")
+    except Exception:
+        logger.debug("late OOB watch stop skipped", exc_info=True)
+    try:
         # f4a: a slot is free; wake this process's run queue admission.
         from app.services.agent.run_queue import kick
 
