@@ -114,10 +114,23 @@ def scan_injection(text: str) -> ShieldReport:
     return report
 
 
+# Any closing-tag lookalike for the outer fence, in any case or spacing, with
+# or without a suffix or attributes (</UNTRUSTED_DATA>, < /untrusted_data >).
+_CLOSE_LIKE = re.compile(r"<\s*/\s*untrusted_data[^>]*>", re.IGNORECASE)
+
+
 def fence(text: str) -> str:
-    safe = neutralize_markers(text.replace(_CLOSE, "<​/untrusted_data>"))
+    """Fence content that carries a detected injection.
+
+    The nonce markers are the real boundary, and the notice says so; the outer
+    ``<untrusted_data>`` tags are kept for readability. Closing-tag lookalikes
+    are escaped with a zero-width space, and marker text is neutralised, so
+    the target can close neither early.
+    """
     nonce = secrets.token_hex(8)
-    return (f"{FENCE_HEADER}\n{_OPEN}\n{_begin(nonce)}\n{safe}\n{_end(nonce)}\n{_CLOSE}")
+    safe = neutralize_markers(_CLOSE_LIKE.sub(lambda m: "<\u200b" + m.group(0)[1:], text))
+    return (f"{FENCE_HEADER}\n{BOUNDARY_NOTICE.format(nonce=nonce)}\n{_OPEN}\n"
+            f"{_begin(nonce)}\n{safe}\n{_end(nonce)}\n{_CLOSE}")
 
 
 # ---------------------------------------------------------------------------
