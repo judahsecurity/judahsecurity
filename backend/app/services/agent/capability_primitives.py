@@ -6,10 +6,18 @@ Adapted from the capability-primitive idea in CyberStrikeAI (Apache-2.0,
 A finding is recorded twice in a tester's head: as a vulnerability, and as a
 *capability* it grants ("I can read files under /var/www", "I can make the
 victim's browser send a request"). Several low-severity capabilities often add
-up to real impact even when no single one does. This module maps proven brain
-hypotheses (and stored credentials) to primitives, then checks a fixed set of
-combination patterns. A satisfied pattern becomes a chain hypothesis card;
+up to real impact even when no single one does. This module maps verified results
+(confirmed finding candidates first, then proven hypotheses, then stored
+credentials) to primitives, then checks a fixed set of combination patterns. A satisfied pattern becomes a chain hypothesis card;
 a pattern missing exactly one primitive is returned as a "one step away" lead.
+
+Primitives come from the verified candidate's explicit vulnerability class
+whenever there is one. Free text is only a fallback for proven hypotheses
+without a confirmed candidate, and a keyword there counts only when it is not
+negated or hedged ("no API key exposed", "potential SSRF", "RCE not
+confirmed"). The negation filter follows ARTEX's chain perceptor
+(github.com/BaaRai/ARTEX, agent/chain_perceptor.go); independent
+implementation.
 
 Everything here is a hypothesis. A chain is proven only when each step has its
 own execution receipt and the chain is filed through the normal finding gate.
@@ -40,6 +48,7 @@ WRITE_FIELD = "write_field"        # mass assignment / unauth settings write
 TEMPLATE_EVAL = "template_eval"    # SSTI expression evaluation
 COMMAND_EXEC = "command_exec"      # proven command execution
 HOST_POISON = "host_poison"        # Host header controls generated links
+UPLOAD = "upload"                  # attacker-chosen file stored by the server
 
 # Text signals -> primitives. Checked against title + evidence of proven
 # hypotheses. Class names come from proof_policy.inferred_vulnerability_class.
@@ -60,7 +69,57 @@ _CLASS_PRIMITIVES: Dict[str, Tuple[str, ...]] = {
     "command_injection": (COMMAND_EXEC,),
     "account_enumeration": (USER_LIST,),
     "exposure": (SOURCE_OR_CONFIG,),
+    "file_upload": (UPLOAD,),
 }
+
+# Candidate classes and test types spelled other ways -> _CLASS_PRIMITIVES keys.
+_CLASS_ALIASES: Dict[str, str] = {
+    "sqli": "sql_injection", "sql": "sql_injection", "blind_sqli": "sql_injection",
+    "nosqli": "nosql", "nosql_injection": "nosql",
+    "reflected_xss": "xss", "stored_xss": "xss", "dom_xss": "xss",
+    "idor": "authorization", "bola": "authorization", "bfla": "authorization",
+    "authz": "authorization", "access_control": "authorization",
+    "broken_access_control": "authorization", "privilege_escalation": "authorization",
+    "cmdi": "command_injection", "rce": "command_injection", "os_command_injection": "command_injection",
+    "lfi": "path_traversal", "file_read": "path_traversal", "directory_traversal": "path_traversal",
+    "redirect": "open_redirect", "upload": "file_upload", "unsafe_file_upload": "file_upload",
+    "cors_misconfiguration": "cors", "cors_credentialed": "cors",
+    "user_enumeration": "account_enumeration", "information_disclosure": "exposure",
+    "server_side_template_injection": "ssti", "server_side_request_forgery": "ssrf",
+}
+
+# A keyword preceded by one of these (within three words) is negated or hedged.
+_NEGATED_BEFORE = re.compile(
+    r"\b(?:no|not|non|none|without|absence of|lack of|lacks|lacking|unable to|failed to|"
+    r"fails to|could not|couldn't|cannot|can't|did not|didn't|does not|doesn't|do not|"
+    r"don't|never|potential|potentially|possible|possibly|suspected|speculative|"
+    r"theoretical|theoretically|hypothetical|alleged|unconfirmed|unverified|unproven|"
+    r"ruled out|refuted|disproven|false positive(?: for| of| on)?|rather than|instead of|"
+    r"may|might|could)\b(?:\W+\w+){0,3}\W*$",
+    re.IGNORECASE,
+)
+# ... or followed by one of these (within three words).
+_NEGATED_AFTER = re.compile(
+    r"^\W*(?:\w+\W+){0,3}?(?:not|never|ruled out|unconfirmed|unverified|unproven|"
+    r"unexploitable|unlikely|refuted|disproven|false positive|absent|blocked|mitigated)\b",
+    re.IGNORECASE,
+)
+
+
+def affirmed(pattern: str, text: str) -> bool:
+    """True when ``pattern`` occurs at least once without negation or hedging."""
+    for match in re.finditer(pattern, text or "", re.IGNORECASE):
+        before = text[max(0, match.start() - 60):match.start()]
+        after = text[match.end():match.end() + 60]
+        if _NEGATED_BEFORE.search(before) or _NEGATED_AFTER.search(after):
+            continue
+        return True
+    return False
+
+
+def normalize_class(value: str) -> str:
+    key = (value or "").strip().lower().replace(" ", "_").replace("-", "_")
+    return _CLASS_ALIASES.get(key, key)
 
 _KEYWORD_PRIMITIVES: Tuple[Tuple[str, str], ...] = (
     (r"\b(idor|bola|other user'?s|cross[- ]tenant)\b", OTHER_OBJECT),
@@ -148,6 +207,30 @@ PATTERNS: Tuple[ChainPattern, ...] = (
                  "known accounts plus Host poisoning sends reset links to an attacker host",
                  "Trigger a reset for your own test account with a poisoned Host; observe "
                  "the link domain in the received email or an Interactsh hit.", "auth_logic"),
+    # Single-step escalations from one verified primitive (ARTEX chain rules
+    # lfi_to_secret_or_rce, ssrf_to_internal_pivot, sqli_to_auth_or_exec,
+    # upload_to_exec_or_xss).
+    ChainPattern("read_to_secrets", frozenset({READ_FILE}),
+                 "file read exposes application config or signing secrets",
+                 "Read app config/env files the read primitive reaches (.env, framework "
+                 "settings, /proc/self/environ). If a signing secret appears, forge a session "
+                 "for your own test user only and read one resource with it.",
+                 "server_injection"),
+    ChainPattern("ssrf_to_internal", frozenset({SERVER_FETCH}),
+                 "SSRF reaches cloud metadata or internal admin APIs",
+                 "Within declared scope, fetch the cloud metadata service and localhost admin "
+                 "ports with read-only GETs; show a response that is not reachable from "
+                 "outside. Do not use any credential it returns.", "ssrf"),
+    ChainPattern("sqli_to_auth", frozenset({READ_DATA}),
+                 "injection reaches authentication data or bypasses login",
+                 "Read the users/session/token table's column names and one non-secret field, "
+                 "then test the login query for a Boolean bypass with your own test account.",
+                 "sqli"),
+    ChainPattern("upload_to_exec_or_xss", frozenset({UPLOAD}),
+                 "uploaded file is served as active content or executed",
+                 "Upload a harmless marker file testing extension/MIME bypass, filename "
+                 "traversal and SVG/HTML content; show it runs as script in the app origin or "
+                 "echoes a server-side marker. Delete it afterwards.", "file_upload"),
     ChainPattern("template_to_exec", frozenset({TEMPLATE_EVAL}),
                  "template evaluation reaches code execution",
                  "Show a deterministic arithmetic or environment read through the template "
@@ -156,32 +239,70 @@ PATTERNS: Tuple[ChainPattern, ...] = (
 )
 
 
-def primitives_from_text(text: str) -> Set[str]:
+def primitives_from_text(text: str, *, evidence: str = "") -> Set[str]:
+    """Primitives a claim names.
+
+    ``text`` is the claim (a title): its class counts when the claim is not
+    hedged. ``evidence`` is prose about the result: only affirmed keywords count.
+    """
     from types import SimpleNamespace
 
-    from app.services.agent.proof_policy import inferred_vulnerability_class
+    from app.services.agent.proof_policy import _CLAIM_PATTERNS
 
     found: Set[str] = set()
     blob = text or ""
-    try:
-        klass = inferred_vulnerability_class(SimpleNamespace(title=blob, description=""))
-    except Exception:
-        klass = ""
-    found.update(_CLASS_PRIMITIVES.get(klass, ()))
-    lowered = blob.lower()
+    for name, pattern in _CLAIM_PATTERNS:
+        if affirmed(pattern, blob):
+            found.update(_CLASS_PRIMITIVES.get(name, ()))
+            break
+    combined = f"{blob} {evidence or ''}"
     for pattern, primitive in _KEYWORD_PRIMITIVES:
-        if re.search(pattern, lowered):
+        if affirmed(pattern, combined):
             found.add(primitive)
     return found
 
 
+def _field(row, name: str) -> str:
+    value = row.get(name) if isinstance(row, dict) else getattr(row, name, "")
+    return str(value or "")
+
+
+def candidate_primitives(candidate) -> Set[str]:
+    """Primitives a confirmed candidate grants, from its explicit class first."""
+    for value in (_field(candidate, "vulnerability_class"), _field(candidate, "test_type")):
+        cls = normalize_class(value)
+        if cls in _CLASS_PRIMITIVES:
+            found = set(_CLASS_PRIMITIVES[cls])
+            # The title may name what an exposure leaked (a key, an admin panel).
+            for pattern, primitive in _KEYWORD_PRIMITIVES:
+                if affirmed(pattern, _field(candidate, "title")):
+                    found.add(primitive)
+            return found
+    return primitives_from_text(_field(candidate, "title"))
+
+
 def brain_primitives(brain) -> Dict[str, List[str]]:
-    """Primitive -> ids of the proven hypotheses (or credentials) providing it."""
+    """Primitive -> ids of the verified results (or credentials) providing it.
+
+    Confirmed candidates come first and speak for their hypothesis; a proven
+    hypothesis without one falls back to negation-filtered text.
+    """
     held: Dict[str, List[str]] = {}
-    for hyp in getattr(brain, "hypotheses", []) or []:
-        if getattr(hyp, "status", "") != "proven":
+    spoken_for: Set[str] = set()
+    for cand in getattr(brain, "candidates", []) or []:
+        if _field(cand, "status") != "confirmed":
             continue
-        for primitive in primitives_from_text(f"{hyp.title} {hyp.evidence}"):
+        hyp_id = _field(cand, "hypothesis_id")
+        source = hyp_id or f"candidate:{_field(cand, 'id')}"
+        if hyp_id:
+            spoken_for.add(hyp_id)
+        for primitive in candidate_primitives(cand):
+            if source not in held.setdefault(primitive, []):
+                held[primitive].append(source)
+    for hyp in getattr(brain, "hypotheses", []) or []:
+        if getattr(hyp, "status", "") != "proven" or hyp.id in spoken_for:
+            continue
+        for primitive in primitives_from_text(hyp.title, evidence=hyp.evidence):
             held.setdefault(primitive, []).append(hyp.id)
     for index, cred in enumerate(getattr(brain, "credentials", []) or []):
         if getattr(cred, "valid_on", None):
@@ -203,7 +324,7 @@ def evaluate_patterns(held: Iterable[str]) -> Tuple[List[ChainPattern], List[Tup
 
 def queue_chain_hypotheses(brain, *, target: str = "") -> Dict[str, list]:
     """Add chain cards for satisfied patterns. Idempotent per pattern id."""
-    from app.services.agent.engagement_brain import Hypothesis
+    from app.services.agent.engagement_brain import Hypothesis, add_hypothesis
 
     held = brain_primitives(brain)
     complete, near = evaluate_patterns(held)
@@ -231,7 +352,7 @@ def queue_chain_hypotheses(brain, *, target: str = "") -> Dict[str, list]:
             parent_finding=",".join(parents)[:500],
             methodology_id=marker,
         )
-        brain.hypotheses.append(hyp)
+        add_hypothesis(brain, hyp)
         queued.append(hyp)
     return {
         "primitives": {k: v[:5] for k, v in sorted(held.items())},

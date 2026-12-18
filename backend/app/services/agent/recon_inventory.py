@@ -123,7 +123,7 @@ def record_recon_inventory(
 ) -> Dict[str, Any]:
     """Store inventory + ranked ideas on ``brain``; return what was added."""
     from app.services.agent.coverage_cells import _new_cell, migrate_coverage_cells
-    from app.services.agent.engagement_brain import Hypothesis, _hyp_id
+    from app.services.agent.engagement_brain import Hypothesis, _hyp_id, add_hypothesis
 
     target = str(target or getattr(brain, "target", "") or "").strip()
     if not target:
@@ -162,7 +162,7 @@ def record_recon_inventory(
         parameter = _clean(idea.get("parameter"), 80)
         hid = _hyp_id(target, "recon", title, path, parameter)
         if hid not in existing_hyp:
-            brain.hypotheses.append(Hypothesis(
+            add_hypothesis(brain, Hypothesis(
                 id=hid,
                 title=title,
                 assumption=_clean(idea.get("rationale") or idea.get("evidence")),

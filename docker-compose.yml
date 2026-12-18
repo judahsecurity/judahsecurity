@@ -408,10 +408,13 @@ services:
     security_opt: ["no-new-privileges:true"]
     # Headroom for sandbox_browser jobs (headless Chromium).
     pids_limit: 512
-    mem_limit: 2g
+    # 2g was not enough for a headless Chromium job beside shell jobs; jobs
+    # died mid-run (RemoteDisconnected). Browser jobs also run one at a time.
+    mem_limit: 3g
     cpus: 1.0
     environment:
       - PROBE_RUNNER_TOKEN=${PROBE_RUNNER_TOKEN:-}
+      - PROBE_MAX_BROWSER_JOBS=${PROBE_MAX_BROWSER_JOBS:-1}
       # Recorded in each job's provenance receipt as the toolbox the job ran
       # against. Set to the pinned image digest in production.
       - PROBE_IMAGE_REF=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}

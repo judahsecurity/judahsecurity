@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
-from app.services.agent.engagement_brain import EngagementBrain, Hypothesis
+from app.services.agent.engagement_brain import EngagementBrain, Hypothesis, add_hypothesis
 from app.services.takeover_scanner_service import _match_fingerprint
 
 
@@ -113,7 +113,7 @@ def ingest_event(brain: EngagementBrain, event: dict[str, Any]) -> bool:
         return True
     hid = _id("observation", key, specialist)
     if not any(h.id == hid for h in brain.hypotheses):
-        brain.hypotheses.append(Hypothesis(
+        add_hypothesis(brain, Hypothesis(
             id=hid, title=title, assumption=assumption, test=test,
             pass_criteria=passed, kill_criteria=killed, specialist=specialist,
             status="open", priority=priority, target=event["target"],

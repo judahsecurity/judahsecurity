@@ -140,6 +140,23 @@ def build_chat_model(
     return llm
 
 
+def _model_pins_temperature(provider: str, model: str) -> bool:
+    """True for models that reject any temperature but their own default.
+
+    Kimi K2.5+/K3 in thinking mode answer HTTP 400 "invalid temperature: only 1
+    is allowed for this model"; OpenAI reasoning models (o-series, gpt-5) reject
+    non-default temperatures too. For these the caller's temperature is dropped
+    so the provider default applies.
+    """
+    name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    if not name:
+        return False
+    if provider == ExternalService.KIMI or name.startswith("kimi"):
+        return (name.startswith(("kimi-k3", "kimi-k2.5", "kimi-k2-5"))
+                or "thinking" in name)
+    return name.startswith(("o1", "o3", "o4", "gpt-5"))
+
+
 def _construct(
     provider: str,
     model: str,
@@ -152,6 +169,8 @@ def _construct(
 ) -> BaseChatModel:
     # Common kwargs; drop None so provider defaults apply (e.g. reasoning models
     # that reject an explicit temperature).
+    if temperature is not None and _model_pins_temperature(provider, model):
+        temperature = None
     common: dict = {"timeout": timeout, "max_retries": max_retries}
     if temperature is not None:
         common["temperature"] = temperature

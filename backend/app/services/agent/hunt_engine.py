@@ -91,8 +91,6 @@ Return ONLY JSON:
   "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": "",
   "after": ""}}]}}
 
-Assessment objective: {objective}
-
 Facts (id, summary, confidence, negative, source, from_task):
 {facts}
 
@@ -101,6 +99,8 @@ Your to-do list from earlier rounds:
 
 Current state:
 {overview}
+{rejected}
+Goal (restated last; every task must serve it): {objective}
 """
 
 WORKER_RULES = """Worker rules:
@@ -622,6 +622,12 @@ class HuntEngine:
         self.intents: List[Intent] = []
         self.rounds = 0
         self.rejected: List[Dict[str, str]] = []
+        self._last_rejected: List[Dict[str, str]] = []
+        # One immediate re-plan when a round queues nothing without "done"
+        # (ARTEX's report_planning_wait recovery); reset when work is queued.
+        self._recovered = False
+        self.recoveries = 0
+        self._recovery_note = ""
         self.stop_reason = ""
         self._queue: asyncio.Queue[Intent] = asyncio.Queue()
         self._wake = asyncio.Event()
@@ -795,7 +801,22 @@ class HuntEngine:
             facts=self._facts_view(), todo=self._todo_view(),
             next_id=f"T{len(self.intents) + 1}",
             overview=self._overview(self.prior_routes[-10:] + self.intents),
+            rejected=self._rejected_view(),
         )
+
+    def _rejected_view(self) -> str:
+        """Last round's rejected tasks, and the recovery note, for the planner.
+
+        Without this the planner never learns why its tasks were refused, and a
+        round of only rejected tasks reads to the loop as "nothing to do".
+        """
+        lines = []
+        if self._last_rejected:
+            lines.append("\nRejected in your last round (fix the reason or drop the task):")
+            lines += [f"- {r['title'][:120]}: {r['reason']}" for r in self._last_rejected[:8]]
+        if self._recovery_note:
+            lines.append("\n" + self._recovery_note)
+        return "\n".join(lines)
 
     def _accept(self, row: Dict[str, Any]) -> Optional[Intent]:
         title = str(row.get("title") or "").strip()[:200]
@@ -971,7 +992,9 @@ class HuntEngine:
         except Exception as exc:
             logger.warning("hunt planner round failed: %s", type(exc).__name__)
             return 0
+        self._recovery_note = ""
         plan = parse_plan(text)
+        rejected_before = len(self.rejected)
         for intent_id in plan["cancel"]:
             task = self._running.get(intent_id)
             if task is not None:
@@ -989,6 +1012,9 @@ class HuntEngine:
             self.todo = plan["todo"]
         if plan["done"]:
             self._planner_done = True
+        self._last_rejected = self.rejected[rejected_before:]
+        if added:
+            self._recovered = False
         return added
 
     def _out_of_time(self) -> bool:
@@ -1011,6 +1037,19 @@ class HuntEngine:
             if halt:
                 self.stop_reason = halt
                 break
+            if (not busy and idle_rounds >= 1 and not self._planner_done
+                    and not self._recovered and self.rounds < self.max_rounds):
+                # The planner queued nothing and did not say it is done: one
+                # immediate re-plan, told so, before the hunt goes idle.
+                self._recovered = True
+                self.recoveries += 1
+                self._recovery_note = (
+                    "Your last round queued no task and did not set \"done\". Nothing is "
+                    "running. Either send at least one task grounded in a fact (fixing any "
+                    "rejection above), or set \"done\": true if every direction is covered.")
+                added = await self._plan_round()
+                idle_rounds = 0 if added else idle_rounds + 1
+                continue
             if not busy and (self._planner_done or idle_rounds >= 1
                              or self.rounds >= self.max_rounds):
                 # Open-ended: new leads reopen a finished or idle plan.
@@ -1117,6 +1156,8 @@ class HuntEngine:
             "tasks": [i.brief() for i in self.intents],
             "by_status": by_status,
             "rejected": self.rejected[:20],
+            "rejected_total": len(self.rejected),
+            "recoveries": self.recoveries,
             "facts": [f.brief() for f in self.facts][-60:],
             "todo": list(self.todo),
             "stop_reason": self.stop_reason,

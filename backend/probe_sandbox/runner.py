@@ -39,6 +39,10 @@ MAX_COMMAND_BYTES = 8000
 SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+# Headless Chromium is the memory-heavy job type. Two at once (plus shell
+# jobs) can exhaust the container's memory, killing every job in flight.
+MAX_BROWSER_JOBS = max(1, int(os.environ.get("PROBE_MAX_BROWSER_JOBS", "1")))
+_browser_slots = threading.BoundedSemaphore(MAX_BROWSER_JOBS)
 
 # Per-task workspaces: a hunt task's sandbox_shell calls share one directory,
 # so scripts, cookies and downloaded files survive between commands (each
@@ -417,7 +421,12 @@ class Handler(BaseHTTPRequestHandler):
         if ca_pem and not ca_pem.startswith("-----BEGIN CERTIFICATE-----"):
             self._json(400, {"error": "invalid CA certificate"})
             return
+        if browser and not _browser_slots.acquire(timeout=60):
+            self._json(503, {"error": "runner busy", "detail": "a browser job is already running"})
+            return
         if not _slots.acquire(timeout=30):
+            if browser:
+                _browser_slots.release()
             self._json(503, {"error": "runner busy"})
             return
         try:
@@ -426,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
                                        browser=browser))
         finally:
             _slots.release()
+            if browser:
+                _browser_slots.release()
 
 
 def main() -> None:

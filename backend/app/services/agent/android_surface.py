@@ -759,7 +759,7 @@ def static_risks(surface: Dict[str, Any]) -> List[Dict[str, Any]]:
 def ingest_surface(brain: Any, surface: Dict[str, Any], *, scope_hosts: Iterable[str],
                    evidence_ref: str = "") -> Dict[str, Any]:
     """In-scope hosts/endpoints -> observations and cards; the rest is intel only."""
-    from app.services.agent.engagement_brain import Hypothesis, _hyp_id
+    from app.services.agent.engagement_brain import Hypothesis, _hyp_id, add_hypothesis
     from app.services.agent.recon_observation_adapter import _allowed, ingest_event, observation_event
 
     scope_hosts = tuple(scope_hosts)
@@ -810,7 +810,7 @@ def ingest_surface(brain: Any, surface: Dict[str, Any], *, scope_hosts: Iterable
         hid = _hyp_id("android_surface", package, secret["kind"], secret["sha256"])
         if hid in existing:
             continue
-        brain.hypotheses.append(Hypothesis(
+        admitted = add_hypothesis(brain, Hypothesis(
             id=hid, title=f"Embedded {secret['kind']} in {package}",
             assumption="A credential shipped in the APK may grant access to a backend",
             test=("Identify the service the key belongs to and check, with the operator-enabled "
@@ -822,7 +822,7 @@ def ingest_surface(brain: Any, surface: Dict[str, Any], *, scope_hosts: Iterable
                      f"{', '.join(secret['sources'][:2])}",
             source="recon"))
         existing.add(hid)
-        cards += 1
+        cards += int(admitted)
     brain.recon_observations.append({
         "kind": "android_surface", "id": f"android:{(surface.get('apk') or {}).get('sha256', '')[:16]}",
         "dedupe_key": f"android:{(surface.get('apk') or {}).get('sha256', '')}",

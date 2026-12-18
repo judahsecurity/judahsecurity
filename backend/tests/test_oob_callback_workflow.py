@@ -186,4 +186,8 @@ def test_location_aliases_and_a_useful_error():
     assert data == {"webhook": "https://f.oast.test"}
     with pytest.raises(ValueError, match="ENTITY x SYSTEM"):
         _inject_callback(url="https://app.test/x", payload_url="u", location="raw", field="",
-                         headers={}, body="<a>1</a>")
+                         headers={}, body="id=1")
+    # Plain XML is no longer an error: the workflow builds the entity itself.
+    _u, _h, built = _inject_callback(url="https://app.test/x", payload_url="u", location="raw",
+                                     field="", headers={}, body="<a>1</a>")
+    assert '<!ENTITY prowl SYSTEM "u">' in built and "<a>&prowl;</a>" in built

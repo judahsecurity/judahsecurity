@@ -31,6 +31,11 @@ class VerificationRun:
     nonce: str
 
 
+# The hypothesis the running specialist was assigned. Evidence recorded while
+# it is set (sandbox probes, replays) is tagged with it, so that specialist can
+# later cite its own exchanges to close the hypothesis.
+current_hypothesis_id: ContextVar[str] = ContextVar("current_hypothesis_id", default="")
+
 verification_run: ContextVar[VerificationRun | None] = ContextVar(
     "verification_run", default=None
 )
@@ -353,7 +358,16 @@ class EvidenceStore:
         finding_id: str = "",
         success: bool = True,
     ) -> str:
+        hypothesis_id = hypothesis_id or current_hypothesis_id.get()
         run = verification_run.get()
+        # Redaction erases JWTs and known secret formats: read their passive
+        # markers (kinds and hashes, never values) from the raw payload first.
+        try:
+            from app.services.agent.passive_signals import raw_markers
+
+            passive = raw_markers(payload)
+        except Exception:
+            passive = []
         clean = redact_artifact(payload)
         encoded = json.dumps(clean, default=str, sort_keys=True)
         truncated = len(encoded.encode()) > 2 * 1024 * 1024
@@ -387,6 +401,7 @@ class EvidenceStore:
             "revision": run.revision if run else 0,
             "sha256": hashlib.sha256(encoded.encode()).hexdigest(),
             "payload": clean,
+            "passive": passive,
             "truncated": truncated,
             "size_bytes": len(json.dumps(clean, default=str).encode()),
             "storage_sha256": hashlib.sha256(

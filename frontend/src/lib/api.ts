@@ -1343,6 +1343,9 @@ class ApiClient {
     organization_id?: number; 
     asset_id?: number;
     severity?: string;
+    status?: string;
+    search?: string;
+    demonstrated?: boolean;
     /** OPES priority category — preferred over scanner severity for triage filters */
     opes_category?: string;
     detected_by?: string;

@@ -97,8 +97,17 @@ class LoopVerdict:
     count: int
     error: str = ""
     route: str = ""
+    # The last answer, quoted in the refusal so a caller that never saw it
+    # (another specialist in the same engagement) still gets the result.
+    last_output: str = ""
 
     def message(self) -> str:
+        text = self._message()
+        if self.last_output:
+            text += f" Last answer: {self.last_output[:1500]}"
+        return text
+
+    def _message(self) -> str:
         if self.kind == "sweep_loop":
             return (
                 f"SWEEP GUARD: {self.tool} sent {self.count} different inputs to {self.route} "
@@ -158,6 +167,7 @@ def check_before_call(
     history: Iterable[Attempt],
     *,
     threshold: Optional[int] = None,
+    no_progress: bool = True,
 ) -> Optional[LoopVerdict]:
     """Return a verdict when ``tool(args)`` should not be sent again.
 
@@ -166,11 +176,15 @@ def check_before_call(
     unbroken: one success (for failures) or one different answer resets it.
     Then the sweep guard (``check_sweep``): the same tool and route with
     varying values and one unchanging answer.
+
+    ``no_progress=False`` skips the identical-success check; it is for
+    engagement-wide history, where the caller may not have seen the answer.
     """
     if not tool:
         return None
     history = list(history or [])
-    verdict = _check_repeat(tool, args, history, threshold=threshold) if loop_guard_enabled() else None
+    verdict = (_check_repeat(tool, args, history, threshold=threshold, no_progress=no_progress)
+               if loop_guard_enabled() else None)
     if verdict is None:
         verdict = check_sweep(tool, args, history)
     return verdict
@@ -182,6 +196,7 @@ def _check_repeat(
     history: Iterable[Attempt],
     *,
     threshold: Optional[int] = None,
+    no_progress: bool = True,
 ) -> Optional[LoopVerdict]:
     limit = threshold or repeat_threshold()
     signature = call_signature(tool, args)
@@ -198,13 +213,23 @@ def _check_repeat(
         return None
 
     # No progress: identical successful answers to a non-polling call.
-    if tool in POLL_EXEMPT_TOOLS:
+    # Evidence ids, nonces and timings differ on every call, so they are
+    # stripped first; otherwise two identical answers never compare equal.
+    if not no_progress or tool in POLL_EXEMPT_TOOLS:
         return None
     if all(a.success for a in tail):
-        outputs = {_digest(_norm_result(a.output, 4000)) for a in tail}
+        outputs = {_stable_output(a.output) for a in tail}
         if len(outputs) == 1 and tail[-1].output:
             return LoopVerdict("no_progress", tool, _run_length(same, failed=False))
     return None
+
+
+def _stable_output(text: Any) -> str:
+    """Digest of an answer with per-call noise (ids, nonces, timings) removed."""
+    text = str(text or "")[:8000]
+    for pattern in _NOISE:
+        text = pattern.sub("<n>", text)
+    return _digest(_norm_result(text, 4000))
 
 
 def _run_length(same: list[Attempt], *, failed: bool) -> int:
@@ -213,7 +238,7 @@ def _run_length(same: list[Attempt], *, failed: bool) -> int:
     for attempt in reversed(same):
         if attempt.success == failed:
             break
-        key = _norm_result(attempt.error or attempt.output) if failed else _digest(_norm_result(attempt.output, 4000))
+        key = _norm_result(attempt.error or attempt.output) if failed else _stable_output(attempt.output)
         if last_key is not None and key != last_key:
             break
         last_key = key
@@ -413,7 +438,36 @@ def check_sweep(
         if _sweep_key(attempt) != keys[0]:
             break
         count += 1
-    return LoopVerdict("sweep_loop", tool, count, route=route)
+    return LoopVerdict("sweep_loop", tool, count, route=route,
+                       last_output=_norm_result(tail[-1].output or tail[-1].error, 1500))
+
+
+# ---------------------------------------------------------------------------
+# Engagement-wide history: every specialist of one assessment shares it.
+# ---------------------------------------------------------------------------
+
+ENGAGEMENT_HISTORY_LIMIT = 2000
+
+
+def engagement_history(holder: Any) -> list[Attempt]:
+    """Calls already made in this engagement, kept on the shared tools manager."""
+    history = getattr(holder, "_loop_guard_history", None) if holder is not None else None
+    return list(history) if isinstance(history, list) else []
+
+
+def record_engagement_attempts(holder: Any, attempts: Iterable[Attempt]) -> None:
+    if holder is None:
+        return
+    history = getattr(holder, "_loop_guard_history", None)
+    if not isinstance(history, list):
+        history = []
+        try:
+            setattr(holder, "_loop_guard_history", history)
+        except Exception:
+            return
+    history.extend(a for a in attempts if a.tool and not a.error.startswith("loop_guard:"))
+    if len(history) > ENGAGEMENT_HISTORY_LIMIT:
+        del history[: len(history) - ENGAGEMENT_HISTORY_LIMIT]
 
 
 __all__ = [
@@ -425,6 +479,8 @@ __all__ = [
     "call_signature",
     "check_before_call",
     "check_sweep",
+    "engagement_history",
+    "record_engagement_attempts",
     "loop_guard_enabled",
     "repeat_threshold",
     "sweep_guard_enabled",

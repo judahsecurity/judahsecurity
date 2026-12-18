@@ -167,9 +167,33 @@ def normalize_refs(refs: Any, *, default_role: str = "proof") -> Tuple[List[Dict
             "evidence_id": evidence_id,
             "role": role,
             "note": str(item.get("note") or "")[:MAX_NOTE_CHARS],
-            "indicator": str(item.get("indicator") or "")[:MAX_INDICATOR_CHARS],
+            "indicator": str(item.get("indicator") or "").strip()[:MAX_INDICATOR_CHARS],
         })
     return out, errors
+
+
+def indicator_missing(snapshot: Mapping[str, Any], indicator: str) -> str:
+    """Why ``indicator`` is not proven by ``snapshot``; "" when it appears verbatim.
+
+    A retest calls the finding fixed when the indicator is absent from the
+    replay (finding_retest.judge_replay), so an indicator the proof response
+    never contained would report a live issue as fixed. The indicator must be
+    quoted from the recorded response itself, as ARTEX requires of evidence
+    quotes (server/finding_verification.go).
+    """
+    if not indicator:
+        return ""
+    if is_http(snapshot):
+        haystack = str((snapshot["content"].get("response") or {}).get("body") or "")
+    else:
+        haystack = json.dumps(snapshot.get("content"), default=str, ensure_ascii=False)
+    if indicator in haystack:
+        return ""
+    hint = " (the stored body is truncated; quote from its first 256 KiB)" if snapshot.get("truncated") else ""
+    return (
+        f"{snapshot.get('evidence_id')}: the indicator does not appear verbatim in the "
+        f"recorded proof response{hint}. Quote text the response actually contains."
+    )
 
 
 def bind_evidence(
@@ -198,6 +222,11 @@ def bind_evidence(
             errors.append(f"{ref['evidence_id']}: not an execution record in this run")
             continue
         snapshot = snapshot_from_record(record)
+        if ref["role"] == "proof":
+            missing = indicator_missing(snapshot, ref.get("indicator", ""))
+            if missing:
+                errors.append(missing)
+                continue
         if snapshot["sha256"] in existing:
             continue
         existing.add(snapshot["sha256"])

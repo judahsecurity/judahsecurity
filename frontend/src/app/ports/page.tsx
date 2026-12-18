@@ -815,7 +815,7 @@ export default function PortsPage() {
                         <span className="text-muted-foreground text-xs">-</span>
                       ) : port.finding_id ? (
                         <Link 
-                          href={`/findings?id=${port.finding_id}`}
+                          href={`/vulnerabilities?id=${port.finding_id}`}
                           className="inline-flex items-center gap-1 text-primary hover:underline text-sm"
                         >
                           <Shield className="h-3 w-3" />
@@ -824,7 +824,7 @@ export default function PortsPage() {
                         </Link>
                       ) : port.is_risky ? (
                         <Link 
-                          href={`/findings?search=port+${port.port}`}
+                          href={`/vulnerabilities?search=port+${port.port}`}
                           className="inline-flex items-center gap-1 text-orange-400 hover:underline text-sm"
                           title="Search for related findings"
                         >

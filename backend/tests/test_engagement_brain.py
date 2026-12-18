@@ -699,3 +699,191 @@ def test_ml_pipeline_rbac_queues_train_delete_without_destroying_models():
     tests = " ".join(h.test.lower() for h in created)
     assert "train" in tests or "celery" in tests
     assert "do not delete" in tests or "production" in tests
+
+# --- Phase 1 (docs/PROWL_ARTEX_GAPS.md): a kill is scoped, never clean coverage ---
+
+
+def _kill_brain():
+    from app.services.agent.engagement_brain import EngagementBrain, Hypothesis
+
+    brain = EngagementBrain(
+        target="https://app.test",
+        identities=["anonymous", "alice", "admin"],
+        surfaces=[
+            {"method": "GET", "path": "/api/orders", "host": "app.test"},
+            {"method": "POST", "path": "/api/orders", "host": "app.test"},
+        ],
+    )
+    brain.hypotheses.append(Hypothesis(
+        id="h-idor", title="IDOR on orders", assumption="", test="",
+        pass_criteria="", kill_criteria="", specialist="api_authz",
+        target="https://app.test/api/orders", identity="alice",
+    ))
+    return brain
+
+
+def _surface_row(brain, method="GET"):
+    return next(
+        r for r in brain.coverage
+        if r.get("path") == "/api/orders" and r.get("method") == method
+    )
+
+
+def test_killed_hypothesis_does_not_mark_surface_clean():
+    from app.services.agent.engagement_brain import coverage_progress
+
+    brain = _kill_brain()
+    update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403 as alice",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    row = _surface_row(brain)
+    assert row["status"] == "inconclusive"
+    assert "killed as alice" in row["reason"]
+    assert not [c for c in brain.coverage_cells if c.get("status") == "tested_clean"]
+    cell = next(c for c in brain.coverage_cells if c.get("hypothesis_id") == "h-idor")
+    assert cell["identity"] == "alice"
+    assert "ev-1" in cell["evidence_ids"]
+    progress = coverage_progress(brain)
+    assert progress["open_cell_count"] >= 1
+    assert progress["ready_to_complete_coverage"] is False
+
+
+def test_kill_records_untested_dimensions_and_prompt_shows_blindspots():
+    brain = _kill_brain()
+    hyp = update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    assert "identity:admin" in hyp.untested_dimensions
+    assert "identity:anonymous" in hyp.untested_dimensions
+    assert "identity:alice" not in hyp.untested_dimensions
+    assert "method:POST" in hyp.untested_dimensions
+    text = format_engagement_brain_for_prompt(brain.to_dict())
+    assert "Blindspots" in text and "identity:admin" in text
+    reopened = update_hypothesis(
+        brain, "h-idor", status="open",
+        reopen_reason="new admin session", new_evidence_ids=["ev-2"],
+    )
+    assert reopened.status == "open"
+    assert reopened.untested_dimensions == []
+
+
+def test_kill_does_not_reopen_validated_clean_or_leased_cells():
+    from app.services.agent.engagement_brain import record_surface_coverage
+
+    brain = _kill_brain()
+    record_surface_coverage(
+        brain, method="GET", path="https://app.test/api/orders",
+        status="tested_clean", reason="validated", identity="alice", evidence_id="ev-0",
+    )
+    update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    assert _surface_row(brain)["status"] == "tested_clean"
+    clean = [c for c in brain.coverage_cells if c.get("identity") == "alice"
+             and c.get("path") == "/api/orders"]
+    assert clean and all(c["status"] == "tested_clean" for c in clean)
+    assert any("ev-1" in c["evidence_ids"] for c in clean)
+
+
+def test_advisory_write_cannot_settle():
+    import pytest
+
+    from app.services.agent.engagement_brain import record_surface_coverage
+
+    with pytest.raises(ValueError):
+        record_surface_coverage(
+            _kill_brain(), path="/api/orders", status="tested_clean", advisory=True,
+        )
+
+
+# --- Phase 2 (docs/PROWL_ARTEX_GAPS.md): dead ideas stay dead ---
+
+
+def _hyp(hid, title, **kw):
+    from app.services.agent.engagement_brain import Hypothesis
+
+    base = dict(
+        id=hid, title=title, assumption="", test="", pass_criteria="",
+        kill_criteria="", specialist="api_authz",
+        target="https://app.test/api/orders/123", identity="alice",
+    )
+    base.update(kw)
+    return Hypothesis(**base)
+
+
+def _killed_brain():
+    brain = _kill_brain()
+    brain.hypotheses[0].target = "https://app.test/api/orders/77"
+    update_hypothesis(
+        brain, "h-idor", status="killed", evidence="403 as alice",
+        evidence_ids=["ev-1"], method="GET",
+    )
+    return brain
+
+
+def test_hypothesis_fingerprint_ignores_wording_and_ids():
+    from app.services.agent.engagement_brain import hypothesis_fingerprint
+
+    a = _hyp("a", "IDOR on orders")
+    b = _hyp("b", "BOLA: alice reads another user's order",
+             target="https://app.test/api/orders/9")
+    assert hypothesis_fingerprint(a) and hypothesis_fingerprint(a) == hypothesis_fingerprint(b)
+    assert hypothesis_fingerprint(_hyp("c", "IDOR on orders", identity="admin")) != hypothesis_fingerprint(a)
+    assert hypothesis_fingerprint(_hyp("d", "Reflected XSS on orders")) != hypothesis_fingerprint(a)
+    # An unclear class never fingerprints, so it never collides.
+    assert hypothesis_fingerprint(_hyp("e", "Something odd on orders")) == ""
+
+
+def test_restated_killed_hypothesis_is_not_added():
+    from app.services.agent.engagement_brain import add_hypothesis
+
+    brain = _killed_brain()
+    before = len(brain.hypotheses)
+    assert add_hypothesis(brain, _hyp("h-bola", "BOLA on another user's order")) is False
+    assert len(brain.hypotheses) == before
+    # Another identity is a blindspot, not a restatement.
+    assert add_hypothesis(brain, _hyp("h-admin", "IDOR on orders", identity="admin")) is True
+    # Chain cards carry new mechanics from a proven parent.
+    assert add_hypothesis(brain, _hyp("h-chain", "IDOR on orders", source="chain")) is True
+
+
+def test_killed_hypothesis_reopens_only_with_new_evidence():
+    from app.services.agent.engagement_brain import reopen_refusal
+
+    brain = _killed_brain()
+    hyp = brain.hypotheses[0]
+    assert hyp.kill_evidence_ids == ["ev-1"]
+    assert reopen_refusal(hyp, "in_progress")
+    assert update_hypothesis(brain, "h-idor", status="in_progress").status == "killed"
+    assert update_hypothesis(
+        brain, "h-idor", status="open", reopen_reason="retry", new_evidence_ids=["ev-1"],
+    ).status == "killed"
+    reopened = update_hypothesis(
+        brain, "h-idor", status="open",
+        reopen_reason="order ids are sequential", new_evidence_ids=["ev-9"],
+    )
+    assert reopened.status == "open"
+    assert reopened.reopen_log[-1]["evidence_ids"] == ["ev-9"]
+    # Proof always wins over a kill.
+    brain2 = _killed_brain()
+    assert update_hypothesis(brain2, "h-idor", status="proven").status == "proven"
+
+
+def test_gates_are_counted_and_survive_the_snapshot():
+    from app.services.agent.engagement_brain import add_hypothesis, count_gate_event
+
+    brain = _killed_brain()
+    assert brain.gate_events.get("hypothesis_killed") == 1
+    add_hypothesis(brain, _hyp("h-bola", "BOLA on another user's order"))
+    update_hypothesis(brain, "h-idor", status="in_progress")
+    assert brain.gate_events["killed_variant_refused"] == 1
+    assert brain.gate_events["reopen_refused"] == 1
+    restored = engagement_brain_from_dict(brain.to_dict())
+    assert restored.gate_events == brain.gate_events
+    as_dict = {}
+    count_gate_event(as_dict, "passive_leads_queued", 3)
+    count_gate_event(as_dict, "passive_leads_queued", 0)
+    assert as_dict == {"gate_events": {"passive_leads_queued": 3}}

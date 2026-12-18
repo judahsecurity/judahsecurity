@@ -13,7 +13,7 @@ from app.services.agent.runtime_mapper import stable_id
 def generate_matrix(
     brain, operations: list[dict], identities: list[dict], expectations: list[dict]
 ) -> list[dict]:
-    from app.services.agent.engagement_brain import Hypothesis
+    from app.services.agent.engagement_brain import Hypothesis, add_hypothesis
     from app.services.agent.penetration_task_graph import sync_graph_from_brain
 
     policies = {}
@@ -96,7 +96,7 @@ def generate_matrix(
                 )
                 cells[hid] = row
                 if hid not in hyps:
-                    brain.hypotheses.append(
+                    add_hypothesis(brain, 
                         Hypothesis(
                             id=hid,
                             title=f"Authorization {name} {op['method']} {op['path']} {parameter}",
