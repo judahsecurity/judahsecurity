@@ -163,6 +163,12 @@ def test_cli_exit_codes_and_sarif(checkout, fake_semgrep, tmp_path):
     assert cli.main(["--source", str(tmp_path / "nope")]) == 1
 
 
+def test_cli_invalid_arguments_are_scan_errors():
+    with pytest.raises(SystemExit) as exc:
+        _cli().main(["--fail-on", "invalid"])
+    assert exc.value.code == 1
+
+
 def test_cli_fatal_without_semgrep(checkout, monkeypatch):
     monkeypatch.setattr(sl, "semgrep_available", lambda: False)
     assert _cli().main(["--source", str(checkout)]) == 1
