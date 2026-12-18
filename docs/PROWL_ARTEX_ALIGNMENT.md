@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is proposed. Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a first part shipped). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -707,6 +707,25 @@ Already matched, so not repeated here: per-node `stop_reason`
 | Fixed 9 KB planner body, then a "this round's trigger" block in the user turn: which intent finished, which finding arrived. The system prompt stays the same across rounds so the cache keeps hitting. | `REACT_SYSTEM_PROMPT` is 18 KB, plus 8 KB of `APPLICATION_ASSESSMENT_GUIDANCE`. It holds target-specific rules (`/api/auth/account/?email=`, `SaveSettings`, `*.azurecr.io`, Elasticsearch :9200) that apply to a handful of targets. | Move the target-specific rules into methodology cards or skill packs that attach only when their surface is observed (as ARTEX's `toolrag.go` and `skills/` do). Put "what changed since the last round" first in the user turn. Target: planner system prompt under 8 KB. |
 | Route diversity: keep 2–3 routes with different mechanisms open, then go deep on the first route that shows evidence. | Dispatch follows card priority, so several cards for one surface can fill a wave. | In `claim_next`, give a small penalty to a node that shares host+class with a node already running, so one wave covers different mechanisms. |
 | Below 25 % of the time budget, dispatch verification and exploitation only. | The layered budget stops the pool when the next worker can't be afforded, but nothing changes what gets dispatched as the deadline approaches. | Add the endgame rule to `claim_next`: under 25 % of the run's time or spend, lease only nodes that hold a candidate or a proven parent. |
+
+**7a shipped (first part)** — `commander_probe_gate.py`, checked in Joshua's
+tool node after the loop guard; forced pipeline steps and pilot runs skip it.
+
+| Check | Flag (default) | Behavior |
+|---|---|---|
+| Kickoff duplicates | `AGENT_COMMANDER_RECON_DEDUP` (on) | `execute_httpx`, `execute_wafw00f`, `execute_whatweb`, `execute_wappalyzer` and `execute_subfinder` are refused when every host they name is covered by a queued, running or completed kickoff stream of the matching kind (`recon_workers.stream_for_host`). Hosts compare by hostname plus any non-default port. A failed stream, another host or port, or a list-file input runs as before. The refusal is recorded as a `skipped` action and counts as that scanner having run (`tester_loop.normalized_tools_run`), as does a drained `recon_worker:httpx_tech` / `waf_probe` / `whatweb` / `subdomain_enum` step, so the tool selector stops recommending it. |
+| Commander exploit probes | `AGENT_COMMANDER_PROBE_GATE` (`shadow`; `off`, `enforce`) | With open hypothesis cards, `execute_curl`, `replay_http_request`, `mutate_captured_request`, `mutate_list`, `run_custom_probe`, sqlmap, dalfox, xsstrike, commix, ffuf, `bypass_403` and `test_credential_spray` from the commander are logged (`[commander_probe_gate shadow]`) or, in `enforce`, refused with a pointer to `fireteam_dispatch`. `compare_requests` stays with the commander. Move to `enforce` after the shadow logs show the refused calls were specialist work. |
+
+Prompt: the commander's recon step now says the kickoff streams already cover
+reachability, WAF and tech; the duplicate "Workflow for a web application
+target" list is gone; the target-specific proof bars (Elasticsearch, unauth
+account lookup, settings write, container registry) now come only from their
+methodology cards and hunt notes; and "Joshua is the scheduler" states the
+dispatch rule (up to 4 uncovered directions per wave, different mechanisms
+first, a stated reason for dispatching nothing). `REACT_SYSTEM_PROMPT` is
+16.6 KB (was 18.1 KB). Still open in 7a: skipping unchanged commander rounds,
+the trigger-first user turn, the diversity penalty and the endgame rule in
+`claim_next`, and the cut to under 8 KB.
 
 #### 7b. Scoped negatives and closed hypotheses
 
