@@ -1109,6 +1109,16 @@ class Settings(BaseSettings):
     CLI_EGRESS_MAX_CONNECTIONS: int = 64
     CLI_EGRESS_IDLE_SECONDS: int = 120
     CLI_EGRESS_MAX_LIFETIME_SECONDS: int = 6 * 3600
+    # s4: reach checked destinations through an upstream HTTP proxy (a
+    # corporate egress proxy): "" = direct; "http://[user:pass@]host:port";
+    # "env" = the backend's HTTPS_PROXY/HTTP_PROXY; "assessment" =
+    # AEGIS_ASSESSMENT_PROXY_URL. The pinning proxy still checks scope and
+    # never-list and pins the address; it sends CONNECT <checked-ip>:<port>.
+    CLI_EGRESS_UPSTREAM_PROXY: str = ""
+    # s4: CONNECT by name and let the upstream resolve (for networks where
+    # the backend cannot resolve public names). Weaker: the name is still
+    # scope-checked but the address the upstream picks is not judged.
+    CLI_EGRESS_UPSTREAM_RESOLVE: bool = False
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.

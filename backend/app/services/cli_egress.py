@@ -297,11 +297,22 @@ class EgressJob:
             if self._closed:
                 raise EgressRefused("the job has ended; its egress proxy is closed")
             if self._proxy is None:
+                # s4: chain to the configured upstream proxy; a setting that
+                # cannot be used refuses every connection (never direct).
+                from app.services.cli_egress_proxy import upstream_from_settings
+
+                upstream, upstream_error = None, ""
+                try:
+                    upstream = upstream_from_settings()
+                except ValueError as exc:
+                    upstream_error = str(exc)
+                    logger.warning("cli egress (%s): %s", self.label, exc)
                 self._proxy = PinningProxy(
                     self.policy,
                     max_connections=int(_setting("CLI_EGRESS_MAX_CONNECTIONS", 64)),
                     idle_timeout=_setting("CLI_EGRESS_IDLE_SECONDS", 120),
-                    lifetime=_setting("CLI_EGRESS_MAX_LIFETIME_SECONDS", 6 * 3600)).start()
+                    lifetime=_setting("CLI_EGRESS_MAX_LIFETIME_SECONDS", 6 * 3600),
+                    upstream=upstream, upstream_error=upstream_error).start()
             return self._proxy
 
     @property

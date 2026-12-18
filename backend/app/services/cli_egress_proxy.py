@@ -30,6 +30,20 @@ One :class:`PinningProxy` serves one job:
   the whole proxy has a lifetime; :meth:`close` closes the listener and every
   open socket when the job ends.
 
+s4: **upstream proxy chaining.** A deployment that must leave through a
+corporate (or the assessment) proxy sets ``CLI_EGRESS_UPSTREAM_PROXY``. The
+pinning proxy still checks the scope and the never-list, resolves the name
+once and judges every address exactly as above; it then opens the
+connection with ``CONNECT <checked-ip>:<port>`` through the upstream proxy
+instead of a direct socket. The tool's own TLS (SNI and certificate check on
+the original name) runs end to end through that tunnel, so the upstream
+never chooses the address. Only with ``CLI_EGRESS_UPSTREAM_RESOLVE`` (an
+explicit opt-in, for networks where the backend cannot resolve public names)
+does the proxy send ``CONNECT <name>:<port>`` and let the upstream resolve:
+the name is still checked against the scope and the never-list, but the
+address the upstream picks is not judged (no rebinding or private-address
+protection for names in that mode).
+
 The address policy is the backend's own (``target_scope`` / ``Pinner``), the
 same decisions m3 and q5 use for in-process clients; probe-egress's
 admission (``probe_sandbox/egress.py``) is the model for the order of checks
@@ -43,6 +57,7 @@ import base64
 import hmac
 import ipaddress
 import logging
+import os
 import secrets
 import select
 import socket
@@ -136,15 +151,89 @@ def scope_policy(scope, *, extra_hosts: Iterable[str] = (), run_hosts: Optional[
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Upstream:
+    """An HTTP proxy the pinning proxy reaches checked destinations through
+    (s4). ``resolve``: CONNECT by name and let the upstream resolve (weaker:
+    the upstream's address choice is not judged)."""
+
+    host: str
+    port: int
+    authorization: Optional[str] = None  # "Basic ..." or None
+    resolve: bool = False
+
+    @classmethod
+    def parse(cls, url: str, *, resolve: bool = False) -> "Upstream":
+        from urllib.parse import unquote, urlsplit
+
+        text = str(url or "").strip()
+        if not text or any(c.isspace() for c in text):
+            raise ValueError("the upstream proxy URL is empty or contains whitespace")
+        parts = urlsplit(text)
+        if parts.scheme.lower() != "http":
+            raise ValueError("the upstream proxy must be an http:// proxy URL")
+        if not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ValueError("the upstream proxy URL must be http://[user:pass@]host:port")
+        try:
+            port = parts.port or 8080
+        except ValueError:
+            raise ValueError("the upstream proxy URL has a bad port") from None
+        auth = None
+        if parts.username is not None:
+            token = f"{unquote(parts.username)}:{unquote(parts.password or '')}".encode()
+            auth = "Basic " + base64.b64encode(token).decode()
+        return cls(host=parts.hostname, port=port, authorization=auth, resolve=bool(resolve))
+
+    @property
+    def label(self) -> str:
+        return f"{self.host}:{self.port}"
+
+
+def upstream_from_settings() -> Optional[Upstream]:
+    """The configured upstream, or None for direct egress. Raises
+    ``ValueError`` for a setting that names no usable proxy (the job then
+    refuses every connection rather than going direct).
+
+    ``CLI_EGRESS_UPSTREAM_PROXY``: empty (direct), an ``http://`` proxy URL,
+    ``env`` (the backend's own ``HTTPS_PROXY`` / ``HTTP_PROXY``), or
+    ``assessment`` (``AEGIS_ASSESSMENT_PROXY_URL``)."""
+    from app.core.config import settings
+
+    raw = str(getattr(settings, "CLI_EGRESS_UPSTREAM_PROXY", "") or "").strip()
+    resolve = bool(getattr(settings, "CLI_EGRESS_UPSTREAM_RESOLVE", False))
+    if not raw:
+        return None
+    if raw.lower() == "env":
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+            value = os.environ.get(name, "").strip()
+            if value:
+                return Upstream.parse(value, resolve=resolve)
+        raise ValueError("CLI_EGRESS_UPSTREAM_PROXY=env but no HTTP(S)_PROXY variable is set")
+    if raw.lower() == "assessment":
+        from app.services.agent.assessment_proxy import assessment_proxy_url
+
+        value = assessment_proxy_url()
+        if not value:
+            raise ValueError("CLI_EGRESS_UPSTREAM_PROXY=assessment but "
+                             "AEGIS_ASSESSMENT_PROXY_URL is not set")
+        return Upstream.parse(value, resolve=resolve)
+    return Upstream.parse(raw, resolve=resolve)
+
+
 class PinningProxy:
     """A per-job HTTP CONNECT / absolute-URI / SOCKS5 proxy on 127.0.0.1."""
 
     def __init__(self, policy: EgressPolicy, *, max_connections: int = 64,
                  idle_timeout: float = 120.0, lifetime: float = 6 * 3600.0,
-                 connect_timeout: float = CONNECT_TIMEOUT):
+                 connect_timeout: float = CONNECT_TIMEOUT,
+                 upstream: Optional[Upstream] = None, upstream_error: str = ""):
         from app.services.pinned_transport import Pinner
 
         self.policy = policy
+        # s4: checked destinations are reached through this HTTP proxy; a
+        # setting that could not be used refuses every connection.
+        self.upstream = upstream
+        self.upstream_error = str(upstream_error or "")
         self.username = "cli"
         self.password = secrets.token_hex(16)
         self.max_connections = max(1, int(max_connections))
@@ -311,11 +400,19 @@ class PinningProxy:
             del self.refusals[:-200]
 
     def _connect(self, host: str, port: int) -> socket.socket:
+        if self.upstream_error:
+            raise Refused(f"upstream proxy unusable: {self.upstream_error}")
+        upstream = self.upstream
+        if upstream is not None and upstream.resolve and _literal(_norm(host)) is None:
+            return self._connect_by_name(host, port)
         addresses, name = self.admit(host, port)
         error: Optional[OSError] = None
         for address in addresses:
             try:
-                sock = socket.create_connection((address, port), timeout=self.connect_timeout)
+                if upstream is not None:
+                    sock = self._via_upstream(address, port)
+                else:
+                    sock = socket.create_connection((address, port), timeout=self.connect_timeout)
             except OSError as exc:
                 error = exc
                 continue
@@ -324,6 +421,62 @@ class PinningProxy:
                 del self.connections[:-200]
             return sock
         raise error or OSError("no checked address to connect to")
+
+    def _connect_by_name(self, host: str, port: int) -> socket.socket:
+        """``CLI_EGRESS_UPSTREAM_RESOLVE``: the name passes the scope and the
+        never-list, then the upstream resolves it (its address is not judged)."""
+        from app.services.target_scope import never_refusal
+
+        name = _norm(host)
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            raise Refused("bad port") from None
+        if not name or not 0 < port < 65536:
+            raise Refused("no destination host" if not name else "bad port")
+        never = never_refusal(name)
+        if never:
+            raise Refused(f"{name}: {never}")
+        why = self.policy.refusal(name)
+        if why:
+            raise Refused(f"{name}: {why}")
+        sock = self._via_upstream(name, port)
+        with self._lock:
+            self.connections.append((name, port, f"via {self.upstream.label} (resolved upstream)"))
+            del self.connections[:-200]
+        return sock
+
+    def _via_upstream(self, destination: str, port: int) -> socket.socket:
+        """A tunnel to ``destination:port`` through the upstream proxy
+        (``CONNECT``). The status line and headers are read byte by byte, so
+        nothing the destination sends first is consumed here."""
+        upstream = self.upstream
+        sock = socket.create_connection((upstream.host, upstream.port),
+                                        timeout=self.connect_timeout)
+        try:
+            authority = f"[{destination}]:{port}" if ":" in destination else f"{destination}:{port}"
+            head = [f"CONNECT {authority} HTTP/1.1", f"Host: {authority}"]
+            if upstream.authorization:
+                head.append(f"Proxy-Authorization: {upstream.authorization}")
+            sock.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+            data = b""
+            while not data.endswith(b"\r\n\r\n"):
+                if len(data) > MAX_HEAD_BYTES:
+                    raise OSError("upstream proxy answer too long")
+                chunk = sock.recv(1)
+                if not chunk:
+                    raise OSError("upstream proxy closed the connection")
+                data += chunk
+            status = data.split(b"\r\n", 1)[0].split(b" ")
+            code = status[1] if len(status) > 1 else b""
+            if not code.startswith(b"2"):
+                raise OSError(f"upstream proxy refused CONNECT {authority}: "
+                              f"{code.decode('latin-1', 'replace')[:3] or 'no status'}")
+            sock.settimeout(None)
+            return sock
+        except BaseException:
+            _close(sock)
+            raise
 
     # -- serving ----------------------------------------------------------------
 
@@ -624,4 +777,5 @@ def _socks_reply(code: int) -> bytes:
     return bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
 
 
-__all__ = ["EgressPolicy", "PinningProxy", "Refused", "scope_policy"]
+__all__ = ["EgressPolicy", "PinningProxy", "Refused", "Upstream", "scope_policy",
+           "upstream_from_settings"]
