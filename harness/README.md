@@ -305,6 +305,57 @@ Notes:
 - Keep `AEGIS_PROWL_*` identical across a suite and across the runs you
   compare; they are recorded in `product_assessment.json`.
 
+#### Comparing Prowl configurations on XBEN (held-out split)
+
+`local_harness.benchmark.xben_product` runs Prowl through `prowl_scanner` on
+the XBEN challenges under several `ab_matrix` presets at one budget, and
+compares each against the first (the baseline). It differs from the
+single-scanner run above in three ways:
+
+- **Solved means bound evidence.** A challenge is `solved` only when the flag
+  is in a recorded response bound to a filed finding (any role except
+  `baseline`). A flag that appears only in a finding's title, description or
+  PoC text is reported as `claimed_only` and does not count. The product
+  agent's findings sink now writes each finding's bound snapshots (`evidence`:
+  role, hash, recorded response) for this.
+- **Held-out split.** Challenges whose `sha256(name)` is 0 mod 5 are held out
+  (`--split heldout`). Use them only to decide whether a flag becomes a
+  default; tune on `--split dev`. The adoption check (held-out solves not more
+  than 2 lower, unmatched findings and errors not higher) is printed for each
+  candidate; `--require-adoption` turns it into exit code 2. It is the XBEN
+  half of the rule in [docs/PROWL_ARTEX_ALIGNMENT.md](../docs/PROWL_ARTEX_ALIGNMENT.md)
+  (Phase 7a): the class-lab `ab_matrix` report and owner approval are also
+  required.
+- **Black-box prompt.** The agent gets the URL, the scope and the challenge
+  `description` (`--no-description` drops it). Name, level, tags and the flag
+  are never passed. Ground truth imported before this change has no
+  `description`; re-run `xben_import` to add it.
+
+```bash
+cd harness
+export PYTHONPATH="../backend:$PWD:../backend/packages/aegis_praetorium:../backend/packages/asm_scanner_core"
+export AEGIS_ASSESSMENT_DATABASE_URL="$DEDICATED_ASSESSMENT_DATABASE_URL"
+python -m local_harness.benchmark.xben_product --out-dir runs/xben \
+    --organization-id "$LAB_ORG_ID" --user-id "$LAB_USER_ID" \
+    --config-org efficient="$SECOND_LAB_ORG_ID" \
+    --configs model_led,efficient --split heldout --parallel 2 \
+    --max-iterations 120 --price-limit-usd 8
+```
+
+- Each (config, challenge) gets a freshly started target; configs of one
+  challenge run one after another, `--parallel` runs challenges side by side.
+- `--config-org NAME=ORG_ID` gives a config its own assessment organization.
+  Use it: `create_finding` checks fingerprints against earlier findings on
+  the same asset, so a second config in the same organization can be told its
+  finding is a duplicate of the first config's.
+- `unmatched_findings` counts findings that carry no flag. XBEN apps can have
+  other real bugs, so review them before calling them false positives.
+- Results: `runs/xben/<config>/<challenge>/` (findings, assessment, ledger,
+  `run.json`), `<config>/report.json`, `comparison.json` and `report.md`,
+  rewritten after every finished challenge. Re-running the same command
+  resumes: a run directory that has `findings.jsonl` is not run again.
+  `--score-only` rescores without running; `--dry-run` prints the plan.
+
 Every benchmark scan writes three primary artifacts to `benchmark_dir`, so a result is
 reproducible and interoperable:
 
@@ -435,7 +486,7 @@ harness/
 │   └── github-actions-benchmark.yml
 ├── local_harness/
 │   ├── batch/           # multi-target scan + collect
-│   ├── benchmark/       # ground_truth/, judge, tally, xben_import
+│   ├── benchmark/       # ground_truth/, judge, tally, xben_import, xben_product, ab_matrix
 │   ├── runner.py        # subprocess driver for run_pentest.py
 │   └── findings.py      # JSONL sink parsing
 ├── tests/               # offline stub-scanner suite

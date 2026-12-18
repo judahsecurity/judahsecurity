@@ -280,6 +280,11 @@ def default_agent_config():
         "tool_output_max_chars": 8000,
         "execution_trace_memory": 100,
         "brute_force_max_attempts": 3,
+        # Argument-level approval rules (services/agent/approval_rules.py):
+        # [{"id", "tool", "decision", "argv_prefix" | "method" | "url_regex"}].
+        # Confirm/deny rules tighten the per-tool policy below; an auto rule
+        # can relax a "confirm" but never a "deny". Validated on save.
+        "tool_confirmation_rules": [],
         # Per-tool confirmation policy. Patterns support ``*`` suffix wildcards
         # (e.g. ``execute_*``). Values: "auto" (run), "confirm" (pause & ask),
         # "deny" (refuse outright). More specific patterns win.
@@ -324,6 +329,9 @@ def default_agent_config():
         "tool_confirmation_reviewer": "human",
         # Tools the AI reviewer may approve; empty uses its default list.
         "ai_reviewer_tools": [],
+        # Operator policy the AI reviewer checks each call against (plain
+        # text, e.g. "no writes to production"). Empty means no extra policy.
+        "ai_reviewer_policy": "",
     }
 
 

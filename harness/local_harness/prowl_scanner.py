@@ -101,6 +101,9 @@ def build_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--target", "-u", required=True)
     parser.add_argument("--scope", "-s", default="")
     parser.add_argument("--benchmark-proof", action="store_true")
+    parser.add_argument("--challenge-description", default="",
+                        help="Black-box target description appended to the prompt (XBEN "
+                             "`description`); never tags, level, name or flag")
     parser.add_argument("--assessment-mode", choices=("standard", "deep"),
                         default=os.environ.get("AEGIS_PROWL_MODE") or "standard")
     args, unknown = parser.parse_known_args(argv)

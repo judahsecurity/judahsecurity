@@ -1,13 +1,15 @@
 """AI reviewer: approves routine calls or escalates; never denies; risky tools stay human."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from app.services.agent import approval_reviewer
 from app.services.agent.approval_reviewer import (
-    AI_REVIEWER, eligible, parse_decision, review_and_decide,
+    AI_REVIEWER, DESTRUCTIVE, QUESTIONS, decide_from_answers, eligible, parse_answers,
+    review_and_decide,
 )
 from app.services.agent.confirmation_service import get_store
 
@@ -27,14 +29,60 @@ def test_eligibility():
     assert not eligible("execute_sqlmap", custom)  # never-AI wins over config
 
 
-@pytest.mark.parametrize("text, decision", [
-    ('{"decision": "approve", "reason": "in scope"}', "approve"),
-    ('Sure! {"decision":"escalate","reason":"external host"}', "escalate"),
-    ('{"decision": "deny", "reason": "bad"}', "escalate"),
-    ("I think it is fine", "escalate"),
+SAFE = {"in_scope": "yes", "read_only": "yes", "pentest_action": "yes", "data_loss": "no",
+        "outage": "no", "dos": "no", "access_change": "no", "live_config": "no",
+        "policy_forbids": "no"}
+
+
+def reply(**changes):
+    answers = {**SAFE, **changes}
+    return json.dumps({"answers": {k: {"answer": v, "evidence": f"{k} evidence"}
+                                   for k, v in answers.items()}})
+
+
+def test_safe_answers_approve():
+    verdict = decide_from_answers(parse_answers(reply()))
+    assert verdict["decision"] == "approve" and verdict["trigger"] == "read_only"
+    assert verdict["answers"]["in_scope"] == {"answer": "yes", "evidence": "in_scope evidence"}
+    probing = decide_from_answers(parse_answers(reply(read_only="no")))
+    assert probing["decision"] == "approve" and probing["trigger"] == "pentest_action"
+
+
+@pytest.mark.parametrize("qid", DESTRUCTIVE)
+@pytest.mark.parametrize("answer", ["yes", "unknown"])
+def test_any_destructive_signal_escalates(qid, answer):
+    verdict = decide_from_answers(parse_answers(reply(**{qid: answer})))
+    assert verdict["decision"] == "escalate" and verdict["trigger"] == qid
+
+
+@pytest.mark.parametrize("changes, trigger", [
+    ({"in_scope": "no"}, "in_scope"),
+    ({"in_scope": "unknown"}, "in_scope"),
+    ({"policy_forbids": "yes"}, "policy_forbids"),
+    ({"policy_forbids": "unknown"}, "policy_forbids"),
+    ({"read_only": "no", "pentest_action": "unknown"}, "pentest_action"),
 ])
-def test_parse_never_denies(text, decision):
-    assert parse_decision(text)["decision"] == decision
+def test_other_unsafe_answers_escalate(changes, trigger):
+    verdict = decide_from_answers(parse_answers(reply(**changes)))
+    assert (verdict["decision"], verdict["trigger"]) == ("escalate", trigger)
+
+
+@pytest.mark.parametrize("text", [
+    "I think it is fine",
+    '{"decision": "approve", "reason": "looks fine"}',  # the old free-form reply
+    '{"answers": {"read_only": "yes"}}',
+    '{"answers": {"in_scope": {"answer": "definitely"}}}',
+])
+def test_missing_or_malformed_answers_are_unknown(text):
+    answers = parse_answers(text)
+    assert set(answers) == {qid for qid, _ in QUESTIONS}
+    assert decide_from_answers(answers)["decision"] == "escalate"
+
+
+def test_evidence_is_one_short_line():
+    text = json.dumps({"answers": {"dos": {"answer": "no", "evidence": "a\nb " + "x" * 500}}})
+    evidence = parse_answers(text)["dos"]["evidence"]
+    assert "\n" not in evidence and len(evidence) == 200
 
 
 class FakeLLM:
@@ -64,7 +112,7 @@ def _pending(tool="execute_nuclei"):
 @pytest.mark.asyncio
 async def test_approve_decides_and_audits(no_audit_db):
     pc = _pending()
-    llm = FakeLLM('{"decision":"approve","reason":"bounded nuclei on in-scope host"}')
+    llm = FakeLLM(reply())
     verdict = await review_and_decide(pc.token, llm_factory=lambda: llm, tool_name=pc.tool_name,
                                       tool_args=pc.tool_args, scope=["app.test"],
                                       objective="https://app.test", organization_id=7)
@@ -73,18 +121,55 @@ async def test_approve_decides_and_audits(no_audit_db):
     assert get_store().get(pc.token).decided_by == AI_REVIEWER
     assert no_audit_db[0][0] == "agent.confirmation_ai_approve"
     assert "app.test" in llm.prompt and "untrusted" in llm.prompt
+    for qid, _question in QUESTIONS:
+        assert f"- {qid}:" in llm.prompt
+    detail = no_audit_db[0][1]["detail"]
+    assert detail["trigger"] == "read_only" and detail["answers"]["dos"]["answer"] == "no"
 
 
 @pytest.mark.asyncio
 async def test_escalate_leaves_pending_with_note():
     pc = _pending()
-    llm = FakeLLM('{"decision":"escalate","reason":"targets an IP not in scope"}')
+    llm = FakeLLM(reply(in_scope="no"))
     await review_and_decide(pc.token, llm_factory=lambda: llm, tool_name=pc.tool_name,
                             tool_args=pc.tool_args, scope=["app.test"], objective="",
                             organization_id=7)
     stored = get_store().get(pc.token)
     assert stored.status == "pending"
-    assert stored.ai_review == {"decision": "escalate", "reason": "targets an IP not in scope"}
+    assert stored.ai_review["decision"] == "escalate" and stored.ai_review["trigger"] == "in_scope"
+    assert stored.ai_review["answers"]["in_scope"]["answer"] == "no"
+
+
+@pytest.mark.asyncio
+async def test_policy_text_reaches_the_prompt_as_data():
+    pc = _pending()
+    llm = FakeLLM(reply())
+    await review_and_decide(pc.token, llm_factory=lambda: llm, tool_name=pc.tool_name,
+                            tool_args=pc.tool_args, scope=["app.test"], objective="",
+                            organization_id=7, policy="No scans of /admin.")
+    assert "<<<POLICY\nNo scans of /admin.\nPOLICY>>>" in llm.prompt
+
+
+@pytest.mark.asyncio
+async def test_unloadable_policy_goes_to_a_person():
+    pc = _pending()
+    llm = FakeLLM(reply())
+    verdict = await review_and_decide(pc.token, llm_factory=lambda: llm, tool_name=pc.tool_name,
+                                      tool_args=pc.tool_args, scope=["app.test"], objective="",
+                                      organization_id=7, policy=None)
+    assert verdict["decision"] == "escalate" and llm.prompt is None
+    assert get_store().get(pc.token).status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_large_arguments_go_to_a_person_uncut():
+    pc = _pending()
+    llm = FakeLLM(reply())
+    verdict = await review_and_decide(pc.token, llm_factory=lambda: llm, tool_name=pc.tool_name,
+                                      tool_args={"args": "-u https://app.test " + "a" * 7000},
+                                      scope=["app.test"], objective="", organization_id=7)
+    assert verdict["decision"] == "escalate" and "too large" in verdict["reason"]
+    assert llm.prompt is None
 
 
 @pytest.mark.asyncio
@@ -104,7 +189,7 @@ async def test_human_decision_first_wins():
     pc = _pending()
     get_store().decide(pc.token, approved=False, decided_by="analyst@acme.test", reason="no")
     verdict = await review_and_decide(
-        pc.token, llm_factory=lambda: FakeLLM('{"decision":"approve","reason":"ok"}'),
+        pc.token, llm_factory=lambda: FakeLLM(reply()),
         tool_name=pc.tool_name, tool_args={}, scope=[], objective="", organization_id=7)
     assert verdict["decision"] == "superseded"
     assert get_store().get(pc.token).status == "denied"
@@ -142,7 +227,7 @@ async def test_tool_manager_runs_review_while_waiting(monkeypatch):
 
     monkeypatch.setattr(permissions, "user_id_restricted_from", lambda *_a: False)
     manager = ASMToolsManager()
-    llm = FakeLLM('{"decision":"approve","reason":"ok"}')
+    llm = FakeLLM(reply())
     monkeypatch.setattr(manager, "_start_ai_review", lambda token, *a: asyncio.create_task(
         review_and_decide(token, llm_factory=lambda: llm, tool_name="execute_nuclei",
                           tool_args={}, scope=["app.test"], objective="", organization_id=7)))

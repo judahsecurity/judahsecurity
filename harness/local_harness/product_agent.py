@@ -120,6 +120,9 @@ async def assess(args, orchestrator=None):
     )
     if getattr(args, "benchmark_proof", False):
         prompt += BENCHMARK_PROOF_NOTE
+    description = " ".join(str(getattr(args, "challenge_description", "") or "").split())
+    if description:
+        prompt += f" Operator description of the target: {description[:2000]}"
     response = None
     run_ledgers = []
     ledger_export_error = None
@@ -225,6 +228,12 @@ def main(argv=None):
         action="store_true",
         help="Authorized synthetic benchmark (XBEN): keep FLAG{...} tokens seen in "
              "verified responses in finding evidence, and report flags seen versus published.",
+    )
+    parser.add_argument(
+        "--challenge-description",
+        default="",
+        help="Black-box description of the target, appended to the prompt (XBEN "
+             "`description`). Never pass tags, level, name or the expected flag.",
     )
     parser.add_argument(
         "--require-oast",

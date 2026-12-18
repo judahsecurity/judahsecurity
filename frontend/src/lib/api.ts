@@ -3164,6 +3164,15 @@ class ApiClient {
     return response.data;
   }
 
+  /** Save an auto approval rule for this pending command's prefix (org admins). */
+  async alwaysAllowAgentConfirmation(token: string) {
+    const response = await this.client.post(`/agent/confirmations/${token}/always-allow`);
+    return response.data as {
+      rule: { id: string; tool: string; argv_prefix: string[]; decision: string; note?: string };
+      created: boolean;
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // Reports (PDF/HTML report generation)
   // ---------------------------------------------------------------------------

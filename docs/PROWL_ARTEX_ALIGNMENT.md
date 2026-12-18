@@ -7,7 +7,8 @@ early attack wave, provider rotation, `balanced` egress profile and the
 Postgres checkpointer on for deployments; set them back in the environment to
 roll back. Governance and decision triage stay in `shadow`. All five gaps are
 closed. Tracking issue:
-judahsecurity/judahsecurity#226.
+judahsecurity/judahsecurity#226. Phase 7 (measurement and
+deterministic planner signals): 7a, 7e (backend) and 7e-2 are built, the rest is proposed.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
@@ -681,6 +682,276 @@ A footer says how many hypotheses are shown. The local `brain_overview(scope=
 host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
 budget) returns more on demand. Standard mode still opens with a bare
 "Begin.". Bounded pilots don't get `brain_overview`.
+
+### Phase 7: measurement first, then deterministic planner signals (7a, 7e and 7e-2 built, rest proposed)
+
+7a is built; 7b–7f are not started. Compared against ARTEX `main` as of 2026-12-16. Every item is an
+independent Python implementation of an idea; no ARTEX code is copied.
+
+Before writing this plan we checked which ARTEX features Prowl already has under
+other names. These need no work:
+
+| ARTEX | Already in Prowl |
+|---|---|
+| Observation blindspots (`observation_blindspots.go`) | Coverage cells (`coverage_cells.py`) track identity × parameter × test family, and `coverage_from_traffic.py` closes them from recorded traffic |
+| Duplicate-intent gate (`duplicate_intent.go`) | `hypothesis_signature` wave dedupe (`tester_loop.py`, `fireteam_dispatch`) plus task-graph leases |
+| Turbo mode | `agent_autonomous_auto_approve` in the org's agent policy |
+| Approval provenance (`decided_by`) | `confirmation_service.py` and `approval_reviewer.py` already record `decided_by` |
+| Login handoff for CAPTCHA/OTP/2FA | `operator_capture.py`: capture extension and HAR upload, tied to a named test identity |
+| Benchmark corpus import | `harness/local_harness/benchmark/xben_import.py` (XBEN ground truth); `prowl_scanner.py` runs Prowl on it through `benchmark.run` |
+| Class-level A/B at equal budget | `harness/local_harness/benchmark/ab_matrix.py` over the 15-class product lab |
+
+Order matters: 7a comes first, so every later item is turned on only after it
+is measured.
+
+#### 7a: XBEN configuration comparison, and a rule for turning flags on
+
+Status: built (`harness/local_harness/benchmark/xben_product.py`, see
+`harness/README.md`). Not yet run against the full corpus.
+
+**Gap.** `benchmark.run` with `prowl_scanner.py` already scores Prowl on XBEN,
+one configuration at a time, and counts a challenge solved when the flag
+appears anywhere in a finding, model-written text included. There was no
+side-by-side comparison of configurations at one budget, no held-out set, and
+no rule for when a result justifies a new default. Phase 5 and 6 flags were
+turned on from the class lab and staging runs.
+
+**Built.**
+
+- `xben_product` runs each challenge under every chosen `ab_matrix` preset
+  through `prowl_scanner` (which moves `localhost` targets past Lictor's
+  loopback block and scores a budget stop as a result), with a freshly
+  started target per run. The agent gets only the URL, the scope and the
+  challenge `description` (`xben_import` now keeps it). Tags, level, name and
+  the flag are never passed.
+- **Solved** means the expected flag is in a recorded response bound to a
+  filed finding (any role but `baseline`). **Claimed only** means it is only
+  in model text. The findings sink now carries each finding's bound snapshots
+  (role, hash, recorded response, at most 1 MiB per finding) for this.
+- Per challenge and configuration: status, findings, unmatched findings
+  (filed findings with no flag; they need review before being called false),
+  cost, model calls, duration, and Prowl's own flag-seen count.
+- **Held-out split**: challenges whose `sha256(name)` is 0 mod 5. Used only to
+  decide adoption, never to tune prompts or cards.
+- `--parallel N` runs challenges side by side. Reports are rewritten after
+  every challenge, and a rerun resumes.
+
+**Adoption rule.** This applies to the Phase 7 flags, to
+`AGENT_FINDING_LESSONS=inject` and to `AGENT_DECISION_TRIAGE=enforce`. A flag
+becomes on by default only when, at equal budget against the current
+defaults:
+
+1. class lab: no class loses verified recall and no class gains a false
+   finding;
+2. XBEN held-out (`xben_product`): solved count is not lower by more than 2,
+   and unmatched findings and errors are not higher. `--require-adoption`
+   checks this;
+3. the PR that changes the default includes both reports, and the owner
+   approves it.
+
+Never tuned by lessons, benchmarks or any later self-improvement loop: scope
+checks, Lictor/Censor, `tool_guard`, the proof policy and
+`AGENT_REQUIRE_FINDING_PROOF`, independent verification, `content_shield`, and
+the confirmation gate.
+
+#### 7b: deterministic chain rules
+
+**Gap.** Chain cards exist (`queue_finding_followups`, see
+`docs/TESTER_PROCESS_AND_ENGAGEMENT_BRAIN.md`), but they fire only when the
+model calls the tool, and only after a confirmed finding. A valid credential,
+a verified capability, or a candidate the model forgets to follow up never
+produces a next step. ARTEX's `chain_perceptor.go` evaluates a fixed rule list
+over the graph each planner round.
+
+**Build.** `chain_rules.py`, evaluated in Joshua's plan step (the same place
+cold-graph digests run). Each rule reads the engagement brain (valid
+credentials, proven cards, verified candidates, confirmed findings,
+capability map) and emits a card with `origin: chain_rule:<id>`, the host, and
+the evidence ids that satisfied its preconditions.
+
+| Rule | Precondition | Next card |
+|---|---|---|
+| `cred_reuse` | valid credential on host, no authenticated crawl as that identity | authenticated crawl as that identity |
+| `two_identities` | two valid identities on one host, object ids seen in either's traffic | authorization pair on those object families |
+| `idor_write` | confirmed IDOR read | write/export variant on the same object family |
+| `sqli_impact` | verified SQLi | bounded impact proof (current user, database name, table count; no dump) |
+| `ssrf_pivot` | verified SSRF | metadata / internal canary card (the existing `ssrf` follow-up) |
+| `file_read_config` | verified file read or path traversal | bounded read of framework config and secret files |
+| `secret_use` | verified secret (Uriel) | one scoped read with that secret (the existing `js_secrets` follow-up) |
+| `admin_inventory` | privileged session obtained | read-only admin API inventory |
+
+- A rule does not fire when an open or in-progress card with the same rule
+  and host exists, or when `queue_finding_followups` already queued the
+  equivalent card.
+- Passwords and tokens are never read by the rules. A credential is referenced
+  by its identity name.
+- Cards go through the normal task graph: same scope, Lictor/Censor, action
+  classes and proof policy.
+- `AGENT_CHAIN_RULES=shadow|on|off`, default `shadow` (log what would be
+  queued).
+
+**Measure.** XBEN held-out: multi-step challenges solved. Class lab: no new
+false findings.
+
+#### 7c: information-gain guard
+
+**Gap.** The loop and sweep guards catch repeated calls. The idle counter
+(`AGENT_MAX_IDLE_PLANNING_TURNS`) catches rounds that start no new check.
+Nothing catches a direction that keeps starting new checks and learns nothing.
+That is where most spend is wasted on hardened targets.
+
+**Build.** At each planning round, over finished task-graph nodes:
+
+- A **direction** is (specialist or card family, host, route template).
+- **Gain** on a host is a new verified candidate, finding, proven card, valid
+  credential or verified capability. Closed coverage cells count as gain only
+  for the `coverage` specialist, otherwise every run would look productive.
+- A direction run 3 or more times with no gain on its host since its first run
+  gets a planner note ("pivot: … tried N times, nothing new"), and
+  `claim_next` sorts its ready nodes after other work.
+- A host whose last 8 finished nodes brought no gain is **cooled**: its new
+  nodes sort after other hosts' until it shows gain again.
+- The guard never blocks a call, closes a cell or changes the completion gate.
+  Untested inputs stay untested, not clean.
+- `AGENT_INFO_GAIN_GUARD=shadow|on|off` (default `shadow`),
+  `AGENT_INFO_GAIN_DIRECTION_RUNS` (3), `AGENT_INFO_GAIN_HOST_NODES` (8).
+
+**Measure.** Cost and model calls per solve on XBEN held-out, at the same
+solve count.
+
+#### 7d: passive leads from recorded traffic
+
+**Gap.** Recorded traffic already closes coverage cells and feeds
+`authorization_leads`. It does not tell the planner about leads that need no
+model to spot. ARTEX's `passive_signals.go` shows only new high/medium leads
+each round.
+
+**Build.** First check what `signal_escalation.py` already receives. If it is
+fed from the traffic index, this item is only the planner block.
+
+- Detectors run over the traffic index (agent, scanner, operator capture and
+  HAR traffic), with no model: SQL/DB error strings, stack traces and debug
+  pages, parameter values reflected unencoded in HTML, CORS origin reflection
+  with credentials, JWTs in URLs, and sensitive keys in JSON responses
+  (`password`, `secret`, `is_admin`, `role`).
+- Each lead becomes proof work through `signal_escalation` (never a finding).
+- The planner sees only new or severity-escalated high/medium leads since the
+  last completed round, framed with `content_shield.frame_untrusted`. A lead is
+  marked seen only after the round completes, so a failed round shows it
+  again.
+- `AGENT_PASSIVE_LEADS=shadow|on|off`, default `shadow`.
+
+#### 7e: argument-level approval rules
+
+**Gap.** `tool_confirmation_policy` matches tool names (glob, longest match).
+An org cannot say "confirm `sandbox_shell` only when it runs `sqlmap`" or
+"deny any request with `DELETE` to `/api/admin`". It has to confirm the whole
+tool.
+
+**Build.** `tool_confirmation_rules`, a list next to the existing map:
+
+```json
+[
+  {"id": "no-sqlmap", "tool": "sandbox_shell", "argv_prefix": ["sqlmap"], "decision": "confirm"},
+  {"id": "admin-writes", "tool": "*", "method": ["DELETE", "PUT"], "url_regex": "/api/admin/", "decision": "deny"}
+]
+```
+
+- `argv_prefix` matches only a single simple command (parsed with `shlex`)
+  whose leading tokens equal the prefix. A command with pipes, `;`, `&&`,
+  `||`, redirections, `$(…)` or backticks never matches an `auto` or
+  `confirm` rule. If a `deny` rule names that tool, the command **may**
+  match it, so it goes to `confirm`.
+- Precedence: `deny` > `confirm` > `auto`. The existing hard rules (delete
+  approvals, RoE escalation, bounded pilots, `NEVER_AI_TOOLS`) run first and
+  are unchanged. `agent_autonomous_auto_approve` never overrides a `deny`,
+  or a `confirm` that comes from "may match a deny rule".
+- Decisions record `decided_by: rule` and the rule id.
+- A settings page lists rules and shows what a sample call would resolve to.
+
+**Status: backend built.** `app/services/agent/approval_rules.py` parses,
+validates and evaluates the rules; `confirmation_service.gate()` applies them
+(rules still apply when `tool_confirmation_enabled` is off; an `auto` rule can
+relax a map `confirm` but never a `deny`; a `confirm` rule can tighten a
+`SAFE_RECON` tool such as `execute_curl`; a may-match-deny confirm is never
+auto-approved or sent to the AI reviewer). Saving `tool_confirmation_rules` in
+the agent settings is admin-only and rejected with 422 when a rule is invalid;
+invalid rules already stored are skipped with a warning.
+`POST /organizations/{org_id}/settings/agent/approval-rules/preview` returns
+what a sample call resolves to. Tests: `backend/tests/test_approval_rules.py`.
+Not built yet: the frontend settings card.
+
+#### 7e-2: "always allow" and a fixed-question AI reviewer (built)
+
+Two ideas from ARTEX's interception page, implemented independently:
+
+- **Always allow from a pending approval.** `POST
+  /agent/confirmations/{token}/always-allow` (org admins) saves an `auto`
+  rule for the pending command's prefix: the program, plus a subcommand for
+  a few programs such as `amass enum`. It takes no body; the command is the
+  one stored with the request. It refuses compound commands, local scripts,
+  risky (governance) requests, `NEVER_AI_TOOLS`, and a code-owned denylist
+  of programs that run arbitrary code or do damage whatever their flags
+  (shells, interpreters, wrappers, package managers, remote tools,
+  orchestration, destructive system tools, sqlmap, masscan, hydra and other
+  attack tools). nmap and ffuf may be always allowed, unlike in ARTEX,
+  because orgs approve them constantly; such a rule covers every flag,
+  including nmap `--script`. An existing rule for the same tool and prefix
+  is reused.
+  The request stays pending; the approval page's "Approve & always allow"
+  saves the rule, then approves. Deny rules, deny policy, RoE, pilots, login
+  crawls, delete approvals and governance still win over the rule.
+- **Fixed-question reviewer.** The AI reviewer no longer answers
+  approve/escalate. It answers nine fixed yes/no/unknown questions (in
+  scope, read-only, ordinary pentest step, data loss, outage, DoS, access
+  change, live config change, forbidden by the operator policy), each with
+  one line of evidence, in one call. `decide_from_answers` decides in code:
+  any destructive "yes" or "unknown" escalates, as do scope not "yes" and
+  policy not "no"; it approves only when the call is read-only or an
+  ordinary pentest step. Arguments over 6000 characters go to a person
+  without a model call instead of being cut. The org can set
+  `ai_reviewer_policy` (plain text, at most 4000 characters); if it cannot
+  be loaded, the call goes to a person. Answers are stored on the request
+  and in the audit log.
+
+Not copied: per-engagement rules, batch decisions, deny-rule matching
+inside wrappers (7e treats those commands as "may match", which asks a
+person), and the global asset blocklist.
+
+#### 7f: identity diff over recorded exchanges
+
+**Gap.** Authorization testing resends requests to compare identities. Two
+exchanges that are already recorded (two identities, same route template) can
+be compared without touching the target again.
+
+**Build.** A read-only tool, `diff_recorded_exchanges(baseline_id,
+comparison_id)`, over evidence-store and traffic-index records. It refuses
+pairs with different route templates. It returns: status and length, JSON
+key-set differences, which fields differ (values redacted), and whether the
+baseline identity's own markers (its email, user id) appear in the other
+identity's response. It sends nothing, goes in `READONLY_TOOLS`, and is framed
+as untrusted. It can be cited as `supporting` evidence. It is not proof on its
+own: filing still needs `authz_proof` or an equivalent verified pair.
+
+#### Later, not in Phase 7
+
+- **Live browser take-over**: the operator watches the agent's browser and
+  takes it over mid-run (CAPTCHA, OTP), then hands it back. Today the operator
+  logs in through the capture extension or a HAR, which covers the login case.
+  Worth building only if mid-run challenges show up as a stop reason.
+- **Chat bridge**: task commands and approvals from Telegram or Slack. We only
+  send notifications today.
+- **Worker filesystem policy** (ARTEX: Landlock): restrict what
+  `sandbox_shell` and `custom_probe` can read and write in `probe_sandbox`. An
+  infrastructure track, separate from the agent work.
+
+#### Not copying
+
+- The JEPA "world model" sidecar: it ships untrained and does nothing until
+  trained on recorded transitions.
+- The "dreamer" memory consolidation: a tool-free prototype that ARTEX does not
+  wire into its engine.
+- ScopeSentry sync: our ASM inventory is the asset source.
 
 ### Later: Go, only where it measurably helps
 

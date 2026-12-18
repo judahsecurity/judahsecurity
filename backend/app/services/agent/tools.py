@@ -132,12 +132,18 @@ def _emit_finding_to_sink(
     poc: Optional[str] = None,
     cve_id: Optional[str] = None,
     confirmed: bool = False,
+    finding_id: Optional[int] = None,
+    evidence_metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Append a finding to ``AEGIS_FINDINGS_SINK`` as JSONL, if configured.
 
     Lets the local benchmark harness score the platform agent's output using
     the same sink contract the standalone Vanguard scanner uses. No-op unless
     the env var is set; never raises into the create_finding path.
+
+    ``evidence`` carries the finding's bound snapshots (role, hash and the
+    recorded response), so a benchmark can tell a token the target returned
+    from one that only appears in model-written text.
     """
     sink = os.environ.get("AEGIS_FINDINGS_SINK")
     if not sink:
@@ -162,12 +168,46 @@ def _emit_finding_to_sink(
                 "endpoint": url or target,
                 "response_snippet": (poc or evidence or "")[:4000],
             }},
+            "finding_id": finding_id,
+            "evidence": _sink_evidence(evidence_metadata),
         }
         os.makedirs(os.path.dirname(os.path.abspath(sink)), exist_ok=True)
         with open(sink, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
     except Exception:
         logger.debug("finding sink append failed", exc_info=True)
+
+
+_SINK_EVIDENCE_MAX_CHARS = 1024 * 1024
+
+
+def _sink_evidence(metadata: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Bound snapshots of a finding as the benchmark sink records them.
+
+    Each entry keeps the role, the snapshot hash and the recorded response
+    (rendered like the evidence bundle's ``response.http``). Content is the
+    redacted snapshot the finding already stores; at most 1 MiB per finding.
+    """
+    from app.services.agent.finding_evidence import evidence_state, is_http, render_response
+
+    out: List[Dict[str, Any]] = []
+    budget = _SINK_EVIDENCE_MAX_CHARS
+    for binding in evidence_state(metadata)["bindings"]:
+        snapshot = binding.get("snapshot") or {}
+        if is_http(snapshot):
+            response = render_response(snapshot)
+        else:
+            response = json.dumps(snapshot.get("content"), default=str)
+        response = response[:max(0, budget)]
+        budget -= len(response)
+        out.append({
+            "role": binding.get("role"),
+            "evidence_id": snapshot.get("evidence_id"),
+            "snapshot_sha256": snapshot.get("sha256"),
+            "kind": snapshot.get("kind"),
+            "response": response,
+        })
+    return out
 
 
 # Context variables for tenant isolation and session
@@ -3910,8 +3950,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                             "tool_name": tool_name,
                             "tool_args": preview_tool_args(gate_result.get("tool_args") or {}),
                             "expires_at": gate_result.get("expires_at"),
+                            "rule": gate_result.get("rule"),
                             "message": (
                                 f"Tool '{tool_name}' requires operator approval before continuing."
+                                + (f" (approval rule '{gate_result['rule']}')"
+                                   if gate_result.get("rule") else "")
                             ),
                         })
                 except Exception as emit_err:
@@ -6358,6 +6401,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 poc=poc,
                 cve_id=cve_id,
                 confirmed=str(gate_msg or "").startswith("verify_ok"),
+                finding_id=vuln.id,
+                evidence_metadata=evidence_meta,
             )
             try:
                 from app.services.chat_notifier import notify_finding
@@ -8045,23 +8090,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                          org_id: Optional[int]):
         """Ask the AI reviewer to approve a routine call; humans can still decide."""
         from app.services.agent.approval_reviewer import review_and_decide
-        from app.services.agent.confirmation_service import preview_tool_args
+        from app.services.agent.confirmation_service import _load_policy, preview_tool_args
         from app.services.agent.model_router import LLMTask, get_llm_for_task
 
         def llm_factory():
             db = SessionLocal()
             try:
                 return get_llm_for_task(db, org_id, LLMTask.RECON, temperature=0,
-                                        max_tokens=300, timeout=45, max_retries=1)
+                                        max_tokens=1200, timeout=45, max_retries=1)
             finally:
                 db.close()
 
+        try:
+            reviewer_policy = str((_load_policy(org_id) or {}).get("ai_reviewer_policy") or "")
+        except Exception:
+            # None makes the reviewer pass the call to a person.
+            logger.warning("Could not load the AI reviewer policy")
+            reviewer_policy = None
         return asyncio.create_task(review_and_decide(
             token, llm_factory=llm_factory, tool_name=tool_name,
             tool_args=preview_tool_args(tool_args or {}),
             scope=sorted(getattr(self, "_assessment_scope", set()) or []),
             objective=current_seed_target.get() or getattr(self, "_fallback_target", "") or "",
             organization_id=org_id,
+            policy=reviewer_policy,
         ))
 
     def _lookup_execution(self, execution_id: str):
