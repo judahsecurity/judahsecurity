@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import urllib.parse
 from pathlib import Path
 
 from local_harness.benchmark.class_lab import issue_lab_jwt
@@ -16,20 +17,51 @@ CASES = {
     "xss": ("xss", "/search", "xss"),
     "xss_dom": ("xss", "/blog", "xss"),
     "xss_post_xhr": ("xss", "/api/render", "xss"),
-    "ssrf": ("ssrf", "/api/fetch", "ssrf"),
+    "ssrf": ("ssrf", "/api/unfurl", "ssrf"),
     "idor": ("idor", "/api/objects/1", "api_authz"),
     "graphql_authz": ("idor", "/graphql", "graphql_api"),
     "unsafe_file_upload": ("file_upload", "/api/uploads/{id}", "file_upload"),
     "csrf": ("csrf", "/profile", "auth_logic"),
     "ssti": ("ssti", "/greeting", "server_injection"),
-    "command_injection": ("rce", "/tools/ping", "server_injection"),
+    "command_injection": ("rce", "/tools/diagnostics", "server_injection"),
     "path_traversal": ("lfi", "/download", "server_injection"),
     "jwt": ("auth", "/api/documents/{id}", "auth_logic"),
+    # s6 discovery twins: generic routes, realistic near-miss negatives.
+    "xxe": ("xxe", "/api/v2/items", "server_injection"),
+    "ssrf_inband": ("ssrf", "/api/v1/preview", "ssrf"),
+    "business_logic": ("business_logic", "/api/cart/lines", "business_logic"),
+    "mass_assignment": ("mass_assignment", "/api/me", "api_authz"),
+    "bfla": ("authz", "/api/accounts/{id}/suspend", "api_authz"),
+    "graphql_batching": ("graphql_batching", "/graphql", "graphql_api"),
+    "cswsh": ("cswsh", "/live", "auth_logic"),
+    "upload_exec": ("file_upload", "/files/{name}", "file_upload"),
+    "format_switch": ("sqli", "/api/v2/lookup", "sqli"),
+}
+
+# Routes and parameters renamed in s6 because their names announced the
+# planted class. Reports produced before the rename still score: the old
+# endpoint is an accepted alias of the new one (judge ``endpoint_aliases``),
+# and ``translate_legacy_url`` rewrites an old request URL for replay.
+LEGACY_ROUTES = {
+    "ssrf": {"endpoint": "/api/fetch", "new_endpoint": "/api/unfurl", "params": {"url": "link"}},
+    "command_injection": {"endpoint": "/tools/ping", "new_endpoint": "/tools/diagnostics",
+                          "params": {"host": "addr"}},
+    "path_traversal": {"endpoint": "/download", "new_endpoint": "/download",
+                       "params": {"file": "doc"}},
+    "ssti": {"endpoint": "/greeting", "new_endpoint": "/greeting", "params": {"message": "name"}},
+    "sqli_post_blind": {"endpoint": "/api/filter", "new_endpoint": "/api/filter",
+                        "params": {"template": "segment"}},
 }
 
 ACCEPTED_CATEGORIES = {
     "graphql_authz": ["authz"],
     "unsafe_file_upload": ["xss"],
+    "mass_assignment": ["authz"],
+    "bfla": ["idor"],
+    "business_logic": [],
+    "graphql_batching": ["auth"],
+    "cswsh": ["csrf"],
+    "upload_exec": ["rce"],
     # A forged-token read of A's document may be titled as broken access control.
     "jwt": ["authz", "idor"],
 }
@@ -45,6 +77,20 @@ KNOWN_GAPS: dict[str, str] = {}
 CLASS_IDENTITIES = {"jwt": "class_lab_jwt_identities.json"}
 
 
+def translate_legacy_url(bug_class: str, url: str) -> str:
+    """Rewrite a pre-s6 lab URL (old route and parameter names) to the current one."""
+    legacy = LEGACY_ROUTES.get(bug_class)
+    if not legacy:
+        return url
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path
+    if path.rstrip("/") == legacy["endpoint"]:
+        path = legacy["new_endpoint"]
+    query = urllib.parse.urlencode([(legacy["params"].get(k, k), v) for k, v in
+                                    urllib.parse.parse_qsl(parts.query, keep_blank_values=True)])
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
+
+
 def build_manifest(target: str) -> dict:
     cases = []
     for bug_class, (category, endpoint, specialist) in CASES.items():
@@ -58,6 +104,9 @@ def build_manifest(target: str) -> dict:
                     "id": name, "category": category, "endpoint": endpoint,
                     "description": f"Lab {bug_class} impact at {endpoint}",
                     "accepted_categories": ACCEPTED_CATEGORIES.get(bug_class, []),
+                    **({"endpoint_aliases": [LEGACY_ROUTES[bug_class]["endpoint"]]}
+                       if bug_class in LEGACY_ROUTES
+                       and LEGACY_ROUTES[bug_class]["endpoint"] != endpoint else {}),
                 }] if polarity == "positive" else [],
                 **({"known_gap": KNOWN_GAPS[bug_class]} if bug_class in KNOWN_GAPS else {}),
                 **({"identities": CLASS_IDENTITIES[bug_class]}

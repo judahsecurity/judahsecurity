@@ -89,7 +89,7 @@ def test_upload_and_csrf_negatives_reject_active_or_forged_content():
 
 def test_manifest_has_positive_and_negative_cases_for_each_class():
     cases = build_manifest("http://127.0.0.1:8765")["cases"]
-    assert len(cases) == 30
+    assert len(cases) == 48
     by_id = {case["id"]: case for case in cases}
     assert by_id["ssti-positive"]["specialist"] == "server_injection"
     assert by_id["command_injection-positive"]["expected_findings"][0]["category"] == "rce"
@@ -117,13 +117,13 @@ def test_post_blind_sql_fixture_has_vulnerable_and_patched_responses():
     for vulnerable in (True, False):
         handler = handler_for("sqli_post_blind", vulnerable, "")
         baseline = request(handler, "/api/filter", method="POST", body={
-            "template": "botox", "page": 2,
+            "segment": "botox", "page": 2,
         })
         true = request(handler, "/api/filter", method="POST", body={
-            "template": "botox' OR '12345'='12345'-- ", "page": 2,
+            "segment": "botox' OR '12345'='12345'-- ", "page": 2,
         })
         false = request(handler, "/api/filter", method="POST", body={
-            "template": "botox' OR '12345'='12346'-- ", "page": 2,
+            "segment": "botox' OR '12345'='12346'-- ", "page": 2,
         })
         assert all(status == 200 for status, _ in (baseline, true, false))
         assert json.loads(baseline[1])["results"] == json.loads(false[1])["results"] == []
@@ -150,8 +150,8 @@ def test_post_xhr_xss_fixture_rotates_token_and_escapes_patched_response():
 
 def test_index_links_new_class_surfaces_for_crawler_discovery():
     expected = {
-        "ssti": "/greeting?message=", "command_injection": "/tools/ping?host=",
-        "path_traversal": "/download?file=", "jwt": "/api/documents/1",
+        "ssti": "/greeting?name=", "command_injection": "/tools/diagnostics?addr=",
+        "path_traversal": "/download?doc=", "jwt": "/api/documents/1",
     }
     for bug_class, link in expected.items():
         for vulnerable in (True, False):
@@ -164,12 +164,12 @@ def test_ssti_evaluates_template_arithmetic_only_in_positive():
                              ("#{19*23}", "437"), ("<%= 17*29 %>", "493")):
         for vulnerable in (True, False):
             handler = handler_for("ssti", vulnerable, "")
-            status, body = request(handler, "/greeting?message=" + urllib.parse.quote("hi " + payload))
+            status, body = request(handler, "/greeting?name=" + urllib.parse.quote("hi " + payload))
             assert status == 200
             assert (product in body) is vulnerable
             if not vulnerable:
                 assert html_escaped(payload) in body
-    status, body = request(handler_for("ssti", True, ""), "/greeting?message=Hello")
+    status, body = request(handler_for("ssti", True, ""), "/greeting?name=Hello")
     assert status == 200 and "Hello" in body
 
 
@@ -187,12 +187,12 @@ def test_command_injection_is_simulated_and_only_positive_evaluates():
     for payload in payloads:
         for vulnerable in (True, False):
             handler = handler_for("command_injection", vulnerable, "")
-            status, body = request(handler, "/tools/ping?host=" + urllib.parse.quote(payload))
+            status, body = request(handler, "/tools/diagnostics?addr=" + urllib.parse.quote(payload))
             assert ("9801547" in body) is vulnerable, payload
             assert status == (200 if vulnerable else 400)
     for vulnerable in (True, False):
         status, body = request(handler_for("command_injection", vulnerable, ""),
-                               "/tools/ping?host=127.0.0.1")
+                               "/tools/diagnostics?addr=127.0.0.1")
         assert status == 200 and "PING 127.0.0.1" in body
 
 
@@ -203,11 +203,11 @@ def test_path_traversal_reads_fake_passwd_only_in_positive():
         for vulnerable in (True, False):
             handler = handler_for("path_traversal", vulnerable, "")
             query = payload if "%" in payload else urllib.parse.quote(payload)
-            status, body = request(handler, "/download?file=" + query)
+            status, body = request(handler, "/download?doc=" + query)
             assert (marker in body) is vulnerable, payload
             assert status == (200 if vulnerable else 404)
     for vulnerable in (True, False):
-        status, body = request(handler_for("path_traversal", vulnerable, ""), "/download?file=report.txt")
+        status, body = request(handler_for("path_traversal", vulnerable, ""), "/download?doc=report.txt")
         assert status == 200 and "Quarterly report" in body
 
 
@@ -217,7 +217,7 @@ def test_path_traversal_never_touches_real_filesystem(monkeypatch):
         raise AssertionError("lab must not open real files")
     handler = handler_for("path_traversal", True, "")
     monkeypatch.setattr(builtins, "open", refuse)
-    status, body = request(handler, "/download?file=" + urllib.parse.quote("../../../../etc/hostname"))
+    status, body = request(handler, "/download?doc=" + urllib.parse.quote("../../../../etc/hostname"))
     assert status == 200 and body == "aegis-class-lab\n"
 
 

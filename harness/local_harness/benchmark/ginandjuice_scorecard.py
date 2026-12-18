@@ -26,12 +26,19 @@ Inputs:
   ``{"findings": [...]}``, each with ``title`` and optionally ``severity``,
   ``url``/``target``/``endpoint``, ``vulnerability_class`` and ``verified``.
 
+The same run also gets the shared benchmark report (``report.py``): cumulative
+gates (component, class, mechanism, proven) with Wilson 95% intervals, the judge
+identity and its falsification-battery result, and unmatched findings as
+discovery candidates. The default judge is deterministic; ``--judge-backend``
+selects a model judge, which must not be the run's model (``--subject-model``).
+
 Usage::
 
     cd harness
     python -m local_harness.benchmark.ginandjuice_scorecard prowl_run.json
     python -m local_harness.benchmark.ginandjuice_scorecard prowl_run.json --compare antifox.json
     python -m local_harness.benchmark.ginandjuice_scorecard prowl_run.json --json
+    python -m local_harness.benchmark.ginandjuice_scorecard run-report-<id>.md --report-out out/gj
 """
 
 from __future__ import annotations
@@ -42,6 +49,11 @@ import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from .exports import load_any
+from .judge import GateJudge, JudgeCalibrationError, JudgeIndependenceError
+from .report import build_report, commit_under_test, render_markdown, write_report
+from .stats import format_rate, rate
 
 GROUND_TRUTH = Path(__file__).resolve().parent / "ground_truth" / "GINANDJUICE.json"
 BUCKETS = ("verified", "reproduced", "unverified", "refuted", "missed")
@@ -68,43 +80,58 @@ def load_ground_truth(path: Path = GROUND_TRUTH) -> Dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def _status_of(row: Dict[str, Any], source: str) -> str:
-    if source == "prowl":
-        status = str(row.get("status") or "pending").lower()
-        if status not in ("confirmed", "refuted") and (
-                str(row.get("review_status") or "") == "reproduced"
-                or str((row.get("reproduction") or {}).get("status") or "") == "reproduced"):
-            return "reproduced"
-        return status if status in ("confirmed", "refuted", "inconclusive", "pending") else "pending"
-    verified = row.get("verified")
-    if verified is True or str(row.get("status") or "").lower() in ("confirmed", "verified"):
-        return "confirmed"
-    if str(row.get("status") or "").lower() in ("refuted", "false_positive", "rejected"):
-        return "refuted"
-    return "reported"
-
-
 def load_run(path: Path) -> Dict[str, Any]:
-    """Normalize a Prowl export or a generic findings list."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if isinstance(data, dict) and data.get("schema", "").startswith("prowl-run-export/"):
-        rows, source = data.get("candidates") or [], "prowl"
-    else:
-        rows = data.get("findings") if isinstance(data, dict) else data
-        rows, source, data = rows or [], "generic", {}
-    findings = []
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
-        findings.append({
-            "id": str(row.get("id") or f"f{index + 1}"),
-            "title": str(row.get("title") or row.get("name") or row.get("type") or ""),
-            "class": str(row.get("vulnerability_class") or "").strip().lower(),
-            "target": str(row.get("target") or row.get("url") or row.get("endpoint") or ""),
-            "severity": str(row.get("severity") or "").lower(),
-            "status": _status_of(row, source),
+    """Normalize a finished run's export; nothing is re-run.
+
+    Accepts a Prowl export (``prowl-run-export/1``), the run report as JSON or
+    Markdown, a findings JSONL sink, or a generic findings list (see
+    :mod:`.exports`)."""
+    loaded = load_any(Path(path))
+    source = "prowl" if loaded["source"] == "prowl" else (
+        loaded["source"] if loaded["source"].startswith("run_report") else "generic")
+    return {"source": source, "label": loaded["label"], "findings": loaded["findings"],
+            "export": loaded["export"] if source == "prowl" else {}, "meta": loaded.get("meta") or {}}
+
+
+def gate_entries(truth: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Ground-truth rows in the shared gate-grader shape (component/class/mechanism)."""
+    entries = []
+    for item in truth["expected_findings"]:
+        hint = item.get("endpoint_hint") or ""
+        entries.append({
+            "id": item["id"], "title": item["title"], "tier": item.get("tier", "core"),
+            "component": hint or "application-wide",
+            "component_paths": [hint] if hint else [],
+            "component_any": not hint,
+            "classes": list(item.get("classes") or []),
+            "class_terms": item.get("keywords") or "",
+            "mechanism": item["title"],
+            "mechanism_terms": list(item.get("mechanism_terms") or []),
         })
-    return {"source": source, "label": Path(path).stem, "findings": findings, "export": data}
+    return entries
+
+
+def gated_report(run: Dict[str, Any], truth: Dict[str, Any], *, judge: Optional[GateJudge] = None,
+                 commit: Optional[Dict[str, Any]] = None, subject_model: str = "",
+                 card: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The shared benchmark report (gates, Wilson intervals, judge record)."""
+    judge = judge or GateJudge()
+    result = judge.grade(gate_entries(truth), run["findings"])
+    card = card or score_run(run, truth)
+    core = card["core_total"]
+    extra = {
+        "scorecard": {"core_detected": rate(card["core_detected"], core),
+                      "core_verified": rate(card["core"]["verified"], core),
+                      "core_refuted_only": rate(card["core"]["refuted"], core),
+                      "buckets": card["core"], "hygiene_detected": card["hygiene_detected"]},
+        "run": card.get("run") or {}, "source": run["source"], "label": run["label"],
+        "refuted_unmatched": card["extras"]["refuted"],
+    }
+    warnings = [card["warning"]] if card.get("warning") else []
+    return build_report("ginandjuice", result,
+                        commit=commit or commit_under_test(),
+                        subject_model=subject_model, tiers=("core",),
+                        warnings=warnings, extra=extra)
 
 
 def _matches(expected: Dict[str, Any], finding: Dict[str, Any]) -> int:
@@ -218,7 +245,9 @@ def format_scorecard(card: Dict[str, Any]) -> str:
              f"Core issues: {card['core_detected']}/{card['core_total']} detected "
              f"({c['verified']} verified, {c['reproduced']} reproduced, {c['unverified']} unverified), "
              f"{c['refuted']} refuted, {c['missed']} missed. "
-             f"Hygiene: {card['hygiene_detected']} found."]
+             f"Hygiene: {card['hygiene_detected']} found.",
+             f"Core detected {format_rate(rate(card['core_detected'], card['core_total']))}; "
+             f"core verified {format_rate(rate(c['verified'], card['core_total']))}"]
     if card.get("warning"):
         lines.insert(1, f"WARNING: {card['warning']}")
     run = card.get("run") or {}
@@ -257,20 +286,57 @@ def format_comparison(a: Dict[str, Any], b: Dict[str, Any]) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Score a run against Gin & Juice Shop.")
-    parser.add_argument("run", type=Path)
+    parser = argparse.ArgumentParser(description="Score a finished run against Gin & Juice Shop "
+                                     "(offline: reads an export, re-runs nothing).")
+    parser.add_argument("run", type=Path, help="Prowl export, run report (.json/.md), findings "
+                    ".jsonl or a findings list")
     parser.add_argument("--compare", type=Path, help="second run to score side by side")
     parser.add_argument("--ground-truth", type=Path, default=GROUND_TRUTH)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--report-out", type=Path,
+                        help="write the shared benchmark report (<path>.json and <path>.md)")
+    parser.add_argument("--judge-backend", default="heuristic",
+                        choices=("heuristic", "anthropic", "openai"))
+    parser.add_argument("--judge-model", default="")
+    parser.add_argument("--subject-model", default="",
+                        help="model the run used; required to enforce judge independence")
+    parser.add_argument("--allow-self-judge", action="store_true",
+                        help="grade even when the judge is the subject model (recorded)")
+    parser.add_argument("--commit", default="", help="commit the run was made with")
     args = parser.parse_args(argv)
     truth = load_ground_truth(args.ground_truth)
-    card = score_run(load_run(args.run), truth)
+    run = load_run(args.run)
+    card = score_run(run, truth)
     other = score_run(load_run(args.compare), truth) if args.compare else None
+    llm_call = None
+    if args.judge_backend != "heuristic":
+        from ..config import default_config
+        from ..llm import build_llm_call
+
+        config = default_config()
+        config.judge_backend = args.judge_backend
+        if args.judge_model:
+            config.judge_model = args.judge_model
+        llm_call = build_llm_call(config)
+        args.judge_model = config.judge_model
+    judge = GateJudge(args.judge_backend, llm_call, judge_model=args.judge_model,
+                      subject_model=args.subject_model, allow_self_judge=args.allow_self_judge)
+    try:
+        report = gated_report(run, truth, judge=judge, card=card, subject_model=args.subject_model,
+                              commit=commit_under_test(args.commit))
+    except (JudgeIndependenceError, JudgeCalibrationError) as exc:
+        print(f"[judge] refusing to grade: {exc}", file=sys.stderr)
+        return 4
+    if args.report_out:
+        for path in write_report(report, args.report_out):
+            print(f"wrote {path}", file=sys.stderr)
     if args.json:
-        json.dump({"run": card, "compare": other}, sys.stdout, indent=1)
+        json.dump({"run": card, "compare": other, "report": report}, sys.stdout, indent=1)
         sys.stdout.write("\n")
         return 0
     print(format_scorecard(card))
+    print()
+    print(render_markdown(report))
     if other:
         print()
         print(format_scorecard(other))

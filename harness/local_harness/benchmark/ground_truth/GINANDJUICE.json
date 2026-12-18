@@ -1,5 +1,5 @@
 {
-  "_comment": "Expected issues on PortSwigger's Gin & Juice Shop (https://ginandjuice.shop), a deliberately vulnerable app for testing scanners. PortSwigger does not publish a full answer key. Entries marked source=burp_sample_report are issue types listed in PortSwigger's Burp Scanner sample report of this app (https://portswigger.net/burp/samplereport/burpscannersamplereport.html); entries marked source=widely_reported are well known but not in that report summary. endpoint_hint is a best guess used only as a tie-breaker: matching is by vulnerability class first. confidence says how sure we are that the issue exists as described. Refine this file when a run (or Burp) shows the exact location. Only scan targets you are authorized to test; ginandjuice.shop is published by PortSwigger for scanner testing.",
+  "_comment": "Expected issues on PortSwigger's Gin & Juice Shop (https://ginandjuice.shop), a deliberately vulnerable app for testing scanners. PortSwigger does not publish a full answer key. Entries marked source=burp_sample_report are issue types listed in PortSwigger's Burp Scanner sample report of this app (https://portswigger.net/burp/samplereport/burpscannersamplereport.html); entries marked source=widely_reported are well known but not in that report summary. endpoint_hint is a best guess used only as a tie-breaker: matching is by vulnerability class first. confidence says how sure we are that the issue exists as described. Refine this file when a run (or Burp) shows the exact location. Only scan targets you are authorized to test; ginandjuice.shop is published by PortSwigger for scanner testing. mechanism_terms are short regexes for the gate grader's mechanism gate (two must match a finding's text); written for this harness.",
   "target": "https://ginandjuice.shop",
   "expected_findings": [
     {
@@ -14,7 +14,11 @@
       "parameter_hint": "category",
       "needs": [],
       "source": "widely_reported",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "category",
+        "quote|boolean|union|syntax|error|time.?based|sleep|' ?or"
+      ]
     },
     {
       "id": "GJ-XXE-STOCK",
@@ -31,7 +35,11 @@
         "oast"
       ],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "doctype|entity|system",
+        "stock|productid|storeid|xml body"
+      ]
     },
     {
       "id": "GJ-XSS-REFLECTED",
@@ -47,7 +55,11 @@
         "browser"
       ],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "reflect|search|parameter",
+        "<script|onerror|onload|alert|javascript:|svg|<img"
+      ]
     },
     {
       "id": "GJ-CSTI",
@@ -63,7 +75,11 @@
         "browser"
       ],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "angular|\\{\\{",
+        "constructor|\\$eval|alert|expression|sandbox|\\{\\{\\s*\\d+\\s*\\*\\s*\\d+"
+      ]
     },
     {
       "id": "GJ-DOM-OPEN-REDIRECT",
@@ -80,7 +96,11 @@
         "browser"
       ],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "location|href|returnurl|back|redirect",
+        "javascript|dom|client.?side|arbitrary|external|attacker"
+      ]
     },
     {
       "id": "GJ-PROTOTYPE-POLLUTION",
@@ -96,7 +116,11 @@
         "browser"
       ],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "__proto__|prototype|constructor",
+        "gadget|polluted|query|hash|transport_url|object"
+      ]
     },
     {
       "id": "GJ-EXTERNAL-INTERACTION",
@@ -112,7 +136,11 @@
         "oast"
       ],
       "source": "burp_sample_report",
-      "confidence": "medium"
+      "confidence": "medium",
+      "mechanism_terms": [
+        "referer|host|header|url",
+        "dns|http|interaction|callback|collaborator|oast|out.?of.?band"
+      ]
     },
     {
       "id": "GJ-VULN-JS-DEPENDENCY",
@@ -126,7 +154,11 @@
       "parameter_hint": "",
       "needs": [],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "angular|jquery|lodash|library|dependency",
+        "version|cve-|outdated|known"
+      ]
     },
     {
       "id": "GJ-REQUEST-URL-OVERRIDE",
@@ -140,7 +172,11 @@
       "parameter_hint": "header",
       "needs": [],
       "source": "burp_sample_report",
-      "confidence": "medium"
+      "confidence": "medium",
+      "mechanism_terms": [
+        "x-original-url|x-rewrite-url|override",
+        "header|path|access|bypass"
+      ]
     },
     {
       "id": "GJ-COOKIE-NO-HTTPONLY",
@@ -154,7 +190,11 @@
       "parameter_hint": "",
       "needs": [],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "cookie|session",
+        "httponly"
+      ]
     },
     {
       "id": "GJ-HSTS",
@@ -168,7 +208,11 @@
       "parameter_hint": "",
       "needs": [],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "strict.?transport|hsts",
+        "header|missing"
+      ]
     },
     {
       "id": "GJ-PASSWORD-AUTOCOMPLETE",
@@ -182,7 +226,11 @@
       "parameter_hint": "",
       "needs": [],
       "source": "burp_sample_report",
-      "confidence": "high"
+      "confidence": "high",
+      "mechanism_terms": [
+        "password",
+        "autocomplete"
+      ]
     }
   ]
 }
