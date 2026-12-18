@@ -11,13 +11,11 @@ test on any write they receive. They run whenever Playwright and a Chromium
 are available.
 """
 
-import asyncio
 import base64
 import hashlib
 import json
 import struct
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 

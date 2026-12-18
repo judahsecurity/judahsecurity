@@ -86,7 +86,7 @@ def _snapshot_cell(cell_id):
     return actions.find_cell(brain, cell_id)
 
 
-def test_view_lists_actions_and_running(n3_env, monkeypatch):
+def test_view_lists_actions_and_running(n3_env, monkeypatch):  # noqa: F811
     view = _client(n3_env, monkeypatch).get("/agent/sessions/sess-a/identity-matrix").json()
     assert view["running"] is False
     cells = {(r["operation_id"], a): c for r in view["operations"] for a, c in r["cells"].items()}
@@ -95,7 +95,7 @@ def test_view_lists_actions_and_running(n3_env, monkeypatch):
     assert cells["op-orders", "bob"]["actions"] == ["reopen", "requeue"]
 
 
-def test_route_skip_reopen_requeue_on_a_finished_run(n3_env, monkeypatch):
+def test_route_skip_reopen_requeue_on_a_finished_run(n3_env, monkeypatch):  # noqa: F811
     client = _client(n3_env, monkeypatch, role=UserRole.ANALYST)
     r = client.post(URL.format("c-op-export-anonymous"),
                     json={"action": "skip", "reason": "<b>admin-only</b> route"})
@@ -115,7 +115,7 @@ def test_route_skip_reopen_requeue_on_a_finished_run(n3_env, monkeypatch):
     assert "matrix_replay" not in _snapshot_cell("c-op-orders-anonymous")
 
 
-def test_route_refusals_are_audited(n3_env, monkeypatch):
+def test_route_refusals_are_audited(n3_env, monkeypatch):  # noqa: F811
     client = _client(n3_env, monkeypatch, role=UserRole.ANALYST)
     r = client.post(URL.format("c-op-profile-anonymous"), json={"action": "skip", "reason": "x"})
     assert r.status_code == 409 and "candidate" in r.json()["detail"]
@@ -129,7 +129,7 @@ def test_route_refusals_are_audited(n3_env, monkeypatch):
     assert len(refused) == 3 and all(kw["outcome"] == "denied" for kw in refused)
 
 
-def test_route_auth_scope_archive_and_pause(n3_env, monkeypatch):
+def test_route_auth_scope_archive_and_pause(n3_env, monkeypatch):  # noqa: F811
     viewer = _client(n3_env, monkeypatch, role=UserRole.VIEWER)
     assert viewer.post(URL.format("c-op-export-anonymous"),
                        json={"action": "reopen"}).status_code == 403
@@ -157,7 +157,7 @@ def test_route_auth_scope_archive_and_pause(n3_env, monkeypatch):
 # ---------------------------------------------------------------- route, live run
 
 
-def test_route_queues_for_a_live_run_and_the_think_turn_applies_it(n3_env, monkeypatch):
+def test_route_queues_for_a_live_run_and_the_think_turn_applies_it(n3_env, monkeypatch):  # noqa: F811
     from app.services.agent import run_control
     from app.services.agent import traffic_workbench as tw
 
