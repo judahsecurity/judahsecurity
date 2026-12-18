@@ -735,6 +735,8 @@ def apply_oracle_migrations():
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS business_app_id INTEGER REFERENCES business_applications(id) ON DELETE SET NULL",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS business_app_id INTEGER REFERENCES business_applications(id) ON DELETE SET NULL",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS business_app_link_source VARCHAR(20)",
+        "ALTER TABLE finding_validations ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'finding'",
+        "CREATE INDEX IF NOT EXISTS ix_finding_validations_kind ON finding_validations (kind)",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS risk_weight_defaults JSON",
         "CREATE INDEX IF NOT EXISTS ix_vuln_sev_score  ON vulnerabilities (sev_score)",
         "CREATE INDEX IF NOT EXISTS ix_vuln_sev_level  ON vulnerabilities (sev_level)",

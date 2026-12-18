@@ -558,6 +558,8 @@ def _build_oracle_asset(asset: Asset) -> Optional[Dict[str, Any]]:
             record(f"tech_stack.{tech['name']}.version", version, "asm_technology_detection")
         components.append(component)
 
+    _apply_verified_signals(asset, network, auth, tech_stack, components, extra, signal_evidence, asset_id)
+
     signals: Dict[str, Any] = {}
     if network:
         signals["network"] = network
@@ -588,6 +590,61 @@ def _build_oracle_asset(asset: Asset) -> Optional[Dict[str, Any]]:
         "updated_at": _utc_iso(asset.updated_at),
     }
     return payload
+
+
+def _apply_verified_signals(
+    asset: Asset,
+    network: Dict[str, Any],
+    auth: Dict[str, Any],
+    tech_stack: List[Dict[str, Any]],
+    components: List[Dict[str, Any]],
+    extra: Dict[str, str],
+    signal_evidence: Dict[str, List[Dict[str, Any]]],
+    asset_id: str,
+) -> None:
+    """Overlay read-only verification results (Vanguard) on the inventory
+    signals. A direct observation wins over an inventory-derived value, and
+    carries its own observation time so Oracle can judge freshness."""
+    from app.services.precondition_verification import fresh_verified_signals
+
+    for path, item in fresh_verified_signals(asset).items():
+        value = str(item.get("value") or "")
+        observed = None
+        try:
+            observed = datetime.fromisoformat(str(item.get("observed_at")).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            pass
+        if path == "network.internet_facing":
+            network["internet_facing"] = value == "true"
+        elif path == "network.waf":
+            network["waf"] = value
+        elif path == "auth.required":
+            auth["required"] = value == "true"
+        elif path == "auth.method":
+            auth["method"] = value
+        elif path.startswith("tech_stack."):
+            name = path.split(".")[1]
+            entry = next((t for t in tech_stack if str(t.get("name", "")).lower() == name.lower()), None)
+            if entry is None:
+                entry = {"name": name, "confidence": 0.95}
+                tech_stack.append(entry)
+            entry["version"] = value
+        elif path.startswith("components.") and path.endswith(".installed"):
+            key = _component_key(path.split(".")[1])
+            entry = next((c for c in components if c.get("name") == key), None)
+            if entry is None:
+                entry = {"name": key, "evidence": []}
+                components.append(entry)
+            entry["installed"] = value == "true"
+        elif path.startswith("extra."):
+            extra[path.split(".", 1)[1]] = value
+        else:
+            continue
+        observation = _evidence(path, value, source=str(item.get("source") or "vanguard_readonly"),
+                                observed_at=observed, scope=asset_id)
+        if item.get("evidence"):
+            observation["reference"] = str(item["evidence"])[:300]
+        signal_evidence.setdefault(path, []).append(observation)
 
 
 _VALID_CRITICALITY = {"critical", "high", "medium", "low", "unknown"}
@@ -841,6 +898,15 @@ def _persist(db: Session, vuln: Vulnerability, payload: Dict[str, Any]) -> Dict[
     meta = dict(vuln.metadata_) if isinstance(vuln.metadata_, dict) else {}
     meta["oracle"] = payload
     vuln.metadata_ = meta
+
+    # Plan Oracle's verification tasks; queue the read-only ones (Decision 2).
+    try:
+        if vuln.asset is not None:
+            from app.services.precondition_verification import queue_read_only
+
+            queue_read_only(db, vuln, vuln.asset)
+    except Exception as exc:  # noqa: BLE001 — never lose the Oracle result over planning
+        logger.warning("verification planning failed for vuln=%s: %s", vuln.id, exc)
 
     # Promote key Oracle fields to dedicated columns for efficient querying.
     # Columns may not exist yet in older deployments; ignore AttributeError.

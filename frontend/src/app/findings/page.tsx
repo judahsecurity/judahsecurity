@@ -77,6 +77,7 @@ import {
   type BusinessAppSummary,
   type RiskFactorsView,
 } from '@/components/findings/RiskFactorTriagePanel';
+import { VerificationPanel } from '@/components/findings/VerificationPanel';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
@@ -2877,6 +2878,12 @@ export default function FindingsPage() {
                   );
                 }}
               />
+              {selectedFinding.oracle && (
+                <VerificationPanel
+                  key={`${selectedFinding.id}-${selectedFinding.oracle.enriched_at ?? ''}`}
+                  findingId={selectedFinding.id}
+                />
+              )}
               </>}
               riskTriage={(reloadReview, onDirtyChange) => <RiskFactorTriagePanel
                 findingId={selectedFinding.id}

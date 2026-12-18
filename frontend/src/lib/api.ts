@@ -1477,6 +1477,23 @@ class ApiClient {
   }
 
   // Finding validation (native detector / steps replay on scanner)
+  async getFindingVerification(vulnId: number) {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/verification`);
+    return response.data as {
+      asset_in_scope: boolean;
+      tasks: VerificationTask[];
+      last_run: { status: string; reasoning?: string | null; completed_at?: string | null } | null;
+    };
+  }
+
+  async approveVerificationTask(vulnId: number, taskId: string, reason: string) {
+    const response = await this.client.post(
+      `/vulnerabilities/${vulnId}/verification/${encodeURIComponent(taskId)}/approve`,
+      { reason },
+    );
+    return response.data as { task: VerificationTask };
+  }
+
   async validateFinding(vulnId: number) {
     const response = await this.client.post(`/vulnerabilities/${vulnId}/validate`);
     return response.data;
@@ -4256,4 +4273,19 @@ export interface LocalModelDetectResult {
   presets: LocalModelPreset[];
   hosts: string[];
   probed: number;
+}
+
+export interface VerificationTask {
+  id: string;
+  key: string;
+  precondition_id?: string | null;
+  summary?: string | null;
+  signal?: string | null;
+  method?: string | null;
+  tier: 'read_only' | 'needs_approval' | 'needs_host_evidence' | 'manual' | 'out_of_scope';
+  tier_reason: string;
+  status: 'pending' | 'verified' | 'inconclusive' | 'approved';
+  checked_at?: string;
+  result?: { value?: string | null; evidence?: string; source?: string };
+  approval?: { approver?: string; reason?: string; approved_at?: string };
 }

@@ -1995,6 +1995,7 @@ def validate_finding(
     # Avoid stacking duplicate in-flight validations for the same finding.
     in_flight = db.query(FindingValidation).filter(
         FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
         FindingValidation.status.in_([ValidationStatus.QUEUED, ValidationStatus.RUNNING]),
     ).first()
     if in_flight:
@@ -2038,11 +2039,124 @@ def get_finding_validation(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     validation = db.query(FindingValidation).filter(
-        FindingValidation.vulnerability_id == vuln.id
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
     ).order_by(FindingValidation.created_at.desc()).first()
     if not validation:
         return None
     return _validation_to_dict(validation)
+
+
+@router.get("/{vuln_id}/verification")
+def get_finding_verification(
+    vuln_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Oracle's verification tasks for this finding, each with its autonomy
+    tier (read-only / needs approval / needs host evidence / manual / out of
+    scope), last result, and the latest read-only check run."""
+    from app.services.precondition_verification import plan
+
+    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
+    if not vuln:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vulnerability not found")
+    if not check_org_access(db, current_user, vuln.asset_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+    last_run = db.query(FindingValidation).filter(
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "preconditions",
+    ).order_by(FindingValidation.created_at.desc()).first()
+    return {
+        "asset_in_scope": bool(asset and asset.in_scope),
+        "tasks": plan(vuln, asset),
+        "last_run": _validation_to_dict(last_run) if last_run else None,
+    }
+
+
+class VerificationApproval(BaseModel):
+    reason: str = ""
+
+
+@router.post("/{vuln_id}/verification/{task_id}/approve")
+def approve_verification_task(
+    vuln_id: int,
+    task_id: str,
+    payload: VerificationApproval,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Approve one active verification check (Decision 2). Queues the Vanguard
+    validator for this finding with the approved task as context, and records
+    who approved it and why in the audit chain."""
+    from app.core.permissions import user_can
+    from app.services.agent.governance.approvals import APPROVE_PERMISSION
+    from app.services.precondition_verification import NEEDS_APPROVAL, refresh_plan
+
+    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
+    if not vuln:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vulnerability not found")
+    if not check_org_access(db, current_user, vuln.asset_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if not user_can(current_user, APPROVE_PERMISSION):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Approving an active check requires the '{APPROVE_PERMISSION}' permission")
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Say why you approve this check")
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+    tasks = refresh_plan(vuln, asset)
+    task = next((t for t in tasks if t["id"] == task_id), None)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Verification task not found")
+    if task["tier"] != NEEDS_APPROVAL:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"This task is '{task['tier']}', not an active check awaiting approval")
+
+    approval = {
+        "approver_user_id": current_user.id,
+        "approver": current_user.email or current_user.username,
+        "reason": reason[:500],
+        "approved_at": datetime.utcnow().isoformat(),
+    }
+    meta = dict(vuln.metadata_ or {})
+    state = dict(meta.get("verification") or {})
+    state["tasks"] = [
+        {**t, "approval": approval, "status": "approved"} if t["id"] == task_id else t
+        for t in state.get("tasks") or tasks
+    ]
+    meta["verification"] = state
+    vuln.metadata_ = meta
+
+    in_flight = db.query(FindingValidation).filter(
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
+        FindingValidation.status.in_([ValidationStatus.QUEUED, ValidationStatus.RUNNING]),
+    ).first()
+    validation = in_flight or FindingValidation(
+        vulnerability_id=vuln.id,
+        organization_id=asset.organization_id,
+        status=ValidationStatus.QUEUED,
+        requested_by_user_id=current_user.id,
+        raw_output={"approved_task": {**task, "approval": approval}},
+    )
+    if in_flight is None:
+        db.add(validation)
+        vuln.validation_status = "queued"
+    db.commit()
+    db.refresh(validation)
+    if in_flight is None:
+        send_validation_to_sqs(validation)
+
+    from app.services.audit_chain import append
+
+    append("vanguard.verification_approve", organization_id=asset.organization_id, user_id=current_user.id,
+           actor=approval["approver"] or "", target=f"vuln:{vuln.id}:{task_id}", outcome="success",
+           risk_class="active_check",
+           detail={"task": {k: task.get(k) for k in ("id", "signal", "summary", "method")}, **approval})
+    return {"task": {**task, "approval": approval, "status": "approved"},
+            "validation": _validation_to_dict(validation)}
 
 
 class RiskAssessmentWrite(BaseModel):
