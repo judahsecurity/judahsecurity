@@ -1119,6 +1119,12 @@ class Settings(BaseSettings):
     # the backend cannot resolve public names). Weaker: the name is still
     # scope-checked but the address the upstream picks is not judged.
     CLI_EGRESS_UPSTREAM_RESOLVE: bool = False
+    # s4: nuclei tcp ("network") and ssl templates run inside a CLI egress
+    # job when every target is a checked address (nuclei dials exactly those
+    # IP:port); platform nuclei scans add a tcp/ssl pass on the pinned
+    # addresses of their name targets. websocket and javascript templates
+    # stay excluded. Off: r2's behaviour (all four excluded in jobs).
+    CLI_EGRESS_NUCLEI_NETWORK_TEMPLATES: bool = True
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.

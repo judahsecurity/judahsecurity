@@ -169,3 +169,185 @@ def test_legacy_recheck_is_wired_at_startup_off_the_event_loop():
     source = (APP / "main.py").read_text()
     assert "LEGACY_DISCOVERY_SCOPE_STARTUP_CHECK" in source
     assert "asyncio.to_thread(_legacy_scope_check)" in source
+
+
+# ---------------------------------------------------------------------------
+# item 4: nuclei tcp / ssl templates on checked addresses
+# ---------------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+import ipaddress  # noqa: E402
+import json  # noqa: E402
+import sys  # noqa: E402
+
+from app.core.config import settings  # noqa: E402
+from app.core.subprocess_env import scanner_env  # noqa: E402
+from app.services import cli_egress  # noqa: E402
+from app.services.cli_egress_proxy import EgressPolicy  # noqa: E402
+
+CHECKED_IP = "203.0.113.5"
+
+
+def _nuclei_policy():
+    covered = {ipaddress.ip_address("203.0.113.9")}  # an in-scope IP asset
+    answers = {"app.example.test": [CHECKED_IP]}
+
+    def refusal(host):
+        if host in ("app.example.test", "203.0.113.0/30"):
+            return None
+        try:
+            return None if ipaddress.ip_address(host) in covered else "outside the scope"
+        except ValueError:
+            return "outside the scope"
+
+    def validator(host, ip):
+        return None if str(ip) in (CHECKED_IP, "203.0.113.9") else f"{ip} is not covered"
+
+    def resolver(host, port):
+        if host in answers:
+            return list(answers[host])
+        raise OSError("NXDOMAIN")
+
+    return EgressPolicy(refusal=refusal, validator=validator, resolver=resolver)
+
+
+def _ept(argv):
+    return [argv[i + 1] for i, t in enumerate(argv) if t == "-ept"]
+
+
+def test_nuclei_wire_keeps_tcp_ssl_out_for_names_and_in_for_checked_addresses():
+    with cli_egress.job(_nuclei_policy()) as egress:
+        names = cli_egress.wire(["nuclei", "-u", "https://app.example.test"])
+        assert _ept(names) == [cli_egress.NUCLEI_DIRECT_PROTOCOLS]
+        scanner_env(names)  # allowed: no direct protocol left
+        # a name pinned in this job, then given as its address (with a port)
+        cli_egress.pin_network_targets(["app.example.test"])
+        addrs = cli_egress.wire(["nuclei", "-u", f"{CHECKED_IP}:8443,203.0.113.9", "-pt", "tcp"])
+        assert _ept(addrs) == ["websocket,javascript"]
+        scanner_env(addrs)
+        # an unrelated address is not "checked": tcp/ssl stay excluded
+        other = cli_egress.wire(["nuclei", "-u", "198.51.100.7"])
+        assert _ept(other) == [cli_egress.NUCLEI_DIRECT_PROTOCOLS]
+        assert egress is not None
+
+
+def test_nuclei_wire_merges_a_callers_exclusions_into_one_flag():
+    with cli_egress.job(_nuclei_policy()):
+        argv = cli_egress.wire(["nuclei", "-u", "https://app.example.test", "-ept", "dns",
+                                "-exclude-type=headless"])
+        assert _ept(argv) == ["tcp,ssl,websocket,javascript,dns,headless"]
+        assert "-exclude-type=headless" not in argv
+        scanner_env(argv)
+
+
+def test_nuclei_launch_refuses_direct_protocols_it_cannot_hold():
+    with cli_egress.job(_nuclei_policy()) as egress:
+        proxy = egress.proxy()
+        base = ["nuclei", "-proxy", proxy.http_url()]
+        for bad in (base + ["-u", "https://app.example.test"],                      # no -ept
+                    base + ["-u", "https://app.example.test", "-ept", "javascript"],
+                    base + ["-u", CHECKED_IP, "-ept", "websocket"],                   # javascript
+                    # repeated flags read pessimistically: tcp is not in every -ept
+                    base + ["-u", "https://app.example.test", "-ept", "tcp,ssl,websocket,javascript",
+                            "-ept", "websocket,javascript"]):
+            try:
+                scanner_env(bad)
+            except cli_egress.EgressRefused:
+                continue
+            raise AssertionError(f"not refused: {bad}")
+        # tcp/ssl on a name: refused; on an address this job never checked: refused
+        for target in ("https://app.example.test", "198.51.100.7"):
+            try:
+                scanner_env(base + ["-u", target, "-ept", "websocket,javascript"])
+            except cli_egress.EgressRefused as exc:
+                assert "tcp / ssl" in str(exc)
+            else:
+                raise AssertionError(target)
+
+
+def test_nuclei_network_templates_off_restores_r2(monkeypatch):
+    monkeypatch.setattr(settings, "CLI_EGRESS_NUCLEI_NETWORK_TEMPLATES", False)
+    with cli_egress.job(_nuclei_policy()):
+        argv = cli_egress.wire(["nuclei", "-u", "203.0.113.9"])
+        assert _ept(argv) == [cli_egress.NUCLEI_DIRECT_PROTOCOLS]
+
+
+def test_pin_network_targets_keeps_ports_and_maps_names():
+    with cli_egress.job(_nuclei_policy()):
+        out, names, refused = cli_egress.pin_network_targets(
+            ["https://app.example.test:8443/x", "app.example.test", "203.0.113.9",
+             "evil.example.net", "203.0.113.0/30", "http://169.254.169.254/"])
+    assert out == [f"{CHECKED_IP}:8443", CHECKED_IP, "203.0.113.9", "203.0.113.0/30"]
+    assert names == {CHECKED_IP: ["app.example.test"]}
+    assert len(refused) == 2
+
+
+def _fake_nuclei(tmp_path):
+    log = tmp_path / "calls.jsonl"
+    script = tmp_path / "nuclei"
+    script.write_text(f"""#!{sys.executable}
+import json, sys
+argv = sys.argv[1:]
+lst = argv[argv.index("-list") + 1]
+out = argv[argv.index("-jle") + 1]
+targets = [t.strip() for t in open(lst) if t.strip()]
+with open({str(log)!r}, "a") as fh:
+    fh.write(json.dumps({{"argv": argv, "targets": targets}}) + "\\n")
+with open(out, "w") as fh:
+    if "-pt" in argv:
+        for t in targets:
+            fh.write(json.dumps({{"template-id": "ssh-detect", "info": {{"name": "SSH",
+                     "severity": "info"}}, "host": t.split(":")[0] + ":22",
+                     "matched-at": t.split(":")[0] + ":22", "ip": t.split(":")[0]}}) + "\\n")
+    else:
+        fh.write(json.dumps({{"template-id": "tech", "info": {{"name": "Tech",
+                 "severity": "info"}}, "host": "https://app.example.test",
+                 "matched-at": "https://app.example.test/"}}) + "\\n")
+""")
+    script.chmod(0o755)
+    return script, log
+
+
+def test_platform_nuclei_scan_adds_a_tcp_ssl_pass_on_pinned_addresses(tmp_path):
+    from app.services.nuclei_service import NucleiService
+
+    script, log = _fake_nuclei(tmp_path)
+    svc = NucleiService(nuclei_path=str(script), output_dir=str(tmp_path))
+    with cli_egress.job(_nuclei_policy()):
+        result = asyncio.run(svc.scan_targets(["https://app.example.test", "evil.example.net"],
+                                              interactsh=False))
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == 2
+    main, net = calls
+    assert _ept(main["argv"]) == [cli_egress.NUCLEI_DIRECT_PROTOCOLS]
+    assert main["targets"] == ["https://app.example.test", "evil.example.net"]
+    assert "-pt" in net["argv"] and net["argv"][net["argv"].index("-pt") + 1] == "tcp,ssl"
+    assert _ept(net["argv"]) == ["websocket,javascript"]
+    assert net["targets"] == [CHECKED_IP]  # the refused name is not scanned at all
+    hosts = sorted(f.host for f in result.findings)
+    assert hosts == ["app.example.test:22", "https://app.example.test"]
+    ssh = next(f for f in result.findings if f.template_id == "ssh-detect")
+    assert ssh.ip == CHECKED_IP and ssh.matched_at == f"{CHECKED_IP}:22"
+    note = result.summary["network_templates_pass"]
+    assert note["targets"] == 1 and note["findings"] == 1 and len(note["refused"]) == 1
+
+
+def test_platform_nuclei_scan_on_addresses_runs_once_with_tcp_ssl(tmp_path):
+    from app.services.nuclei_service import NucleiService
+
+    script, log = _fake_nuclei(tmp_path)
+    svc = NucleiService(nuclei_path=str(script), output_dir=str(tmp_path))
+    with cli_egress.job(_nuclei_policy()):
+        asyncio.run(svc.scan_targets(["203.0.113.9"], interactsh=False))
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == 1 and _ept(calls[0]["argv"]) == ["websocket,javascript"]
+
+
+def test_nuclei_without_a_job_is_unchanged(tmp_path):
+    from app.services.nuclei_service import NucleiService
+
+    script, log = _fake_nuclei(tmp_path)
+    svc = NucleiService(nuclei_path=str(script), output_dir=str(tmp_path))
+    asyncio.run(svc.scan_targets(["https://app.example.test"], interactsh=False))
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == 1 and "-ept" not in calls[0]["argv"] and "-proxy" not in calls[0]["argv"]

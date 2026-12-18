@@ -143,6 +143,23 @@ def count_cidr_targets(targets: list[str]) -> int:
     return total
 
 
+def _address_part(host: str) -> str:
+    text = str(host or "").split("://", 1)[-1].split("/", 1)[0]
+    if text.startswith("[") and "]" in text:
+        return text[1:text.index("]")]
+    return text.rsplit(":", 1)[0] if text.count(":") == 1 else text
+
+
+def _name_for(host: str, names: dict) -> str:
+    """``host`` (an address, ``ip:port`` or URL from a tcp / ssl finding)
+    with the address replaced by the name it was pinned for (s4)."""
+    address = _address_part(host)
+    found = names.get(address)
+    if not found:
+        return host
+    return str(host).replace(f"[{address}]", found[0]).replace(address, found[0], 1)
+
+
 @dataclass
 class NucleiResult:
     """Single Nuclei scan result."""
@@ -351,7 +368,8 @@ class NucleiService:
         timeout: int = 10,
         max_runtime_seconds: Optional[int] = None,
         interactsh: bool = True,
-        progress_callback: Optional[Callable[[int, int], None]] = None
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+        _network_pass: bool = False,
     ) -> NucleiScanResult:
         """
         Run Nuclei scan against targets.
@@ -367,11 +385,22 @@ class NucleiService:
             concurrency: Number of templates to run in parallel
             timeout: Request timeout in seconds
             progress_callback: Optional callback for progress updates
+            _network_pass: internal (s4): run only tcp / ssl templates on
+                targets that are already checked addresses
             
         Returns:
             NucleiScanResult with all findings
+
+        Inside a CLI egress job (r2) HTTP templates go through the job's
+        pinning proxy and tcp / ssl / websocket / javascript templates are
+        excluded unless every target is a checked address. s4: when some
+        targets are names, a second pass runs the tcp / ssl templates on the
+        addresses those names were pinned to (``_network_pass``); findings
+        name the host again. websocket / javascript templates never run in a
+        job.
         """
         result = NucleiScanResult(success=False)
+        main_direct: set = set()
         start_time = datetime.utcnow()
         
         # Track original target count
@@ -418,6 +447,8 @@ class NucleiService:
             # on so oast-tagged templates actually callback. -ni disables.
             if not interactsh:
                 cmd.append("-ni")
+            if _network_pass:
+                cmd.extend(["-pt", "tcp,ssl"])
             
             # Add severity filter
             if severity:
@@ -506,6 +537,7 @@ class NucleiService:
             from app.services import cli_egress
 
             cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
+            main_direct = cli_egress.nuclei_direct_protocols(cmd)
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
@@ -666,6 +698,14 @@ class NucleiService:
                 os.unlink(output_file_path)
             
             result.duration_seconds = (datetime.utcnow() - start_time).total_seconds()
+
+        if not _network_pass and result.success and "tcp" not in main_direct:
+            await self._network_templates_pass(
+                result, targets, severity=severity, tags=tags, exclude_tags=exclude_tags,
+                templates=templates, rate_limit=rate_limit, bulk_size=bulk_size,
+                concurrency=concurrency, timeout=timeout,
+                max_runtime_seconds=max_runtime_seconds, interactsh=interactsh)
+            result.duration_seconds = (datetime.utcnow() - start_time).total_seconds()
         
         logger.info(
             f"Nuclei scan complete: {len(result.findings)} findings in "
@@ -674,6 +714,37 @@ class NucleiService:
         
         return result
     
+    async def _network_templates_pass(self, result: NucleiScanResult, targets: list[str],
+                                      **kwargs) -> None:
+        """s4: tcp / ssl templates on the checked addresses of ``targets``
+        (inside a CLI egress job only), merged into ``result``."""
+        from app.services import cli_egress
+
+        egress = cli_egress.current()
+        if egress is None or egress.policy is None or not cli_egress.nuclei_network_on_addresses():
+            return
+        try:
+            pinned, names, refused = await cli_egress.apin_network_targets(targets)
+        except Exception as exc:  # the main pass stands; say why this one did not run
+            result.errors.append(f"tcp/ssl template pass skipped: {exc}")
+            return
+        note = {"targets": len(pinned), "findings": 0, "refused": refused[:20]}
+        if pinned:
+            net = await self.scan_targets(pinned, _network_pass=True, **kwargs)
+            for finding in net.findings:
+                finding.ip = finding.ip or _address_part(finding.host)
+                finding.host = _name_for(finding.host, names)
+            result.findings.extend(net.findings)
+            result.errors.extend(e for e in net.errors if "no templates" not in str(e).lower())
+            result.timed_out = result.timed_out or net.timed_out
+            note["findings"] = len(net.findings)
+            if not net.success:
+                note["error"] = "; ".join(str(e) for e in net.errors)[:500]
+        summary = dict(result.summary or {})
+        summary.update(self._generate_summary(result.findings))
+        summary["network_templates_pass"] = note
+        result.summary = summary
+
     async def scan_single_target(
         self,
         target: str,
