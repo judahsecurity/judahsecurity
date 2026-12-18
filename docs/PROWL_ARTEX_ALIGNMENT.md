@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a, 7b and the 7c traffic leads shipped). Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a, 7b, 7d and the 7c traffic leads shipped). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -830,6 +830,42 @@ dispatch.
 | One consolidated fact per intent, delta only, with a verbatim evidence line. | `facts` exists only in the wrap-up contract. Normal summaries are a 1–3 paragraph narrative. | Make `facts` part of the normal `done` contract and drop the narrative `summary` to one sentence. This also shortens what the commander has to read. |
 | Operator handoff: after the first environmental failure (missing binary, TLS interception, filtered path), stop and ask for one copy-pasteable command. No flag cycling. | `loop_guard` stops repeats after three. | Classify environmental errors in the specialist loop and stop as `blocked` after the first one, with an `ask_user` hint, instead of letting the specialist try other tools. |
 | Per-host mutation leases (`lease_status`, `wait_for_lease`) so two workers never mutate one stateful host at once. | With `AGENT_WORKER_POOL` on, two specialists can run state-changing probes against one host in the same wave. `write_ledger` records writes but does not serialize them. | Add a per-host write lease in the pool. Read-only nodes still run in parallel. |
+
+**7d shipped.**
+
+- **Facts in every result.** The specialist `done` contract now asks for a
+  one-sentence `summary` and `facts`: usually one per run, delta only, each
+  with a verbatim `evidence` line, `evidence_ids`, `source` (`tool_output`,
+  `target_response`, `third_party_intel`, `operator_input`, `inference`)
+  and `confidence`. `normalize_facts` keeps `observed` only when the fact
+  cites an evidence id that one of the run's own tool calls returned or
+  named, downgrades the rest to `inferred`, and maps unknown sources to
+  `inference`. The commander's debrief shows the facts, tagged
+  `[confidence/source]` (and "target-supplied text" for `target_response`),
+  with the narrative cut to one line; `wave_changes` carries the first 3.
+  The hunt engine's `negative` and `detail` fields pass through.
+- **Environmental failures** (`AGENT_STOP_ON_ENVIRONMENT_FAILURE`, on). A
+  failed call whose *error* (never the target's response body) shows a
+  missing tool, TLS interception, a proxy refusal, a missing key or no
+  available worker stops the specialist at once as `blocked` with
+  `environment_block` set. Its node goes to `blocked` instead of `retry`,
+  the auto-prompter does not rewrite it, and `fireteam_dispatch` returns
+  `environment_blocks` with a `next_action` to ask the operator for the fix.
+- **Per-host write leases** (`host_write_lease.py`,
+  `AGENT_HOST_WRITE_LEASE`, on). Inside a specialist run, the first
+  state-changing request to a host (a non-GET/HEAD/OPTIONS `method` in the
+  call's arguments, or a recorded exchange) takes that host's lease for the
+  run. Another specialist's call that declares a state-changing method for
+  that host is refused before it is sent (`host_write_lease`), without
+  waiting, so nothing can deadlock. Leases are per agent run, released when
+  the specialist run ends, and expire after 30 minutes. The commander and
+  read-only calls are not affected.
+
+Not done from the 7d table: `source` and `confidence` on
+`hypothesis_results` (they are on facts only), and `independent_verify`
+does not yet read fact sources; it already replays the proof rather than
+trusting text. A write the call's arguments don't declare is only seen after
+it is sent, so it takes a free lease but can't be refused.
 
 #### 7e. Finding quality
 

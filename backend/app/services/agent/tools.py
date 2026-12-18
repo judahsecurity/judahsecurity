@@ -15102,6 +15102,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 logger.warning("Fireteam verification deferred after %.0fs", verification_window)
             brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
             _checkpoint_task_graph()
+        environment_blocks = [
+            {"specialist": r.specialist, **r.environment_block}
+            for r in result.reports if getattr(r, "environment_block", None)
+        ]
         out = {
             # What this wave changed, first and compact, so the planner reacts
             # to it even when the large fields below are dropped for size.
@@ -15168,6 +15172,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "total_tool_calls": result.total_tool_calls,
             "duration_seconds": result.duration_seconds,
             "merged_summary": result.merged_summary,
+            "environment_blocks": environment_blocks,
             "candidates_lifted": [c.to_dict() for c in lifted],
             "verify_wave": verify_reports,
             "pending_candidates": [
@@ -15201,6 +15206,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 for r in result.reports
             ],
         }
+        if environment_blocks:
+            out["next_action"] = (
+                "Specialists stopped on environmental failures (environment_blocks). Ask the "
+                "operator (ask_user) for the one fix each needs, e.g. install the tool or add "
+                "the key, instead of re-dispatching them."
+            )
         output_limit = _tool_output_max_chars()
         serialized = json.dumps(out, indent=2)
         if len(serialized) <= output_limit:
@@ -15226,6 +15237,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "js_coverage": out["js_coverage"],
             "task_graph_prompt": out["task_graph_prompt"][:2000],
             "merged_summary": out["merged_summary"][:2000],
+            "environment_blocks": environment_blocks,
+            **({"next_action": out["next_action"]} if out.get("next_action") else {}),
             "retry_deferred": retry_deferred,
             "verification_deferred": verification_deferred,
             "omitted_large_fields": omitted,

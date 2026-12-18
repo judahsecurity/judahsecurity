@@ -92,6 +92,7 @@ class ExecutorSummary:
     stop_reason: str = ""  # done | exhausted | blocked
     progress: str = ""     # where an exhausted run stopped + next step
     leads: List[Dict[str, Any]] = field(default_factory=list)
+    facts: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -667,6 +668,7 @@ def parse_executor_summary(report: Any) -> ExecutorSummary:
         stop_reason=str(getattr(report, "stop_reason", "") or ""),
         progress=str(getattr(report, "progress", "") or "")[:800],
         leads=[dict(x) for x in (getattr(report, "leads", None) or []) if isinstance(x, dict)][:5],
+        facts=[dict(x) for x in (getattr(report, "facts", None) or []) if isinstance(x, dict)][:8],
     )
 
 
@@ -739,7 +741,13 @@ def apply_executor_summary(
         result = rows.get(node.id)
         if not result:
             if node.status == NODE_RUNNING:
-                if summary.rewrite_hint == "execution_timeout":
+                if summary.rewrite_hint.startswith("environment:"):
+                    # A retry would hit the same missing tool, key or proxy:
+                    # hold the node until the operator fixes it.
+                    node.status = NODE_BLOCKED
+                    node.blocked_reason = summary.rewrite_hint[:300]
+                    node.last_failure = summary.summary[:500]
+                elif summary.rewrite_hint == "execution_timeout":
                     node.status = NODE_BLOCKED
                     node.recovery_required = True
                     node.blocked_reason = (
@@ -820,6 +828,14 @@ def wave_changes(
             row["progress"] = s.progress[:300]
         elif s.summary:
             row["result"] = s.summary[:200]
+        if s.facts:
+            row["facts"] = [
+                f"[{f.get('confidence', 'inferred')}/{f.get('source', 'inference')}] "
+                f"{str(f.get('summary', ''))[:160]}"
+                for f in s.facts[:3]
+            ]
+        if s.rewrite_hint.startswith("environment:"):
+            row["environment"] = s.rewrite_hint[:200]
         if s.leads:
             row["leads"] = [
                 f"{lead.get('method', 'GET')} {lead.get('url', '')[:160]} — {lead.get('why', '')[:120]}"

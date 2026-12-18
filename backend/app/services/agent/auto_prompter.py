@@ -49,6 +49,10 @@ def classify_failure(summary: ExecutorSummary, report: Any) -> Optional[str]:
     """Return a failure class to rewrite, or None if the run should stand."""
     if summary.verdict in ("proven", "killed"):
         return None
+    if getattr(report, "environment_block", None) or (summary.rewrite_hint or "").startswith("environment:"):
+        # A rewritten prompt cannot fix a missing tool, key or proxy; the
+        # operator has to (fireteam_service.environment_failure).
+        return None
     if getattr(report, "error", None):
         return LLM_ERROR
     if summary.soliloquy or not summary.tools_run:
