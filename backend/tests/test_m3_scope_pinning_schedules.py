@@ -167,7 +167,9 @@ def test_red_team_scanner_uses_the_pinned_transport(world):
     assert found == [] and made and all(b.addresses == [] for b in made)
     endpoint = scanner.ChatEndpoint(url="https://app.org-a.test/api/chat")
     payload = scanner.get_payloads_by_category(None)[0]
-    text = asyncio.run(scanner.send_payload(endpoint, payload, timeout=2, transport_factory=factory))
+    text = asyncio.run(scanner.send_payload(
+        endpoint, payload, timeout=2, request_hook=target_scope.redirect_guard(world.scope),
+        transport_factory=factory))
     assert "CONNECTION_ERROR" in text and "loopback" in text
 
 
@@ -184,13 +186,13 @@ def test_wappalyzer_and_chatbot_checks_are_pinned_and_scoped(world, monkeypatch)
     from app.services.wappalyzer_service import WappalyzerService
 
     seen = []
-    real = target_scope.scoped_client_kwargs
+    real = target_scope.resolve_fetch_policy
 
-    def spy(scope, extra_hosts=(), **kw):
+    def spy(scope=None, extra_hosts=(), **kw):
         seen.append(scope)
         return real(scope, extra_hosts, **kw)
 
-    monkeypatch.setattr(target_scope, "scoped_client_kwargs", spy)
+    monkeypatch.setattr(target_scope, "resolve_fetch_policy", spy)
     pinner = _pinner(world.scope, {"app.org-a.test": ["127.0.0.1"]})
     monkeypatch.setattr(target_scope, "scope_pinner", lambda scope, label="x": pinner)
     assert asyncio.run(WappalyzerService().analyze_url("https://app.org-a.test/", scope=world.scope)) == []
@@ -275,8 +277,11 @@ def test_agent_llm_red_team_tool_is_scoped_and_pinned(world, monkeypatch):
     target_scope.invalidate()
     seen = []
 
+    policies = []
+
     async def fake_run(config):
         seen.append(config)
+        policies.append(target_scope.current_platform_scope())
         return scanner.ScanResult(target_url=config.target_url)
 
     monkeypatch.setattr(scanner, "run_scan", fake_run)
@@ -288,7 +293,9 @@ def test_agent_llm_red_team_tool_is_scoped_and_pinned(world, monkeypatch):
     finally:
         current_organization_id.reset(token)
         target_scope.invalidate()
-    assert seen[0].request_hook is not None and seen[0].transport_factory is not None
+    # s4: the scan runs under the run's fetch policy (run scope + org scope)
+    assert seen and seen[0].request_hook is None and seen[0].transport_factory is None
+    assert policies and policies[0] is not None and policies[0].label == "agent run scope"
 
 
 def test_mcp_wappalyzer_tool_is_scoped(world, monkeypatch):
@@ -313,7 +320,8 @@ def test_mcp_wappalyzer_tool_is_scoped(world, monkeypatch):
     finally:
         current_organization_id.reset(token)
         target_scope.invalidate()
-    assert seen and seen[0]["scope"] is not None
+    assert seen and isinstance(seen[0]["scope"], target_scope.FetchPolicy)
+    assert seen[0]["scope"].organization_id == ORG_A
 
 
 # ---------------------------------------------------------------------------

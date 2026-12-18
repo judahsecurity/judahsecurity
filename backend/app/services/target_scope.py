@@ -528,30 +528,50 @@ def _transport(policy: FetchPolicy, *, asynchronous: bool, verify: Any):
                             trust_env=False)
 
 
+def resolve_fetch_policy(scope: Any = None, extra_hosts: Iterable[str] = (), *,
+                         service: str = "platform service") -> FetchPolicy:
+    """s4: the policy for one service call. An explicit ``scope`` (an
+    ``OrgTargetScope`` or a ``FetchPolicy``) wins; otherwise the current
+    ``platform_scope``. Raises ``PlatformScopeMissing`` with neither, before
+    anything is resolved or sent (no unscoped fallback)."""
+    if scope is None:
+        return require_platform_scope(service)
+    if isinstance(scope, FetchPolicy):
+        return scope
+    if callable(getattr(scope, "check", None)):
+        return org_fetch_policy(scope, extra_hosts)
+    raise TypeError(f"{service}: scope must be an OrgTargetScope or FetchPolicy, "
+                    f"not {type(scope).__name__}")
+
+
+def policy_client_kwargs(policy: FetchPolicy, *, verify: Any = False,
+                         asynchronous: bool = True) -> dict:
+    """httpx client options holding a client to ``policy``: never environment
+    proxies, the policy's pinned transport (or its explicit proxy) and the
+    per-hop check."""
+    if asynchronous:
+        async def hook(request):
+            _refusal(request, policy)
+    else:
+        def hook(request):
+            _refusal(request, policy)
+
+    return {"trust_env": False,
+            "transport": _transport(policy, asynchronous=asynchronous, verify=verify),
+            "event_hooks": {"request": [hook]}}
+
+
 def platform_client_kwargs(*, verify: Any = False, service: str = "platform service") -> dict:
     """``httpx.AsyncClient`` options for a service request to a scan target:
     never environment proxies, the policy's pinned transport and the per-hop
     check. Raises ``PlatformScopeMissing`` with no policy (fail closed)."""
-    policy = require_platform_scope(service)
-
-    async def hook(request):
-        _refusal(request, policy)
-
-    return {"trust_env": False,
-            "transport": _transport(policy, asynchronous=True, verify=verify),
-            "event_hooks": {"request": [hook]}}
+    return policy_client_kwargs(require_platform_scope(service), verify=verify)
 
 
 def platform_sync_client_kwargs(*, verify: Any = False, service: str = "platform service") -> dict:
     """``httpx.Client`` form of :func:`platform_client_kwargs`."""
-    policy = require_platform_scope(service)
-
-    def hook(request):
-        _refusal(request, policy)
-
-    return {"trust_env": False,
-            "transport": _transport(policy, asynchronous=False, verify=verify),
-            "event_hooks": {"request": [hook]}}
+    return policy_client_kwargs(require_platform_scope(service), verify=verify,
+                                asynchronous=False)
 
 
 def platform_check(url: str) -> Optional[str]:
@@ -713,5 +733,6 @@ __all__ = [
     "scope_validator", "scoped_client_kwargs", "refuse_unless_in_scope", "target_host",
     "FetchPolicy", "PlatformScopeMissing", "current_platform_scope", "load_org_scope",
     "org_fetch_policy", "platform_check", "platform_client_kwargs", "platform_scope",
-    "platform_sync_client_kwargs", "require_platform_scope",
+    "platform_sync_client_kwargs", "require_platform_scope", "resolve_fetch_policy",
+    "policy_client_kwargs",
 ]
