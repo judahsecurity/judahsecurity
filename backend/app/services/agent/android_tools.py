@@ -128,7 +128,8 @@ class AndroidSurfaceTools:
         except ValueError as exc:
             return json.dumps({"ok": False, "error": str(exc)[:300]})
         brain = engagement_brain_from_dict(brain_dict if isinstance(brain_dict, dict) else None)
-        added = seed_android_coverage_cells(brain, surface)
+        seed_report: Dict[str, Any] = {}
+        added = seed_android_coverage_cells(brain, surface, report=seed_report)
         from app.services.agent import device_gate
 
         gate = await device_gate.prime(org_id, session_id)
@@ -139,6 +140,11 @@ class AndroidSurfaceTools:
         return json.dumps({
             "ok": True, "package": (surface.get("app") or {}).get("package"), **summary,
             "coverage_cells_added": len(added), "coverage_cells_by_vector": by_vector,
+            "coverage_cells_dropped": seed_report.get("dropped", 0),
+            **({"coverage_incomplete": (
+                f"{seed_report['dropped']} coverage cells were not seeded (cap); an open "
+                "coverage_incomplete cell keeps coverage open until the omitted surface is "
+                "reviewed.")} if seed_report.get("dropped") else {}),
             "device_configured": bool(gate.get("device")),
             "note": "Out-of-scope and third-party hosts are facts, not targets. " + (
                 "A device is configured for this organization: device cells (requires_device) "

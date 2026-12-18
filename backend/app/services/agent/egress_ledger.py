@@ -141,6 +141,14 @@ def record_denial(session_id: Optional[str], host: str, *, reason: str, source: 
         # A host refused again after a retry note may be noted again.
         ledger.retry_notified.discard(host)
     _dirty(session_id)
+    try:
+        from app.services.agent import refusal_ledger
+
+        refusal_ledger.record("scope", host=host, reason=str(reason or ""), code=source,
+                              organization_id=organization_id or ledger.organization_id,
+                              session_id=session_id)
+    except Exception:
+        pass
 
 
 def record_allowed(session_id: Optional[str], host: str, count: int = 1,

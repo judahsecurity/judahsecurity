@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Optional
+from app.services.agent.llm_content import reply_text
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -96,7 +97,7 @@ def _reviewer_fn(db: Session, org_id: int, profile_id: Optional[int]):
             llm = build_profile_chat_model(profile, temperature=0, max_tokens=1200,
                                            timeout=90, max_retries=0, use_cache=False)
             out = llm.invoke([HumanMessage(content=prompt)])
-            return out.content if isinstance(out.content, str) else str(out.content)
+            return reply_text(out)
 
         return review_fn, model_name
 
@@ -106,7 +107,7 @@ def _reviewer_fn(db: Session, org_id: int, profile_id: Optional[int]):
         llm = get_llm_for_task(db, org_id, LLMTask.REPORT, temperature=0, max_tokens=1200,
                                timeout=90)
         out = llm.invoke([HumanMessage(content=prompt)])
-        return out.content if isinstance(out.content, str) else str(out.content)
+        return reply_text(out)
 
     return review_fn, None
 

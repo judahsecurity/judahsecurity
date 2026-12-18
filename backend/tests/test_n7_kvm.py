@@ -171,7 +171,8 @@ def test_helm_values_render_kvm():
     assert "PROBE_KUBE_KVM_MODE, value: \"resource\"" in out.stdout
     assert "PROBE_WORKER_KVM_GID, value: \"108\"" in out.stdout
     off = subprocess.run(base, capture_output=True, text=True, timeout=120)
-    assert "PROBE_WORKER_KVM" not in off.stdout
+    # The admission policy always lists the env name; the runner must not set it.
+    assert "{name: PROBE_WORKER_KVM," not in off.stdout
     refused = subprocess.run(base + ["--set", "sandbox.worker.kvm.enabled=true",
                                      "--set", "sandbox.worker.kvm.mode=hostpath",
                                      "--set", "sandbox.createNamespace=true",

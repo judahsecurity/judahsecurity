@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional, List
 
+from app.services.agent.llm_content import reply_text
+
 from app.services.llm_red_team.payloads import RedTeamPayload
 
 logger = logging.getLogger(__name__)
@@ -227,7 +229,7 @@ async def analyze_response_llm(
     try:
         from langchain_core.messages import HumanMessage
         result = await llm_client.ainvoke([HumanMessage(content=grading_prompt)])
-        content = result.content.strip()
+        content = reply_text(result).strip()
 
         json_match = re.search(r'\{[^{}]*\}', content, re.DOTALL)
         if json_match:

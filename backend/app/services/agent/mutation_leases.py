@@ -221,15 +221,57 @@ def _httpie_method(tokens: list[str]) -> str:
     return "GET"
 
 
-def shell_methods(command: str) -> set[str]:
-    """HTTP methods the curl / wget / httpie commands in ``command`` would send."""
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "yash", "busybox"})
+# Nested sh -c / eval payloads read before giving up (fail closed: a payload
+# nested deeper counts as a mutation).
+MAX_SHELL_DEPTH = 4
+UNREAD_METHOD = "UNREAD"
+
+
+def _inner_payloads(program: str, rest: list[str]) -> list[str]:
+    """Command text an ``eval`` or a shell runs: its ``-c`` string or a here-string."""
+    if program == "eval":
+        return [" ".join(rest)] if rest else []
+    if program == "busybox":
+        if not rest or rest[0].rsplit("/", 1)[-1] not in _SHELLS - {"busybox"}:
+            return []
+        rest = rest[1:]
+    out: list[str] = []
+    for at, tok in enumerate(rest):
+        nxt = rest[at + 1] if at + 1 < len(rest) else ""
+        if tok == "<<<" and nxt:
+            out.append(nxt)
+        elif tok.startswith("<<<") and len(tok) > 3:
+            out.append(tok[3:])
+        elif (re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", tok) and nxt) and not out:
+            out.append(nxt)
+    return out
+
+
+def shell_methods(command: str, _depth: int = 0) -> set[str]:
+    """HTTP methods the curl / wget / httpie commands in ``command`` would send.
+
+    The payload of ``sh -c`` / ``bash -c`` (and other shells, ``busybox sh``),
+    a here-string fed to a shell, and ``eval`` are read too, up to
+    ``MAX_SHELL_DEPTH`` levels; a deeper payload reads as ``UNREAD`` (a
+    mutation). Heredoc bodies are lines of their own and are read as such."""
     found: set[str] = set()
     for tokens in _segments(command):
         for at, token in enumerate(tokens):
             program = token.rsplit("/", 1)[-1]
+            rest = tokens[at + 1:]
+            if program in _SHELLS or program == "eval":
+                payloads = _inner_payloads(program, rest)
+                if not payloads:
+                    continue
+                for payload in payloads:
+                    if _depth >= MAX_SHELL_DEPTH:
+                        found.add(UNREAD_METHOD)
+                    else:
+                        found.update(shell_methods(payload, _depth + 1))
+                break
             if program not in _HTTP_CLIENTS:
                 continue
-            rest = tokens[at + 1:]
             if program == "curl":
                 found.add(_curl_method(rest))
             elif program == "wget":

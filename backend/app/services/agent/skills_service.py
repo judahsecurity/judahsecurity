@@ -818,7 +818,9 @@ async def route_by_intent(message: str, llm: Any) -> Optional[dict]:
     prompt = _INTENT_PROMPT.format(skills=skill_list, message=message.strip())
     try:
         response = await llm.ainvoke([HumanMessage(content=prompt)])
-        text = getattr(response, "content", "") or ""
+        from app.services.agent.llm_content import llm_text
+
+        text = llm_text(getattr(response, "content", ""))
     except Exception as exc:
         logger.debug("route_by_intent LLM failure: %s", exc)
         return None

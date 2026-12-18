@@ -50,6 +50,7 @@ L_KIND = "sandbox.prowl.io/kind"
 L_OWNER = "sandbox.prowl.io/owner"
 L_SESSION = "sandbox.prowl.io/session"
 L_PROFILE = "sandbox.prowl.io/mcp-profile"
+L_LANDLOCK = "sandbox.prowl.io/landlock"
 A_SESSION_KEY = "sandbox.prowl.io/session-key"
 MANAGED_BY = "prowl-probe-runner"
 
@@ -475,7 +476,10 @@ def worker_pod(settings: KubeSettings, name: str, session_key: str, token: str) 
                 {"name": "PROBE_MAX_CONCURRENT", "value": "2"},
                 {"name": "PROBE_WORKSPACE_ROOT", "value": "/tmp/ws"},
                 {"name": "PLAYWRIGHT_BROWSERS_PATH", "value": "/opt/pw-browsers"},
-                {"name": "HOME", "value": "/tmp"}],
+                {"name": "HOME", "value": "/tmp"},
+                # q1: the job wrapper's Landlock mode (landlock.py); without it a
+                # worker always ran best_effort whatever the runner was set to.
+                {"name": "PROBE_LANDLOCK", "value": _cb.landlock_mode(settings.landlock)}],
         "ports": [{"name": "worker", "containerPort": 8000, "protocol": "TCP"}],
         "securityContext": dict(_CONTAINER_SECURITY),
         "resources": {
@@ -491,10 +495,10 @@ def worker_pod(settings: KubeSettings, name: str, session_key: str, token: str) 
     spec["volumes"] = [{"name": "tmp", "emptyDir": {"medium": "Memory",
                                                      "sizeLimit": f"{settings.tmpfs_mb}Mi"}}]
     _apply_extra_binds(settings, spec)
-    extra_labels = None
+    extra_labels = {L_LANDLOCK: _cb.landlock_mode(settings.landlock)}
     if settings.kvm:
         _apply_kvm(settings, spec)
-        extra_labels = {"sandbox.prowl.io/kvm": "1"}
+        extra_labels["sandbox.prowl.io/kvm"] = "1"
     return {"apiVersion": "v1", "kind": "Pod",
             "metadata": _metadata(settings, name, "worker", session_key, extra_labels), "spec": spec}
 
@@ -637,7 +641,8 @@ class SessionPods(_cb.SessionContainers):
         except Exception:
             self._remove(name)
             raise
-        return _cb.Worker(session_key, name, base, token)
+        return _cb.Worker(session_key, name, base, token,
+                          landlock=_cb.landlock_mode(self.settings.landlock))
 
     def _remove(self, container_id: str) -> None:
         channel = self._channels.pop(container_id, None)
@@ -660,7 +665,8 @@ class SessionPods(_cb.SessionContainers):
                 continue  # already going
             out.append({"Id": meta.get("name", ""),
                         "Labels": {_cb.LABEL_SESSION: (meta.get("annotations") or {}).get(A_SESSION_KEY, "")},
-                        "phase": (pod.get("status") or {}).get("phase", "")})
+                        "phase": (pod.get("status") or {}).get("phase", ""),
+                        "landlock": (meta.get("labels") or {}).get(L_LANDLOCK, "")})
         return out
 
     def reap(self) -> List[str]:
@@ -668,9 +674,13 @@ class SessionPods(_cb.SessionContainers):
         # Workers whose Pod vanished (evicted, node lost, deleted by hand) or
         # ended are forgotten, so the session's next job gets a new one.
         pods = {p["Id"]: p for p in self._labelled(kind="worker")}
+        current = _cb.landlock_mode(self.settings.landlock)
         with self._lock:
+            # q1: a Pod whose Landlock label is not the current mode is
+            # replaced as well (when idle; ensure() refuses busy ones).
             gone = [k for k, w in self._workers.items()
-                    if w.container_id not in pods or pods[w.container_id]["phase"] in ("Failed", "Succeeded")]
+                    if w.container_id not in pods or pods[w.container_id]["phase"] in ("Failed", "Succeeded")
+                    or (not w.busy and pods[w.container_id].get("landlock", current) != current)]
         for key in gone:
             if self.end(key):
                 removed.append(key)

@@ -5677,6 +5677,7 @@
   "agentDefs.adminRequired": "需要管理员权限",
   "agentDefs.loadFailed": "无法加载代理",
   "agentDefs.saveFailed": "无法保存代理",
+  "agentDefs.conflict": "此代理已在其他位置被修改。已重新加载最新版本，请重新应用您的修改。",
   "agentDefs.saved": "代理已保存",
   "agentDefs.newAgent": "新建自定义代理",
   "agentDefs.custom": "自定义",

@@ -321,7 +321,7 @@ def token_was_issued(body: str) -> bool:
     return bool(isinstance(token, str) and len(token) > 20)
 
 
-async def probe_anonymous_pull(host: str, *, timeout: float = 15.0) -> Dict[str, Any]:
+async def probe_anonymous_pull(host: str, *, timeout: float = 15.0, check=None) -> Dict[str, Any]:
     """Read-only ACR/Docker anonymous-pull check. Never pulls layers."""
     import httpx
 
@@ -351,7 +351,12 @@ async def probe_anonymous_pull(host: str, *, timeout: float = 15.0) -> Dict[str,
 
     headers = {"User-Agent": default_user_agent()}
     try:
-        async with httpx.AsyncClient(verify=True, headers=headers, follow_redirects=True) as client:
+        # q1: the assessment transport, with ``check`` (the run's scope) on
+        # every request and redirect hop.
+        from app.services.agent.assessment_proxy import scoped_assessment_options
+
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True,
+                                     **scoped_assessment_options(check=check)) as client:
             token_url = (
                 f"{base}/oauth2/token?service={host}&scope=registry:catalog:*"
             )

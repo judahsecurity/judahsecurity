@@ -172,7 +172,10 @@ async def extract_js_endpoints(
     *,
     origin_host: str = "",
     timeout: float = 12.0,
+    check=None,
 ) -> Dict[str, Any]:
+    from app.services.agent.assessment_proxy import scoped_assessment_options
+
     urls = [u.strip() for u in urls if str(u).strip().startswith("http")][:MAX_URLS]
     if not urls:
         return {"ok": False, "error": "no https URLs"}
@@ -182,7 +185,8 @@ async def extract_js_endpoints(
     params: Set[str] = set()
     analyzed = 0
     errors: List[str] = []
-    async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout,
+                                 **scoped_assessment_options(check=check, verify=False)) as client:
         for url in urls:
             try:
                 r = await client.get(url)

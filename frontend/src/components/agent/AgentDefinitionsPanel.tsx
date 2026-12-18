@@ -3,7 +3,7 @@
 // Agent definitions (f5: P33, E21): built-in roles and custom specialists,
 // with version history, diff and restore. Admin only.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, History, Loader2, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,7 @@ import {
   type AgentDefinitionSummary, type AgentDefinitionVersion, type AgentDefinitionView,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { editorMayWrite, requestSequence } from '@/lib/agent-definition-editor.mjs';
 import { useT } from '@/i18n';
 
 type TriState = 'default' | 'on' | 'off';
@@ -148,6 +149,12 @@ export function AgentDefinitionsPanel() {
   const [versions, setVersions] = useState<AgentDefinitionVersion[]>([]);
   const [diff, setDiff] = useState('');
   const [busy, setBusy] = useState(false);
+  // q1: the key whose definition is loaded into view/draft/versions, and a
+  // request sequence so a slow earlier read never lands on a later selection.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const loadSeq = useRef(requestSequence());
+  const loadedKeyRef = useRef<string | null>(null);
+  useEffect(() => { loadedKeyRef.current = loadedKey; }, [loadedKey]);
 
   const fail = useCallback((title: string, error: unknown) => {
     toast({ title, description: getApiErrorMessage(error, t('agentDefs.adminRequired')), variant: 'destructive' });
@@ -164,13 +171,23 @@ export function AgentDefinitionsPanel() {
   }, [fail, t]);
 
   const loadAgent = useCallback(async (key: string) => {
+    const seq = loadSeq.current.next();
+    setLoadedKey(null);
     try {
       const [v, vs] = await Promise.all([api.getAgentDefinition(key), api.listAgentDefinitionVersions(key)]);
+      if (!loadSeq.current.isCurrent(seq) || v.key !== key) return;
       setView(v);
       setDraft(draftFrom(v));
       setVersions(vs.versions);
       setDiff('');
+      setLoadedKey(key);
     } catch (error) {
+      if (!loadSeq.current.isCurrent(seq)) return;
+      // Never leave another agent's draft editable under this selection.
+      setView(null);
+      setDraft(null);
+      setVersions([]);
+      setDiff('');
       fail(t('agentDefs.loadFailed'), error);
     }
   }, [fail, t]);
@@ -179,10 +196,20 @@ export function AgentDefinitionsPanel() {
   useEffect(() => { if (!creating) loadAgent(selected); }, [selected, creating, loadAgent]);
 
   const isCommander = !creating && selected === 'commander';
+  // Save, delete, diff and restore act on the selected key only once its own
+  // definition is loaded and the draft belongs to it.
+  const loadedSelected = !creating && editorMayWrite({
+    creating: false, selected, loadedKey, viewKey: view?.key, draftKey: draft?.key,
+  });
+  const canSave = editorMayWrite({
+    creating, selected, loadedKey, viewKey: view?.key, draftKey: draft ? draft.key : null,
+  });
   const isCustom = creating || view?.kind === 'custom';
   const tools = useMemo(() => (meta?.tools ?? []).filter((name) => name.includes(toolFilter.trim())), [meta, toolFilter]);
 
   const startCreate = () => {
+    loadSeq.current.cancel(); // drop any read still in flight
+    setLoadedKey(null);
     setCreating(true);
     setView(null);
     setVersions([]);
@@ -190,59 +217,78 @@ export function AgentDefinitionsPanel() {
     setDraft(emptyCustom(meta));
   };
 
+  const conflict = (error: unknown) => (error as { response?: { status?: number } })?.response?.status === 409;
+
   const save = async () => {
-    if (!draft) return;
+    if (!draft || !canSave) return;
+    const key = draft.key;
     setBusy(true);
     try {
       const payload = payloadFrom(draft, isCommander, note);
       if (creating) {
-        const created = await api.createAgentDefinition({ ...payload, key: draft.key.trim() });
+        const created = await api.createAgentDefinition({ ...payload, key: key.trim() });
         setCreating(false);
         setSelected(created.key);
       } else {
-        await api.saveAgentDefinition(selected, payload);
-        await loadAgent(selected);
+        await api.saveAgentDefinition(key, { ...payload, base_version: view?.definition?.version ?? 0 });
+        await loadAgent(key);
       }
       setNote('');
       toast({ title: t('agentDefs.saved') });
       await loadList();
     } catch (error) {
-      fail(t('agentDefs.saveFailed'), error);
+      if (conflict(error)) {
+        toast({ title: t('agentDefs.conflict'), description: getApiErrorMessage(error, ''), variant: 'destructive' });
+        await Promise.all([loadAgent(key), loadList()]);
+      } else {
+        fail(t('agentDefs.saveFailed'), error);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const remove = async () => {
-    if (!view) return;
+    if (!view || !loadedSelected) return;
     const message = view.kind === 'custom' ? t('agentDefs.confirmDelete', { key: view.key }) : t('agentDefs.confirmReset', { key: view.key });
     if (!window.confirm(message)) return;
     setBusy(true);
     try {
-      await api.deleteAgentDefinition(view.key);
+      await api.deleteAgentDefinition(view.key, view.definition?.version ?? 0);
       if (view.kind === 'custom') setSelected('commander');
       else await loadAgent(view.key);
       await loadList();
     } catch (error) {
-      fail(t('agentDefs.saveFailed'), error);
+      if (conflict(error)) {
+        toast({ title: t('agentDefs.conflict'), description: getApiErrorMessage(error, ''), variant: 'destructive' });
+        await Promise.all([loadAgent(view.key), loadList()]);
+      } else {
+        fail(t('agentDefs.saveFailed'), error);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const showDiff = async (version: number) => {
+    if (!loadedSelected || !loadedKey) return;
+    const key = loadedKey;
     try {
-      setDiff((await api.diffAgentDefinition(selected, version)).diff || t('agentDefs.noDiff'));
+      const result = await api.diffAgentDefinition(key, version);
+      if (key !== loadedKeyRef.current) return;
+      setDiff(result.diff || t('agentDefs.noDiff'));
     } catch (error) {
       fail(t('agentDefs.loadFailed'), error);
     }
   };
 
   const restore = async (version: number) => {
+    if (!loadedSelected || !loadedKey) return;
+    const key = loadedKey;
     if (!window.confirm(t('agentDefs.confirmRestore', { version: String(version) }))) return;
     try {
-      await api.restoreAgentDefinition(selected, version);
-      await Promise.all([loadAgent(selected), loadList()]);
+      await api.restoreAgentDefinition(key, version);
+      await Promise.all([loadAgent(key), loadList()]);
       toast({ title: t('agentDefs.restored', { version: String(version) }) });
     } catch (error) {
       fail(t('agentDefs.saveFailed'), error);
@@ -406,11 +452,11 @@ export function AgentDefinitionsPanel() {
             </div>
             <div className="flex flex-wrap gap-2 items-center">
               <Input className="w-72 h-9" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('agentDefs.versionNote')} />
-              <Button onClick={save} disabled={busy}>
+              <Button onClick={save} disabled={busy || !canSave}>
                 {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}{t('common.save')}
               </Button>
               {view?.definition && (
-                <Button variant="outline" onClick={remove} disabled={busy}>
+                <Button variant="outline" onClick={remove} disabled={busy || !loadedSelected}>
                   {view.kind === 'custom'
                     ? <><Trash2 className="h-4 w-4 mr-2" />{t('agentDefs.delete')}</>
                     : <><RotateCcw className="h-4 w-4 mr-2" />{t('agentDefs.reset')}</>}
@@ -427,8 +473,8 @@ export function AgentDefinitionsPanel() {
                       <span className="flex-1 truncate text-muted-foreground">
                         {v.note || '—'} · {v.created_by} · {v.created_at ? new Date(v.created_at).toLocaleString() : ''}
                       </span>
-                      <Button size="sm" variant="ghost" onClick={() => showDiff(v.version)}>{t('agentDefs.diff')}</Button>
-                      <Button size="sm" variant="ghost" onClick={() => restore(v.version)}>{t('agentDefs.restore')}</Button>
+                      <Button size="sm" variant="ghost" disabled={!loadedSelected} onClick={() => showDiff(v.version)}>{t('agentDefs.diff')}</Button>
+                      <Button size="sm" variant="ghost" disabled={!loadedSelected} onClick={() => restore(v.version)}>{t('agentDefs.restore')}</Button>
                     </div>
                   ))}
                 </div>

@@ -503,7 +503,9 @@ def _cmd_downloads(cmd: shell_split.SimpleCommand) -> list[Download]:
                 names += [_url_basename(u) for u in urls]
         names += [t for op, t in cmd.redirects]
         for name in names:
-            if not name or name == "-" or name.startswith("/dev/"):
+            # q1: judge the normalised path ("/dev/../tmp/x.sh" is /tmp/x.sh).
+            if not name or name == "-" or posixpath.normpath(
+                    re.sub(r"/{2,}", "/", name)).startswith("/dev/"):
                 continue
             path = posixpath.join(outdir, name) if outdir and not name.startswith("/") else name
             found.append(Download(path, origin, source=src))

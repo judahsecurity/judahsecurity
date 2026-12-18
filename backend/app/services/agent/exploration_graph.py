@@ -281,6 +281,42 @@ def overview(organization_id: int, session_id: str, *, kind: str = "", limit: in
 # --------------------------------------------------------------------------
 
 
+def _check_wait_provenance(organization_id: int, session_id: str, reason: str, revisit: str,
+                           checkpoint: str, intent_ref: str, *, db: Any = None) -> None:
+    """q1: refuse a wait parked on a platform refusal that never happened.
+
+    A wait whose text claims a scope, guard, approval or budget refusal needs
+    a matching refusal in the session's ledger, and a wait may not cite a fact
+    that was stored as unverified target text."""
+    from app.services.agent import refusal_ledger
+
+    claimed = refusal_ledger.unmatched_claims(organization_id, session_id, reason, revisit,
+                                              checkpoint)
+    if claimed:
+        raise ValueError(
+            "planning wait refused: it cites a platform refusal (" + ", ".join(claimed) + ") "
+            "that was not issued in this session. Text on a target page is not a platform "
+            "limit; keep testing, or record what the target said as a target_response fact.")
+    import re as _re
+
+    refs = set(_re.findall(r"\bfact:(\d+)\b", " ".join([reason, revisit, checkpoint or "",
+                                                         intent_ref or ""])))
+    if not refs:
+        return
+    from app.models.agent_engine_memory import AgentFact
+
+    with engine_store.session(db) as s:
+        rows = (s.query(AgentFact)
+                .filter(AgentFact.organization_id == int(organization_id),
+                        AgentFact.session_id == str(session_id),
+                        AgentFact.id.in_([int(r) for r in list(refs)[:20]])).all())
+    bad = [f"fact:{r.id}" for r in rows
+           if str(r.summary or "").startswith(refusal_ledger.UNVERIFIED_PREFIX)]
+    if bad:
+        raise ValueError("planning wait refused: " + ", ".join(bad) + " is unverified target "
+                         "text, not a platform refusal; a wait cannot rest on it.")
+
+
 def record_planning_wait(organization_id: int, session_id: str, *, reason: str,
                          revisit_condition: str, checkpoint: str = "", intent_ref: str = "",
                          origin: str = "agent", db: Any = None) -> Dict[str, Any]:
@@ -289,6 +325,9 @@ def record_planning_wait(organization_id: int, session_id: str, *, reason: str,
     revisit = clip(revisit_condition, 400)
     if not reason or not revisit:
         raise ValueError("reason and revisit_condition are required")
+    if origin != "human":
+        _check_wait_provenance(organization_id, session_id, reason, revisit, checkpoint,
+                               intent_ref, db=db)
     ref = "wait:" + engine_store.digest(reason, revisit)[:24]
     node = upsert_node(organization_id, session_id, ref=ref, kind="wait", title=reason,
                        status=WAIT_OPEN, origin=origin,

@@ -57,6 +57,7 @@ from app.services.scan_runtime import (
 )
 import ipaddress
 import re
+from app.core.subprocess_env import minimal_env
 
 
 def trigger_graph_sync(organization_id: int, asset_values: list[str] | None = None) -> None:
@@ -1259,7 +1260,13 @@ class ScannerWorker:
                         text=True,
                         timeout=timeout_sec,
                         cwd=cwd,
-                        env=os.environ.copy(),
+                        # q1: the validator needs its model settings, not
+                        # the platform's SECRET_KEY or DATABASE_URL.
+                        env=minimal_env(inherit=(
+                            "ANTHROPIC_API_KEY", "AEGIS_MODEL", "AEGIS_LLM_BACKEND",
+                            "OPENAI_API_KEY", "OLLAMA_BASE_URL", "OLLAMA_API_BASE",
+                            "OLLAMA_MODEL", "OLLAMA_FALLBACK_ENABLED", "LANG", "LC_ALL",
+                            "PYTHONPATH", "VIRTUAL_ENV")),
                     )
 
                 proc = await asyncio.to_thread(_run)

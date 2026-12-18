@@ -5677,6 +5677,7 @@
   "agentDefs.adminRequired": "管理者権限が必要です",
   "agentDefs.loadFailed": "エージェントを読み込めませんでした",
   "agentDefs.saveFailed": "エージェントを保存できませんでした",
+  "agentDefs.conflict": "このエージェントは別の場所で変更されました。最新バージョンを再読み込みしました。変更をもう一度適用してください。",
   "agentDefs.saved": "エージェントを保存しました",
   "agentDefs.newAgent": "新しいカスタムエージェント",
   "agentDefs.custom": "カスタム",

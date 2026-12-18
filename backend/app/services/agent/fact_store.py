@@ -295,6 +295,22 @@ def record_fact(organization_id: int, session_id: str, *, summary: str, source: 
         source, confidence, evidence, quote=quote, detail=detail, lookup=evidence_lookup)
     if provenance_warnings:
         verified = False
+    if origin != "human" and source != "operator_input":
+        # q1: a claim that the platform refused something (scope, guard,
+        # approval, budget) must match a refusal the harness issued in this
+        # session; otherwise it is text the target printed.
+        from app.services.agent import refusal_ledger
+
+        claimed = refusal_ledger.unmatched_claims(organization_id, session_id, summary, detail,
+                                                  quote, host=scope.get("host") or "")
+        if claimed:
+            source, confidence, verified = "target_response", "inferred", False
+            if not summary.startswith(refusal_ledger.UNVERIFIED_PREFIX):
+                summary = clip(refusal_ledger.UNVERIFIED_PREFIX + summary, 500)
+            provenance_warnings = provenance_warnings + [
+                "platform_claim_unverified: the fact says the platform refused something ("
+                + ", ".join(claimed) + ") but no such refusal was issued in this session; it is "
+                "stored as unverified target text. Do not park or drop work on it."]
     assets = engine_store.int_list(asset_ids, limit=20)
     key = engine_store.digest(summary, outcome, scope.get("host"), scope.get("path"),
                               scope.get("method"), scope.get("actor"))

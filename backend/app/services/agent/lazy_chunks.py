@@ -259,7 +259,12 @@ async def fetch_lazy_chunks(
     timeout: float = 60.0,
     offset: int = 0,
     limit: int = MAX_CHUNKS,
+    check=None,
 ) -> Dict[str, Any]:
+    """``check(url) -> reason | None`` runs before every request (redirect
+    hops included) on the assessment transport (q1)."""
+    from app.services.agent.assessment_proxy import scoped_assessment_options
+
     bundle_url = (bundle_url or "").strip()
     try:
         offset = max(0, int(offset or 0))
@@ -269,7 +274,8 @@ async def fetch_lazy_chunks(
     if not bundle_url.startswith("http"):
         return {"ok": False, "error": "bundle_url must be https://..."}
     origin_host = _host(base_url or bundle_url)
-    async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout,
+                                 **scoped_assessment_options(check=check, verify=False)) as client:
         try:
             resp = await client.get(bundle_url)
         except Exception as exc:
@@ -309,7 +315,8 @@ async def fetch_lazy_chunks(
             "review them by hand if the app is large.")
     if dry_run:
         return result
-    async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout,
+                                 **scoped_assessment_options(check=check, verify=False)) as client:
         for url in urls:
             try:
                 r = await client.get(url)

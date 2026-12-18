@@ -151,7 +151,9 @@ def propose_for_finding(db: Session, vuln: Any, *, llm: Any = None) -> Dict[str,
     from langchain_core.messages import HumanMessage, SystemMessage
 
     reply = llm.invoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=build_packet(db, vuln, gaps))])
-    raw = _parse(getattr(reply, "content", reply) if not isinstance(reply, str) else reply)
+    from app.services.agent.llm_content import reply_text
+
+    raw = _parse(reply_text(reply))
 
     now = datetime.now(timezone.utc).isoformat()
     proposals: Dict[str, Any] = {}

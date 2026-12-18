@@ -2476,10 +2476,12 @@ class MCPServer:
         # honors HTTP(S)_PROXY when that switch is absent, so set it only in
         # this child process. Never change the backend's model-provider traffic.
         proxy = assessment_proxy_url()
-        env = None
+        # q1: never hand the backend's secrets to the scanner process.
+        from app.core.subprocess_env import minimal_env
+
+        env = minimal_env(inherit=("LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV"))
         if proxy:
             assessment_ca_bundle(proxy)
-            env = dict(os.environ)
             env.update({
                 "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
                 "http_proxy": proxy, "https_proxy": proxy, "all_proxy": proxy,

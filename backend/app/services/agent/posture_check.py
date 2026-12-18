@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Optional
+from app.services.agent.llm_content import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +239,7 @@ def build_profile_invoke(profile: Any) -> Callable[[str], Optional[str]]:
                 profile, temperature=0, max_tokens=512, timeout=60, max_retries=0,
                 use_cache=False)
             reply = llm.invoke([HumanMessage(content=prompt)])
-            return reply.content if isinstance(reply.content, str) else str(reply.content)
+            return reply_text(reply)
         except Exception:
             logger.debug("posture probe invoke failed", exc_info=True)
             return None

@@ -1751,6 +1751,8 @@ ANDROID_TEST_TYPES = (
     "weak_crypto",
     "webview",
     "native_code",
+    # q1: seeding hit a cap; the omitted surface still needs review
+    "coverage_incomplete",
 )
 # Review classes whose behaviour shows only at runtime: always a device cell,
 # plus a static cell when the extractor found code markers for them.
@@ -1763,7 +1765,8 @@ def android_cell_host(package: str) -> str:
     return "android:" + _text(package).lower()[:200]
 
 
-def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dict[str, Any]]:
+def seed_android_coverage_cells(brain: Any, surface: dict[str, Any],
+                                report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Seed coverage work from an ``android_surface.v1`` document.
 
     Each exported component, deep link and provider gets a static review cell
@@ -1777,6 +1780,12 @@ def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dic
     configured (``device_gate.py``). Existing cells keep their status
     (re-ingest is idempotent, and re-ingesting an older APK surface adds the
     new review cells).
+
+    q1: cells past the per-APK (``MAX_ANDROID_CELLS``) or per-brain
+    (``MAX_COVERAGE_CELLS``) cap are counted, not silently dropped: ``report``
+    (when given) gets ``wanted`` and ``dropped``, and an open
+    ``coverage_incomplete`` cell for the app keeps coverage from reading as
+    complete until an operator reviews the omitted surface.
     """
     migrate_coverage_cells(brain)
     app = surface.get("app") or {}
@@ -1875,12 +1884,36 @@ def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dic
 
     existing = {cell.get("id") for cell in brain.coverage_cells}
     added: list[dict[str, Any]] = []
-    for cell in wanted[:MAX_ANDROID_CELLS]:
-        if cell["id"] in existing or len(brain.coverage_cells) >= MAX_COVERAGE_CELLS:
+    dropped = 0
+    for index, cell in enumerate(wanted):
+        if cell["id"] in existing:
+            continue
+        if index >= MAX_ANDROID_CELLS or len(brain.coverage_cells) >= MAX_COVERAGE_CELLS:
+            dropped += 1
             continue
         existing.add(cell["id"])
         brain.coverage_cells.append(cell)
         added.append(cell)
+    if dropped:
+        reason = (f"{dropped} of {len(wanted)} Android coverage cells were not seeded (cap "
+                  f"{MAX_ANDROID_CELLS} per APK, {MAX_COVERAGE_CELLS} per run); review the "
+                  "omitted components, links, providers and secrets before calling coverage "
+                  "complete")
+        marker = _new_cell(brain, method="REVIEW", path="/coverage-seeding-incomplete", host=host,
+                           identity="static", parameter="endpoint", test_type="coverage_incomplete",
+                           source="android_surface", reason=reason, vector=VECTOR_ANDROID_STATIC)
+        marker["seed_dropped"] = dropped
+        prior = next((c for c in brain.coverage_cells if c.get("id") == marker["id"]), None)
+        if prior is None:
+            # Appended past the cap on purpose: it is what keeps coverage open.
+            brain.coverage_cells.append(marker)
+            added.append(marker)
+        else:
+            prior["reason"], prior["seed_dropped"] = reason, dropped
+            if prior.get("status") in CELL_TERMINAL:
+                prior["status"] = marker.get("status")
+    if report is not None:
+        report.update(wanted=len(wanted), added=len(added), dropped=dropped)
     return added
 
 

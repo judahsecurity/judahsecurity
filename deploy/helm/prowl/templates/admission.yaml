@@ -109,9 +109,17 @@ spec:
           has(c.command) && c.command == ['python', '-I', '/app/runner.py'] && (!has(c.args) || size(c.args) == 0) &&
           (!has(c.env) || c.env.all(e, e.name in ['PROBE_RUNNER_TOKEN_SHA256', 'PROBE_WORKER_MODE',
             'PROBE_IMAGE_REF', 'PROBE_MAX_CONCURRENT', 'PROBE_WORKSPACE_ROOT', 'PLAYWRIGHT_BROWSERS_PATH',
-            'HOME', 'PROBE_WORKER_KVM'])) &&
+            'HOME', 'PROBE_WORKER_KVM', 'PROBE_LANDLOCK'])) &&
           has(c.env) && c.env.exists(e, e.name == 'PROBE_WORKER_MODE' && has(e.value) && e.value == '1'))
       message: workers run the pinned worker command (python -I /app/runner.py, worker mode, known env only)
+    # q1: a worker runs the chart's Landlock mode and says so in its label.
+    - expression: >-
+        variables.kind != 'worker' || (
+          variables.containers.all(c, has(c.env) && c.env.exists(e, e.name == 'PROBE_LANDLOCK' &&
+            has(e.value) && e.value == '{{ default "best_effort" $w.landlock }}')) &&
+          'sandbox.prowl.io/landlock' in variables.labels &&
+          variables.labels['sandbox.prowl.io/landlock'] == '{{ default "best_effort" $w.landlock }}')
+      message: workers run the chart's sandbox.worker.landlock mode (env PROBE_LANDLOCK and label)
     - expression: "variables.kind != 'mcp' || variables.containers.all(c, !has(c.command))"
       message: MCP Pods keep their image entrypoint (no command override)
     - expression: >-

@@ -386,6 +386,8 @@ export type AgentDefinitionPayload = Partial<AgentDefinitionFields> & {
   skills?: string[] | null;
   mcp_servers?: string[] | null;
   note?: string;
+  /** Version the editor loaded (0 = built-in never customised); a stale one is refused with 409. */
+  base_version?: number;
 };
 
 /** Tool catalog override (f5: P24). */
@@ -4320,8 +4322,10 @@ class ApiClient {
     return response.data;
   }
 
-  async deleteAgentDefinition(key: string): Promise<void> {
-    await this.client.delete(`/agent/definitions/${encodeURIComponent(key)}`);
+  async deleteAgentDefinition(key: string, baseVersion?: number): Promise<void> {
+    await this.client.delete(`/agent/definitions/${encodeURIComponent(key)}`, {
+      params: baseVersion === undefined ? undefined : { base_version: baseVersion },
+    });
   }
 
   async listAgentDefinitionVersions(key: string): Promise<{ key: string; versions: AgentDefinitionVersion[] }> {
