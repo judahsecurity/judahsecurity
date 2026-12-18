@@ -43,7 +43,9 @@ def _strategy(
             "auth_header_bypass": "api_authz",
             "email_change_ato": "auth_logic",
             "socketio_idor": "api_authz",
-            "ml_pipeline_rbac": "business_logic",
+            # s9: the ML train/delete RBAC rules (ML_HUNTER) and prompt live
+            # with api_authz; business_logic has neither.
+            "ml_pipeline_rbac": "api_authz",
         }
         return (
             "independent_lane_replay",

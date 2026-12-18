@@ -819,6 +819,9 @@ def select_specialists_for_map(
             "docker_registry": "coverage",
             "elasticsearch_unauth": "coverage",
             "agent_tools": "agent_tools",
+            # s9: an evidence-opened business-logic card keeps its lane even
+            # on a thin map (amounts, counts, one-use codes were observed).
+            "business_logic": "business_logic",
             "injection": "injection",
             "wordpress": "injection",
             "xss": "xss",

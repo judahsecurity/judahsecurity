@@ -28,11 +28,13 @@ _AUTHZ_HINTS = ("authz", "authorization", "idor", "bola", "bfla", "auth", "csrf"
                 "tenant", "mass_assignment")
 
 
-def stage(test_type: str) -> int:
+def stage(test_type: str, check: str = "") -> int:
     kind = str(test_type or "").lower()
     if kind in _DISCOVERY or kind.endswith("_discovery"):
         return 0
-    if any(h in kind for h in _AUTHZ_HINTS):
+    # s9: a business_logic cell carrying the mass_assignment check is an
+    # authorization test (api_authz), so it ranks with the authorization stage.
+    if any(h in kind or h == str(check or "").lower() for h in _AUTHZ_HINTS):
         return 1
     return 2
 
@@ -72,7 +74,7 @@ def _line(cell: Dict[str, Any]) -> str:
 
 def top_cells(brain: Any, limit: int = MAX_CELLS) -> List[Dict[str, Any]]:
     cells = open_cells(brain)
-    cells.sort(key=lambda c: (stage(c.get("test_type")),
+    cells.sort(key=lambda c: (stage(c.get("test_type"), c.get("check") or ""),
                               0 if c.get("status") == "untested" else 1,
                               int(c.get("attempts") or 0),
                               # k1: writes and object-id identity-matrix cells first.

@@ -51,7 +51,7 @@ _CLASS_ROUTES: Dict[str, tuple[str, str]] = {
     "account_enumeration": ("auth", "auth_logic"),
     "csrf": ("csrf", "auth_logic"),
     "business_logic": ("business_logic", "business_logic"),
-    "race_condition": ("race_condition", "auth_logic"),
+    "race_condition": ("race_condition", "business_logic"),
     "file_upload": ("file_upload", "file_upload"),
     "known_cve": ("known_cve", "vuln_triage"),
     "outdated_component": ("known_cve", "vuln_triage"),
