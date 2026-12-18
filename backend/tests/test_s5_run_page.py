@@ -252,3 +252,18 @@ def test_run_report_docx_unavailable(run_env, monkeypatch):
     r = _client(run_env, monkeypatch).get("/agent/sessions/sess-a/report", params={"format": "docx"})
     assert r.status_code == 503 and "python-docx" in r.json()["detail"]
     assert [kw for a, kw in run_env.audits if a == "agent.run.report"][-1]["outcome"] == "failed"
+
+
+def test_platform_session_findings_not_lost_behind_newer_findings(run_env):
+    """The orchestrator chat's per-run finding list used to scan only the
+    org's newest 500 agent findings, so an older run's findings vanished."""
+    from app.services import platform_queries
+
+    with run_env.factory() as db:
+        db.add_all([Vulnerability(id=1000 + i, asset_id=1, title=f"n{i}", severity=Severity.LOW,
+                                  detected_by="agent", metadata_={"session_id": "sess-new"})
+                    for i in range(6)])
+        db.commit()
+        pairs = platform_queries._session_findings(db, 7, "sess-a", limit=3)
+        assert pairs and all(v.metadata_["session_id"] == "sess-a" for v, _ in pairs)
+        assert {v.id for v, _ in platform_queries._session_findings(db, 7, "sess-ab")} == {23}
