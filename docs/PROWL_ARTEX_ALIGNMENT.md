@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is proposed. Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -681,6 +681,95 @@ A footer says how many hypotheses are shown. The local `brain_overview(scope=
 host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
 budget) returns more on demand. Standard mode still opens with a bare
 "Begin.". Bounded pilots don't get `brain_overview`.
+
+### Phase 7: assessment discipline (how ARTEX runs a test) — proposed
+
+Phases 1–6 copied the *loop machinery*. Reviewed against ARTEX `main` at
+`9c5069c` (2026-12-17, v0.7.2+), what remains is how its planner and workers
+*reason* during a test: what the planner may do itself, how negatives are
+scoped, and which leads come from code instead of the model. Sources are the
+prompt bodies in `agent/planner.go` (`plannerDefaultTmpl`) and
+`agent/worker.go` (`workerDefaultTmpl`), plus the modules named below. Ideas
+only (AGPL-3.0).
+
+Already matched, so not repeated here: per-node `stop_reason`
+(`done | exhausted | blocked`) with `progress` carried into the retry
+(`penetration_task_graph.py`), worker projection instead of trace reading
+(Phase 6), the completion gate instead of ARTEX's discovery checklist
+(Phase 5), and the XBEN/class-lab benchmarks (`harness/local_harness/benchmark/`).
+
+#### 7a. The commander plans; it does not probe (highest efficiency gain)
+
+| ARTEX | Prowl today | Change |
+|---|---|---|
+| Planner may make at most 3 read-only probes, and only while the graph has no facts. After that every probe is written as an intent. | `REACT_SYSTEM_PROMPT` step 2 tells Joshua to run `execute_httpx`, `execute_dnsx`, `execute_wafw00f` and `execute_wappalyzer` itself, one tool per iteration, although `assessment_kickoff` already runs `httpx_tech`, `waf_probe` and `whatweb` in parallel. | Gate the commander's own recon tools in `tool_selector.py`: refuse a tool+host that a kickoff stream already produced, and refuse direct probes once the brain has hypotheses (dispatch them instead). Remove step 2 and the duplicate "Workflow for a web application target" list from the prompt. |
+| One wake dispatches 0–4 intents in **one** `add_intent` batch. Zero is allowed with a stated reason: "already covered" or "waiting on running work". | One decision is one tool call. Every iteration is a full commander call, even when nothing changed. | Let a decision carry a batch: `fireteam_dispatch` already takes a list. Have the prompt require a reason for a zero-dispatch round and skip the model call when the brain signature has not changed since the last round (Joshua's equivalent of ARTEX quiet mode, which today exists only for scheduled autonomy). |
+| Fixed 9 KB planner body, then a "this round's trigger" block in the user turn: which intent finished, which finding arrived. The system prompt stays the same across rounds so the cache keeps hitting. | `REACT_SYSTEM_PROMPT` is 18 KB, plus 8 KB of `APPLICATION_ASSESSMENT_GUIDANCE`. It holds target-specific rules (`/api/auth/account/?email=`, `SaveSettings`, `*.azurecr.io`, Elasticsearch :9200) that apply to a handful of targets. | Move the target-specific rules into methodology cards or skill packs that attach only when their surface is observed (as ARTEX's `toolrag.go` and `skills/` do). Put "what changed since the last round" first in the user turn. Target: planner system prompt under 8 KB. |
+| Route diversity: keep 2–3 routes with different mechanisms open, then go deep on the first route that shows evidence. | Dispatch follows card priority, so several cards for one surface can fill a wave. | In `claim_next`, give a small penalty to a node that shares host+class with a node already running, so one wave covers different mechanisms. |
+| Below 25 % of the time budget, dispatch verification and exploitation only. | The layered budget stops the pool when the next worker can't be afforded, but nothing changes what gets dispatched as the deadline approaches. | Add the endgame rule to `claim_next`: under 25 % of the run's time or spend, lease only nodes that hold a candidate or a proven parent. |
+
+#### 7b. Scoped negatives and closed hypotheses
+
+| ARTEX | Prowl today | Change |
+|---|---|---|
+| `fact_scope.go`, `observation_blindspots.go`: a negative fact carries `observation_scope` (host, path, method, actor, status, `untested_dimensions`). It rules out only that tuple. Negatives that still have untested dimensions are shown to the planner after they leave the recent window. | `engagement_brain.update_hypothesis(status="killed")` marks the card's whole `target` path `tested_clean` in surface coverage, whatever identity and method were used. One 403 as `anonymous` closes the path for every identity. | Add optional `observation_scope` to `update_hypothesis` and to `hypothesis_results` in the specialist contract. Record `tested_clean` only for that (method, identity) on the surface. Render the kills that still have `untested_dimensions` in `format_engagement_brain_for_prompt` as a "blindspots" list. |
+| `hypothesis.go`: closing a hypothesis needs a `close_reason`. `add_intent` refuses a variant of a closed hypothesis unless the call gives `new_evidence` and `reopen_reason`. | A kill needs the card's own HTTP evidence ids (good). `ensure_spawned_hypotheses` and the observation seeders check only card id and whether the same specialist has an open card, so a new card on a killed direction can come back with a different id. | Require a short `close_reason` category on kill (`negative_sweep`, `waf_block`, `auth_wall`, `not_present`, `state_changed`). Make the seeders skip a card whose (host, path, class) matches a killed card unless the new observation is newer than the kill and is named as `new_evidence`. |
+| Planner re-examines a weak negative (inferred, single probe, no evidence) at most once, then respects it. | No rule. | Mark kills backed by a single request as `weak`. Allow one re-test node per weak kill. |
+
+#### 7c. Leads that come from code instead of the model
+
+| ARTEX | Prowl today | Change |
+|---|---|---|
+| `passive_signals.go`: zero-LLM leads from recorded traffic for scope hosts (error excerpts, route templates, parameter names). Each round shows only **new** or more severe leads. | `traffic_index.py` and HAR ingest hold the traffic, but nothing turns it into leads unless a model reads it. | Add a deterministic pass over the traffic index: stack traces and verbose errors, debug or version headers, redirect-like and URL-like parameters, numeric or UUID ids in paths, JWTs, internal hostnames in `Location` and CSP. Emit them as `recon_observations`, which already seed methodology cards. Show the commander only the delta. |
+| `capability.go` + `chain_perceptor.go`: a capability ledger (`held`, `required`, `closed`; actor can *verb* *object*, with proving ids). Rules unlock the next step of a chain when a capability or credential meets its precondition. A host that has had 8 runs with no new fact is flagged as stagnant. | Chains start only from a confirmed finding (`queue_finding_followups`). A credential found mid-hunt is stored in `brain.credentials` but does not unlock anything until the commander notices it. | Add `capabilities` to `EngagementBrain`, written by `independent_verify` and `add_credential`. Re-run the follow-up rules whenever a capability is added, not only when a finding is filed. Track facts per host and down-rank hosts with 8 runs and no new facts in `claim_next`. |
+
+#### 7d. Worker write-back
+
+| ARTEX | Prowl today | Change |
+|---|---|---|
+| Each fact declares a source: `target_response`, `tool_output`, `third_party_intel`, `operator_input` or `inference`. A `target_response` fact can never prove a goal, because the target can plant it. | `content_shield` frames target text, but a specialist's `evidence` string is not tagged by source. | Add `source` and `confidence` (`observed` or `inferred`) to `hypothesis_results`. `independent_verify` should not treat `target_response` text alone as proof. |
+| One consolidated fact per intent, delta only, with a verbatim evidence line. | `facts` exists only in the wrap-up contract. Normal summaries are a 1–3 paragraph narrative. | Make `facts` part of the normal `done` contract and drop the narrative `summary` to one sentence. This also shortens what the commander has to read. |
+| Operator handoff: after the first environmental failure (missing binary, TLS interception, filtered path), stop and ask for one copy-pasteable command. No flag cycling. | `loop_guard` stops repeats after three. | Classify environmental errors in the specialist loop and stop as `blocked` after the first one, with an `ask_user` hint, instead of letting the specialist try other tools. |
+| Per-host mutation leases (`lease_status`, `wait_for_lease`) so two workers never mutate one stateful host at once. | With `AGENT_WORKER_POOL` on, two specialists can run state-changing probes against one host in the same wave. `write_ledger` records writes but does not serialize them. | Add a per-host write lease in the pool. Read-only nodes still run in parallel. |
+
+#### 7e. Finding quality
+
+ARTEX's worker gates that Prowl lacks:
+
+- **Measured impact** with a denominator ("3 of 20 payloads returned
+  other-tenant rows"). Add an optional `measured_impact` to `create_finding`
+  next to `demonstrated_chain`.
+- **Proof basis**: `executed-live`, `executed-lab` or `static-unexecuted`.
+  Store it on the finding and cap severity for `static-unexecuted` the same
+  way version-only CVE leads are capped.
+- **Priority discipline**: user enumeration, timing oracles and permissive
+  CORS are not standalone findings unless they chain into takeover, auth
+  bypass or mass data exposure. Add this to `SELF_CHALLENGE_GUIDANCE`.
+- **Testing bounds**: prove on your own objects first, then at most three
+  non-owned objects, and record every touched id. `write_ledger` already
+  records writes; add the "at most three" check to the authz proof.
+- **Verdict vocabulary** from `docs/external-surface-methodology.md`:
+  PROVEN, PRESUMED, UNREACHABLE, NOT FOUND. Never "not vulnerable" from
+  absence of signal. "An empty sweep is a scanner failure until its output
+  proves otherwise": check the scanner's completion trailer before a
+  negative counts toward the completion gate.
+
+#### Order and measurement
+
+1. 7a gate on commander recon and the prompt trim: biggest cut in
+   commander calls and tokens per run, small code change.
+2. 7b scoped negatives: fixes a real false-negative path, and the
+   killed-variant guard removes repeat work.
+3. 7c passive signals: more leads with no model spend.
+4. 7d write-back contract, then 7e finding fields.
+5. 7c capability ledger and chain rules: largest piece, do it last.
+
+Run each behind its own flag (`shadow` first where it gates anything). Use
+`harness/local_harness/benchmark` (class lab, Gin & Juice scorecard, XBEN
+import) before and after each step. Compare: commander model calls per run,
+total tokens, time to first verified finding, findings recalled, and
+duplicates or re-tested killed cards. Keep a step only if recall holds and
+cost goes down.
 
 ### Later: Go, only where it measurably helps
 
