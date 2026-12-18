@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 from urllib.parse import urljoin
+from app.core.subprocess_env import scanner_env
 
 MAX_LEADS = 60
 MAX_READ_LINES = 200
@@ -168,7 +169,7 @@ def run_semgrep(
     ]
     try:
         proc = subprocess.run(
-            cmd, cwd=source_dir, capture_output=True, text=True, timeout=timeout, check=False,
+            cmd, env=scanner_env(cmd), cwd=source_dir, capture_output=True, text=True, timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired:
         return {"error": f"semgrep timed out after {timeout}s", "results": []}
@@ -241,7 +242,7 @@ def route_hint(source_dir: str, path: str, line: int, *, window: int = 80) -> st
 def changed_files(source_dir: str, base: str, *, head: str = "HEAD") -> List[str]:
     """Files added or modified between ``base`` and ``head`` (merge-base diff)."""
     proc = subprocess.run(
-        ["git", "-C", source_dir, "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"],
+        ["git", "-C", source_dir, "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"], env=scanner_env("git"),
         capture_output=True, text=True, check=False, timeout=60,
     )
     if proc.returncode != 0:
@@ -252,7 +253,7 @@ def changed_files(source_dir: str, base: str, *, head: str = "HEAD") -> List[str
 def changed_lines(source_dir: str, base: str, *, head: str = "HEAD") -> Dict[str, List[tuple]]:
     """Added or modified line ranges per file between ``base`` and ``head``."""
     proc = subprocess.run(
-        ["git", "-C", source_dir, "diff", "-U0", "--no-color", "--diff-filter=ACMR", f"{base}...{head}"],
+        ["git", "-C", source_dir, "diff", "-U0", "--no-color", "--diff-filter=ACMR", f"{base}...{head}"], env=scanner_env("git"),
         capture_output=True, text=True, check=False, timeout=60,
     )
     if proc.returncode != 0:

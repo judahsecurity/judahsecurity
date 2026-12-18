@@ -15,12 +15,17 @@ import asyncio
 import logging
 import os
 import subprocess
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Set
 from urllib.parse import urlparse
 
 import httpx
+from app.core.subprocess_env import scanner_env
+
+_HOSTNAME_RE = re.compile(r"(?i)(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+                          r"(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)+")
 
 logger = logging.getLogger(__name__)
 
@@ -232,20 +237,26 @@ class CommonCrawlService:
             return result
         
         try:
+            # q5: the domain went into a shell command line in quotes, so a
+            # quote in it ran commands. Only a plain host name is searched,
+            # and the search runs without a shell.
+            if not _HOSTNAME_RE.fullmatch(str(domain or "")):
+                result.error = "not a valid domain name"
+                return result
             # Reverse domain for Common Crawl format (com,rockwellautomation)
             reversed_domain = self._reverse_domain(domain)
             # Add comma to match only subdomains
             search_pattern = f"{reversed_domain},"
-            
+
             # Use sgrep for fast sorted file search
             # Falls back to grep if sgrep not available
             if self._command_exists("sgrep"):
-                cmd = f"sgrep '{search_pattern}' '{self.local_index_path}'"
+                argv = ["sgrep", search_pattern, str(self.local_index_path)]
             else:
-                cmd = f"grep '^{search_pattern}' '{self.local_index_path}'"
-            
-            proc = await asyncio.create_subprocess_shell(
-                cmd,
+                argv = ["grep", "-e", f"^{search_pattern}", "--", str(self.local_index_path)]
+
+            proc = await asyncio.create_subprocess_exec(
+                *argv, env=scanner_env(argv),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -294,7 +305,7 @@ class CommonCrawlService:
         """Check if a command exists in PATH."""
         try:
             subprocess.run(
-                ["which", cmd],
+                ["which", cmd], env=scanner_env("which"),
                 capture_output=True,
                 check=True
             )

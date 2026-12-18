@@ -9,6 +9,7 @@ import logging
 import re
 from typing import List, Dict, Any, Set
 from datetime import datetime
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +186,7 @@ class LoginPortalService:
         """Enumerate subdomains using subfinder."""
         try:
             proc = await asyncio.create_subprocess_exec(
-                'subfinder', '-d', domain, '-silent', '-all',
+                'subfinder', '-d', domain, '-silent', '-all', env=scanner_env('subfinder'),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -207,7 +208,7 @@ class LoginPortalService:
             input_data = '\n'.join(hosts).encode()
             
             proc = await asyncio.create_subprocess_exec(
-                'httpx', '-silent', '-no-color',
+                'httpx', '-silent', '-no-color', env=scanner_env('httpx'),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -236,7 +237,7 @@ class LoginPortalService:
             domain = host.replace('https://', '').replace('http://', '').split('/')[0]
             
             proc = await asyncio.create_subprocess_exec(
-                'waybackurls', domain,
+                'waybackurls', domain, env=scanner_env('waybackurls'),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -264,7 +265,7 @@ class LoginPortalService:
             
             proc = await asyncio.create_subprocess_exec(
                 'httpx', '-silent', '-no-color', '-status-code', '-title',
-                '-mc', '200,301,302,401,403',  # Match these status codes
+                '-mc', '200,301,302,401,403', env=scanner_env('httpx'),  # Match these status codes
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE

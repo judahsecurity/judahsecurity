@@ -30,6 +30,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -236,7 +237,7 @@ def health() -> Dict[str, Any]:
         }
     try:
         result = subprocess.run(
-            [exe, "-version"],
+            [exe, "-version"], env=scanner_env(exe),
             capture_output=True,
             check=False,
             text=True,
@@ -375,7 +376,7 @@ def register(server: Optional[str] = None, token: Optional[str] = None,
 
     try:
         proc = subprocess.Popen(
-            cmd,
+            cmd, env=scanner_env(cmd),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -539,7 +540,7 @@ def _checkpoint_and_resume(session: _Session, command: List[str]) -> Optional[st
 
     try:
         resumed = subprocess.Popen(
-            command,
+            command, env=scanner_env(command),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -598,7 +599,7 @@ def recover_sessions() -> Dict[str, Any]:
             if server:
                 command += ["-s", str(server)]
             proc = subprocess.Popen(
-                command,
+                command, env=scanner_env(command),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

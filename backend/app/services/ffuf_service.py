@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pathlib import Path
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +229,7 @@ class FfufService:
             
             # Run ffuf
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )

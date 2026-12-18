@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_active_user, require_analyst
 from app.models.user import User
+from app.core.subprocess_env import scanner_env
 
 router = APIRouter(prefix="/nuclei", tags=["nuclei"])
 
@@ -59,7 +60,7 @@ async def get_nuclei_status():
     
     try:
         result = subprocess.run(
-            ['nuclei', '-version'],
+            ['nuclei', '-version'], env=scanner_env('nuclei'),
             capture_output=True,
             text=True,
             timeout=10
@@ -166,7 +167,7 @@ async def update_nuclei_templates(
     
     try:
         result = subprocess.run(
-            ['nuclei', '-update-templates'],
+            ['nuclei', '-update-templates'], env=scanner_env('nuclei'),
             capture_output=True,
             text=True,
             timeout=300

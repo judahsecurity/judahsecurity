@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.custom_nuclei_template import CustomNucleiTemplate
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -460,7 +461,7 @@ async def validate_template_yaml(template_yaml: str, timeout_sec: int = 30) -> d
 
         def _run():
             return subprocess.run(
-                ["nuclei", "-t", tmp_path, "-validate", "-no-color"],
+                ["nuclei", "-t", tmp_path, "-validate", "-no-color"], env=scanner_env("nuclei"),
                 capture_output=True, text=True, timeout=timeout_sec,
             )
 

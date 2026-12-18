@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 logger = logging.getLogger(__name__)
+
+# Variables a scanner CLI may need from the host process: paths, locale, temp
+# dir, egress proxy and CA bundles, and its runtime's own paths (Python, Java
+# for ZAP). Nothing else of the host's environment (the platform's
+# SECRET_KEY, DATABASE_URL, model and cloud keys) reaches a scanner (q5).
+SAFE_ENV_NAMES = (
+    "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE", "TZ", "TMPDIR", "USER", "LOGNAME",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "PYTHONPATH", "VIRTUAL_ENV", "JAVA_HOME",
+)
+
+
+def safe_env(extra: Optional[Mapping[str, object]] = None) -> Dict[str, str]:
+    """The host's safe variables plus ``extra`` (credentials a caller hands
+    to this one scan on purpose, such as the target cloud account's keys)."""
+    env = {name: os.environ[name] for name in SAFE_ENV_NAMES if os.environ.get(name)}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("HOME", "/tmp")
+    for key, value in (extra or {}).items():
+        if value is not None and str(value) != "":
+            env[str(key)] = str(value)
+    return env
 
 
 @dataclass
@@ -29,7 +55,12 @@ def run_command(
     cwd: Optional[str] = None,
     env: Optional[dict] = None,
 ) -> CommandResult:
-    """Run a command; capture stdout/stderr (UTF-8, replace errors)."""
+    """Run a command; capture stdout/stderr (UTF-8, replace errors).
+
+    ``env`` defaults to :func:`safe_env` (q5); it is never the host's full
+    environment."""
+    if env is None:
+        env = safe_env()
     logger.info("Running: %s", " ".join(cmd))
     try:
         proc = subprocess.run(

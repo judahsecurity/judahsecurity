@@ -57,7 +57,7 @@ from app.services.scan_runtime import (
 )
 import ipaddress
 import re
-from app.core.subprocess_env import minimal_env
+from app.core.subprocess_env import minimal_env, scanner_env
 
 
 def trigger_graph_sync(organization_id: int, asset_values: list[str] | None = None) -> None:
@@ -168,6 +168,20 @@ def signal_handler(signum, frame):
     global shutdown_requested
     logger.info(f"Received signal {signum}, initiating graceful shutdown...")
     shutdown_requested = True
+
+
+async def _org_platform_scope(organization_id):
+    """q5: the organization's target scope for a scan job's service requests.
+
+    Raises when it cannot be loaded, so the job fails closed instead of
+    sending unscoped requests."""
+    from app.services.target_scope import load_org_scope
+
+    scope = await asyncio.to_thread(load_org_scope, organization_id)
+    if scope is None:
+        raise RuntimeError("the organization's target scope could not be loaded; "
+                           "no requests were sent")
+    return scope
 
 
 class ScannerWorker:
@@ -1162,6 +1176,10 @@ class ScannerWorker:
 
             finding_payload = {
                 "id": vuln.id,
+                # q5: native revalidation checks every probe (and redirect
+                # hop) against this organization's target scope.
+                "organization_id": (asset.organization_id if asset is not None
+                                    else validation.organization_id),
                 "title": vuln.title,
                 "description": vuln.description,
                 "severity": severity,
@@ -2725,7 +2743,7 @@ class ScannerWorker:
                 
                 try:
                     result = subprocess.run(
-                        cmd,
+                        cmd, env=scanner_env(cmd),
                         capture_output=True,
                         text=True,
                         timeout=120  # 2 minute timeout per IP
@@ -2943,7 +2961,7 @@ class ScannerWorker:
                 
                 try:
                     result = subprocess.run(
-                        cmd,
+                        cmd, env=scanner_env(cmd),
                         capture_output=True,
                         text=True,
                         timeout=300  # 5 minute timeout for deep scans
@@ -3386,35 +3404,39 @@ class ScannerWorker:
                         )
 
                         seed_targets = targets or ([domain] if domain else [])
-                        recon = await run_js_recon(
-                            targets=seed_targets,
-                            js_urls=list(dict.fromkeys(pipeline_js_urls))[:1000],
-                            max_scripts=int(config.get('max_js', config.get('max_scripts', 500))),
-                            timeout=int(config.get('js_timeout', 600)),
-                            include_source_maps=bool(config.get('include_source_maps', True)),
-                            verify_secrets=bool(config.get('verify_secrets', False)),
-                            include_jsluice=False,
-                        )
-                        recon_created = await asyncio.to_thread(
-                            persist_js_findings,
-                            d, organization_id, scan_id, recon.findings,
-                        )
+                        from app.services.target_scope import platform_scope as _platform_scope
+                        # q5: requests these services send are pinned and scope-checked per
+                        # hop for this organization; without its scope nothing is sent.
+                        with _platform_scope(await _org_platform_scope(organization_id)):
+                            recon = await run_js_recon(
+                                targets=seed_targets,
+                                js_urls=list(dict.fromkeys(pipeline_js_urls))[:1000],
+                                max_scripts=int(config.get('max_js', config.get('max_scripts', 500))),
+                                timeout=int(config.get('js_timeout', 600)),
+                                include_source_maps=bool(config.get('include_source_maps', True)),
+                                verify_secrets=bool(config.get('verify_secrets', False)),
+                                include_jsluice=False,
+                            )
+                            recon_created = await asyncio.to_thread(
+                                persist_js_findings,
+                                d, organization_id, scan_id, recon.findings,
+                            )
 
-                        scanned_sources = sorted({
-                            f.source_url for f in recon.findings if f.source_url
-                        } | set(pipeline_js_urls))
-                        secret_result = await asyncio.to_thread(
-                            scan_js_urls_for_secrets,
-                            "\n".join(scanned_sources[:100]),
-                            100,
-                        ) if scanned_sources else {
-                            "success": True,
-                            "urls_scanned": 0,
-                            "gitleaks_findings": [],
-                            "regex_hints": [],
-                            "client_signing_findings": [],
-                            "client_signing_summary": {"count": 0},
-                        }
+                            scanned_sources = sorted({
+                                f.source_url for f in recon.findings if f.source_url
+                            } | set(pipeline_js_urls))
+                            secret_result = await asyncio.to_thread(
+                                scan_js_urls_for_secrets,
+                                "\n".join(scanned_sources[:100]),
+                                100,
+                            ) if scanned_sources else {
+                                "success": True,
+                                "urls_scanned": 0,
+                                "gitleaks_findings": [],
+                                "regex_hints": [],
+                                "client_signing_findings": [],
+                                "client_signing_summary": {"count": 0},
+                            }
                         secret_created = await asyncio.to_thread(
                             persist_js_url_secret_findings,
                             d, organization_id, scan_id, secret_result,
@@ -5689,13 +5711,17 @@ class ScannerWorker:
                     logger.debug(f"Progress callback error: {e}")
             
             # Run geo enrichment
-            result = await run_full_geo_enrichment(
-                db,
-                organization_id=organization_id,
-                max_assets=max_assets,
-                force=force,
-                progress_callback=progress_callback,
-            )
+            from app.services.target_scope import platform_scope as _platform_scope
+            # q5: requests these services send are pinned and scope-checked per
+            # hop for this organization; without its scope nothing is sent.
+            with _platform_scope(await _org_platform_scope(organization_id)):
+                result = await run_full_geo_enrichment(
+                    db,
+                    organization_id=organization_id,
+                    max_assets=max_assets,
+                    force=force,
+                    progress_callback=progress_callback,
+                )
             
             # Update scan record
             scan = db.query(Scan).filter(Scan.id == scan_id).first()
@@ -7195,14 +7221,18 @@ class ScannerWorker:
                 engines = [engines]
             engines_set = {e.lower() for e in engines}
 
-            result = await scan_takeovers(
-                hostnames=hostnames,
-                enable_cname="cname" in engines_set,
-                enable_nuclei="nuclei" in engines_set,
-                enable_subjack="subjack" in engines_set,
-                concurrency=int(config.get('concurrency', 20)),
-                http_timeout=float(config.get('timeout', 8)),
-            )
+            from app.services.target_scope import platform_scope as _platform_scope
+            # q5: requests these services send are pinned and scope-checked per
+            # hop for this organization; without its scope nothing is sent.
+            with _platform_scope(await _org_platform_scope(organization_id)):
+                result = await scan_takeovers(
+                    hostnames=hostnames,
+                    enable_cname="cname" in engines_set,
+                    enable_nuclei="nuclei" in engines_set,
+                    enable_subjack="subjack" in engines_set,
+                    concurrency=int(config.get('concurrency', 20)),
+                    http_timeout=float(config.get('timeout', 8)),
+                )
 
             persist_summary = await asyncio.to_thread(
                 persist_takeover_findings,
@@ -7307,13 +7337,17 @@ class ScannerWorker:
                 except Exception:
                     pass
 
-            result = await scan_graphql_endpoints(
-                targets=urls,
-                extra_paths=config.get('paths'),
-                timeout=int(config.get('timeout', 120)),
-                use_graphql_cop=bool(config.get('use_graphql_cop', True)),
-                progress_callback=progress_cb,
-            )
+            from app.services.target_scope import platform_scope as _platform_scope
+            # q5: requests these services send are pinned and scope-checked per
+            # hop for this organization; without its scope nothing is sent.
+            with _platform_scope(await _org_platform_scope(organization_id)):
+                result = await scan_graphql_endpoints(
+                    targets=urls,
+                    extra_paths=config.get('paths'),
+                    timeout=int(config.get('timeout', 120)),
+                    use_graphql_cop=bool(config.get('use_graphql_cop', True)),
+                    progress_callback=progress_cb,
+                )
 
             created = await asyncio.to_thread(
                 persist_graphql_findings,
@@ -7397,15 +7431,19 @@ class ScannerWorker:
                 except Exception:
                     pass
 
-            result = await run_js_recon(
-                targets=urls,
-                js_urls=config.get('js_urls') or [],
-                max_scripts=int(config.get('max_scripts', 200)),
-                timeout=int(config.get('timeout', 300)),
-                include_source_maps=bool(config.get('include_source_maps', True)),
-                verify_secrets=bool(config.get('verify_secrets', False)),
-                progress_callback=progress_cb,
-            )
+            from app.services.target_scope import platform_scope as _platform_scope
+            # q5: requests these services send are pinned and scope-checked per
+            # hop for this organization; without its scope nothing is sent.
+            with _platform_scope(await _org_platform_scope(organization_id)):
+                result = await run_js_recon(
+                    targets=urls,
+                    js_urls=config.get('js_urls') or [],
+                    max_scripts=int(config.get('max_scripts', 200)),
+                    timeout=int(config.get('timeout', 300)),
+                    include_source_maps=bool(config.get('include_source_maps', True)),
+                    verify_secrets=bool(config.get('verify_secrets', False)),
+                    progress_callback=progress_cb,
+                )
 
             created = await asyncio.to_thread(
                 persist_js_findings,
@@ -7543,13 +7581,17 @@ class ScannerWorker:
                 self._mark_scan_failed(scan_id, "No targets or JS URLs provided for jsluice scan")
                 return
 
-            result = await run_jsluice_scan(
-                js_urls=js_urls,
-                targets=clean_targets,
-                max_js=int(config.get('max_js', 500)),
-                timeout=int(config.get('timeout', 600)),
-                concurrency=int(config.get('concurrency', 20)),
-            )
+            from app.services.target_scope import platform_scope as _platform_scope
+            # q5: requests these services send are pinned and scope-checked per
+            # hop for this organization; without its scope nothing is sent.
+            with _platform_scope(await _org_platform_scope(organization_id)):
+                result = await run_jsluice_scan(
+                    js_urls=js_urls,
+                    targets=clean_targets,
+                    max_js=int(config.get('max_js', 500)),
+                    timeout=int(config.get('timeout', 600)),
+                    concurrency=int(config.get('concurrency', 20)),
+                )
 
             if scan:
                 scan.progress = 80

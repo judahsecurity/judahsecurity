@@ -9,7 +9,18 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.finding_revalidation_service import revalidate_finding
+from app.services.finding_revalidation_service import revalidate_finding as _revalidate
+
+
+class _AnyScope:
+    """q5: revalidation needs the organization's scope; this one allows all."""
+
+    def check(self, target):
+        return True, "in scope"
+
+
+def revalidate_finding(finding):
+    return _revalidate(finding, scope=_AnyScope())
 
 
 def nmap_result(state: str):

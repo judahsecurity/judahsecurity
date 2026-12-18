@@ -20,6 +20,7 @@ import os
 from typing import Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ class ProjectDiscoveryService:
         for name, path in tools.items():
             try:
                 result = subprocess.run(
-                    [path, "-version"],
+                    [path, "-version"], env=scanner_env(path),
                     capture_output=True,
                     text=True,
                     timeout=10
@@ -233,7 +234,7 @@ class ProjectDiscoveryService:
             logger.info(f"Running subfinder for {domain}")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -355,7 +356,7 @@ class ProjectDiscoveryService:
             logger.info(f"Running httpx on {len(targets)} targets")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -443,7 +444,7 @@ class ProjectDiscoveryService:
             logger.info(f"Running dnsx on {len(targets)} targets")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -528,7 +529,7 @@ class ProjectDiscoveryService:
             logger.info(f"Running naabu on {len(targets)} targets")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -622,7 +623,7 @@ class ProjectDiscoveryService:
             logger.info(f"Running katana on {len(targets)} targets")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )

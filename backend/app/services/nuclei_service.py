@@ -19,6 +19,7 @@ from typing import Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +314,7 @@ class NucleiService:
         """Check if Nuclei is installed and accessible."""
         try:
             result = subprocess.run(
-                [self.nuclei_path, "-version"],
+                [self.nuclei_path, "-version"], env=scanner_env(self.nuclei_path),
                 capture_output=True,
                 text=True,
                 timeout=10
@@ -326,7 +327,7 @@ class NucleiService:
         """Update Nuclei templates to latest version."""
         try:
             result = subprocess.run(
-                [self.nuclei_path, "-update-templates"],
+                [self.nuclei_path, "-update-templates"], env=scanner_env(self.nuclei_path),
                 capture_output=True,
                 text=True,
                 timeout=300  # 5 minutes
@@ -503,7 +504,7 @@ class NucleiService:
             # Run scan in its own process group so we can kill nuclei + children
             # on timeout (nuclei spawns workers that otherwise outlive the parent).
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,

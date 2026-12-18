@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from asm_scanner_core.findings import Finding
-from asm_scanner_core.runner import run_command, which
+from asm_scanner_core.runner import safe_env, run_command, which
 
 logger = logging.getLogger(__name__)
 
@@ -294,10 +294,9 @@ def run_themis(
     if extra_args:
         cmd += [str(x) for x in extra_args]
 
-    merged_env = None
-    if env:
-        merged_env = os.environ.copy()
-        merged_env.update({k: str(v) for k, v in env.items()})
+    # q5: the scan's own credentials on top of the safe host variables,
+    # never the host's full environment.
+    merged_env = safe_env(env)
 
     try:
         res = run_command(cmd, timeout=timeout, env=merged_env)

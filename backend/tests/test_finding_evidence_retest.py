@@ -573,6 +573,13 @@ except ImportError:  # pragma: no cover
     _REAL_ASYNC_CLIENT = None
 
 
+class _AnyScope:
+    """q5: the Validate button replays only inside the org scope; this one allows all."""
+
+    def check(self, target):
+        return True, "in scope"
+
+
 def _validate_payload(bindings, asset="app.test"):
     return {"id": 12, "severity": "high", "asset": asset, "detected_by": "agent",
             "source_kind": "web", "evidence_bindings": bindings}
@@ -597,7 +604,10 @@ def _mock_httpx(monkeypatch, handler):
 async def test_validate_button_replays_recorded_proof(monkeypatch):
     import httpx
 
-    from app.services.finding_revalidation_service import revalidate_finding
+    from app.services.finding_revalidation_service import revalidate_finding as _rv
+
+    def revalidate_finding(payload):
+        return _rv(payload, scope=_AnyScope())
 
     bindings = _bindings(PROOF, CONTROL)
     seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(
@@ -622,7 +632,10 @@ async def test_validate_button_replays_recorded_proof(monkeypatch):
 async def test_validate_button_does_not_replay_logged_in_proofs_or_leave_scope(monkeypatch):
     import httpx
 
-    from app.services.finding_revalidation_service import revalidate_finding
+    from app.services.finding_revalidation_service import revalidate_finding as _rv
+
+    def revalidate_finding(payload):
+        return _rv(payload, scope=_AnyScope())
 
     records = {"d" * 32: _record("d" * 32, identity="alice")}
     seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(200, text="x"))

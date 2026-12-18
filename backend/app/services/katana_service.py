@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Set, Dict, Any, Union
 from urllib.parse import urlparse, parse_qs
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,7 @@ class KatanaService:
             
             # Run Katana
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -423,7 +424,7 @@ class KatanaService:
                 f"Katana batch command: {' '.join(cmd)} ({len(urls)} seed URLs, timeout={timeout}s)"
             )
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdin=None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

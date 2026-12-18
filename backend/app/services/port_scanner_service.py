@@ -29,6 +29,7 @@ from app.models.port_service import (
     PortService, Protocol, PortState, 
     RISKY_PORTS, SERVICE_NAMES
 )
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -370,7 +371,7 @@ class PortScannerService:
         for name, path in tools.items():
             try:
                 result = subprocess.run(
-                    [path, "--version" if name != "naabu" else "-version"],
+                    [path, "--version" if name != "naabu" else "-version"], env=scanner_env(path),
                     capture_output=True,
                     text=True,
                     timeout=10
@@ -613,7 +614,7 @@ class PortScannerService:
             logger.info(f"Naabu command: {cmd_str}")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -815,7 +816,7 @@ class PortScannerService:
             logger.debug(f"Masscan command: {' '.join(cmd)}")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -1001,7 +1002,7 @@ class PortScannerService:
                         cmd.append("--banner")
                     
                     process = await asyncio.create_subprocess_exec(
-                        *cmd,
+                        *cmd, env=scanner_env(cmd),
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE
                     )
@@ -1308,7 +1309,7 @@ class PortScannerService:
             logger.debug(f"Nmap command: {' '.join(cmd)}")
             
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )

@@ -1711,7 +1711,16 @@ class MCPServer:
 
         ``success_exit_codes`` defaults to ``{0}``. Pass extra codes for scanners
         that use a non-zero status to mean "findings found" (WPScan=5, Semgrep=1).
+
+        ``env`` defaults (q5) to ``scanner_env`` for the binary: PATH, HOME,
+        locale, proxy and CA settings and the tool's own documented variables,
+        never the backend's secrets (``SECRET_KEY``, ``DATABASE_URL``, model
+        keys). A caller passing ``env`` gets exactly that environment.
         """
+        from app.core.subprocess_env import scanner_env
+
+        if env is None:
+            env = scanner_env(command)
         ok_codes = success_exit_codes or {0}
         process = None
         # A background tool execution keeps a bounded live tail of output.

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from app.services.wappalyzer_service import DetectedTechnology, slugify
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,7 @@ class WhatWebService:
                 url,
             ]
             proc = await asyncio.create_subprocess_exec(
-                *cmd,
+                *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )

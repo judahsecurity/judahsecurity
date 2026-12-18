@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Iterable, Optional
 
 import httpx
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ async def _run_binary(
 
     try:
         proc = await asyncio.create_subprocess_exec(
-            UNCOVER_BIN, *args,
+            UNCOVER_BIN, *args, env=scanner_env(UNCOVER_BIN),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

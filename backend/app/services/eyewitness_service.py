@@ -19,6 +19,7 @@ from typing import List, Optional, Dict, Any
 import logging
 
 from sqlalchemy.orm import Session
+from app.core.subprocess_env import scanner_env
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ class EyeWitnessService:
         # Try to get version
         try:
             proc = subprocess.run(
-                [self._python_path, self.EYEWITNESS_PATH, "--help"],
+                [self._python_path, self.EYEWITNESS_PATH, "--help"], env=scanner_env("eyewitness"),
                 capture_output=True,
                 text=True,
                 timeout=30
@@ -222,7 +223,7 @@ class EyeWitnessService:
             # Run EyeWitness
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *cmd,
+                    *cmd, env=scanner_env("eyewitness"),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )

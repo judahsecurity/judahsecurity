@@ -14,6 +14,13 @@ Each tick, for every due connection:
 3. set ``next_sync_at`` and release the lease, only if this worker still
    holds it;
 4. write ``integration.scopesentry.scheduled_sync`` to the platform audit log.
+
+q5: while the sync runs, a :class:`~app.services.lease_keeper.LeaseKeeper`
+renews the lease every ``HEARTBEAT_SECONDS`` (a DB call in its own thread,
+with a timeout). The sync checks the lease before each page, each merge and
+its commit; once a renewal fails, times out or finds the lease taken, or the
+local deadline passes, the sync stops and rolls back, so two workers never
+write the same connection's sync.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ import asyncio
 import logging
 import os
 import socket
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
@@ -29,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 1800
+HEARTBEAT_SECONDS = 60.0
 MIN_INTERVAL, MAX_INTERVAL = 15, 10080
 WORKER_ID = f"{socket.gethostname()[:32]}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
@@ -100,6 +109,30 @@ def acquire(integration_id: int, now: Optional[datetime] = None, worker_id: str 
         return changed == 1
 
 
+def renew(integration_id: int, worker_id: str = WORKER_ID) -> bool:
+    """Extend this worker's lease (blocking). False when it is no longer ours."""
+    model = _model()
+    with _session() as db:
+        changed = (db.query(model).filter(model.id == int(integration_id),
+                                          model.sync_lease_owner == worker_id)
+                   .update({"sync_lease_until": datetime.utcnow() + timedelta(seconds=LEASE_SECONDS)},
+                           synchronize_session=False))
+        db.commit()
+        return changed == 1
+
+
+def abandon(integration_id: int, *, worker_id: str = WORKER_ID) -> bool:
+    """Drop a lease this worker still holds after it stopped early (no reschedule)."""
+    model = _model()
+    with _session() as db:
+        changed = (db.query(model).filter(model.id == int(integration_id),
+                                          model.sync_lease_owner == worker_id)
+                   .update({"sync_lease_owner": None, "sync_lease_until": None},
+                           synchronize_session=False))
+        db.commit()
+        return changed == 1
+
+
 def release(integration_id: int, *, now: Optional[datetime] = None, worker_id: str = WORKER_ID) -> bool:
     model = _model()
     now = now or datetime.utcnow()
@@ -120,22 +153,36 @@ def run_one(integration_id: int, *, now: Optional[datetime] = None, worker_id: s
     """One lease-guarded sync (blocking). None when the lease was not taken."""
     from app.services import platform_audit
     from app.services import scopesentry_service as svc
+    from app.services.lease_keeper import LeaseKeeper, LeaseLost
 
+    granted_at = time.monotonic()
     if not acquire(integration_id, now, worker_id):
         return None
+    keeper = LeaseKeeper(lambda: renew(integration_id, worker_id), lease_seconds=LEASE_SECONDS,
+                         interval=HEARTBEAT_SECONDS, granted_at=granted_at,
+                         name=f"scopesentry-sync-{integration_id}")
     org_id, name, report = None, "", {"ok": False, "error": "connection disappeared"}
+    lost = None
     try:
-        with _session() as db:
-            row = db.get(_model(), int(integration_id))
-            if row is not None:
-                org_id, name = row.organization_id, row.name
-                client = client_factory(row) if client_factory else None
-                report = svc.sync_integration(db, row, client=client)
+        with keeper:
+            with _session() as db:
+                row = db.get(_model(), int(integration_id))
+                if row is not None:
+                    org_id, name = row.organization_id, row.name
+                    client = client_factory(row) if client_factory else None
+                    report = svc.sync_integration(db, row, client=client, checkpoint=keeper.check)
+    except LeaseLost as exc:
+        lost = str(exc)
+        logger.warning("scheduled ScopeSentry sync stopped for %s: %s", integration_id, lost)
+        report = {"ok": False, "error": f"Sync stopped: the lease was lost ({lost})"[:300]}
     except Exception as exc:  # sync_integration already catches; this is a last guard
         logger.exception("scheduled ScopeSentry sync failed for %s", integration_id)
         report = {"ok": False, "error": f"Sync failed: {type(exc).__name__}"}
     finally:
-        release(integration_id, now=now, worker_id=worker_id)
+        if lost:
+            abandon(integration_id, worker_id=worker_id)
+        else:
+            release(integration_id, now=now, worker_id=worker_id)
     try:
         platform_audit.record(
             "integration.scopesentry.scheduled_sync", organization_id=org_id,
@@ -170,5 +217,5 @@ async def sync_loop(interval: float = 60.0) -> None:
         await asyncio.sleep(interval)
 
 
-__all__ = ["apply_interval", "normalize_interval", "acquire", "release", "run_one", "process_due",
+__all__ = ["apply_interval", "normalize_interval", "acquire", "renew", "abandon", "release", "run_one", "process_due",
            "sync_loop", "due_ids", "worker_enabled"]
