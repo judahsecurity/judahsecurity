@@ -324,6 +324,13 @@ def _observed_input_batch_step(
     )
     resumable = _resumable_identity_first_pass_cells(state, primary_web_target(state))
     pending_cells.extend(resumable)
+    from app.services.agent.server_injection_screen import pending_screen_cells, screen_enabled
+
+    if screen_enabled():
+        # s7: SSTI / command / traversal screens run inside the same batch.
+        pending_cells.extend(pending_screen_cells(
+            state.get("engagement_brain") or {}, target=primary_web_target(state),
+        ))
     if not pending_cells:
         return None
     # A saved coverage queue can outlive the capability-map inventory used to

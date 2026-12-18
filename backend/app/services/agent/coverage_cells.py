@@ -664,18 +664,24 @@ def migrate_coverage_cells(
     return brain.coverage_cells
 
 
-def seed_parameter_coverage_cells(brain: Any, inventory: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+def seed_parameter_coverage_cells(
+    brain: Any, inventory: Iterable[dict[str, Any]], leads: Iterable[Any] | None = None,
+) -> list[dict[str, Any]]:
     """Create durable, applicable vulnerability work for observed inputs.
 
     Repeated mapping cannot reset a completed or leased cell. Parameters that
     carry authentication or anti-CSRF state remain in the inventory but are
-    excluded from automatic injection work.
+    excluded from automatic injection work. ``leads`` are passive traffic
+    leads (q2); a lead on an input raises the matching class to rank 0.
     """
     from app.services.agent.parameter_inventory import _SOURCE_RANK, parameter_priority
     from app.services.agent.vulnerability_catalog import (
+        class_rank,
         endpoint_test_classes,
         parameter_test_classes,
     )
+
+    leads = list(leads or [])
 
     existing = {row.get("id"): row for row in getattr(brain, "coverage_cells", [])
                 if isinstance(row, dict)}
@@ -698,14 +704,19 @@ def seed_parameter_coverage_cells(brain: Any, inventory: Iterable[dict[str, Any]
                 hypothesis_id=getattr(hypothesis, "id", ""),
                 source="parameter_inventory", capture_id=raw.get("artifact_id", ""),
             )
-            cell["priority_rank"] = parameter_priority(raw, specialist)
-            if test_type in {"command_injection", "ssrf", "authz"}:
-                cell["priority_rank"] = 0
-            elif test_type in {"stored_xss", "xxe", "race_condition"}:
-                cell["priority_rank"] = 2
+            # Evidence first (passive leads, value shape, method), names last;
+            # SQLi/XSS keep the inventory's own ordering.
+            rank = class_rank(raw, test_type, leads)
+            cell["priority_rank"] = rank if rank >= 0 else parameter_priority(raw, specialist)
             cell["value_type"] = str(raw.get("value_type") or "")[:40]
+            cell["value_shape"] = str(raw.get("value_shape") or "")[:20]
             cell["observation_source"] = str(raw.get("source") or "")[:40]
             prior = existing.get(cell["id"])
+            if prior and cell["value_shape"] and not prior.get("value_shape"):
+                prior["value_shape"] = cell["value_shape"]
+                if prior.get("status") in CELL_OPEN and not prior.get("lease_id"):
+                    prior["priority_rank"] = min(int(prior.get("priority_rank", 2)),
+                                                 cell["priority_rank"])
             if (prior and prior.get("status") in CELL_OPEN
                     and not prior.get("lease_id")
                     and _SOURCE_RANK.get(cell["observation_source"], 0)

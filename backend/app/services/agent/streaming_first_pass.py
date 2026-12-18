@@ -194,8 +194,13 @@ class StreamingFirstPass:
             pending_first_pass_cells, run_observed_input_batch,
         )
 
-        if not pending_first_pass_cells(getattr(self.manager, "_engagement_brain", None) or {},
-                                        target=self.target):
+        from app.services.agent.server_injection_screen import (
+            pending_screen_cells, screen_enabled,
+        )
+
+        brain = getattr(self.manager, "_engagement_brain", None) or {}
+        if not pending_first_pass_cells(brain, target=self.target) and not (
+                screen_enabled() and pending_screen_cells(brain, target=self.target)):
             return
         batch = await run_observed_input_batch(
             self.manager, target=self.target, max_checks=BATCH_CHECKS,
@@ -203,6 +208,9 @@ class StreamingFirstPass:
         )
         self.batches += 1
         self.results.extend(row for row in batch.get("results") or [] if isinstance(row, dict))
+        self.results.extend(
+            row for row in (batch.get("server_injection_screen") or {}).get("results") or []
+            if isinstance(row, dict))
         self._reopen_premature_blocks()
 
     def _reopen_premature_blocks(self) -> None:

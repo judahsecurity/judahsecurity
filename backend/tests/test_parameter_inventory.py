@@ -411,7 +411,8 @@ def test_parameter_funnel_counts_probes_and_verdicts_separately():
     }])
     report = parameter_test_funnel(brain)
     assert report["inputs"] == 1
-    assert report["checks"] == 3
+    # sqli, xss, crlf, plus the s7 baseline: ssti, command_injection, path_traversal.
+    assert report["checks"] == 6
     assert report["attempted"] == report["probed"] == 0
     sqli = next(row for row in brain.coverage_cells if row["test_type"] == "sqli")
     sqli.update(attempts=1, status="in_focus", service_probe_artifact_ids=["probe-1"])
@@ -421,7 +422,7 @@ def test_parameter_funnel_counts_probes_and_verdicts_separately():
     report = parameter_test_funnel(brain)
     assert report["attempted"] == report["probed"] == 1
     assert report["candidates"] == report["verified"] == report["published"] == 1
-    assert report["open"] == 2
+    assert report["open"] == 5
 
 
 def test_specialist_lease_prioritizes_likely_input_but_keeps_other_inputs_open():

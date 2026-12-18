@@ -878,8 +878,30 @@ async def run_observed_input_batch(
             ceiling_reached = True
             break
 
+    # s7: the server-side screen (SSTI, command injection, traversal) shares
+    # this batch's deadline, check cap and request ceiling.
+    server_screen: dict[str, Any] = {}
+    if not ceiling_reached and len(results) < max_checks:
+        from app.services.agent.server_injection_screen import (
+            max_inputs_per_batch, pending_screen_cells, run_server_injection_screen,
+            screen_enabled,
+        )
+
+        if screen_enabled() and pending_screen_cells(
+                getattr(manager, "_engagement_brain", None) or {}, target=active_target):
+            try:
+                server_screen = await run_server_injection_screen(
+                    manager, target=active_target,
+                    max_inputs=min(max_inputs_per_batch(), max_checks - len(results)),
+                    deadline=deadline,
+                )
+            except Exception as exc:
+                logger.exception("Server-side screen failed")
+                server_screen = {"error": type(exc).__name__}
+            ceiling_reached = ceiling_reached or bool(server_screen.get("request_ceiling_reached"))
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
     return {
+        "server_injection_screen": server_screen,
         "processed": len(results), "policy_blocked": policy_blocked,
         "identity_blocked": identity_blocked,
         "baseline_blocked": baseline_blocked,
