@@ -41,6 +41,40 @@ logger = logging.getLogger(__name__)
 GRAPH_SYNC_BATCH_SIZE = 200
 
 
+# Node labels whose organization_id says who owns an edge to them. ASN,
+# HostingProvider, Service and Technology are shared public facts; their
+# organization_id is not ownership.
+IP_TENANT_LABELS = ["Asset", "Subdomain", "Domain", "Port", "IP", "Internet", "NetworkDevice"]
+
+# Edges on an IP node that belong to an organization other than the node's.
+IP_SPLIT_QUERY = """
+MATCH (ip:IP) WHERE ip.organization_id IS NOT NULL
+MATCH (ip)-[r]-(other)
+WITH ip, r, coalesce(
+    r.organization_id,
+    CASE WHEN any(l IN labels(other) WHERE l IN $tenant_labels) THEN other.organization_id END
+) AS edge_org
+WHERE edge_org IS NOT NULL AND edge_org <> ip.organization_id
+WITH collect(DISTINCT edge_org) AS orgs, collect(r) AS rels
+FOREACH (rel IN rels | DELETE rel)
+RETURN size(rels) AS removed, orgs
+"""
+
+# IP nodes with no owner: record which organizations' edges they held, then drop them.
+IP_ORPHAN_QUERY = """
+MATCH (ip:IP) WHERE ip.organization_id IS NULL
+OPTIONAL MATCH (ip)-[r]-(other)
+WITH ip, collect(DISTINCT coalesce(
+    r.organization_id,
+    CASE WHEN any(l IN labels(other) WHERE l IN $tenant_labels) THEN other.organization_id END
+)) AS node_orgs
+WITH collect(ip) AS nodes, collect(node_orgs) AS org_lists
+WITH nodes, reduce(acc = [], o IN org_lists | acc + o) AS orgs
+FOREACH (n IN nodes | DETACH DELETE n)
+RETURN size(nodes) AS removed, orgs
+"""
+
+
 class GraphService:
     """
     Service for managing the Neo4j graph database.
@@ -119,6 +153,9 @@ class GraphService:
             return
         
         with self.session() as session:
+            # Before the per-organization IP constraint: graphs built while IP
+            # nodes were keyed by address alone still hold shared nodes.
+            self.migrate_shared_ip_nodes(session)
             # Create uniqueness constraints for all node types
             constraints = [
                 # Canonical chain: Domain, Subdomain (composite for multi-tenant)
@@ -126,10 +163,12 @@ class GraphService:
                 "CREATE CONSTRAINT subdomain_org_name IF NOT EXISTS FOR (s:Subdomain) REQUIRE (s.organization_id, s.name) IS UNIQUE",
                 # Core asset nodes
                 "CREATE CONSTRAINT asset_id IF NOT EXISTS FOR (a:Asset) REQUIRE a.asset_id IS UNIQUE",
-                "CREATE CONSTRAINT ip_address IF NOT EXISTS FOR (i:IP) REQUIRE i.address IS UNIQUE",
+                # IP nodes are per organization: two customers can own the same address.
+                "CREATE CONSTRAINT ip_org_address IF NOT EXISTS FOR (i:IP) REQUIRE (i.organization_id, i.address) IS UNIQUE",
                 "CREATE CONSTRAINT internet_org IF NOT EXISTS FOR (i:Internet) REQUIRE i.organization_id IS UNIQUE",
                 "CREATE CONSTRAINT business_app_pk IF NOT EXISTS FOR (b:BusinessApplication) REQUIRE b.app_pk IS UNIQUE",
                 "CREATE CONSTRAINT port_id IF NOT EXISTS FOR (p:Port) REQUIRE p.port_id IS UNIQUE",
+                "CREATE CONSTRAINT network_device_key IF NOT EXISTS FOR (d:NetworkDevice) REQUIRE (d.organization_id, d.source, d.device_id) IS UNIQUE",
                 "CREATE CONSTRAINT service_name IF NOT EXISTS FOR (s:Service) REQUIRE s.name IS UNIQUE",
                 "CREATE CONSTRAINT service_observation_id IF NOT EXISTS FOR (s:ServiceObservation) REQUIRE s.port_id IS UNIQUE",
                 "CREATE CONSTRAINT tech_name IF NOT EXISTS FOR (t:Technology) REQUIRE t.name IS UNIQUE",
@@ -205,6 +244,36 @@ class GraphService:
         
         logger.info("Neo4j schema initialized with full relationship chain support")
     
+    def migrate_shared_ip_nodes(self, session) -> list[int]:
+        """Split IP nodes that were shared between organizations.
+
+        IP nodes used to be unique by address alone, so one node could carry
+        edges from several customers and ``organization_id`` named whichever
+        synced last. This keeps each node for its recorded owner, removes edges
+        that belong to another organization (the edge's own organization_id,
+        else the other node's), and deletes IP nodes that have no owner. It
+        runs only while the legacy ``ip_address`` constraint exists, then drops
+        it. Returns the organizations that lost edges; resync each of them
+        (``POST /api/v1/graph/sync``) to rebuild those edges on their own nodes.
+        """
+        legacy = session.run(
+            "SHOW CONSTRAINTS YIELD name WHERE name = 'ip_address' RETURN count(*) AS n"
+        ).single()["n"]
+        if not legacy:
+            return []
+        session.run("DROP CONSTRAINT ip_address IF EXISTS").consume()
+        record = session.run(IP_SPLIT_QUERY, tenant_labels=IP_TENANT_LABELS).single()
+        orphan_orgs = session.run(IP_ORPHAN_QUERY, tenant_labels=IP_TENANT_LABELS).single()
+        affected = sorted(
+            {int(o) for o in (record["orgs"] or []) + (orphan_orgs["orgs"] or []) if o is not None}
+        )
+        logger.warning(
+            "Split shared IP nodes: removed %s cross-organization edges and %s unowned IP nodes. "
+            "Resync organizations %s to rebuild their IP edges.",
+            record["removed"], orphan_orgs["removed"], affected,
+        )
+        return affected
+
     def sync_organization(self, organization_id: int, asset_values: list[str] | None = None):
         """
         Sync all assets from an organization to the graph.
@@ -431,9 +500,8 @@ class GraphService:
                 is_cdn = bool(getattr(asset, 'hosting_type', None) in ("cdn", "cloud") or getattr(asset, 'hosting_provider', None))
                 session.run("""
                     MATCH (a:Asset {asset_id: $asset_id})
-                    MERGE (ip:IP {address: $ip_address})
-                    SET ip.organization_id = $org_id,
-                        ip.type = $ip_type,
+                    MERGE (ip:IP {organization_id: $org_id, address: $ip_address})
+                    SET ip.type = $ip_type,
                         ip.is_cdn = $is_cdn
                     MERGE (a)-[:RESOLVES_TO]->(ip)
                 """, {
@@ -446,7 +514,7 @@ class GraphService:
                 if root_domain and subdomain_name:
                     session.run("""
                         MERGE (s:Subdomain {organization_id: $org_id, name: $subdomain_name})
-                        MERGE (ip:IP {address: $ip_address})
+                        MERGE (ip:IP {organization_id: $org_id, address: $ip_address})
                         MERGE (s)-[:RESOLVES_TO]->(ip)
                     """, {
                         "org_id": org_id,
@@ -486,10 +554,10 @@ class GraphService:
 
             if ip_for_port:
                 session.run("""
-                    MATCH (ip:IP {address: $ip_address})
+                    MATCH (ip:IP {organization_id: $org_id, address: $ip_address})
                     MATCH (p:Port {port_id: $port_id})
                     MERGE (ip)-[:HAS_PORT]->(p)
-                """, {"ip_address": ip_for_port, "port_id": ps.id})
+                """, {"ip_address": ip_for_port, "port_id": ps.id, "org_id": org_id})
 
             session.run("""
                 MATCH (p:Port {port_id: $port_id})
@@ -627,6 +695,9 @@ class GraphService:
                     MATCH (a:Asset {asset_id: $asset_id})-[:HAS_ENDPOINT]->(e:Endpoint {endpoint_id: $endpoint_id})
                     MERGE (v)-[:FOUND_AT]->(e)
                 """, {"vuln_id": vuln.id, "asset_id": asset.id, "endpoint_id": endpoint_id})
+
+        # ===== 7c. NETBRAIN: matched network device + configuration prerequisite verdicts =====
+        self._sync_netbrain_evidence(session, asset, org_id, vulnerabilities)
         
         # ===== 8. BASEURL (live HTTP endpoint) =====
         live_url = getattr(asset, 'live_url', None) or (asset.value if getattr(asset, 'asset_type', None) and str(getattr(asset.asset_type, 'value', '')) == 'URL' else None)
@@ -769,10 +840,10 @@ class GraphService:
                     if ip:
                         try:
                             session.run("""
-                                MATCH (ip:IP {address: $ip})
+                                MATCH (ip:IP {organization_id: $org_id, address: $ip})
                                 MATCH (h:HostingProvider {name: $name})
                                 MERGE (ip)-[:HOSTED_BY]->(h)
-                            """, {"ip": ip, "name": hosting_provider.lower()})
+                            """, {"ip": ip, "name": hosting_provider.lower(), "org_id": org_id})
                         except Exception:
                             pass
             except Exception as e:
@@ -798,10 +869,10 @@ class GraphService:
                     if ip:
                         try:
                             session.run("""
-                                MATCH (ip:IP {address: $ip})
+                                MATCH (ip:IP {organization_id: $org_id, address: $ip})
                                 MATCH (asn:ASN {asn_number: $asn_number})
                                 MERGE (ip)-[:BELONGS_TO_ASN]->(asn)
-                            """, {"ip": ip, "asn_number": str(asn_value)})
+                            """, {"ip": ip, "asn_number": str(asn_value), "org_id": org_id})
                         except Exception:
                             pass
             except Exception as e:
@@ -871,10 +942,9 @@ class GraphService:
             if ip:
                 try:
                     session.run("""
-                        MATCH (ip:IP {address: $ip})
+                        MATCH (ip:IP {organization_id: $org_id, address: $ip})
                         SET ip.is_internet_facing = $is_internet_facing,
-                            ip.is_live = $is_live,
-                            ip.organization_id = coalesce(ip.organization_id, $org_id)
+                            ip.is_live = $is_live
                     """, {
                         "ip": ip,
                         "is_internet_facing": is_public,
@@ -1014,11 +1084,9 @@ class GraphService:
                         if not member_ip or member_ip == vip_ip:
                             continue
                         session.run("""
-                            MERGE (vip:IP {address: $vip_ip})
-                            SET vip.organization_id = coalesce(vip.organization_id, $org_id)
-                            MERGE (member:IP {address: $member_ip})
-                            SET member.organization_id = coalesce(member.organization_id, $org_id),
-                                member.is_internet_facing = coalesce(member.is_internet_facing, false)
+                            MERGE (vip:IP {organization_id: $org_id, address: $vip_ip})
+                            MERGE (member:IP {organization_id: $org_id, address: $member_ip})
+                            SET member.is_internet_facing = coalesce(member.is_internet_facing, false)
                             MERGE (vip)-[r:FORWARDS_TO]->(member)
                             SET r.source = 'f5',
                                 r.hop = 'load_balancer',
@@ -1053,12 +1121,10 @@ class GraphService:
                     if not vip or vip == member_ip:
                         continue
                     session.run("""
-                        MERGE (vip:IP {address: $vip_ip})
-                        SET vip.organization_id = coalesce(vip.organization_id, $org_id),
-                            vip.is_internet_facing = coalesce(vip.is_internet_facing, true)
-                        MERGE (member:IP {address: $member_ip})
-                        SET member.organization_id = coalesce(member.organization_id, $org_id),
-                            member.is_internet_facing = coalesce(member.is_internet_facing, false)
+                        MERGE (vip:IP {organization_id: $org_id, address: $vip_ip})
+                        SET vip.is_internet_facing = coalesce(vip.is_internet_facing, true)
+                        MERGE (member:IP {organization_id: $org_id, address: $member_ip})
+                        SET member.is_internet_facing = coalesce(member.is_internet_facing, false)
                         MERGE (vip)-[r:FORWARDS_TO]->(member)
                         SET r.source = 'f5',
                             r.hop = 'load_balancer',
@@ -1079,6 +1145,93 @@ class GraphService:
         except Exception as e:
             logger.debug(f"F5 FORWARDS_TO sync error for asset {getattr(asset, 'id', None)}: {e}")
     
+    def _sync_netbrain_evidence(self, session, asset: Asset, org_id: int, vulnerabilities: list) -> None:
+        """Project NetBrain assessments stored on findings into the graph.
+
+        Source of truth is ``vulnerability.metadata_["netbrain_exposure"]``,
+        written by ``netbrain_service.apply_assessment``. For each finding with a
+        matched device this writes:
+
+            (NetworkDevice {source: 'netbrain'})-[:MANAGED_AT]->(IP)
+            (Asset)-[:IDENTIFIED_AS {source: 'netbrain', basis}]->(NetworkDevice)
+            (Vulnerability)-[:PREREQUISITE_EVIDENCE {source: 'netbrain', verdict, ...}]->(NetworkDevice)
+
+        A verdict is NetBrain's assertion about a stored configuration, so its
+        evidence level is ``reported``. Earlier NetBrain edges of this asset and
+        its findings are replaced, so a device that no longer matches, or a
+        finding whose assessment lost its device, does not keep a stale edge.
+        """
+        rows = []
+        for vuln in vulnerabilities:
+            meta = getattr(vuln, "metadata_", None) or {}
+            nb = meta.get("netbrain_exposure") if isinstance(meta, dict) else None
+            if not isinstance(nb, dict):
+                continue
+            device_id = nb.get("device_id") or nb.get("device_hostname")
+            row = {
+                "vuln_id": vuln.id,
+                "device_id": str(device_id) if device_id else None,
+                "hostname": nb.get("device_hostname"),
+                "management_ip": nb.get("device_management_ip"),
+                "integration_id": nb.get("integration_id"),
+                "basis": nb.get("asset_match_basis"),
+                "props": {
+                    "source": "netbrain",
+                    "evidence": "reported",
+                    "organization_id": org_id,
+                    "verdict": nb.get("verdict") or "unknown",
+                    "reason": nb.get("reason"),
+                    "analysis": nb.get("analysis"),
+                    "exploitable_transports": nb.get("exploitable_transports"),
+                    "configuration_time": nb.get("configuration_time"),
+                    "configuration_age_hours": nb.get("configuration_age_hours"),
+                    "configuration_sha256": nb.get("configuration_sha256"),
+                    "evaluated_at": nb.get("evaluated_at"),
+                    "status_action": nb.get("status_action"),
+                },
+            }
+            row["props"] = {
+                k: v for k, v in row["props"].items()
+                if v is not None and not isinstance(v, dict)
+                and not (isinstance(v, list) and not all(isinstance(x, str) for x in v))
+            }
+            rows.append(row)
+        try:
+            session.run("""
+                MATCH (a:Asset {asset_id: $asset_id})-[r:IDENTIFIED_AS {source: 'netbrain'}]->(:NetworkDevice)
+                DELETE r
+            """, {"asset_id": asset.id}).consume()
+            session.run("""
+                UNWIND $vuln_ids AS vuln_id
+                MATCH (:Vulnerability {vuln_id: vuln_id})-[r:PREREQUISITE_EVIDENCE {source: 'netbrain'}]->()
+                DELETE r
+            """, {"vuln_ids": [v.id for v in vulnerabilities]}).consume()
+            matched = [row for row in rows if row["device_id"]]
+            if not matched:
+                return
+            session.run("""
+                MATCH (a:Asset {asset_id: $asset_id})
+                UNWIND $rows AS row
+                MERGE (d:NetworkDevice {organization_id: $org_id, source: 'netbrain', device_id: row.device_id})
+                SET d.hostname = coalesce(row.hostname, d.hostname),
+                    d.name = coalesce(row.hostname, d.name, row.device_id),
+                    d.management_ip = coalesce(row.management_ip, d.management_ip),
+                    d.integration_id = coalesce(row.integration_id, d.integration_id),
+                    d.last_seen = toString(datetime())
+                MERGE (a)-[i:IDENTIFIED_AS {source: 'netbrain'}]->(d)
+                SET i.basis = row.basis, i.organization_id = $org_id
+                WITH d, row
+                MATCH (v:Vulnerability {vuln_id: row.vuln_id})
+                MERGE (v)-[e:PREREQUISITE_EVIDENCE {source: 'netbrain'}]->(d)
+                SET e += row.props
+                WITH d, row
+                WHERE row.management_ip IS NOT NULL
+                MERGE (ip:IP {organization_id: $org_id, address: row.management_ip})
+                MERGE (d)-[:MANAGED_AT]->(ip)
+            """, {"asset_id": asset.id, "org_id": org_id, "rows": matched}).consume()
+        except Exception as e:
+            logger.debug(f"NetBrain evidence sync error for asset {getattr(asset, 'id', None)}: {e}")
+
     def _create_same_ip_links(self, session, org_id: int):
         """
         Create SAME_IP_AS relationships between Subdomains that resolve to the same IP.
@@ -1189,9 +1342,14 @@ class GraphService:
                 WHERE v.title CONTAINS $value
                 WITH a, v LIMIT $limit
                 OPTIONAL MATCH (v)-[:EVIDENCED_BY]->(j:JSResource)
+                WITH a, v, collect(DISTINCT j.url)[..5] AS scripts
+                OPTIONAL MATCH (v)-[p:PREREQUISITE_EVIDENCE]->(d:NetworkDevice {organization_id: $org_id})
                 RETURN a.value AS asset, v.vuln_id AS finding_id,
-                       v.title AS title, v.severity AS severity,
-                       collect(DISTINCT j.url)[..5] AS scripts
+                       v.title AS title, v.severity AS severity, scripts,
+                       [x IN collect(CASE WHEN d IS NULL THEN NULL ELSE {
+                           source: p.source, device: d.name, verdict: p.verdict,
+                           evidence: p.evidence, configuration_time: p.configuration_time
+                       } END) WHERE x IS NOT NULL] AS prerequisites
             """,
             "memory": """
                 MATCH (a:Asset {organization_id: $org_id})<-[:ABOUT_ASSET]-(f:ChainFinding)
@@ -1430,14 +1588,14 @@ class GraphService:
             return {"nodes": [], "edges": [], "summary": {}}
 
         cypher = """
-            MATCH (ip:IP {address: $ip_address})
+            MATCH (ip:IP {organization_id: $org_id, address: $ip_address})
             OPTIONAL MATCH (ip)<-[:RESOLVES_TO]-(direct:Asset {organization_id: $org_id})
             OPTIONAL MATCH (ip)-[:BELONGS_TO_ASN]->(asn:ASN)
-            OPTIONAL MATCH (ip2:IP)-[:BELONGS_TO_ASN]->(asn)
+            OPTIONAL MATCH (ip2:IP {organization_id: $org_id})-[:BELONGS_TO_ASN]->(asn)
             WHERE ip2 <> ip
             OPTIONAL MATCH (ip2)<-[:RESOLVES_TO]-(asn_sibling:Asset {organization_id: $org_id})
             OPTIONAL MATCH (ip)-[:HOSTED_BY]->(hp:HostingProvider)
-            OPTIONAL MATCH (ip3:IP)-[:HOSTED_BY]->(hp)
+            OPTIONAL MATCH (ip3:IP {organization_id: $org_id})-[:HOSTED_BY]->(hp)
             WHERE ip3 <> ip
             OPTIONAL MATCH (ip3)<-[:RESOLVES_TO]-(hp_sibling:Asset {organization_id: $org_id})
             RETURN ip, direct, asn, ip2, asn_sibling, hp, ip3, hp_sibling
