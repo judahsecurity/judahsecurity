@@ -40,6 +40,40 @@ logger = logging.getLogger(__name__)
 GRAPH_SYNC_BATCH_SIZE = 200
 
 
+# Node labels whose organization_id says who owns an edge to them. ASN,
+# HostingProvider, Service and Technology are shared public facts; their
+# organization_id is not ownership.
+IP_TENANT_LABELS = ["Asset", "Subdomain", "Domain", "Port", "IP", "Internet"]
+
+# Edges on an IP node that belong to an organization other than the node's.
+IP_SPLIT_QUERY = """
+MATCH (ip:IP) WHERE ip.organization_id IS NOT NULL
+MATCH (ip)-[r]-(other)
+WITH ip, r, coalesce(
+    r.organization_id,
+    CASE WHEN any(l IN labels(other) WHERE l IN $tenant_labels) THEN other.organization_id END
+) AS edge_org
+WHERE edge_org IS NOT NULL AND edge_org <> ip.organization_id
+WITH collect(DISTINCT edge_org) AS orgs, collect(r) AS rels
+FOREACH (rel IN rels | DELETE rel)
+RETURN size(rels) AS removed, orgs
+"""
+
+# IP nodes with no owner: record which organizations' edges they held, then drop them.
+IP_ORPHAN_QUERY = """
+MATCH (ip:IP) WHERE ip.organization_id IS NULL
+OPTIONAL MATCH (ip)-[r]-(other)
+WITH ip, collect(DISTINCT coalesce(
+    r.organization_id,
+    CASE WHEN any(l IN labels(other) WHERE l IN $tenant_labels) THEN other.organization_id END
+)) AS node_orgs
+WITH collect(ip) AS nodes, collect(node_orgs) AS org_lists
+WITH nodes, reduce(acc = [], o IN org_lists | acc + o) AS orgs
+FOREACH (n IN nodes | DETACH DELETE n)
+RETURN size(nodes) AS removed, orgs
+"""
+
+
 class GraphService:
     """
     Service for managing the Neo4j graph database.
@@ -118,6 +152,9 @@ class GraphService:
             return
         
         with self.session() as session:
+            # Before the per-organization IP constraint: graphs built while IP
+            # nodes were keyed by address alone still hold shared nodes.
+            self.migrate_shared_ip_nodes(session)
             # Create uniqueness constraints for all node types
             constraints = [
                 # Canonical chain: Domain, Subdomain (composite for multi-tenant)
@@ -125,7 +162,8 @@ class GraphService:
                 "CREATE CONSTRAINT subdomain_org_name IF NOT EXISTS FOR (s:Subdomain) REQUIRE (s.organization_id, s.name) IS UNIQUE",
                 # Core asset nodes
                 "CREATE CONSTRAINT asset_id IF NOT EXISTS FOR (a:Asset) REQUIRE a.asset_id IS UNIQUE",
-                "CREATE CONSTRAINT ip_address IF NOT EXISTS FOR (i:IP) REQUIRE i.address IS UNIQUE",
+                # IP nodes are per organization: two customers can own the same address.
+                "CREATE CONSTRAINT ip_org_address IF NOT EXISTS FOR (i:IP) REQUIRE (i.organization_id, i.address) IS UNIQUE",
                 "CREATE CONSTRAINT internet_org IF NOT EXISTS FOR (i:Internet) REQUIRE i.organization_id IS UNIQUE",
                 "CREATE CONSTRAINT port_id IF NOT EXISTS FOR (p:Port) REQUIRE p.port_id IS UNIQUE",
                 "CREATE CONSTRAINT service_name IF NOT EXISTS FOR (s:Service) REQUIRE s.name IS UNIQUE",
@@ -203,6 +241,36 @@ class GraphService:
         
         logger.info("Neo4j schema initialized with full relationship chain support")
     
+    def migrate_shared_ip_nodes(self, session) -> list[int]:
+        """Split IP nodes that were shared between organizations.
+
+        IP nodes used to be unique by address alone, so one node could carry
+        edges from several customers and ``organization_id`` named whichever
+        synced last. This keeps each node for its recorded owner, removes edges
+        that belong to another organization (the edge's own organization_id,
+        else the other node's), and deletes IP nodes that have no owner. It
+        runs only while the legacy ``ip_address`` constraint exists, then drops
+        it. Returns the organizations that lost edges; resync each of them
+        (``POST /api/v1/graph/sync``) to rebuild those edges on their own nodes.
+        """
+        legacy = session.run(
+            "SHOW CONSTRAINTS YIELD name WHERE name = 'ip_address' RETURN count(*) AS n"
+        ).single()["n"]
+        if not legacy:
+            return []
+        session.run("DROP CONSTRAINT ip_address IF EXISTS").consume()
+        record = session.run(IP_SPLIT_QUERY, tenant_labels=IP_TENANT_LABELS).single()
+        orphan_orgs = session.run(IP_ORPHAN_QUERY, tenant_labels=IP_TENANT_LABELS).single()
+        affected = sorted(
+            {int(o) for o in (record["orgs"] or []) + (orphan_orgs["orgs"] or []) if o is not None}
+        )
+        logger.warning(
+            "Split shared IP nodes: removed %s cross-organization edges and %s unowned IP nodes. "
+            "Resync organizations %s to rebuild their IP edges.",
+            record["removed"], orphan_orgs["removed"], affected,
+        )
+        return affected
+
     def sync_organization(self, organization_id: int, asset_values: list[str] | None = None):
         """
         Sync all assets from an organization to the graph.
@@ -417,9 +485,8 @@ class GraphService:
                 is_cdn = bool(getattr(asset, 'hosting_type', None) in ("cdn", "cloud") or getattr(asset, 'hosting_provider', None))
                 session.run("""
                     MATCH (a:Asset {asset_id: $asset_id})
-                    MERGE (ip:IP {address: $ip_address})
-                    SET ip.organization_id = $org_id,
-                        ip.type = $ip_type,
+                    MERGE (ip:IP {organization_id: $org_id, address: $ip_address})
+                    SET ip.type = $ip_type,
                         ip.is_cdn = $is_cdn
                     MERGE (a)-[:RESOLVES_TO]->(ip)
                 """, {
@@ -432,7 +499,7 @@ class GraphService:
                 if root_domain and subdomain_name:
                     session.run("""
                         MERGE (s:Subdomain {organization_id: $org_id, name: $subdomain_name})
-                        MERGE (ip:IP {address: $ip_address})
+                        MERGE (ip:IP {organization_id: $org_id, address: $ip_address})
                         MERGE (s)-[:RESOLVES_TO]->(ip)
                     """, {
                         "org_id": org_id,
@@ -472,10 +539,10 @@ class GraphService:
 
             if ip_for_port:
                 session.run("""
-                    MATCH (ip:IP {address: $ip_address})
+                    MATCH (ip:IP {organization_id: $org_id, address: $ip_address})
                     MATCH (p:Port {port_id: $port_id})
                     MERGE (ip)-[:HAS_PORT]->(p)
-                """, {"ip_address": ip_for_port, "port_id": ps.id})
+                """, {"ip_address": ip_for_port, "port_id": ps.id, "org_id": org_id})
 
             session.run("""
                 MATCH (p:Port {port_id: $port_id})
@@ -755,10 +822,10 @@ class GraphService:
                     if ip:
                         try:
                             session.run("""
-                                MATCH (ip:IP {address: $ip})
+                                MATCH (ip:IP {organization_id: $org_id, address: $ip})
                                 MATCH (h:HostingProvider {name: $name})
                                 MERGE (ip)-[:HOSTED_BY]->(h)
-                            """, {"ip": ip, "name": hosting_provider.lower()})
+                            """, {"ip": ip, "name": hosting_provider.lower(), "org_id": org_id})
                         except Exception:
                             pass
             except Exception as e:
@@ -784,10 +851,10 @@ class GraphService:
                     if ip:
                         try:
                             session.run("""
-                                MATCH (ip:IP {address: $ip})
+                                MATCH (ip:IP {organization_id: $org_id, address: $ip})
                                 MATCH (asn:ASN {asn_number: $asn_number})
                                 MERGE (ip)-[:BELONGS_TO_ASN]->(asn)
-                            """, {"ip": ip, "asn_number": str(asn_value)})
+                            """, {"ip": ip, "asn_number": str(asn_value), "org_id": org_id})
                         except Exception:
                             pass
             except Exception as e:
@@ -857,10 +924,9 @@ class GraphService:
             if ip:
                 try:
                     session.run("""
-                        MATCH (ip:IP {address: $ip})
+                        MATCH (ip:IP {organization_id: $org_id, address: $ip})
                         SET ip.is_internet_facing = $is_internet_facing,
-                            ip.is_live = $is_live,
-                            ip.organization_id = coalesce(ip.organization_id, $org_id)
+                            ip.is_live = $is_live
                     """, {
                         "ip": ip,
                         "is_internet_facing": is_public,
@@ -1000,11 +1066,9 @@ class GraphService:
                         if not member_ip or member_ip == vip_ip:
                             continue
                         session.run("""
-                            MERGE (vip:IP {address: $vip_ip})
-                            SET vip.organization_id = coalesce(vip.organization_id, $org_id)
-                            MERGE (member:IP {address: $member_ip})
-                            SET member.organization_id = coalesce(member.organization_id, $org_id),
-                                member.is_internet_facing = coalesce(member.is_internet_facing, false)
+                            MERGE (vip:IP {organization_id: $org_id, address: $vip_ip})
+                            MERGE (member:IP {organization_id: $org_id, address: $member_ip})
+                            SET member.is_internet_facing = coalesce(member.is_internet_facing, false)
                             MERGE (vip)-[r:FORWARDS_TO]->(member)
                             SET r.source = 'f5',
                                 r.hop = 'load_balancer',
@@ -1039,12 +1103,10 @@ class GraphService:
                     if not vip or vip == member_ip:
                         continue
                     session.run("""
-                        MERGE (vip:IP {address: $vip_ip})
-                        SET vip.organization_id = coalesce(vip.organization_id, $org_id),
-                            vip.is_internet_facing = coalesce(vip.is_internet_facing, true)
-                        MERGE (member:IP {address: $member_ip})
-                        SET member.organization_id = coalesce(member.organization_id, $org_id),
-                            member.is_internet_facing = coalesce(member.is_internet_facing, false)
+                        MERGE (vip:IP {organization_id: $org_id, address: $vip_ip})
+                        SET vip.is_internet_facing = coalesce(vip.is_internet_facing, true)
+                        MERGE (member:IP {organization_id: $org_id, address: $member_ip})
+                        SET member.is_internet_facing = coalesce(member.is_internet_facing, false)
                         MERGE (vip)-[r:FORWARDS_TO]->(member)
                         SET r.source = 'f5',
                             r.hop = 'load_balancer',
@@ -1416,14 +1478,14 @@ class GraphService:
             return {"nodes": [], "edges": [], "summary": {}}
 
         cypher = """
-            MATCH (ip:IP {address: $ip_address})
+            MATCH (ip:IP {organization_id: $org_id, address: $ip_address})
             OPTIONAL MATCH (ip)<-[:RESOLVES_TO]-(direct:Asset {organization_id: $org_id})
             OPTIONAL MATCH (ip)-[:BELONGS_TO_ASN]->(asn:ASN)
-            OPTIONAL MATCH (ip2:IP)-[:BELONGS_TO_ASN]->(asn)
+            OPTIONAL MATCH (ip2:IP {organization_id: $org_id})-[:BELONGS_TO_ASN]->(asn)
             WHERE ip2 <> ip
             OPTIONAL MATCH (ip2)<-[:RESOLVES_TO]-(asn_sibling:Asset {organization_id: $org_id})
             OPTIONAL MATCH (ip)-[:HOSTED_BY]->(hp:HostingProvider)
-            OPTIONAL MATCH (ip3:IP)-[:HOSTED_BY]->(hp)
+            OPTIONAL MATCH (ip3:IP {organization_id: $org_id})-[:HOSTED_BY]->(hp)
             WHERE ip3 <> ip
             OPTIONAL MATCH (ip3)<-[:RESOLVES_TO]-(hp_sibling:Asset {organization_id: $org_id})
             RETURN ip, direct, asn, ip2, asn_sibling, hp, ip3, hp_sibling

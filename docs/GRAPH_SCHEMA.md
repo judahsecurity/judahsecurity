@@ -118,7 +118,8 @@ ACL hops (NetBrain path calculation), and cloud identity hops (Wiz).
   `MATCH (a:Asset)-[:SIGNED_BY]->(cert:Certificate)-[:ALSO_COVERS]->(san:Subdomain) WHERE a.value = $domain RETURN san.name`
 
 - **ASN cluster** – All IPs in the same autonomous system:
-  `MATCH (ip:IP)-[:BELONGS_TO_ASN]->(asn:ASN {asn_number: $asn}) RETURN ip.address`
+  `MATCH (ip:IP {organization_id: $org_id})-[:BELONGS_TO_ASN]->(asn:ASN {asn_number: $asn}) RETURN ip.address`
+  ASN and HostingProvider nodes are shared public facts, so always filter the IPs by organization.
 
 ## Node types and properties
 
@@ -133,6 +134,18 @@ ACL hops (NetBrain path calculation), and cloud identity hops (Wiz).
 - `organization_id` (number)
 
 ### IP
+Unique per organization: `(organization_id, address)`. Two customers that use
+the same address (shared hosting, CDN, reused private ranges) get separate
+nodes, so edges such as `FORWARDS_TO` and `CAN_REACH` never pass through
+another customer's node. Always match an IP with both properties.
+
+Graphs created before this change held one node per address. On startup,
+`initialize_schema` detects the old `ip_address` constraint, removes edges on
+each IP node that belong to an organization other than the node's owner,
+deletes IP nodes with no owner, drops the old constraint, and logs the
+organizations that lost edges. Run `POST /api/v1/graph/sync` for each of
+those organizations to rebuild their IP edges on their own nodes.
+
 - `address` (string)
 - `type` (string) – ipv4, ipv6
 - `is_cdn` (boolean)
