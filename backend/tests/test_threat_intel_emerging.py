@@ -290,7 +290,7 @@ def test_response_status_uses_recorded_org_evidence():
 
     class DB:
         def query(self, *columns):
-            if columns == (CustomNucleiTemplate,):
+            if len(columns) == 1 and columns[0] is CustomNucleiTemplate:
                 return Query([SimpleNamespace(
                     cve_ids=["CVE-2026-155112"], status="active",
                     last_run_at=datetime(2026, 12, 18, 15, tzinfo=timezone.utc),
