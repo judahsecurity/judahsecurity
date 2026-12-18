@@ -62,6 +62,34 @@ def _steps(trace: Optional[Iterable[Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+# "An empty sweep is a scanner failure until its output proves otherwise"
+# (ARTEX external-surface methodology). A scanner step reported as successful
+# whose output shows it never really ran does not count as coverage.
+_SCANNER_TOOLS = frozenset({
+    "execute_nmap", "execute_naabu", "execute_masscan", "execute_ffuf",
+    "execute_feroxbuster", "execute_gobuster", "execute_dirsearch", "execute_nuclei",
+    "execute_katana", "execute_nikto", "execute_httpx", "execute_wpscan",
+    "recon_worker:ferox_dirs", "recon_worker:katana_urls", "recon_worker:nuclei_recon",
+})
+_SCANNER_FAILURE = re.compile(
+    r"requires root privileges|QUITTING!|You requested a scan type which requires root|"
+    r"flag provided but not defined|unknown (?:flag|option|shorthand flag)|"
+    r"Could not run nuclei|no templates (?:were )?(?:found|loaded|provided)|"
+    r"(?:^|\n)panic: |Traceback \(most recent call last\)|Encountered error\(s\)|"
+    r"error: unrecognized arguments|invalid (?:option|argument)",
+    re.I,
+)
+
+
+def scanner_run_failed(step: Dict[str, Any]) -> bool:
+    """True when a scanner step's output shows the scanner did not really run."""
+    name = str(step.get("tool_name") or "")
+    if name not in _SCANNER_TOOLS:
+        return False
+    head = str(step.get("tool_output") or "")[:4000]
+    return bool(_SCANNER_FAILURE.search(head))
+
+
 # Kickoff recon streams that do a commander scanner's job.
 _RECON_STREAM_ALIASES = {
     "httpx_tech": "execute_httpx",
@@ -87,6 +115,8 @@ def normalized_tools_run(trace: Optional[Iterable[Any]]) -> Set[str]:
         if step.get("success") is False:
             continue
         if not name:
+            continue
+        if scanner_run_failed(step):
             continue
         names.add(name)
         if name.startswith("recon_worker:"):

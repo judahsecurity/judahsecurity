@@ -1214,6 +1214,28 @@ decides; you never confirm your own finding.
 """
 
 
+FINDING_QUALITY_GUIDANCE = """Finding quality (proof, impact, bounds, verdicts):
+- The PoC shows the attacker's goal reached end to end (data actually returned, the
+  command's output, another user's object actually read or changed), not that a
+  vulnerable pattern exists. A mechanism stopped by a downstream control is a
+  hardening note, not a finding.
+- Pass measured_impact: the outcome as a count with its denominator ("3 of 20 payloads
+  returned other-tenant rows; 17 rejected") and what the defense blocked. If nothing is
+  measurable, say what was attempted and why.
+- User/account enumeration, timing differences and permissive CORS are not findings on
+  their own. File them above low only with chains_into (account_takeover, auth_bypass or
+  mass_data_exposure) and the proof of that chain; otherwise they are capped at low.
+- Testing bounds: state-changing requests are in bounds when they are the mechanism.
+  Prove it on your own objects first, then touch at most three objects you don't own
+  with the smallest request that shows the boundary; prefer reversible values, restore
+  what you can, and list every object id you touched in the evidence.
+- Verdicts: proven (demonstrated), presumed (strong signal, not demonstrated),
+  unreachable (could not get there; say why), not found (tested; name the scope). Never
+  write "not vulnerable" from an absence of signal. An empty scan is a scanner failure
+  until its output shows it ran to completion.
+"""
+
+
 def self_challenge_guidance() -> str:
     from app.services.agent.independent_verify import self_challenge_required
 
@@ -1404,7 +1426,7 @@ def render_system_prompt_parts(*, mode: str, **context: object) -> tuple:
     if mode == "pilot":
         return "", "", render_system_prompt(mode=mode, **context)
     static = (_REACT_STATIC.format(**context) + "\n\n" + PROOF_GUIDANCE
-              + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE)
+              + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE + "\n\n" + FINDING_QUALITY_GUIDANCE)
     # Flag-driven guidance is fixed for the process, so it stays in the cached prefix.
     if hunt_discipline_enabled():
         static += "\n\n" + HUNT_DISCIPLINE_GUIDANCE
@@ -1422,7 +1444,8 @@ def render_system_prompt(*, mode: str, **context: object) -> str:
                 ) if mode == "pilot" else REACT_SYSTEM_PROMPT
     rendered = template.format(**context)
     if mode != "pilot":
-        rendered += "\n\n" + PROOF_GUIDANCE + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE
+        rendered += ("\n\n" + PROOF_GUIDANCE + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE
+                     + "\n\n" + FINDING_QUALITY_GUIDANCE)
         if hunt_discipline_enabled():
             rendered += "\n\n" + HUNT_DISCIPLINE_GUIDANCE
         challenge = self_challenge_guidance()
