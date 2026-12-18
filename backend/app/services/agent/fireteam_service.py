@@ -558,6 +558,10 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         ],
         max_iterations=8,
         system_prompt_suffix=(
+            "Start from cells opened by evidence: value_traits money, count, "
+            "negative_number or one_use_code in the parameter inventory, and passive "
+            "leads for running totals, objects returned whole after a write, or an "
+            "object moving between states. "
             "Mutate one control at a time. Demonstrate expected vs actual state; "
             "do not complete fraudulent transactions — prove the bypass."
         ),
@@ -567,7 +571,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         role=(
             "Injection and input-abuse specialist. Hunt UNKNOWN bugs on discovered "
             "and hidden parameters: SQLi/XSS/SSTI/command AND SSRF/URL-fetch "
-            "(webhook, proxy, execute, datasource, url/uri fields). Do not wait for "
+            "(any input whose observed value is a URL, host name or IP address). Do not wait for "
             "a named CVE. If the map is thin, run discover_parameters + arjun first."
         ),
         allowed_tools=[
@@ -602,8 +606,12 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         system_prompt_suffix=(
             "Start with get_parameter_inventory; use discover_parameters + arjun on live paths if params are unknown. "
             "SQLi/XSS/SSTI/cmd as usual. Use structured request tools for payloads. "
-            "Also treat url/uri/request/datasource/execute/"
-            "query fields as SSRF: if this run authorizes OOB, register a callback, plant "
+            "Pick SSRF inputs by what was observed, not by what a field is called: in "
+            "get_parameter_inventory, value_shape url, hostname or ip_address marks an input "
+            "that already carries a fetchable address (a field named addr, src, link or ret "
+            "counts as much as one named url), and so does a response that shows content "
+            "fetched from a value you sent. A url/webhook/callback-like name only moves an "
+            "input up the list. For each such input: if this run authorizes OOB, register a callback, plant "
             "a unique payload URL, and poll; otherwise keep checks local and read-only. "
             "then compare benign vs internal canary (do not use cloud-metadata/loopback if Lictor blocks). "
             "Do not use Canarytokens. Status 200 is not a finding. Unknown-bug hunting beats Nuclei templates. "
@@ -829,8 +837,10 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
     SpecialistProfile(
         name="ssrf",
         role=(
-            "SSRF / URL-fetch specialist. Webhooks, proxies, imports, preview, "
-            "datasource, requestUrl fields from the map."
+            "SSRF / URL-fetch specialist. Inputs whose observed value is a URL, host "
+            "name or IP address (value_shape url/hostname/ip_address in the parameter "
+            "inventory), whatever they are called; webhook, proxy, import and preview "
+            "features first."
         ),
         allowed_tools=[
             "execute_interactsh",

@@ -2411,7 +2411,9 @@ def seed_hypotheses_from_capability_map(
         hunt_names.insert(0, "credential_assault")
 
     # Forms / multi-step UI → business logic card
-    if len(cmap.get("forms") or []) >= 2 and "business_logic" not in hunt_names:
+    evidence = cmap.get("evidence_classes") if isinstance(cmap.get("evidence_classes"), dict) else {}
+    if ((len(cmap.get("forms") or []) >= 2 or {"business_logic", "race_condition"} & set(evidence))
+            and "business_logic" not in hunt_names):
         hunt_names.append("business_logic")
 
     # Legacy hunt cards only for hunts not already covered by a methodology card

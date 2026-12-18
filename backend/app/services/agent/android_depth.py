@@ -16,7 +16,10 @@ Called by ``ingest_android_surface`` after the N2/g1 ingest:
   - **web** cells for in-scope endpoints: ``surface_review`` (does the route
     exist and what does it need), ``authz`` on the endpoint, ``authz`` per
     path placeholder (object reference / IDOR), ``input_boundary`` per
-    path / query / body name (injection), ``ssrf`` per URL-like name;
+    path / query / body name (injection), ``ssrf`` per input with a URL type
+    (``java.net.URL``, ``Uri``, ``HttpUrl``), a URL/host value in the APK's
+    URL strings, or a Retrofit ``@Url`` argument (rank 0); a URL-like name
+    alone still opens it, ranked 2;
     bounded, with the number left out reported;
   - **code anchors** on the existing app-level review cells (WebView,
     storage, crypto, logging, native / dynamic code): where the calls are,
@@ -217,15 +220,30 @@ def _endpoint_cells(brain: Any, endpoints: List[Dict[str, Any]], package: str) -
 
         cell("surface_review", why="confirm the route exists and what it requires")
         cell("authz", why="does the route check the caller")
-        params = ([f"path:{p}" for p in ep.get("path_params") or []]
-                  + [f"query:{q}" for q in ep.get("query") or []]
-                  + [f"body:{f}" for f in ep.get("fields") or []])[:MAX_PARAMS_PER_ENDPOINT]
+        url_inputs = set(ep.get("url_params") or [])
+        params = sorted([f"path:{p}" for p in ep.get("path_params") or []]
+                        + [f"query:{q}" for q in ep.get("query") or []]
+                        + [f"body:{f}" for f in ep.get("fields") or []],
+                        # URL-typed inputs are never cut by the per-endpoint cap.
+                        key=lambda p: p.split(":", 1)[1] not in url_inputs)[:MAX_PARAMS_PER_ENDPOINT]
         for p in ep.get("path_params") or []:
             cell("authz", f"path:{p}", "object reference in the path (IDOR)")
+        if ep.get("dynamic_url"):
+            # Retrofit @Url: the app passes the whole request URL at run time.
+            cell("ssrf", "endpoint", "request URL is a run-time argument (@Url)")
+            out[-1]["priority_rank"] = 0
         for p in params:
             cell("input_boundary", p, "injection through this input")
-            if _SSRF_NAME.search(p.split(":", 1)[1]):
-                cell("ssrf", p, "URL-like input")
+            name = p.split(":", 1)[1]
+            if name in url_inputs:
+                # s8: evidence first: a URL-typed argument or a URL/host value
+                # seen in the APK's own URL strings.
+                cell("ssrf", p, "URL-typed or URL-valued input")
+                out[-1]["priority_rank"] = 0
+            elif _SSRF_NAME.search(name):
+                # The name alone only suggests it; keep it, ranked after evidence.
+                cell("ssrf", p, "URL-like input name")
+                out[-1]["priority_rank"] = 2
     return out
 
 

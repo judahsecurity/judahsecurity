@@ -170,7 +170,10 @@ ROUTE_ANNOTATIONS = {f"L{pkg}/http/{verb};": verb for pkg in ("retrofit2", "retr
                      for verb in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")}
 ROUTE_HTTP = {"Lretrofit2/http/HTTP;", "Lretrofit/http/HTTP;"}
 PARAM_ANNOTATIONS = {f"L{pkg}/http/{kind};": kind.lower() for pkg in ("retrofit2", "retrofit")
-                     for kind in ("Path", "Query", "Field", "Header", "QueryMap", "Body")}
+                     for kind in ("Path", "Query", "Field", "Header", "QueryMap", "Body", "Url")}
+# Java/Kotlin parameter types that hold a URL (s8: URL-typed route inputs).
+URL_TYPES = frozenset({"Ljava/net/URL;", "Ljava/net/URI;", "Landroid/net/Uri;",
+                       "Lokhttp3/HttpUrl;"})
 
 LIBRARY_PREFIXES = (
     "Landroidx/", "Landroid/", "Lcom/google/", "Lkotlin/", "Lkotlinx/", "Ljava/", "Ljavax/",
@@ -324,6 +327,12 @@ class DexFile:
             return "", "", -1
         cls, proto, name = struct.unpack_from("<HHI", self.data, self.methods_off + 8 * idx)
         return self.type_desc(cls), self.string(name), proto
+
+    def proto_params(self, idx: int) -> List[str]:
+        if not 0 <= idx < self.n_protos:
+            return []
+        _shorty, _ret, params = struct.unpack_from("<III", self.data, self.protos_off + 12 * idx)
+        return self.type_list(params)
 
     def proto_return(self, idx: int) -> str:
         if not 0 <= idx < self.n_protos:
@@ -816,6 +825,7 @@ class CodeScan:
             if midx not in method_routes or not ref_off or ref_off + 4 > len(data):
                 continue
             (size,) = struct.unpack_from("<I", data, ref_off)
+            types = dex.proto_params(dex.method_ref(midx)[2])
             for p in range(min(size, 64)):
                 (set_off,) = struct.unpack_from("<I", data, ref_off + 4 + 4 * p)
                 for type_desc, elements in self._annotation_set(dex, set_off):
@@ -823,7 +833,10 @@ class CodeScan:
                     value = elements.get("value")
                     if kind and isinstance(value, str) and value:
                         params.setdefault(midx, {}).setdefault(kind, []).append(value[:80])
-                    elif kind in ("body", "querymap"):
+                        if kind in ("query", "field", "path") and p < len(types) \
+                                and types[p] in URL_TYPES:
+                            params[midx].setdefault("url_typed", []).append(value[:80])
+                    elif kind in ("body", "querymap", "url"):
                         params.setdefault(midx, {}).setdefault(kind, []).append(kind)
         for midx, route in method_routes.items():
             _c, mname, _p = dex.method_ref(midx)
@@ -833,7 +846,11 @@ class CodeScan:
                             "path_params": found.get("path", [])[:20],
                             "query": found.get("query", [])[:20],
                             "fields": found.get("field", [])[:20],
-                            "body": bool(found.get("body")) or bool(found.get("field"))})
+                            "body": bool(found.get("body")) or bool(found.get("field")),
+                            # s8: @Url (the whole request URL is an argument) and
+                            # inputs whose declared type is a URL.
+                            "dynamic_url": bool(found.get("url")),
+                            "url_params": found.get("url_typed", [])[:20]})
 
     def _annotation_set(self, dex: DexFile, off: int) -> Iterable[Tuple[str, Dict[str, Any]]]:
         data = dex.data

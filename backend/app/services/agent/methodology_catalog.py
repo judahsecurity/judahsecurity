@@ -479,6 +479,14 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             r"redirect|returnUrl|oauth.*callback", p, re.I
         )
     ]
+    # s8: an input whose observed value is a URL is a redirect/fetch candidate
+    # whatever it is called (``ret``, ``cb``, ``to``).
+    redirect_hits += [
+        f"{row.get('method') or 'GET'} {row.get('path') or '/'}?{row.get('name')}="
+        for row in (g("parameter_inventory") or [])[:4000]
+        if isinstance(row, dict) and row.get("value_shape") == "url"
+        and row.get("location") in {"query", "form", "body_form", "body_json"}
+    ][:5]
     if redirect_hits or (has_login and re.search(r"redirect|next=|return=", combined, re.I)):
         ev = redirect_hits[0] if redirect_hits else "redirect-param"
         add(Methodology(
@@ -2085,8 +2093,14 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
         ))
 
     # Business logic: multi-form / checkout / invite
-    if len(forms) >= 2 or _CHECKOUT_RE.search(combined) or _INVITE_RE.search(combined):
-        ev = next(
+    evidence_classes = g("evidence_classes") or {}
+    business_ev = ""
+    if isinstance(evidence_classes, dict):
+        business_ev = str(evidence_classes.get("business_logic")
+                          or evidence_classes.get("race_condition") or "")
+    if (business_ev or len(forms) >= 2 or _CHECKOUT_RE.search(combined)
+            or _INVITE_RE.search(combined)):
+        ev = business_ev or next(
             (str(f.get("action") or "") for f in forms if isinstance(f, dict) and _CHECKOUT_RE.search(
                 f"{f.get('action', '')} {' '.join(f.get('inputs') or [])}"
             )),
@@ -2106,7 +2120,8 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             capec_ids=["CAPEC-210"],
             owasp="A04:2021 Insecure Design",
             evidence=str(ev),
-            why="Multiple forms/workflows or checkout/invite surface observed",
+            why=("Observed requests carry amounts, counts, one-use codes or state changes"
+                 if business_ev else "Multiple forms/workflows or checkout/invite surface observed"),
         ))
 
     # AI agents / chatbots — tools are the attack surface; params are injection points
