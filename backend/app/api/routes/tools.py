@@ -494,8 +494,8 @@ async def test_tool(
     from app.api.tenancy import resolve_org_id
     from app.services.target_scope import refuse_unless_in_scope
 
-    refuse_unless_in_scope(db, organization_id=resolve_org_id(current_user, organization_id),
-                           targets=[target or ""], action="tools.test", user=current_user)
+    test_scope = refuse_unless_in_scope(db, organization_id=resolve_org_id(current_user, organization_id),
+                                        targets=[target or ""], action="tools.test", user=current_user)
     
     # Map tool to test command
     test_commands = {
@@ -511,13 +511,25 @@ async def test_tool(
     if tool_id not in test_commands:
         return {"error": f"No test command configured for {tool_id}"}
     
+    import asyncio
+
+    from app.services import cli_egress
+
+    pinned = None
     try:
-        proc = subprocess.run(
-            test_commands[tool_id], env=scanner_env(test_commands[tool_id]),
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
+        # r2: the test runs in a CLI egress job held to the scope: HTTP tools
+        # through the pinning proxy, port scanners on checked addresses only.
+        with cli_egress.scope_job(test_scope, label="tools.test"):
+            cmd = cli_egress.wire(test_commands[tool_id])
+            pinned = await cli_egress.apin_argv(cmd)
+            cmd = pinned.argv
+            env = scanner_env(cmd)
+            proc = await asyncio.to_thread(
+                subprocess.run, cmd, env=env,
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
         return {
             "success": proc.returncode == 0,
             "stdout": proc.stdout[:2000] if proc.stdout else None,
@@ -528,6 +540,9 @@ async def test_tool(
         return {"error": "Command timed out after 30 seconds"}
     except Exception as e:
         return {"error": str(e)}
+    finally:
+        if pinned is not None:
+            pinned.cleanup()
 
 
 # =============================================================================

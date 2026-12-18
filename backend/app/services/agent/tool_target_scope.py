@@ -45,6 +45,26 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 # them, so a host a person approved for the run is not refused a second time.
 _call_approved: contextvars.ContextVar = contextvars.ContextVar(
     "tool_target_scope_call_approved", default=frozenset())
+# r2: the agent manager of the tool call being executed, so the CLI egress
+# proxy of the call can hold scanners to the run's scope (``call_run_scope``).
+_call_manager: contextvars.ContextVar = contextvars.ContextVar(
+    "tool_target_scope_call_manager", default=None)
+
+
+def call_run_scope():
+    """Blocking: ``(run hosts, approved grant hosts)`` of the tool call being
+    executed, or None when the call did not pass the agent gate (direct MCP)."""
+    manager = _call_manager.get()
+    if manager is None:
+        return None
+    from app.services.agent.assessment_scope import allowed_hosts
+
+    try:
+        hosts = sorted(allowed_hosts(manager))
+    except Exception:
+        hosts = []
+    grants = getattr(manager, "_scope_grants", None) or {}
+    return hosts, frozenset(str(g).lower() for g in grants)
 
 # Keyword arguments that name a destination, per tool that sends traffic to it.
 _URL_KEYS = ("url", "urls", "target", "targets", "target_url", "endpoint_url", "base_url",
@@ -415,6 +435,7 @@ def refusal(manager, tool_name: str, tool_args: Dict[str, Any]) -> Optional[Dict
     from app.services import target_scope
 
     _call_approved.set(frozenset())
+    _call_manager.set(manager)
     if not applies(tool_name) or not target_scope.agent_enforced():
         return None
     try:

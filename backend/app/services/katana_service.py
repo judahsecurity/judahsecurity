@@ -204,6 +204,9 @@ class KatanaService:
             )
             
             # Run Katana
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdout=asyncio.subprocess.PIPE,
@@ -423,6 +426,9 @@ class KatanaService:
             logger.info(
                 f"Katana batch command: {' '.join(cmd)} ({len(urls)} seed URLs, timeout={timeout}s)"
             )
+            from app.services import cli_egress
+
+            cmd = cli_egress.wire(cmd)  # r2: through the job's pinning proxy
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=scanner_env(cmd),
                 stdin=None,

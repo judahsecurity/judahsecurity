@@ -425,12 +425,16 @@ async def _scan_hosts_async(
         logger.info(f"Scanning batch {batch_num}/{total_batches} ({len(batch)} hosts)")
         
         wappalyzer_options = _wappalyzer_options_from_config(wappalyzer_config)
-        results = await _scan_hosts_batch(
-            wappalyzer, db, organization_id, batch, source, whatruns,
-            whatweb=whatweb,
-            wappalyzer_options=wappalyzer_options,
-            scope=scope,
-        )
+        # r2: WhatWeb (a CLI) goes through a pinning proxy held to the scope.
+        from app.services import cli_egress
+
+        with cli_egress.scope_job(scope, label="technology scan"):
+            results = await _scan_hosts_batch(
+                wappalyzer, db, organization_id, batch, source, whatruns,
+                whatweb=whatweb,
+                wappalyzer_options=wappalyzer_options,
+                scope=scope,
+            )
         
         # Process results with detailed logging
         batch_skipped_no_asset = 0

@@ -43,6 +43,7 @@ from app.services.nuclei_service import NucleiService
 from app.services.nuclei_findings_service import NucleiFindingsService
 from app.services.port_scanner_service import PortScannerService, ScannerType
 from app.services.port_findings_service import PortFindingsService
+from app.services import cli_egress
 from app.services.discovery_service import DiscoveryService
 from app.services.dns_resolution_service import DNSResolutionService
 from app.services.geolocation_service import get_geolocation_service_for_org
@@ -908,92 +909,97 @@ class ScannerWorker:
                 return
             
             try:
-                # Route to appropriate handler
-                if job_type == 'NUCLEI_SCAN':
-                    await self.handle_nuclei_scan(body)
-                elif job_type == 'PORT_SCAN':
-                    await self.handle_port_scan(body)
-                elif job_type == 'LOGIX_RUNTIME':
-                    await self.handle_logix_runtime_scan(body)
-                elif job_type == 'PORT_VERIFY':
-                    await self.handle_port_verify(body)
-                elif job_type == 'SERVICE_DETECT':
-                    await self.handle_service_detect(body)
-                elif job_type == 'DISCOVERY':
-                    await self.handle_discovery(body)
-                elif job_type == 'SUBDOMAIN_ENUM':
-                    await self.handle_subdomain_enum(body)
-                elif job_type == 'DNS_RESOLUTION':
-                    await self.handle_dns_resolution(body)
-                elif job_type == 'HTTP_PROBE':
-                    await self.handle_http_probe(body)
-                elif job_type == 'LOGIN_PORTAL':
-                    await self.handle_login_portal_scan(body)
-                elif job_type == 'SCREENSHOT':
-                    await self.handle_screenshot_scan(body)
-                elif job_type == 'PARAMSPIDER':
-                    await self.handle_paramspider_scan(body)
-                elif job_type == 'WAYBACKURLS':
-                    await self.handle_waybackurls_scan(body)
-                elif job_type == 'KATANA':
-                    await self.handle_katana_scan(body)
-                elif job_type == 'CLEANUP':
-                    await self.handle_cleanup(body)
-                elif job_type == 'TECHNOLOGY_SCAN':
-                    await self.handle_technology_scan(body)
-                elif job_type == 'WHATWEB_SCAN':
-                    # WhatWeb enrichment: same as technology scan with source=whatweb
-                    whatweb_body = {**body, "config": {**(body.get("config") or {}), "source": "whatweb"}}
-                    await self.handle_technology_scan(whatweb_body)
-                elif job_type == 'GEO_ENRICH':
-                    await self.handle_geo_enrichment(body)
-                elif job_type == 'TLDFINDER':
-                    await self.handle_tldfinder_scan(body)
-                elif job_type == 'COMMONCRAWL_ENUM':
-                    await self.handle_commoncrawl_enum_scan(body)
-                elif job_type == 'RECON_PIPELINE':
-                    await self.handle_recon_pipeline(body)
-                elif job_type == 'LLM_RED_TEAM':
-                    await self.handle_llm_red_team(body)
-                elif job_type == 'ATLAS_DISCOVERY':
-                    await self.handle_atlas_discovery(body)
-                elif job_type == 'ARGUS_SECRETS':
-                    await self.handle_argus_secrets(body)
-                elif job_type == 'HERMES_SECRETS':
-                    await self.handle_hermes_secrets(body)
-                elif job_type == 'JANUS_DAST':
-                    await self.handle_janus_dast(body)
-                elif job_type == 'THEMIS_CSPM':
-                    await self.handle_themis_cspm(body)
-                elif job_type == 'SUBDOMAIN_TAKEOVER':
-                    await self.handle_subdomain_takeover(body)
-                elif job_type == 'GRAPHQL_SCAN':
-                    await self.handle_graphql_scan(body)
-                elif job_type == 'JS_RECON':
-                    await self.handle_js_recon(body)
-                elif job_type == 'JSLUICE_SCAN':
-                    await self.handle_jsluice_scan(body)
-                elif job_type == 'TRUFFLEHOG_SCAN':
-                    await self.handle_trufflehog_scan(body)
-                elif job_type == 'EMAIL_BREACH':
-                    await self.handle_email_breach(body)
-                elif job_type == 'DNS_THREAT':
-                    await self.handle_dns_threat(body)
-                elif job_type == 'URLHAUS_LOOKUP':
-                    await self.handle_urlhaus_lookup(body)
-                elif job_type == 'BGP_LOOKUP':
-                    await self.handle_bgp_lookup(body)
-                elif job_type == 'VALIDATE_FINDING':
-                    await self.handle_validate_finding(body)
-                elif job_type == 'WORKFLOW_RUN':
-                    await self.handle_workflow_run(body)
-                else:
-                    logger.warning(f"Unknown job type: {job_type}")
-                    if scan_id:
-                        self._mark_scan_failed(scan_id, f"Unknown job type: {job_type}")
-                    # Delete message for unknown job types to prevent infinite reprocessing
-                    self._delete_sqs_message_safe(message_id, receipt_handle, is_db_message, scan_id)
-                    return
+                # r2: network CLIs this job launches (nuclei, httpx, katana, ...)
+                # go through a pinning proxy held to the organization's scope;
+                # without a readable scope they are refused. Closed at job end.
+                async with cli_egress.org_job(await self._job_organization_id(body),
+                                              label=f"{job_type} {scan_id or ''}".strip()):
+                    # Route to appropriate handler
+                    if job_type == 'NUCLEI_SCAN':
+                        await self.handle_nuclei_scan(body)
+                    elif job_type == 'PORT_SCAN':
+                        await self.handle_port_scan(body)
+                    elif job_type == 'LOGIX_RUNTIME':
+                        await self.handle_logix_runtime_scan(body)
+                    elif job_type == 'PORT_VERIFY':
+                        await self.handle_port_verify(body)
+                    elif job_type == 'SERVICE_DETECT':
+                        await self.handle_service_detect(body)
+                    elif job_type == 'DISCOVERY':
+                        await self.handle_discovery(body)
+                    elif job_type == 'SUBDOMAIN_ENUM':
+                        await self.handle_subdomain_enum(body)
+                    elif job_type == 'DNS_RESOLUTION':
+                        await self.handle_dns_resolution(body)
+                    elif job_type == 'HTTP_PROBE':
+                        await self.handle_http_probe(body)
+                    elif job_type == 'LOGIN_PORTAL':
+                        await self.handle_login_portal_scan(body)
+                    elif job_type == 'SCREENSHOT':
+                        await self.handle_screenshot_scan(body)
+                    elif job_type == 'PARAMSPIDER':
+                        await self.handle_paramspider_scan(body)
+                    elif job_type == 'WAYBACKURLS':
+                        await self.handle_waybackurls_scan(body)
+                    elif job_type == 'KATANA':
+                        await self.handle_katana_scan(body)
+                    elif job_type == 'CLEANUP':
+                        await self.handle_cleanup(body)
+                    elif job_type == 'TECHNOLOGY_SCAN':
+                        await self.handle_technology_scan(body)
+                    elif job_type == 'WHATWEB_SCAN':
+                        # WhatWeb enrichment: same as technology scan with source=whatweb
+                        whatweb_body = {**body, "config": {**(body.get("config") or {}), "source": "whatweb"}}
+                        await self.handle_technology_scan(whatweb_body)
+                    elif job_type == 'GEO_ENRICH':
+                        await self.handle_geo_enrichment(body)
+                    elif job_type == 'TLDFINDER':
+                        await self.handle_tldfinder_scan(body)
+                    elif job_type == 'COMMONCRAWL_ENUM':
+                        await self.handle_commoncrawl_enum_scan(body)
+                    elif job_type == 'RECON_PIPELINE':
+                        await self.handle_recon_pipeline(body)
+                    elif job_type == 'LLM_RED_TEAM':
+                        await self.handle_llm_red_team(body)
+                    elif job_type == 'ATLAS_DISCOVERY':
+                        await self.handle_atlas_discovery(body)
+                    elif job_type == 'ARGUS_SECRETS':
+                        await self.handle_argus_secrets(body)
+                    elif job_type == 'HERMES_SECRETS':
+                        await self.handle_hermes_secrets(body)
+                    elif job_type == 'JANUS_DAST':
+                        await self.handle_janus_dast(body)
+                    elif job_type == 'THEMIS_CSPM':
+                        await self.handle_themis_cspm(body)
+                    elif job_type == 'SUBDOMAIN_TAKEOVER':
+                        await self.handle_subdomain_takeover(body)
+                    elif job_type == 'GRAPHQL_SCAN':
+                        await self.handle_graphql_scan(body)
+                    elif job_type == 'JS_RECON':
+                        await self.handle_js_recon(body)
+                    elif job_type == 'JSLUICE_SCAN':
+                        await self.handle_jsluice_scan(body)
+                    elif job_type == 'TRUFFLEHOG_SCAN':
+                        await self.handle_trufflehog_scan(body)
+                    elif job_type == 'EMAIL_BREACH':
+                        await self.handle_email_breach(body)
+                    elif job_type == 'DNS_THREAT':
+                        await self.handle_dns_threat(body)
+                    elif job_type == 'URLHAUS_LOOKUP':
+                        await self.handle_urlhaus_lookup(body)
+                    elif job_type == 'BGP_LOOKUP':
+                        await self.handle_bgp_lookup(body)
+                    elif job_type == 'VALIDATE_FINDING':
+                        await self.handle_validate_finding(body)
+                    elif job_type == 'WORKFLOW_RUN':
+                        await self.handle_workflow_run(body)
+                    else:
+                        logger.warning(f"Unknown job type: {job_type}")
+                        if scan_id:
+                            self._mark_scan_failed(scan_id, f"Unknown job type: {job_type}")
+                        # Delete message for unknown job types to prevent infinite reprocessing
+                        self._delete_sqs_message_safe(message_id, receipt_handle, is_db_message, scan_id)
+                        return
             except Exception as handler_error:
                 logger.error(f"Scan {scan_id} handler failed: {handler_error}", exc_info=True)
                 if scan_id:
@@ -1012,6 +1018,29 @@ class ScannerWorker:
             # Message will return to queue after visibility timeout (SQS)
             # For DB messages, the scan status will be set to FAILED by handlers
     
+    async def _job_organization_id(self, body: dict):
+        """The organization a job belongs to: the message's, else its scan's."""
+        org = body.get("organization_id") or (body.get("config") or {}).get("organization_id")
+        if org not in (None, ""):
+            return org
+        scan_id = body.get("scan_id")
+        if not scan_id or getattr(self, "SessionLocal", None) is None:
+            return None
+
+        def lookup():
+            db = self.SessionLocal()
+            try:
+                row = db.query(Scan.organization_id).filter(Scan.id == scan_id).first()
+                return row[0] if row else None
+            finally:
+                db.close()
+
+        try:
+            return await asyncio.to_thread(lookup)
+        except Exception as exc:
+            logger.warning("job organization lookup failed (%s)", type(exc).__name__)
+            return None
+
     async def handle_validate_finding(self, job_data: dict):
         """Validate a single finding by replaying the original detection path.
 
@@ -2711,6 +2740,11 @@ class ScannerWorker:
                     elif port_record.asset.value and regex_module.match(r'^[\d.]+$', port_record.asset.value):
                         ip = port_record.asset.value
                 
+                # r2: nmap cannot be proxied; it scans this stored address only
+                # as the address of an in-scope asset (checked in the job).
+                if ip and port_record.asset and not cli_egress.vouch(ip, port_record.asset.value):
+                    errors.append(f"{ip}: not scanned (outside the organization's scope)")
+                    continue
                 if ip:
                     if ip not in ip_ports:
                         ip_ports[ip] = []
@@ -2927,6 +2961,11 @@ class ScannerWorker:
                     elif port_record.asset.value and regex_module.match(r'^[\d.]+$', port_record.asset.value):
                         ip = port_record.asset.value
                 
+                # r2: nmap cannot be proxied; it scans this stored address only
+                # as the address of an in-scope asset (checked in the job).
+                if ip and port_record.asset and not cli_egress.vouch(ip, port_record.asset.value):
+                    errors.append(f"{ip}: not scanned (outside the organization's scope)")
+                    continue
                 if ip:
                     if ip not in ip_ports:
                         ip_ports[ip] = []
