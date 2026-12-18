@@ -165,7 +165,7 @@ def test_report_formats_share_auth_and_org_scope(n3_env, monkeypatch):
         anon = _client(n3_env, monkeypatch, authenticated=False)
         assert anon.get("/agent/sessions/sess-a/report", params={"format": fmt}).status_code == 401
     client = _client(n3_env, monkeypatch)
-    assert client.get("/agent/sessions/sess-a/report", params={"format": "docx"}).status_code == 422
+    assert client.get("/agent/sessions/sess-a/report", params={"format": "xlsx"}).status_code == 422
     md = client.get("/agent/sessions/sess-a/report")
     assert md.status_code == 200 and md.headers["content-type"].startswith("text/markdown")
 

@@ -313,17 +313,18 @@ async def get_outcome(session_id: str, current_user: User = Depends(require_view
 
 @router.get("/sessions/{session_id}/report")
 async def get_run_report(session_id: str, request: Request, download: bool = Query(False),
-                         format: str = Query("md", pattern="^(md|html|pdf)$"),
+                         format: str = Query("md", pattern="^(md|html|pdf|docx)$"),
                          current_user: User = Depends(require_viewer),
                          db: Session = Depends(get_db)):
     """Report of one run: outcome, findings with proof, coverage gaps.
 
     ``format``: ``md`` (Markdown, the default), ``html`` (self-contained,
-    escaped, strict CSP) or ``pdf`` (that HTML rendered by WeasyPrint)."""
+    escaped, strict CSP), ``pdf`` (that HTML rendered by WeasyPrint) or
+    ``docx`` (Word, from the same data with the same escaping rules; s5)."""
     from fastapi.responses import Response
 
     from app.services.agent.run_report import ReportDataError, build_report
-    from app.services.agent import run_report_html
+    from app.services.agent import run_report_docx, run_report_html
 
     org_id = _session_org(db, current_user, session_id)
 
@@ -343,6 +344,8 @@ async def get_run_report(session_id: str, request: Request, download: bool = Que
             report["html"] = run_report_html.render_data(report["data"])
         if format == "pdf":
             report["pdf"] = run_report_html.html_to_pdf(report["html"])
+        if format == "docx":
+            report["docx"] = run_report_docx.render_data(report["data"])
         return report
 
     try:
@@ -352,7 +355,7 @@ async def get_run_report(session_id: str, request: Request, download: bool = Que
         _audit("agent.run.report", current_user, org_id, session_id, request,
                {"error": str(exc), "format": format}, outcome="failed")
         raise HTTPException(status_code=503, detail=f"Report not generated: {exc}") from None
-    except run_report_html.PdfUnavailable as exc:
+    except (run_report_html.PdfUnavailable, run_report_docx.DocxUnavailable) as exc:
         _audit("agent.run.report", current_user, org_id, session_id, request,
                {"error": str(exc), "format": format}, outcome="failed")
         raise HTTPException(status_code=503, detail=f"Report not generated: {exc}") from None
@@ -365,10 +368,14 @@ async def get_run_report(session_id: str, request: Request, download: bool = Que
     elif format == "html":
         content, media, filename = report["html"], "text/html; charset=utf-8", stem + ".html"
         headers["Content-Security-Policy"] = run_report_html.CSP_HEADER
+    elif format == "docx":
+        content, filename = report["docx"], stem + ".docx"
+        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     else:
         content, media, filename = report["pdf"], "application/pdf", stem + ".pdf"
     # HTML is always an attachment: it is never rendered in the app's origin.
-    if download or format == "html":
+    # A Word file is never opened inline either.
+    if download or format in ("html", "docx"):
         headers["Content-Disposition"] = f'attachment; filename="{filename}"'
     return Response(content=content, media_type=media, headers=headers)
 

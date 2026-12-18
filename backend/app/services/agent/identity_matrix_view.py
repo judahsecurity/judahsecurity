@@ -83,6 +83,7 @@ def _replay(cell: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def build_view(brain: Any) -> Dict[str, Any]:
     """The grid for one brain dict (``{}`` / None gives an empty view)."""
     from app.services.agent import identity_matrix
+    from app.services.agent.identity_matrix_actions import allowed_actions
 
     brain = brain if isinstance(brain, dict) else {}
     state = brain.get("identity_matrix") if isinstance(brain.get("identity_matrix"), dict) else {}
@@ -126,6 +127,12 @@ def build_view(brain: Any) -> Dict[str, Any]:
             "candidate_id": _text(cell.get("candidate_id"), 120),
             "finding_id": _text(cell.get("finding_id"), 120),
             "replay": _replay(cell),
+            # s5: what an analyst may do with this cell now, and what was done.
+            "actions": allowed_actions(cell),
+            "analyst_actions": [
+                {k: (_text(a.get(k), 400) if k != "at" else a.get(k))
+                 for k in ("action", "by", "reason", "from", "at")}
+                for a in (cell.get("matrix_analyst_actions") or [])[-5:] if isinstance(a, dict)],
         }
     ordered = sorted(rows.values(), key=lambda r: (r["rank"], r["host"], r["path"], r["method"]))
     truncation = state.get("truncation") if isinstance(state.get("truncation"), dict) else {}
