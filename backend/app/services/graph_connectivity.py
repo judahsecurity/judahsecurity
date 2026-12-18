@@ -393,16 +393,30 @@ WHERE all(r IN relationships(path) WHERE r.organization_id = $org_id)
   AND ($target_id IS NULL OR a.asset_id = $target_id)
 MATCH (a)-[:HAS_VULNERABILITY]->(v:Vulnerability)
 WHERE $target_id IS NOT NULL OR toLower(coalesce(v.severity, '')) IN ['critical', 'high']
-WITH path, collect(v) AS vulns
-WITH path, vulns,
+WITH path, a, collect(v) AS vulns
+WITH path, a, vulns,
      head([x IN vulns WHERE toLower(coalesce(x.severity, '')) = 'critical'] + vulns) AS top
 OPTIONAL MATCH (top)-[:REFERENCES]->(cve:CVE)
-WITH path, vulns, top, head(collect(cve.cve_id)) AS linked_cve
+WITH path, a, vulns, top, head(collect(cve.cve_id)) AS linked_cve
+OPTIONAL MATCH (a)-[:SUPPORTS]->(b:BusinessApplication {organization_id: $org_id})
+WITH path, vulns, top, linked_cve, b
+ORDER BY coalesce(b.criticality_level, 9)
+WITH path, vulns, top, linked_cve, head(collect(b)) AS app
 RETURN path, coalesce(top.cve_id, linked_cve) AS target_cve, top.severity AS severity,
-       top.vuln_id AS vuln_id, size(vulns) AS vuln_count
-ORDER BY length(path) ASC
+       top.vuln_id AS vuln_id, size(vulns) AS vuln_count,
+       app.app_pk AS business_app_pk, app.name AS business_app_name, app.app_id AS business_app_number,
+       app.criticality_level AS business_criticality
+// Most critical business tier first (unlinked assets count as 3, Decision 4),
+// then critical findings, then shortest path.
+ORDER BY coalesce(app.criticality_level, 3) ASC,
+         CASE toLower(coalesce(top.severity, '')) WHEN 'critical' THEN 0 ELSE 1 END ASC,
+         length(path) ASC
 LIMIT $limit
 """
+
+# Assets with no linked business application are assumed tier 3 (Medium) —
+# Decision 4 in docs/EXPLOITABILITY_PRIORITIZATION.md.
+ASSUMED_BUSINESS_TIER = 3
 
 
 def node_display(node: Any) -> str:
@@ -446,4 +460,24 @@ def serialize_reachability_path(record: dict[str, Any]) -> dict[str, Any] | None
         "severity": record.get("severity"),
         "vuln_id": record.get("vuln_id"),
         "vuln_count": record.get("vuln_count") or (1 if record.get("vuln_id") else 0),
+        **business_context(record),
+    }
+
+
+def business_context(record: dict[str, Any]) -> dict[str, Any]:
+    """The business application a path ends at, or the assumed tier."""
+    pk = record.get("business_app_pk")
+    level = record.get("business_criticality")
+    app = None
+    if pk is not None:
+        app = {
+            "id": pk,
+            "name": record.get("business_app_name"),
+            "app_id": record.get("business_app_number"),
+            "criticality_level": level,
+        }
+    return {
+        "business_app": app,
+        "business_tier": level if app and level else ASSUMED_BUSINESS_TIER,
+        "business_tier_assumed": not (app and level),
     }

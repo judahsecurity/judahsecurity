@@ -1545,9 +1545,23 @@ class ApiClient {
     return response.data;
   }
 
-  async syncBusinessApps() {
-    const response = await this.client.post('/business-apps/sync');
-    return response.data as { synced: number };
+  async syncBusinessApps(orgId?: number) {
+    const response = await this.client.post('/business-apps/sync', null, { params: orgId ? { org_id: orgId } : undefined });
+    return response.data as {
+      synced: number;
+      links?: {
+        error?: string;
+        linked?: number;
+        changed?: number;
+        unlinked?: number;
+        assets_matched?: number;
+        kept_analyst_link?: number;
+        multiple_apps?: number;
+        configuration_items?: number;
+        complete?: boolean;
+        note?: string;
+      };
+    };
   }
 
   async linkFindingBusinessApp(vulnId: number, businessAppId: number | null) {

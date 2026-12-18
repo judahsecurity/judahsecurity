@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -55,25 +55,38 @@ def list_business_apps(
 
 @router.post("/sync")
 async def sync_from_servicenow(
+    background: BackgroundTasks,
+    org_id: Optional[int] = Query(None, description="Organization to sync (admins only)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst),
 ):
-    """Pull business applications from the org's ServiceNow CMDB."""
+    """Pull business applications from the org's ServiceNow CMDB and link
+    assets to them from CMDB relationships."""
+    from app.api.routes.integrations import _resolve_org_id
     from app.services.business_app_sync import sync_business_apps
 
+    organization_id = _resolve_org_id(current_user, org_id)
     try:
-        result = await sync_business_apps(db, _org_id(current_user))
+        result = await sync_business_apps(db, organization_id)
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except Exception as exc:  # noqa: BLE001
         logger.warning("Business app sync failed: %s", exc)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="ServiceNow request failed")
     db.commit()
+    links = result.get("links") or {}
+    touched = links.pop("touched_asset_ids", [])
+    from app.services.graph_service import sync_business_layer
+
+    background.add_task(sync_business_layer, organization_id, touched)
     return result
 
 
 class LinkRequest(BaseModel):
     business_app_id: Optional[int] = None  # null clears the link
+    # Assets only: hand the link back to the ServiceNow CMDB (the next sync
+    # sets it). Without this, an analyst's link — or cleared link — sticks.
+    follow_cmdb: bool = False
 
 
 def _reevaluate(db: Session, vulns: List[Vulnerability]) -> None:
@@ -115,6 +128,7 @@ def link_finding(
 def link_asset(
     asset_id: int,
     payload: LinkRequest,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst),
 ):
@@ -124,8 +138,21 @@ def link_asset(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
     if not check_org_access(db, current_user, asset_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-    app = _app_for_org(db, payload.business_app_id, asset.organization_id)
-    asset.business_app_id = app.id if app else None
+    app = None if payload.follow_cmdb else _app_for_org(db, payload.business_app_id, asset.organization_id)
+    if payload.follow_cmdb:
+        # Keep the current link until the next sync decides, but let CMDB own it.
+        from app.services.business_app_cmdb_links import LINK_SOURCE_CMDB
+
+        asset.business_app_link_source = LINK_SOURCE_CMDB
+        app = (
+            db.query(BusinessApplication).filter(BusinessApplication.id == asset.business_app_id).first()
+            if asset.business_app_id else None
+        )
+    else:
+        from app.services.business_app_cmdb_links import LINK_SOURCE_MANUAL
+
+        asset.business_app_id = app.id if app else None
+        asset.business_app_link_source = LINK_SOURCE_MANUAL
     open_vulns = (
         db.query(Vulnerability)
         .filter(
@@ -137,4 +164,11 @@ def link_asset(
     )
     _reevaluate(db, open_vulns)
     db.commit()
-    return {"business_app": business_app_summary(app) if app else None, "findings_updated": len(open_vulns)}
+    from app.services.graph_service import sync_business_layer
+
+    background.add_task(sync_business_layer, asset.organization_id, [asset.id])
+    return {
+        "business_app": business_app_summary(app) if app else None,
+        "link_source": asset.business_app_link_source,
+        "findings_updated": len(open_vulns),
+    }
