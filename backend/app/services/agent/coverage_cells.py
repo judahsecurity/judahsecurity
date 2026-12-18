@@ -23,6 +23,12 @@ CELL_TERMINAL = frozenset({"finding", "tested_clean", "skipped"})
 CELL_OPEN = frozenset({"untested", "in_focus", "inconclusive"})
 CELL_STATUSES = frozenset({*CELL_TERMINAL, *CELL_OPEN, "leased", "blocked"})
 MAX_COVERAGE_CELLS = 10_000
+# s8: endpoint cells opened by observed evidence (value traits, protocol
+# parameters, passive traffic leads) for the workflow, identity-protocol and
+# AI classes. Cells are cheap, but keep the planner's list readable.
+EVIDENCE_ENDPOINT_CLASSES = frozenset({"business_logic", "race_condition", "oauth",
+                                       "saml_sso", "llm_ai"})
+MAX_EVIDENCE_ENDPOINT_CELLS = 48
 # Entry vector of a cell (E62). ``web`` is the default and is left out of the
 # cell id so every pre-existing id stays stable; ``android_static`` cells come
 # from APK surface ingest, ``device`` cells need a running device or emulator.
@@ -675,13 +681,10 @@ def seed_parameter_coverage_cells(
     leads (q2); a lead on an input raises the matching class to rank 0.
     """
     from app.services.agent.parameter_inventory import _SOURCE_RANK, parameter_priority
-    from app.services.agent.vulnerability_catalog import (
-        class_rank,
-        endpoint_test_classes,
-        parameter_test_classes,
-    )
+    from app.services.agent.vulnerability_catalog import class_rank, parameter_test_classes
 
     leads = list(leads or [])
+    inventory = [raw for raw in inventory if isinstance(raw, dict)]
 
     existing = {row.get("id"): row for row in getattr(brain, "coverage_cells", [])
                 if isinstance(row, dict)}
@@ -750,7 +753,58 @@ def seed_parameter_coverage_cells(
             if cell["id"] not in existing and len(existing) < MAX_COVERAGE_CELLS:
                 brain.coverage_cells.append(cell)
                 existing[cell["id"]] = cell
-        for test_type in endpoint_test_classes(raw):
+    _seed_endpoint_cells(brain, inventory, existing, leads)
+    return migrate_coverage_cells(brain)
+
+
+def _evidence_cell_count(brain: Any) -> int:
+    return sum(1 for cell in getattr(brain, "coverage_cells", []) or []
+               if isinstance(cell, dict) and cell.get("opened_by") == "evidence"
+               and cell.get("test_type") in EVIDENCE_ENDPOINT_CLASSES)
+
+
+def _seed_endpoint_cells(brain: Any, inventory: list[dict[str, Any]],
+                         existing: dict[Any, dict[str, Any]],
+                         leads: list[Any]) -> None:
+    """Endpoint-level cells from the whole observed request (s8).
+
+    Inputs of one method, path, host and identity are judged together, so a
+    line item (``{item, count}``), a chat message list or an OAuth parameter
+    set opens its class whatever the route is called. A class shown by an
+    observed value or protocol parameter ranks 1; a route word alone ranks 2;
+    a passive lead on the endpoint ranks 0.
+    """
+    from app.services.agent.vulnerability_catalog import endpoint_class_evidence
+
+    groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for raw in inventory:
+        key = (str(raw.get("method") or "GET").upper(), str(raw.get("path") or "/"),
+               str(raw.get("host") or ""), str(raw.get("identity") or "anonymous"))
+        groups.setdefault(key, []).append(raw)
+    lead_classes = {}
+    for lead in leads:
+        get = lead.get if isinstance(lead, dict) else (
+            lambda key, default="", _l=lead: getattr(_l, key, default))
+        klass = str(get("klass", "") or get("class", "") or "")
+        if klass in EVIDENCE_ENDPOINT_CLASSES:
+            lead_classes.setdefault((str(get("method", "") or "GET").upper(),
+                                     str(get("path", "") or "")), set()).add(klass)
+    budget = MAX_EVIDENCE_ENDPOINT_CELLS - _evidence_cell_count(brain)
+    for (method, path, _host, _identity), rows in groups.items():
+        testable = [row for row in rows if row.get("testable") is True]
+        anchor = testable[0] if testable else rows[0]
+        found: dict[str, str] = {}
+        for row in (testable or rows):
+            for klass, why in endpoint_class_evidence(row, rows).items():
+                if found.get(klass) != "evidence":
+                    found[klass] = why
+        if not testable:
+            # Only protocol evidence carried by credential-like fields
+            # (id_token, SAMLResponse) opens work on an otherwise untestable request.
+            found = {k: v for k, v in found.items()
+                     if k in {"oauth", "saml_sso", "llm_ai"} and v == "evidence"}
+        raised = lead_classes.get((method, path), set())
+        for test_type, why in sorted(found.items()):
             specialist = _specialist_for(test_type, "", brain)
             hypothesis = next((
                 h for h in getattr(brain, "hypotheses", []) or []
@@ -759,18 +813,89 @@ def seed_parameter_coverage_cells(
             ), None)
             cell = _new_cell(
                 brain,
-                method=raw.get("method", "GET"), path=raw.get("path", "/"),
-                host=raw.get("host", ""), identity=raw.get("identity", "anonymous"),
+                method=anchor.get("method", "GET"), path=anchor.get("path", "/"),
+                host=anchor.get("host", ""), identity=anchor.get("identity", "anonymous"),
                 parameter="endpoint", test_type=test_type,
                 hypothesis_id=getattr(hypothesis, "id", ""),
-                source="surface_applicability", capture_id=raw.get("artifact_id", ""),
+                source="surface_applicability", capture_id=anchor.get("artifact_id", ""),
             )
-            cell["priority_rank"] = 2
-            cell["observation_source"] = str(raw.get("source") or "")[:40]
-            if cell["id"] not in existing and len(existing) < MAX_COVERAGE_CELLS:
-                brain.coverage_cells.append(cell)
-                existing[cell["id"]] = cell
-    return migrate_coverage_cells(brain)
+            if test_type in raised:
+                rank = 0
+            elif why == "evidence" and test_type in EVIDENCE_ENDPOINT_CLASSES:
+                rank = 1
+            else:
+                rank = 2
+            cell["priority_rank"] = rank
+            cell["opened_by"] = why
+            cell["observation_source"] = str(anchor.get("source") or "")[:40]
+            prior = existing.get(cell["id"])
+            if prior is not None:
+                if (prior.get("status") in CELL_OPEN and not prior.get("lease_id")
+                        and rank < int(prior.get("priority_rank", 2))):
+                    prior["priority_rank"] = rank
+                    prior["opened_by"] = why
+                continue
+            if len(existing) >= MAX_COVERAGE_CELLS:
+                return
+            if why == "evidence" and test_type in EVIDENCE_ENDPOINT_CLASSES:
+                if budget <= 0:
+                    continue
+                budget -= 1
+            brain.coverage_cells.append(cell)
+            existing[cell["id"]] = cell
+
+
+def seed_lead_endpoint_cells(brain: Any, leads: Iterable[Any]) -> int:
+    """Endpoint cells for passive traffic leads of the evidence classes (s8).
+
+    A lead (q2) names the exact exchange where an OAuth token response, a SAML
+    message, a chat completion, a changed balance or an object's state change
+    was seen. Returns the number of cells added; bounded with
+    ``MAX_EVIDENCE_ENDPOINT_CELLS``.
+    """
+    existing = {row.get("id"): row for row in getattr(brain, "coverage_cells", []) or []
+                if isinstance(row, dict)}
+    budget = MAX_EVIDENCE_ENDPOINT_CELLS - _evidence_cell_count(brain)
+    added = 0
+    for lead in leads:
+        get = lead.get if isinstance(lead, dict) else (
+            lambda key, default="", _l=lead: getattr(_l, key, default))
+        klass = str(get("klass", "") or get("class", "") or "")
+        if klass not in EVIDENCE_ENDPOINT_CLASSES:
+            continue
+        method = str(get("method", "") or "GET").upper()
+        path = str(get("path", "") or "")
+        host = str(get("host", "") or "")
+        if not path:
+            continue
+        cell = _new_cell(
+            brain, method=method, path=path, host=host, identity="unspecified",
+            parameter="endpoint", test_type=klass, source="passive_lead",
+            reason=f"Passive traffic lead {get('id', '')}: {get('detail', '')}"[:300],
+        )
+        # The lead's exchange is the observation, not a test result.
+        cell["lead_evidence_id"] = str(get("evidence_id", "") or "")[:80]
+        cell["priority_rank"] = 0
+        cell["opened_by"] = "evidence"
+        cell["observation_source"] = "passive_lead"
+        prior = existing.get(cell["id"]) or next((
+            row for row in existing.values()
+            if row.get("method") == cell["method"] and row.get("path") == cell["path"]
+            and row.get("test_type") == klass and row.get("parameter") == "endpoint"
+            and (not host or not row.get("host") or row.get("host") == cell["host"])), None)
+        if prior is not None:
+            if prior.get("status") in CELL_OPEN and not prior.get("lease_id"):
+                prior["priority_rank"] = 0
+            continue
+        if budget <= 0 or len(existing) >= MAX_COVERAGE_CELLS:
+            break
+        brain.coverage_cells.append(cell)
+        existing[cell["id"]] = cell
+        budget -= 1
+        added += 1
+    if added:
+        migrate_coverage_cells(brain)
+    return added
 
 
 def seed_authorization_capture_cells(brain: Any, leads: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

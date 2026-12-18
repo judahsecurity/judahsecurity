@@ -45,9 +45,12 @@ def reflection_candidates(target: str, inventory: list[dict], limit: int = 8) ->
             continue
         seen.add(key)
         candidates.append({"origin": origin, "path": path, "parameter": name,
-                           "source": row["source"]})
+                           "source": row["source"],
+                           "free_text": row.get("value_shape") in {"text", "template_text"}})
+    # s8: an input whose observed value is free text is as likely to be echoed
+    # as one with a search-like name; names alone no longer decide the cut.
     candidates.sort(key=lambda row: (
-        not bool(_PREFERRED.search(row["parameter"])),
+        not (row.pop("free_text") or bool(_PREFERRED.search(row["parameter"]))),
         not bool(_PREFERRED.search(row["path"])),
         row["path"], row["parameter"],
     ))

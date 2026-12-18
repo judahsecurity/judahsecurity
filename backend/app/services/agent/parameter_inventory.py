@@ -11,7 +11,12 @@ import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from app.services.agent.static_assets import is_static_asset
-from app.services.agent.vulnerability_catalog import VALUE_SHAPES, value_shape
+from app.services.agent.vulnerability_catalog import (
+    VALUE_SHAPES,
+    VALUE_TRAITS,
+    value_shape,
+    value_traits,
+)
 
 MAX_PARAMETERS = 4000
 _NAME = re.compile(r"[A-Za-z_/][A-Za-z0-9_./*\[\]-]{0,79}\Z")
@@ -157,7 +162,7 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
 
     def add(*, method: str, url: str, name: str, location: str,
             source: str, value_type: str = "", identity: str = "",
-            artifact_id: str = "", shape: str = "") -> None:
+            artifact_id: str = "", shape: str = "", traits: object = ()) -> None:
         if not isinstance(name, str) or location not in _LOCATIONS:
             return
         matcher = {
@@ -187,6 +192,9 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
             "testable": _testable(location, name, shape if shape in VALUE_SHAPES else ""),
             # A label for the observed sample value (never the value itself).
             "value_shape": shape if shape in VALUE_SHAPES else "",
+            # s8: workflow traits of the sample value (labels only).
+            "value_traits": sorted({str(t) for t in (traits if isinstance(traits, (list, tuple, set))
+                                                     else ()) if str(t) in VALUE_TRAITS}),
         }
         prior = rows.get(key)
         if prior is None:
@@ -197,6 +205,8 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
                 prior["value_type"] = row["value_type"]
             if row["value_shape"] and not prior.get("value_shape"):
                 prior["value_shape"] = row["value_shape"]
+            merged_traits = sorted(set(prior.get("value_traits") or []) | set(row["value_traits"]))
+            prior["value_traits"] = row["value_traits"] = merged_traits
             if row["testable"] and not prior.get("testable"):
                 # A later sample showed ordinary data under a protected-looking name.
                 prior["testable"] = True
@@ -246,7 +256,7 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
             add(method=method, url=url, name=name, location="query",
                 source=source, identity=identity, artifact_id=artifact_id,
                 value_type="positive_integer" if _POSITIVE_INTEGER.fullmatch(value) else "",
-                shape=value_shape(value))
+                shape=value_shape(value), traits=value_traits(value))
 
     for page in (cmap.get("pages_visited") or [])[:120]:
         if isinstance(page, str):
@@ -284,7 +294,8 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
                 location="query" if method == "GET" else "body_form",
                 source="observed_form", value_type=value_type,
                 identity=form_identity,
-                shape=value_shape(field.get("value")) if isinstance(field, dict) else "")
+                shape=value_shape(field.get("value")) if isinstance(field, dict) else "",
+                traits=value_traits(field.get("value")) if isinstance(field, dict) else ())
 
     for endpoint in (cmap.get("api_endpoints") or [])[:300]:
         if not isinstance(endpoint, dict):
@@ -344,7 +355,7 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
                             add(method=method, url=url, name=name, location="body_form",
                                 source="captured_api", identity=sample_identity,
                                 artifact_id=sample.get("artifact_id", ""),
-                                shape=value_shape(value))
+                                shape=value_shape(value), traits=value_traits(value))
                     except ValueError:
                         pass
                 body = None
@@ -372,7 +383,7 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
                         value_type=("positive_integer" if isinstance(value, int)
                                     and not isinstance(value, bool) and 0 < value <= 999_999_999
                                     else ""), artifact_id=sample.get("artifact_id", ""),
-                        shape=value_shape(value))
+                        shape=value_shape(value), traits=value_traits(value))
                     emitted += 1
 
             walk_json(body)
@@ -391,7 +402,8 @@ def collect_parameter_inventory(cmap: dict) -> list[dict]:
         add(method=raw.get("method", "GET"), url=url, name=raw.get("name"),
             location=raw.get("location", "query"), source=raw.get("source", "service"),
             value_type=raw.get("value_type", ""), identity=raw.get("identity", ""),
-            artifact_id=raw.get("artifact_id", ""), shape=str(raw.get("value_shape") or ""))
+            artifact_id=raw.get("artifact_id", ""), shape=str(raw.get("value_shape") or ""),
+            traits=raw.get("value_traits") or ())
 
     if cmap.get("pages_visited"):
         # A reachable application reads standard request headers on its entry

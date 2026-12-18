@@ -54,6 +54,8 @@ from app.services.agent.coverage_cells import (
     release_coverage_cell_lease,
 )
 from app.services.agent.vulnerability_catalog import (
+    VALUE_SHAPES,
+    VALUE_TRAITS,
     endpoint_test_classes,
     parameter_test_classes,
 )
@@ -155,7 +157,7 @@ def capture_facts(method: str, url: str, *, body_parameters: Iterable[tuple[str,
     }
 
 
-def _normalize_parameters(raw: Any) -> list[dict[str, str]]:
+def _normalize_parameters(raw: Any) -> list[dict[str, Any]]:
     seen: dict[str, dict[str, str]] = {}
     for item in raw or []:
         if not isinstance(item, dict):
@@ -164,7 +166,19 @@ def _normalize_parameters(raw: Any) -> list[dict[str, str]]:
         name = _text(item.get("name"), 120)
         if location not in _PARAM_LOCATIONS or not _NAME.fullmatch(name):
             continue
-        seen.setdefault(f"{location}:{name}", {"location": location, "name": name})
+        row = seen.setdefault(f"{location}:{name}", {"location": location, "name": name})
+        # s8: value labels (never values) let endpoint classes open from evidence.
+        shape = _text(item.get("value_shape"), 20)
+        if shape in VALUE_SHAPES and not row.get("value_shape"):
+            row["value_shape"] = shape
+        traits = item.get("value_traits")
+        if isinstance(traits, (list, tuple)):
+            labels = sorted({str(t) for t in traits if str(t) in VALUE_TRAITS}
+                            | set(row.get("value_traits") or []))
+            if labels:
+                row["value_traits"] = labels
+        if item.get("testable") is False:
+            row["testable"] = False
     return sorted(seen.values(), key=lambda row: (row["location"], row["name"]))
 
 
@@ -308,10 +322,11 @@ def _applicable(event: dict[str, Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     base = {"method": facts.get("method", "GET"), "path": facts.get("path", "/"),
             "identity": event["identity"]}
-    for param in facts.get("parameters") or []:
-        row = {**base, **param}
-        out[f"{param['location']}:{param['name']}"] = list(parameter_test_classes(row))
-        endpoint = set(out.get("endpoint") or []) | set(endpoint_test_classes(row))
+    rows = [{**base, **param} for param in facts.get("parameters") or []]
+    for row in rows:
+        out[f"{row['location']}:{row['name']}"] = list(parameter_test_classes(row))
+        # s8: the whole request is the evidence for endpoint-level classes.
+        endpoint = set(out.get("endpoint") or []) | set(endpoint_test_classes(row, rows))
         if endpoint:
             out["endpoint"] = sorted(endpoint)
     if not facts.get("parameters"):

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.services.agent.static_assets import is_static_asset
 
@@ -68,6 +68,9 @@ class CapabilityMap:
     has_spa_signals: bool = False
     has_ai_agent: bool = False
     param_rich_paths: List[str] = field(default_factory=list)
+    # s8: endpoint classes shown by observed values or traffic (class -> example
+    # "METHOD path"): business_logic, race_condition, oauth, saml_sso, llm_ai.
+    evidence_classes: Dict[str, str] = field(default_factory=dict)
 
     capabilities: List[str] = field(default_factory=list)
     ranked_hunt_queue: List[Dict[str, str]] = field(default_factory=list)
@@ -232,6 +235,7 @@ def finalize_capability_map(cmap: CapabilityMap) -> CapabilityMap:
     from app.services.agent.parameter_inventory import collect_parameter_inventory
 
     cmap.parameter_inventory = collect_parameter_inventory(cmap.to_dict())
+    cmap.evidence_classes = _evidence_classes(cmap)
     pages_blob = " ".join(cmap.pages_visited)
     api_blob = " ".join(f"{e.get('method')} {e.get('path')}" for e in cmap.api_endpoints)
     js_blob = " ".join(cmap.js_endpoints + cmap.js_files)
@@ -254,7 +258,8 @@ def finalize_capability_map(cmap: CapabilityMap) -> CapabilityMap:
     cmap.has_sse = bool(cmap.sse)
     cmap.has_graphql = bool(_GRAPHQL_RE.search(combined))
     cmap.has_admin = bool(_ADMIN_RE.search(combined))
-    cmap.has_oauth_sso = bool(_OAUTH_RE.search(combined))
+    cmap.has_oauth_sso = bool(_OAUTH_RE.search(combined)) or bool(
+        {"oauth", "saml_sso"} & set(cmap.evidence_classes))
     cmap.has_auth = bool(
         cmap.has_login_form
         or cmap.has_oauth_sso
@@ -263,7 +268,8 @@ def finalize_capability_map(cmap: CapabilityMap) -> CapabilityMap:
     )
     cmap.has_spa_signals = bool(_SPA_HINTS.search(combined)) or len(cmap.js_files) >= 3
     third_blob = " ".join(cmap.third_party or [])
-    cmap.has_ai_agent = bool(_AI_AGENT_RE.search(f"{combined} {third_blob}"))
+    cmap.has_ai_agent = (bool(_AI_AGENT_RE.search(f"{combined} {third_blob}"))
+                         or "llm_ai" in cmap.evidence_classes)
 
     # Parameter-looking paths (query strings or REST-ish ids)
     param_paths: List[str] = []
@@ -370,6 +376,88 @@ def finalize_capability_map(cmap: CapabilityMap) -> CapabilityMap:
             "an authenticated session before heavy exploitation."
         )
     return cmap
+
+
+EVIDENCE_HINT_CLASSES = ("business_logic", "race_condition", "oauth", "saml_sso", "llm_ai")
+
+
+def _evidence_classes(cmap: CapabilityMap) -> Dict[str, str]:
+    """Endpoint classes opened by observed evidence (value traits, protocol
+    parameters, request structure, passive leads), never by route words."""
+    from app.services.agent.vulnerability_catalog import endpoint_class_evidence
+
+    out: Dict[str, str] = {}
+    groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for row in cmap.parameter_inventory or []:
+        if isinstance(row, dict):
+            groups.setdefault((str(row.get("method") or "GET"), str(row.get("path") or "/"),
+                               str(row.get("identity") or "")), []).append(row)
+    for (method, path, _identity), rows in groups.items():
+        for row in rows:
+            for klass, why in endpoint_class_evidence(row, rows).items():
+                if why == "evidence" and klass in EVIDENCE_HINT_CLASSES:
+                    out.setdefault(klass, f"{method} {path}")
+        if len(out) == len(EVIDENCE_HINT_CLASSES):
+            return out
+    try:
+        from app.services.agent.server_injection_screen import current_leads
+
+        for lead in current_leads(None):
+            klass = str(getattr(lead, "klass", "") or "")
+            if klass in EVIDENCE_HINT_CLASSES:
+                out.setdefault(klass, f"{getattr(lead, 'method', 'GET')} {getattr(lead, 'path', '')}")
+    except Exception:
+        pass
+    return out
+
+
+_FREE_TEXT_SHAPES = frozenset({"text", "template_text"})
+_URL_SHAPES = frozenset({"url", "hostname", "ip_address"})
+
+
+def _input_label(row: Dict[str, Any]) -> str:
+    label = f"{row.get('method') or 'GET'} {row.get('path') or '/'}"
+    if row.get("location") == "query":
+        return label + f"?{row.get('name')}="
+    return label + f" {row.get('location')}:{row.get('name')}"
+
+
+def _hint_evidence(cmap: CapabilityMap) -> Tuple[str, str]:
+    """(XSS example input, SSRF example input) from observed evidence, "" when none.
+
+    XSS: a passive reflection lead (q2), a crawl reflection observation, then a
+    free-text sample value on a query or form input. SSRF: a passive SSRF lead,
+    then a URL-, host- or IP-shaped sample value (s7 ``value_shape``)."""
+    xss = ssrf = ""
+    try:
+        from app.services.agent.server_injection_screen import current_leads
+
+        leads = current_leads(None)
+    except Exception:
+        leads = []
+    for lead in leads:
+        klass = str(getattr(lead, "klass", "") or "")
+        where = f"{getattr(lead, 'method', 'GET')} {getattr(lead, 'path', '')}"
+        param = str(getattr(lead, "param", "") or "")
+        where += f" param={param}" if param else ""
+        if not xss and klass in {"reflected_xss", "xss"}:
+            xss = where
+        if not ssrf and klass == "ssrf":
+            ssrf = where
+    if not xss:
+        for obs in cmap.reflection_observations or []:
+            if isinstance(obs, dict) and obs.get("reflected") is True:
+                xss = f"{obs.get('method') or 'GET'} {obs.get('path') or '/'}?{obs.get('parameter')}="
+                break
+    rows = [row for row in (cmap.parameter_inventory or []) if isinstance(row, dict)
+            and row.get("testable") is not False]
+    if not xss:
+        xss = next((_input_label(r) for r in rows
+                    if r.get("location") in {"query", "form", "body_form", "body_json"}
+                    and r.get("value_shape") in _FREE_TEXT_SHAPES), "")
+    if not ssrf:
+        ssrf = next((_input_label(r) for r in rows if r.get("value_shape") in _URL_SHAPES), "")
+    return xss, ssrf
 
 
 def _build_hunt_queue(cmap: CapabilityMap) -> List[Dict[str, str]]:
@@ -534,25 +622,36 @@ def _build_hunt_queue(cmap: CapabilityMap) -> List[Dict[str, str]]:
             "Multiple hosts/subdomains — test Host/X-Forwarded-Host tenant isolation with same session",
             ", ".join(sorted(hosts)[:4]),
         )
-    if len(cmap.forms) >= 2:
+    business = cmap.evidence_classes.get("business_logic") or cmap.evidence_classes.get(
+        "race_condition")
+    if len(cmap.forms) >= 2 or business:
         add(
             "medium",
             "business_logic",
-            "Multiple forms/workflows — step skip, mass assignment, state tamper",
-            (cmap.forms[0].get("action") if cmap.forms else "") or "",
+            "Amounts, counts, one-use codes or state changes in observed requests — "
+            "step skip, mass assignment, state tamper, concurrent replay"
+            if business else "Multiple forms/workflows — step skip, mass assignment, state tamper",
+            business or (cmap.forms[0].get("action") if cmap.forms else "") or "",
         )
-    if cmap.has_search or any("?" in (p or "") and re.search(r"[?&](q|query|search)=", p or "", re.I) for p in cmap.param_rich_paths):
-        add("high", "xss", "Search/reflect params — XSS canaries on those inputs",
-            (cmap.param_rich_paths[0] if cmap.param_rich_paths else "search"))
+    # s8: the XSS and SSRF hints open on observed evidence (a reflected value,
+    # free-text or URL/host-shaped sample values, passive leads); names only
+    # pick the example input when there is no evidence.
+    xss_target, ssrf_target = _hint_evidence(cmap)
+    if (xss_target or cmap.has_search
+            or any("?" in (p or "") and re.search(r"[?&](q|query|search)=", p or "", re.I)
+                   for p in cmap.param_rich_paths)):
+        add("high", "xss", "Reflected or free-text inputs — XSS canaries on those inputs",
+            xss_target or (cmap.param_rich_paths[0] if cmap.param_rich_paths else "search"))
     if cmap.param_rich_paths:
         add("high", "sqli", "Mapped params — SQLi/SSTI/cmd canaries (not a generic injection dump)",
             cmap.param_rich_paths[0])
     blob_ssrf = " ".join(cmap.param_rich_paths) + " " + " ".join(
         str(e.get("path") or "") for e in cmap.api_endpoints if isinstance(e, dict)
     )
-    if re.search(r"webhook|callback|proxy|import|datasource|requesturl", blob_ssrf, re.I):
-        add("high", "ssrf", "URL-fetch/webhook/proxy — execute_interactsh register → plant → poll",
-            next((p for p in cmap.param_rich_paths if re.search(r"url|webhook|proxy", p, re.I)), "url-fetch"))
+    if ssrf_target or re.search(r"webhook|callback|proxy|import|datasource|requesturl", blob_ssrf, re.I):
+        add("high", "ssrf", "URL/host-valued inputs — execute_interactsh register → plant → poll",
+            ssrf_target or next((p for p in cmap.param_rich_paths
+                                 if re.search(r"url|webhook|proxy", p, re.I)), "url-fetch"))
     if cmap.has_admin:
         add("medium", "admin_surface", "Admin/dashboard paths — privilege and exposure checks",
             next((p for p in cmap.pages_visited if _ADMIN_RE.search(p)), ""))
@@ -586,7 +685,7 @@ def _build_hunt_queue(cmap: CapabilityMap) -> List[Dict[str, str]]:
             "agent_tools",
             "AI/chatbot/agent surface — enumerate tools (AI port scan), then abuse params "
             "(user_id→IDOR, email→phishing, refund→fraud, send_now→immediate action)",
-            next(
+            cmap.evidence_classes.get("llm_ai") or next(
                 (p for p in (cmap.pages_visited + [e.get("path", "") for e in cmap.api_endpoints])
                   if _AI_AGENT_RE.search(str(p))),
                 "chat",

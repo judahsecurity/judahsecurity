@@ -59,6 +59,7 @@ MAX_SUMMARIES = 2000
 PAGE = 10
 MAX_BOOKS = 64
 MAX_HYPOTHESES = 24
+MAX_STATES = 2000
 MAX_BLOCK_BYTES = 2400
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
@@ -223,6 +224,190 @@ def _first(patterns: Iterable[Tuple[str, "re.Pattern[str]"]], text: str) -> Opti
     return None
 
 
+# --------------------------------------------------------------------------
+# s8: evidence for endpoint-level classes (OAuth, SAML, AI/LLM, business
+# logic, race conditions) from what the exchange carried, not route words.
+# Details name keys and shapes only, never values.
+# --------------------------------------------------------------------------
+
+_STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_OAUTH_PARAMS = frozenset({"response_type", "client_id", "redirect_uri", "grant_type",
+                           "code_challenge", "id_token_hint", "response_mode"})
+_SAML_PARAMS = frozenset({"samlrequest", "samlresponse", "relaystate", "sigalg"})
+_SAML_DOC = re.compile(r"urn:oasis:names:tc:SAML:[0-9.]+:(?:protocol|assertion)|<(?:saml2?p?|samlp):",
+                       re.I)
+_XML_SIGNATURE = re.compile(r"<(?:ds:)?Signature[\s>]|xmldsig#", re.I)
+_SAML_FORM = re.compile(r"name=[\"']?(SAMLResponse|SAMLRequest)\b", re.I)
+# Response keys that hold a running money or stock figure.
+_LEDGER_KEYS = re.compile(r"\A(?:total|sub_?total|grand_?total|balance|amount|charged|credits?|"
+                          r"points|wallet|remaining|stock|inventory|quantity|qty|count|price|"
+                          r"discount|refund(?:ed)?)\Z", re.I)
+_PRIVILEGED_KEYS = re.compile(r"role|admin|permission|scope|credit|balance|verified|plan|tier|"
+                              r"owner|group|\Ais_|staff|superuser|approved|limit", re.I)
+_STATE_KEYS = ("status", "state", "stage", "phase")
+_ID_KEYS = ("id", "uuid", "_id")
+
+
+def _request_pairs(request: Dict[str, Any], url: str) -> Tuple[Dict[str, Any], Any]:
+    """Top-level request parameters (name -> value) and the parsed JSON body."""
+    pairs: Dict[str, Any] = {}
+    try:
+        for key, value in parse_qsl(urlsplit(url).query, keep_blank_values=True)[:64]:
+            pairs.setdefault(str(key)[:64], value)
+    except ValueError:
+        pass
+    text = ta.request_text(request, 65536)
+    data = ta.json_object(text)
+    if isinstance(data, dict):
+        for key, value in list(data.items())[:64]:
+            pairs.setdefault(str(key)[:64], value)
+    elif text and "=" in text and "json" not in ta.content_type(request.get("headers")):
+        try:
+            for key, value in parse_qsl(text, keep_blank_values=True)[:64]:
+                pairs.setdefault(str(key)[:64], value)
+        except ValueError:
+            pass
+    return pairs, data
+
+
+def _numbers(value: Any, out: List[Tuple[str, Any]], key: str = "", depth: int = 0) -> None:
+    if depth > 4 or len(out) >= 200:
+        return
+    if isinstance(value, dict):
+        for k, v in list(value.items())[:60]:
+            _numbers(v, out, str(k), depth + 1)
+    elif isinstance(value, list):
+        for v in value[:20]:
+            _numbers(v, out, key, depth + 1)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        out.append((key, value))
+
+
+def _request_numbers(pairs: Dict[str, Any], data: Any) -> List[float]:
+    found: List[Tuple[str, Any]] = []
+    if isinstance(data, (dict, list)):
+        _numbers(data, found)
+    for value in pairs.values():
+        if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,9}(?:\.[0-9]{1,4})?", value.strip()):
+            found.append(("", float(value)))
+    return [float(v) for _k, v in found]
+
+
+def object_states(data: Any) -> List[Tuple[str, str]]:
+    """(object id, state) pairs from a JSON response: top level and one level down.
+
+    The id is kept as a short digest; the state is a short token. Used to see
+    the same object move between states across requests."""
+    out: List[Tuple[str, str]] = []
+    candidates = [data] if isinstance(data, dict) else []
+    if isinstance(data, dict):
+        candidates += [v for v in list(data.values())[:20] if isinstance(v, dict)]
+    elif isinstance(data, list):
+        candidates += [v for v in data[:5] if isinstance(v, dict)]
+    for obj in candidates[:10]:
+        ident = next((obj.get(k) for k in _ID_KEYS if isinstance(obj.get(k), (str, int))
+                      and not isinstance(obj.get(k), bool)), None)
+        state = next((obj.get(k) for k in _STATE_KEYS if isinstance(obj.get(k), str)), None)
+        if ident is None or not state or len(state) > 40:
+            continue
+        digest = hashlib.sha1(str(ident).encode(), usedforsecurity=False).hexdigest()[:12]
+        out.append((digest, re.sub(r"[^A-Za-z0-9_.-]", "", state)[:40].lower()))
+    return out
+
+
+def evidence_signals(method: str, url: str, path: str, status: int, request: Dict[str, Any],
+                     response: Dict[str, Any], body: str, ctype: str) -> List[Dict[str, Any]]:
+    """Endpoint-class evidence in one exchange (kind, class, severity, param, detail)."""
+    found: List[Dict[str, Any]] = []
+
+    def add(kind: str, klass: str, severity: str, detail: str, param: str = "") -> None:
+        found.append({"kind": kind, "class": klass, "severity": severity,
+                      "param": param[:64], "detail": _detail(detail)})
+
+    pairs, data = _request_pairs(request, url)
+    lowered = {k.lower(): k for k in pairs}
+    ok = 200 <= status < 300
+    # OAuth / OIDC -----------------------------------------------------------
+    protocol = sorted(set(lowered) & _OAUTH_PARAMS)
+    if ("client_id" in lowered and len(protocol) >= 2) or set(protocol) - {"client_id"}:
+        add("oauth_protocol", "oauth", "low",
+            "OAuth/OIDC protocol parameters in the request: " + ", ".join(protocol[:5]))
+    location = ta.lower_headers(response.get("headers")).get("location", "")
+    if 300 <= status < 400 and location:
+        try:
+            loc = urlsplit(location)
+            loc_keys = {k.lower() for k, _v in parse_qsl(loc.query, keep_blank_values=True)}
+            loc_keys |= {k.lower() for k, _v in parse_qsl(loc.fragment, keep_blank_values=True)}
+        except ValueError:
+            loc, loc_keys = None, set()
+        if loc is not None and (("code" in loc_keys and "state" in loc_keys)
+                                or loc_keys & {"access_token", "id_token"}):
+            # The input that named where the grant went (whatever it is called).
+            carrier = ""
+            for key, value in pairs.items():
+                if isinstance(value, str) and loc.hostname and value.lower().startswith(
+                        ("http://", "https://")) and (urlsplit(value).hostname or "") == loc.hostname:
+                    carrier = key
+                    break
+            add("oauth_grant_redirect", "oauth", "medium",
+                "redirect carries an authorization grant ("
+                + ", ".join(sorted(loc_keys & {"code", "state", "access_token", "id_token"}))
+                + ")" + (f"; destination taken from {carrier}" if carrier else ""), carrier)
+    resp = ta.json_object(body) if body and ("json" in ctype or body.lstrip()[:1] in "{[") else None
+    if ok and isinstance(resp, dict):
+        if (("access_token" in resp or "id_token" in resp)
+                and ("token_type" in resp or "expires_in" in resp)):
+            add("oauth_token_response", "oauth", "low",
+                "token endpoint response (access_token/id_token with token_type or expires_in)")
+        if "authorization_endpoint" in resp and ("issuer" in resp or "token_endpoint" in resp):
+            add("oidc_discovery", "oauth", "low", "OAuth/OIDC discovery document served")
+    # SAML -------------------------------------------------------------------
+    saml = sorted(set(lowered) & _SAML_PARAMS)
+    if saml:
+        add("saml_message", "saml_sso", "low",
+            "SAML protocol parameters in the request: " + ", ".join(lowered[k] for k in saml[:3]))
+    elif body and (_SAML_FORM.search(body[:65536])
+                   or (_SAML_DOC.search(body[:65536]) and _XML_SIGNATURE.search(body[:65536]))):
+        add("saml_message", "saml_sso", "low", "response carries a SAML message or signed assertion")
+    # AI / LLM (the g1 classifier, strong signals only) -----------------------
+    try:
+        from app.services.agent.ai_surface import _classify
+
+        kinds, inds, _weak, _weak_inds, _streaming, _field = _classify(
+            method, path, request, response, ta.request_text(request, 65536), body, set(), set())
+    except Exception:
+        kinds, inds = set(), set()
+    if kinds:
+        add("ai_surface", "llm_ai", "medium" if {"agent_tools", "mcp_server"} & kinds else "low",
+            "AI surface (" + ", ".join(sorted(kinds)) + "): " + ", ".join(sorted(inds)[:4]))
+    # Business logic / race conditions ----------------------------------------
+    if method in _STATE_CHANGING and ok and isinstance(resp, (dict, list)):
+        leaves: List[Tuple[str, Any]] = []
+        _numbers(resp, leaves)
+        sent = _request_numbers(pairs, data)
+        ledger = sorted({k for k, _v in leaves if _LEDGER_KEYS.match(k)})
+        fractional = any(isinstance(v, float) for _k, v in leaves)
+        echoed = bool(sent) and any(float(v) == n for _k, v in leaves for n in sent)
+        if ledger or (echoed and fractional):
+            detail = ("state-changing request answered with "
+                      + (f"running figures ({', '.join(ledger[:4])})" if ledger
+                         else "its own numbers echoed next to a computed amount"))
+            add("ledger_response", "business_logic", "low", detail)
+            add("ledger_response_race", "race_condition", "low",
+                detail + "; check concurrent replays")
+        if isinstance(resp, dict) and isinstance(data, dict) and data and method != "DELETE":
+            sent_keys = {str(k) for k in data}
+            if sent_keys <= set(resp):
+                extra = sorted(set(map(str, resp)) - sent_keys)
+                privileged = [k for k in extra if _PRIVILEGED_KEYS.search(k)]
+                if len(extra) >= 2:
+                    add("write_echoes_object", "business_logic", "medium" if privileged else "low",
+                        "write returns the whole object (" + str(len(extra)) + " fields not sent"
+                        + (", incl. " + ", ".join(privileged[:4]) if privileged else "")
+                        + "): test which unsent fields the server accepts")
+    return found
+
+
 def detect(row: Dict[str, Any], record: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Signals in one recorded exchange: dicts with kind, class, severity, param, detail."""
     request, response = ta.parts_of(record)
@@ -319,6 +504,11 @@ def detect(row: Dict[str, Any], record: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "medium" if "HttpOnly" in missing else "low",
                 f"session cookie {cookie.get('name')} set without {', '.join(missing)}",
                 name=str(cookie.get("name") or "")[:64])
+    try:
+        found.extend(evidence_signals(str(request.get("method") or row.get("method") or "GET").upper(),
+                                      url, path, status, request, response, body, ctype))
+    except Exception:
+        logger.debug("evidence signals skipped", exc_info=True)
     kinds = meta.get("secret_kinds") or []
     if kinds and 200 <= status < 300:
         add("secret_in_response", "js_secret_review", "high",
@@ -351,6 +541,7 @@ class LeadBook:
         self.out_of_scope = 0
         self._seq = 0
         self._gap_signature = ""
+        self._states: "OrderedDict[Tuple[str, str], str]" = OrderedDict()
 
     # -- adding -------------------------------------------------------------
     def add(self, *, kind: str, klass: str, severity: str, origin: str, host: str, method: str,
@@ -416,25 +607,66 @@ class LeadBook:
             if record is None or record.get("kind") != "http_exchange":
                 continue
             read += 1
-            try:
-                signals = detect(row, record)
-            except Exception:
-                logger.debug("passive signal detection failed", exc_info=True)
-                signals = []
-            request, _response = ta.parts_of(record)
-            url = str(request.get("url") or row.get("url") or "")
-            parts = urlsplit(url)
-            origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
-            host = (parts.hostname or str(row.get("host") or "")).lower()
-            method = str(request.get("method") or row.get("method") or "GET").upper()[:10]
-            path = ta.template_path(ta.url_path(url))
-            for signal in signals:
-                self.add(kind=signal.pop("kind"), klass=signal.pop("class"),
-                         severity=signal.pop("severity"), origin=origin, host=host,
-                         method=method, path=path, evidence_id=artifact_id, **signal)
-            with self._lock:
-                self._remember_summary(row, record)
+            self.ingest(artifact_id, row, record)
         return read
+
+    def ingest(self, artifact_id: str, row: Dict[str, Any], record: Dict[str, Any]) -> None:
+        """Detect and book the signals of one recorded exchange."""
+        try:
+            signals = detect(row, record)
+        except Exception:
+            logger.debug("passive signal detection failed", exc_info=True)
+            signals = []
+        request, _response = ta.parts_of(record)
+        url = str(request.get("url") or row.get("url") or "")
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+        host = (parts.hostname or str(row.get("host") or "")).lower()
+        method = str(request.get("method") or row.get("method") or "GET").upper()[:10]
+        path = ta.template_path(ta.url_path(url))
+        try:
+            signals.extend(self._state_transitions(host, method, record))
+        except Exception:
+            logger.debug("state transition tracking skipped", exc_info=True)
+        for signal in signals:
+            self.add(kind=signal.pop("kind"), klass=signal.pop("class"),
+                     severity=signal.pop("severity"), origin=origin, host=host,
+                     method=method, path=path, evidence_id=artifact_id, **signal)
+        with self._lock:
+            self._remember_summary(row, record)
+
+    def _state_transitions(self, host: str, method: str, record: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """s8: the same object seen in two states, changed by this request.
+
+        Keeps (host, object-id digest) -> last state, at most ``MAX_STATES``."""
+        _request, response = ta.parts_of(record)
+        try:
+            status = int(response.get("status") or 0)
+        except (TypeError, ValueError):
+            status = 0
+        if not 200 <= status < 300:
+            return []
+        body, _complete = ta.response_text(response)
+        if not body or body.lstrip()[:1] not in "{[":
+            return []
+        data = ta.json_object(body)
+        out: List[Dict[str, Any]] = []
+        with self._lock:
+            for digest, state in object_states(data):
+                key = (host, digest)
+                before = self._states.get(key)
+                self._states[key] = state
+                self._states.move_to_end(key)
+                while len(self._states) > MAX_STATES:
+                    self._states.popitem(last=False)
+                if before and before != state and method in _STATE_CHANGING and not out:
+                    detail = (f"request moved an object from state {before} to {state}: "
+                              f"test step skipping, replay and concurrent use")
+                    out.append({"kind": "state_transition", "class": "business_logic",
+                                "severity": "medium", "param": "", "detail": _detail(detail)})
+                    out.append({"kind": "state_transition_race", "class": "race_condition",
+                                "severity": "low", "param": "", "detail": _detail(detail)})
+        return out
 
     def refresh_access_gaps(self) -> List[Lead]:
         from app.services.agent.access_gaps import analyze, gaps_enabled
@@ -635,7 +867,14 @@ _CLASS_SPECIALIST = {
     "sqli": "sqli", "reflected_xss": "xss", "xss": "xss", "ssti": "server_injection",
     "cors": "api_authz", "jwt": "auth_logic", "js_secret_review": "js_secrets",
     "surface_review": "web_recon", "authz": "api_authz",
+    "business_logic": "business_logic", "race_condition": "auth_logic",
+    "oauth": "auth_logic", "saml_sso": "auth_logic", "llm_ai": "agent_tools",
 }
+
+
+# A write that returns the whole object is a mass-assignment (BOPLA) lead: the
+# API authorization lane owns it.
+_KIND_SPECIALIST = {"write_echoes_object": "api_authz"}
 
 
 def seed_hypotheses(brain: Any, leads: Iterable[Lead]) -> int:
@@ -661,7 +900,7 @@ def seed_hypotheses(brain: Any, leads: Iterable[Lead]) -> int:
                   + " and test the signal directly; the recorded exchange is a lead, not proof."),
             pass_criteria="A fresh request this run shows the issue with its own evidence id",
             kill_criteria="Fresh requests do not reproduce the signal",
-            specialist=_CLASS_SPECIALIST.get(lead.klass, "explorer"),
+            specialist=_KIND_SPECIALIST.get(lead.kind) or _CLASS_SPECIALIST.get(lead.klass, "explorer"),
             priority="high" if lead.severity == "high" else "medium",
             target=lead.target,
             parameter=lead.param,
@@ -687,6 +926,14 @@ def seed_for_manager(manager: Any, brain: Any) -> int:
 
         if gaps_enabled():
             mark_matrix_priority(brain, [lead for lead in leads if lead.kind.startswith("access_")])
+        try:
+            from app.services.agent.coverage_cells import seed_lead_endpoint_cells
+
+            in_scope = scope_filter(manager)
+            seed_lead_endpoint_cells(brain, [lead for lead in leads
+                                             if in_scope is None or in_scope(lead.host)])
+        except Exception:
+            logger.debug("passive lead cells skipped", exc_info=True)
         return seed_hypotheses(brain, leads)
     except Exception:
         logger.debug("passive lead seeding skipped", exc_info=True)

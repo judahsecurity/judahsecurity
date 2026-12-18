@@ -105,6 +105,12 @@ def join(base: str, path: str) -> str:
     return root + (directory or "/") + path
 
 
+def _url_shaped(value: str) -> bool:
+    from app.services.agent.vulnerability_catalog import value_shape
+
+    return value_shape(value) in {"url", "hostname", "ip_address"}
+
+
 class _Inventory:
     def __init__(self, third_party: Callable[[str], str]):
         self.rows: Dict[Tuple, Dict[str, Any]] = {}
@@ -112,7 +118,8 @@ class _Inventory:
         self.third_party = third_party
 
     def add(self, url: str, *, method: str, origin: str, source: str,
-            query: Iterable[str] = (), fields: Iterable[str] = (), body: bool = False) -> None:
+            query: Iterable[str] = (), fields: Iterable[str] = (), body: bool = False,
+            url_params: Iterable[str] = (), dynamic_url: bool = False) -> None:
         try:
             parts = urlsplit(url.strip())
         except ValueError:
@@ -126,7 +133,11 @@ class _Inventory:
             return
         if origin == "url" and path == "/" and not parts.query:
             return  # a bare origin is a host, already ingested as one
-        names = [k for k, _v in parse_qsl(parts.query, keep_blank_values=True)][:20]
+        pairs = parse_qsl(parts.query, keep_blank_values=True)[:20]
+        names = [k for k, _v in pairs]
+        # s8: query values are dropped, but whether one was a URL, host or IP
+        # (an SSRF-shaped input) is kept as the parameter's evidence.
+        url_valued = [k for k, v in pairs if _url_shaped(v)]
         names = list(dict.fromkeys([*names, *query]))[:20]
         key = (scheme, host, port, path, method)
         row = self.rows.get(key)
@@ -142,11 +153,15 @@ class _Inventory:
                 "url": f"{scheme}://{netloc}{path}", "scheme": scheme, "host": host,
                 "port": port, "netloc": netloc, "path": path, "method": method,
                 "path_params": path_params, "query": [], "fields": [], "body": False,
+                "url_params": [], "dynamic_url": False,
                 "origin": origin, "sources": [], "third_party": bool(sdk), "sdk": sdk or None,
             }
         row["query"] = list(dict.fromkeys([*row["query"], *names]))[:20]
         row["fields"] = list(dict.fromkeys([*row["fields"], *fields]))[:20]
         row["body"] = row["body"] or bool(body)
+        row["url_params"] = list(dict.fromkeys([*row["url_params"], *url_valued,
+                                                *url_params]))[:20]
+        row["dynamic_url"] = row["dynamic_url"] or bool(dynamic_url)
         if source not in row["sources"] and len(row["sources"]) < 5:
             row["sources"].append(source)
 
@@ -185,7 +200,8 @@ def build_endpoints(urls: Iterable[str], *, routes: Iterable[Dict[str, Any]] = (
         method = str(route.get("method") or "UNKNOWN").upper()[:10]
         source = f"route:{route.get('class')}.{route.get('name')}"[:200]
         extra = dict(query=route.get("query") or [], fields=route.get("fields") or [],
-                     body=bool(route.get("body")))
+                     body=bool(route.get("body")), url_params=route.get("url_params") or [],
+                     dynamic_url=bool(route.get("dynamic_url")))
         if re.match(r"(?i)^(?:https?|wss?)://", path):
             inv.add(path, method=method, origin="route", source=source, **extra)
             continue
