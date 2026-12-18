@@ -1512,20 +1512,24 @@ class WappalyzerService:
                 it, every hop (redirects included) must be in scope and the
                 connection goes to the address that was checked (DNS pinning;
                 private addresses only when the scope covers them).
+                An ``OrgTargetScope`` or ``FetchPolicy``; without one the
+                current ``target_scope.platform_scope`` applies, and with
+                neither the call raises ``PlatformScopeMissing`` before any
+                lookup or request (s4: no unscoped fallback).
             extra_hosts: hosts a person approved for an agent run.
             
         Returns:
             List of detected technologies
         """
-        try:
-            from app.services.target_scope import scoped_client_kwargs
+        from app.services.target_scope import policy_client_kwargs, resolve_fetch_policy
 
-            client_kwargs = scoped_client_kwargs(scope, extra_hosts)
+        policy = resolve_fetch_policy(scope, extra_hosts, service="wappalyzer")
+        try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=True,
                 verify=False,
-                **client_kwargs,
+                **policy_client_kwargs(policy),
             ) as client:
                 response = await client.get(
                     url,
@@ -1547,10 +1551,12 @@ class WappalyzerService:
         url: str,
         min_confidence: int = 0,
         require_html: bool = False,
+        scope=None,
     ) -> list[DetectedTechnology]:
-        """Synchronous wrapper for analyze_url."""
+        """Synchronous wrapper for analyze_url (same scope rules)."""
         import asyncio
-        return asyncio.run(self.analyze_url(url, min_confidence=min_confidence, require_html=require_html))
+        return asyncio.run(self.analyze_url(url, min_confidence=min_confidence,
+                                            require_html=require_html, scope=scope))
     
     def analyze_page(
         self,

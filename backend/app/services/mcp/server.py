@@ -72,24 +72,6 @@ def _scope_refusal() -> Dict[str, Any]:
             "exit_code": -1}
 
 
-async def _tenant_scan_scope() -> Optional[Dict[str, Any]]:
-    """``{"scope": ..., "extra_hosts": ...}`` for an in-process probe under the
-    current organization (m3), ``{}`` without one or with enforcement off,
-    None when the scope cannot be read (the caller refuses)."""
-    from app.services import target_scope
-
-    _user, org_id, _session = _current_tenant_context()
-    if org_id in (None, "") or not target_scope.agent_enforced():
-        return {}
-    await target_scope.ensure_loaded(org_id)
-    scope, loaded = target_scope.cached_scope(org_id)
-    if not loaded or scope is None:
-        return None
-    from app.services.agent.tool_target_scope import _call_approved
-
-    return {"scope": scope, "extra_hosts": _call_approved.get()}
-
-
 async def _cli_egress_job(tool_name: str, org_id):
     """The CLI egress job of one agent tool call (r2): the organization's
     scope, the run's scope (when the agent gate saw the call) and the hosts
@@ -2239,13 +2221,13 @@ class MCPServer:
         try:
             from app.services.wappalyzer_service import WappalyzerService
             svc = WappalyzerService()
-            # m3: under an organization, every hop is held to its scope and the
-            # connection pinned to the checked address.
-            scope_kwargs = await _tenant_scan_scope()
-            if scope_kwargs is None:
-                return {"success": False, "output": "", "exit_code": -1,
-                        "error": "The organization's scope could not be read; nothing was sent."}
-            techs = await svc.analyze_url(url, **scope_kwargs)
+            # s4: every hop is held to the calling organization's scope (plus
+            # hosts approved for this call) and pinned to the checked address.
+            # No calling organization, or an unreadable scope: nothing is sent.
+            policy = await _tenant_fetch_policy()
+            if policy is None:
+                return _scope_refusal()
+            techs = await svc.analyze_url(url, scope=policy)
             if not techs:
                 return {"success": True, "output": f"No technologies detected for {url}", "error": None, "exit_code": 0}
             results = []

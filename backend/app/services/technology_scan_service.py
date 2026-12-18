@@ -178,7 +178,7 @@ async def _scan_single_host(
                     url,
                     min_confidence=opts.get("min_confidence", 0),
                     require_html=opts.get("require_html", False),
-                    **({"scope": scope} if scope is not None else {}),
+                    scope=scope,
                 )
                 if wappalyzer_techs:
                     live_url = url
@@ -219,7 +219,7 @@ async def _scan_single_host(
                 chatbot_result = await chatbot.detect_url(
                     url,
                     render=opts.get("render_chatbots", False),
-                    **({"scope": scope} if scope is not None else {}),
+                    scope=scope,
                 )
                 if chatbot_result.detections:
                     live_url = url

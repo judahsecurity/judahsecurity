@@ -72,22 +72,26 @@ class HTTPService:
         
         Args:
             url: URL to probe
-            scope: m3: ``target_scope.OrgTargetScope``; with it every hop must
-                be in scope and connections are pinned to the checked address.
+            scope: ``target_scope.OrgTargetScope`` or ``FetchPolicy``: every
+                hop must pass it and connections are pinned to the checked
+                address. Without one the current ``platform_scope`` applies;
+                with neither, ``PlatformScopeMissing`` is raised before any
+                lookup or request (s4).
             
         Returns:
             HTTPProbeResult with response details
         """
+        from app.services.target_scope import policy_client_kwargs, resolve_fetch_policy
+
+        policy = resolve_fetch_policy(scope, service="HTTP probe")
         result = HTTPProbeResult(url=url)
         
         try:
-            from app.services.target_scope import scoped_client_kwargs
-
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=True,
                 verify=False,  # Allow self-signed certs for discovery
-                **scoped_client_kwargs(scope),
+                **policy_client_kwargs(policy),
             ) as client:
                 start_time = asyncio.get_event_loop().time()
                 
@@ -127,16 +131,20 @@ class HTTPService:
         
         return result
     
-    async def probe_host(self, host: str) -> list[HTTPProbeResult]:
+    async def probe_host(self, host: str, scope=None) -> list[HTTPProbeResult]:
         """
         Probe a host on common HTTP/HTTPS ports.
         
         Args:
             host: Hostname or IP to probe
+            scope: as :meth:`probe_url` (required, explicitly or ambient)
             
         Returns:
             List of HTTPProbeResults for each successful probe
         """
+        from app.services.target_scope import resolve_fetch_policy
+
+        scope = resolve_fetch_policy(scope, service="HTTP probe")
         urls = [
             f"https://{host}",
             f"http://{host}",
@@ -148,7 +156,7 @@ class HTTPService:
         
         results = []
         for url in urls:
-            result = await self.probe_url(url)
+            result = await self.probe_url(url, scope=scope)
             if result.is_alive:
                 results.append(result)
         
@@ -168,10 +176,14 @@ class HTTPService:
             hosts: List of hostnames/IPs to probe
             include_http: Include HTTP probes
             include_https: Include HTTPS probes
+            scope: as :meth:`probe_url` (required, explicitly or ambient)
             
         Returns:
             List of successful probe results
         """
+        from app.services.target_scope import resolve_fetch_policy
+
+        scope = resolve_fetch_policy(scope, service="HTTP probe")
         urls = []
         for host in hosts:
             if include_https:
@@ -183,27 +195,36 @@ class HTTPService:
         
         async def probe_with_limit(url: str):
             async with semaphore:
-                if scope is not None:
-                    return await self.probe_url(url, scope=scope)
-                return await self.probe_url(url)
+                return await self.probe_url(url, scope=scope)
         
         tasks = [probe_with_limit(url) for url in urls]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         
         return [r for r in results if isinstance(r, HTTPProbeResult) and r.is_alive]
     
-    async def get_ssl_info(self, host: str, port: int = 443) -> SSLInfo:
+    async def get_ssl_info(self, host: str, port: int = 443, scope=None) -> SSLInfo:
         """
         Get SSL/TLS certificate information.
         
         Args:
             host: Hostname to check
             port: Port number (default 443)
+            scope: as :meth:`probe_url` (required, explicitly or ambient). The
+                host must pass it and the socket goes to an address the
+                policy's pinner checked.
             
         Returns:
             SSLInfo with certificate details
         """
+        from app.services.pinned_transport import connect_pinned
+        from app.services.target_scope import resolve_fetch_policy
+
+        policy = resolve_fetch_policy(scope, service="TLS certificate probe")
         info = SSLInfo()
+        why = policy.check(f"https://{host}:{int(port)}/")
+        if why:
+            info.error = f"Refused {host}: {why}"
+            return info
         
         try:
             # Create SSL context that doesn't verify (for info gathering)
@@ -215,8 +236,7 @@ class HTTPService:
             loop = asyncio.get_event_loop()
             
             def get_cert():
-                import socket
-                with socket.create_connection((host, port), timeout=10) as sock:
+                with connect_pinned(policy.pinner, host, port, timeout=10) as sock:
                     with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                         return ssock.getpeercert(binary_form=True)
             

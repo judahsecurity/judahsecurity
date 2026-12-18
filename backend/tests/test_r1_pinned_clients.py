@@ -98,6 +98,37 @@ def _entry_points():
             lambda: http_probe_service._probe_single_host("app.example.com"),
         "http_probe._probe_hosts_async": lambda: http_probe_service._probe_hosts_async(
             None, organization_id=1, hosts=["app.example.com"]),
+        **_s4_entry_points(target),
+    }
+
+
+def _s4_entry_points(target):
+    """s4: the four services m3 held to a scope only when the caller passed one."""
+    from app.services.chatbot_detection_service import ChatbotDetectionService
+    from app.services.http_service import HTTPService
+    from app.services.llm_red_team import scanner
+    from app.services.wappalyzer_service import WappalyzerService
+
+    endpoint = scanner.ChatEndpoint(url=target + "/api/chat")
+    payload = scanner.get_payloads_by_category(None)[0]
+    return {
+        "chatbot.detect_url": lambda: ChatbotDetectionService().detect_url(target),
+        "chatbot.detect_url_render": lambda: ChatbotDetectionService().detect_url(
+            target, render=True),
+        "wappalyzer.analyze_url": lambda: WappalyzerService().analyze_url(target),
+        "wappalyzer.analyze_url_sync": lambda: WappalyzerService().analyze_url_sync(target),
+        "http_service.probe_url": lambda: HTTPService().probe_url(target),
+        "http_service.probe_host": lambda: HTTPService().probe_host("app.example.com"),
+        "http_service.probe_hosts": lambda: HTTPService().probe_hosts(["app.example.com"]),
+        "http_service.get_ssl_info": lambda: HTTPService().get_ssl_info("app.example.com"),
+        "llm_red_team.run_scan": lambda: scanner.run_scan(scanner.ScanConfig(
+            target_url=target, endpoints=[endpoint], use_llm_grading=False)),
+        "llm_red_team.discover_chat_endpoints":
+            lambda: scanner.discover_chat_endpoints(target),
+        "llm_red_team.send_payload": lambda: scanner.send_payload(endpoint, payload),
+        # a transport factory alone (no per-hop check) is not a scope
+        "llm_red_team.send_payload_factory_only": lambda: scanner.send_payload(
+            endpoint, payload, transport_factory=lambda: httpx.AsyncHTTPTransport()),
     }
 
 
@@ -115,30 +146,48 @@ def test_no_scope_no_fetch(name, wire):
     assert wire.sent == [] and wire.lookups == []
 
 
+SCOPED_MODULES = ["takeover_scanner_service", "graphql_scanner_service", "js_recon_service",
+                  "jsluice_service", "js_url_secrets_service", "retirejs_service",
+                  "http_probe_service",
+                  # s4
+                  "chatbot_detection_service", "wappalyzer_service", "http_service",
+                  "llm_red_team/scanner"]
+# helpers whose spread is the fetch policy: the target_scope ones, and the LLM
+# red-team scanner's own ``_client_kwargs`` (which requires a scope itself)
+POLICY_SPREADS = {"platform_client_kwargs", "platform_sync_client_kwargs",
+                  "policy_client_kwargs"}
+EXTRA_SPREADS = {"llm_red_team/scanner": {"_client_kwargs"}}
+
+
 def test_every_client_in_the_scoped_services_takes_the_policy():
     """Any new client in these modules must take the fetch policy too (the one
-    exception is JS recon's client for fixed third-party lookup hosts)."""
-    modules = ["takeover_scanner_service", "graphql_scanner_service", "js_recon_service",
-               "jsluice_service", "js_url_secrets_service", "retirejs_service",
-               "http_probe_service"]
+    exception is JS recon's client for fixed third-party lookup hosts). Every
+    ``Client(...)`` / ``AsyncClient(...)`` call counts, not only ``with``
+    blocks; raw sockets must go through ``connect_pinned``."""
     exempt = {("js_recon_service", "lookup")}
-    for module in modules:
+    for module in SCOPED_MODULES:
         tree = ast.parse((APP / "services" / f"{module}.py").read_text())
+        allowed = POLICY_SPREADS | EXTRA_SPREADS.get(module, set())
+        named = {}
         for node in ast.walk(tree):
-            items = []
             if isinstance(node, (ast.With, ast.AsyncWith)):
-                items = [(i.context_expr, i.optional_vars) for i in node.items]
-            for expr, var in items:
-                if not (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
-                        and expr.func.attr in ("Client", "AsyncClient")):
-                    continue
-                name = getattr(var, "id", None)
-                if (module, name) in exempt:
-                    continue
-                spreads = [kw.value for kw in expr.keywords if kw.arg is None]
-                assert any(isinstance(v, ast.Call) and getattr(v.func, "id", "") in (
-                    "platform_client_kwargs", "platform_sync_client_kwargs") for v in spreads), (
-                    f"{module}:{expr.lineno} creates an httpx client without the fetch policy")
+                for i in node.items:
+                    named[id(i.context_expr)] = getattr(i.optional_vars, "id", None)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                assert not (node.func.attr == "create_connection"
+                            and getattr(node.func.value, "id", "") == "socket"), (
+                    f"{module}:{node.lineno} opens an unpinned socket")
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("Client", "AsyncClient")
+                    and getattr(node.func.value, "id", "") == "httpx"):
+                continue
+            if (module, named.get(id(node))) in exempt:
+                continue
+            spreads = [kw.value for kw in node.keywords if kw.arg is None]
+            assert any(isinstance(v, ast.Call) and getattr(v.func, "id", "") in allowed
+                       for v in spreads), (
+                f"{module}:{node.lineno} creates an httpx client without the fetch policy")
 
 
 def test_platform_check_without_a_policy_refuses():
@@ -250,9 +299,11 @@ def test_mcp_wrappers_refuse_without_a_calling_org(wire, monkeypatch):
     srv = _mcp()
     a = asyncio.run(srv._scan_js_urls_for_secrets("https://app.example.com/a.js", 1))
     b = asyncio.run(srv._execute_retirejs("https://app.example.com/a.js", 1))
+    c = asyncio.run(srv._execute_wappalyzer("https://app.example.com/"))
     assert a["success"] is False and "scope_unavailable" in a["error"]
     assert b["success"] is False and "scope_unavailable" in b["error"]
-    assert wire.sent == []
+    assert c["success"] is False and "scope_unavailable" in c["error"]
+    assert wire.sent == [] and wire.lookups == []
 
 
 def test_mcp_wrappers_refuse_when_the_org_scope_is_unreadable(wire, monkeypatch):

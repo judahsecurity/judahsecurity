@@ -1937,10 +1937,41 @@ def _ws_redact(text: str) -> str:
     return text
 
 
+def _poll_ready(items, timeout, writable=False):
+    """``select.select`` for a few descriptors, without select's FD_SETSIZE
+    limit (s4): in a long-lived process a descriptor numbered 1024 or more
+    made ``select`` raise ``ValueError``, which ended the loop as if the peer
+    had gone. ``(ready, errored)`` in input order; ``timeout`` in seconds
+    (None blocks). A closed descriptor raises as ``select`` would."""
+    import errno as _errno
+    import select as _select
+
+    poller = _select.poll()
+    mask = _select.POLLOUT if writable else (_select.POLLIN | _select.POLLPRI)
+    fds = []
+    for item in items:
+        fd = item if isinstance(item, int) else item.fileno()
+        if fd < 0:
+            raise ValueError("file descriptor cannot be a negative integer")
+        fds.append(fd)
+        poller.register(fd, mask)
+    wait = None if timeout is None else max(0, int(timeout * 1000 + 0.999))
+    events = dict(poller.poll(wait))
+    ready, errored = [], []
+    for item, fd in zip(items, fds):
+        ev = events.get(fd, 0)
+        if ev & _select.POLLNVAL:
+            raise OSError(_errno.EBADF, "bad file descriptor")
+        if ev & _select.POLLERR:
+            errored.append(item)
+        if ev & (mask | _select.POLLHUP | _select.POLLERR):
+            ready.append(item)
+    return ready, errored
+
+
 def ws_tunnel(client, upstream, record: dict, job: dict, *, initial_down: bytes = b"",
               idle: float | None = None, max_seconds: float | None = None) -> None:
     """Pipe frames both ways until a side closes, the job ends, or a limit hits."""
-    import select
 
     idle = WS_IDLE_SECONDS if idle is None else idle
     max_seconds = WS_MAX_SECONDS if max_seconds is None else max_seconds
@@ -1969,7 +2000,7 @@ def ws_tunnel(client, upstream, record: dict, job: dict, *, initial_down: bytes 
                 break
             ready = [s for s in sockets if isinstance(s, ssl.SSLSocket) and s.pending()]
             if not ready:
-                ready, _, errored = select.select(sockets, [], sockets, 1.0)
+                ready, errored = _poll_ready(sockets, 1.0)
                 if errored:
                     reason = "socket error"
                     break
@@ -2263,7 +2294,6 @@ class StreamTee:
 def stream_relay(client, upstream, wfile, tee: StreamTee, job: dict, *, initial: bytes = b"",
                  idle: float | None = None, max_seconds: float | None = None) -> str:
     """Copy upstream -> client until the body ends or a limit hits; returns why."""
-    import select
 
     idle = STREAM_IDLE_SECONDS if idle is None else idle
     max_seconds = STREAM_MAX_SECONDS if max_seconds is None else max_seconds
@@ -2295,7 +2325,7 @@ def stream_relay(client, upstream, wfile, tee: StreamTee, job: dict, *, initial:
         ready = [s for s in sockets if isinstance(s, ssl.SSLSocket) and s.pending()]
         if not ready:
             try:
-                ready, _, errored = select.select(sockets, [], sockets, 1.0)
+                ready, errored = _poll_ready(sockets, 1.0)
             except (OSError, ValueError):
                 return "socket error"
             if errored:
@@ -2435,14 +2465,13 @@ def _relay_tcp(a: socket.socket, b: socket.socket, idle: float = 60.0,
     ``a`` is the client: "up" is client -> target. With ``capture`` the first
     that many raw bytes per direction are kept too (``cap_up``/``cap_down``).
     """
-    import select
 
     stats = {"up": 0, "down": 0, "first_up": b"", "first_down": b"",
              "cap_up": bytearray(), "cap_down": bytearray()}
     sockets = [a, b]
     last = time.monotonic()
     while time.monotonic() - last < idle:
-        readable, _, errored = select.select(sockets, [], sockets, 5)
+        readable, errored = _poll_ready(sockets, 5)
         if errored:
             return stats
         for sock in readable:
@@ -2902,7 +2931,6 @@ def scoped_dns_answer(job: dict, query: bytes) -> tuple:
 def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0,
                    resolver_only: bool = False) -> None:
     """Serve one UDP association for as long as the control connection lives."""
-    import select
 
     relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -2914,7 +2942,7 @@ def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0,
         sent_to: dict = {}  # (ip, port) -> host, so replies come only from contacted peers
         last = time.monotonic()
         while time.monotonic() - last < idle:
-            readable, _, _ = select.select([client, relay], [], [], 5)
+            readable, _ = _poll_ready([client, relay], 5)
             if client in readable:
                 if not client.recv(1):
                     return  # association ends with the control connection

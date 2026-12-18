@@ -127,25 +127,81 @@ def test_caps_input_size_and_exit():
 
 
 def test_ring_buffer_drops_oldest_and_strips_ansi():
+    """The ring's semantics, fed directly (s4: deterministic; the old form
+    waited for a real shell loop against a 20 s wall clock, which a starved
+    or broken reader turned into a timeout)."""
+    spawned = pty_shell.Spawned(-1, 0, lambda: {"killed": 0}, lambda: None)
+    shell = pty_shell.Shell("pty-ring-000001", KEY, "", spawned, 4096, time.time)
+    lines = b"".join(b"line-%d-padpadpadpad\r\n" % i for i in range(400)) + b"DONE\r\n$ "
+    for k in range(0, len(lines), 1000):  # arrives in reads of any size
+        shell.feed(lines[k:k + 1000])
+    result = shell.read(wait_ms=0, max_bytes=65536)
+    output = pty_shell.strip_ansi(result["data"].decode())
+    assert result["dropped_bytes"] == len(lines) - 4096 > 0
+    assert output.endswith("DONE\n$ ") and "line-0-" not in output
+    assert len(result["data"]) == 4096
+    assert shell.read(wait_ms=0, max_bytes=65536)["data"] == b""  # one cursor
+    assert pty_shell.strip_ansi("\x1b[31mred\x1b[0m\r\nok\x1b]0;title\x07\rx") == "red\nokx"
+
+
+def test_real_pty_output_overflows_the_ring():
     manager = pty_shell.ShellManager(_real_spawn, _limits(buffer_bytes=4096))
-    manager.open("pty-ring-000001", KEY, {})
-    manager.send("pty-ring-000001", KEY, "i=0; while [ $i -lt 400 ]; do echo line-$i-padpadpadpad; "
+    manager.open("pty-ring-000002", KEY, {})
+    manager.send("pty-ring-000002", KEY, "i=0; while [ $i -lt 400 ]; do echo line-$i-padpadpadpad; "
                                          "i=$((i+1)); done; echo DONE")
-    # Wait (without consuming output) until the loop has finished, so a
-    # loaded machine does not cut the output short.
-    shell = manager._get("pty-ring-000001", KEY)
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        with shell.cond:
-            if re.search(rb"\nDONE\r?\n", bytes(shell.buf)):
-                break
-        time.sleep(0.05)
-    result = manager.read("pty-ring-000001", KEY, wait_ms=2000, max_bytes=65536)
+    # Wait (without consuming output) until the loop has finished. Woken by
+    # every byte the reader feeds, so there is no polling window to miss; the
+    # marker is the last output, so the ring's drops (oldest first) never
+    # split it; and the wait ends at once if the reader stops (before s4 a
+    # pty fd numbered 1024 or more made select() fail and the reader quit).
+    shell = manager._get("pty-ring-000002", KEY)
+
+    def finished():
+        return shell.eof or re.search(rb"\nDONE\r?\n", bytes(shell.buf)) is not None
+
+    with shell.cond:
+        assert shell.cond.wait_for(finished, timeout=20), "the loop produced no DONE marker"
+    assert not shell.eof, "the shell's reader stopped before the loop finished"
+    result = manager.read("pty-ring-000002", KEY, wait_ms=2000, max_bytes=65536)
     assert result["dropped_bytes"] > 0
     assert "DONE" in result["output"] and "line-0-" not in result["output"]
     assert len(result["output"].encode()) <= 4096
-    manager.close("pty-ring-000001", KEY)
-    assert pty_shell.strip_ansi("\x1b[31mred\x1b[0m\r\nok\x1b]0;title\x07\rx") == "red\nokx"
+    manager.close("pty-ring-000002", KEY)
+
+
+def test_shell_works_when_its_pty_fd_is_above_select_limit():
+    """s4: select() cannot watch a descriptor numbered 1024 or more; the
+    reader (and the writer) used it, so a shell opened in a process with many
+    open files lost all its output and read as exited."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    need = 1200
+    if soft < need:
+        if hard != resource.RLIM_INFINITY and hard < need:
+            pytest.skip("RLIMIT_NOFILE too low to open a descriptor above 1024")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
+    held = []
+    try:
+        while True:
+            fd = os.open(os.devnull, os.O_RDONLY)
+            held.append(fd)
+            if fd >= 1030:
+                break
+        manager = pty_shell.ShellManager(_real_spawn, _limits())
+        manager.open("pty-highfd-0001", KEY, {})
+        shell = manager._get("pty-highfd-0001", KEY)
+        assert shell.spawned.fd >= 1024
+        sent = manager.send("pty-highfd-0001", KEY, "echo high-$((40+2))")
+        assert sent["ok"] and sent["written"] > 0
+        with shell.cond:
+            shell.cond.wait_for(lambda: shell.eof or b"high-42" in bytes(shell.buf), timeout=30)
+        assert not shell.eof and b"high-42" in bytes(shell.buf)
+        manager.close("pty-highfd-0001", KEY)
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
 def test_idle_and_lifetime_reaping_with_fake_clock():

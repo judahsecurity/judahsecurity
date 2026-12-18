@@ -32,8 +32,15 @@ os.environ.setdefault("COORDINATION_BACKEND", "memory")
 os.environ.setdefault("AGENT_RUN_ORG_SCOPE", "false")
 # m3: the startup re-check of scan schedules; test_m3_schedule_scope.py drives it.
 os.environ.setdefault("SCAN_SCHEDULE_SCOPE_STARTUP_CHECK", "false")
+os.environ.setdefault("LEGACY_DISCOVERY_SCOPE_STARTUP_CHECK", "false")
 # q4: the startup scan of stored secrets is exercised by its own tests.
 os.environ.setdefault("STARTUP_SECRET_CHECK", "false")
+# s4: the default service hosts ("db", "neo4j") are compose names. Code that
+# reaches for them in a test (a real SessionLocal, the Neo4j driver) would
+# look the names up: the network guard refuses that for Python lookups and
+# cannot see libpq's. Point them at a closed loopback port: refused at once.
+os.environ.setdefault("DATABASE_URL", "postgresql://asm_user:asm_password@127.0.0.1:1/asm_db")
+os.environ.setdefault("NEO4J_URI", "bolt://127.0.0.1:1")
 
 
 import sys as _sys
@@ -116,7 +123,9 @@ def _reset_agent_tenant_context():
 # lands there instead and is refused. In-process TCP connections (and UDP
 # datagrams) to a non-loopback address are refused at the socket. Either
 # fails the test that was running. A test that truly needs the network says
-# so with ``@pytest.mark.allow_network``.
+# so with ``@pytest.mark.allow_network``. s4: lookups of non-loopback names
+# (getaddrinfo, gethostbyname[_ex], gethostbyaddr) are refused and fail the
+# test the same way.
 
 import socket as _socket
 import threading as _threading
@@ -190,6 +199,52 @@ def _guard_sendto(real):
     return sendto
 
 
+# s4: name lookups. A lookup of a non-loopback name is itself a network
+# request (and the first half of a connection); it is refused and recorded
+# like a connection. Loopback names, literal addresses, this machine's own
+# name and the in-process ASGI test client's ``testserver`` are allowed.
+_DNS_ALLOWED = set(_LOOPBACK_NAMES) | {"testserver", "testclient"}
+
+
+def _dns_allowed(host) -> bool:
+    import ipaddress
+
+    if host is None:
+        return True
+    if isinstance(host, (bytes, bytearray)):
+        host = bytes(host).decode("ascii", "replace")
+    name = str(host).strip().strip("[]").split("%", 1)[0].lower().rstrip(".")
+    if not name or name in _DNS_ALLOWED or name.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True  # a literal address: no lookup (connecting to it is guarded)
+
+
+def _guard_lookup(real, kind, *, address_only=False):
+    def lookup(host, *args, **kwargs):
+        if not _net_state["allowed"]:
+            if address_only:
+                # reverse lookups query DNS for any address except loopback
+                blocked = not _is_loopback((host, 0)) and not _dns_allowed_name(host)
+            else:
+                blocked = not _dns_allowed(host)
+            if blocked:
+                _net_record(kind, f"{host!r}")
+                raise _socket.gaierror(_socket.EAI_NONAME,
+                                       f"blocked by the test network guard: lookup of {host!r}")
+        return real(host, *args, **kwargs)
+    lookup._r1_guard = True
+    return lookup
+
+
+def _dns_allowed_name(host) -> bool:
+    name = str(host or "").strip().lower().rstrip(".")
+    return name in _DNS_ALLOWED or name.endswith(".localhost")
+
+
 class _RefusingProxy(_threading.Thread):
     """Answers every proxy request with 403 and records its request line."""
 
@@ -258,6 +313,13 @@ def pytest_configure(config):
         wrapped._r1_guard = True
         setattr(_socket.socket, attr, wrapped)
     _socket.socket.sendto = _guard_sendto(_socket.socket.sendto)
+    try:
+        _DNS_ALLOWED.add(_socket.gethostname().lower())
+    except OSError:
+        pass
+    for attr in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
+        setattr(_socket, attr, _guard_lookup(getattr(_socket, attr), "dns"))
+    _socket.gethostbyaddr = _guard_lookup(_socket.gethostbyaddr, "dns-reverse", address_only=True)
 
 
 @_pytest.fixture(autouse=True)

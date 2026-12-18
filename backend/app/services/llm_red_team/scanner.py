@@ -135,16 +135,35 @@ def _event_hooks(request_hook) -> dict:
     return {"request": [request_hook]} if request_hook is not None else {}
 
 
+def _client_kwargs(request_hook, transport_factory) -> dict:
+    """s4: a client is always held to a scope. Either the caller passes both
+    the per-hop hook and the pinned transport factory (platform routes), or
+    the current ``target_scope.platform_scope`` supplies them (agent tool,
+    scanner worker). With neither, ``PlatformScopeMissing`` is raised before
+    any lookup or request: there is no unscoped fallback."""
+    if request_hook is not None and transport_factory is not None:
+        return {"trust_env": False, "transport": transport_factory(),
+                "event_hooks": _event_hooks(request_hook)}
+    from app.services.target_scope import policy_client_kwargs, require_platform_scope
+
+    kwargs = policy_client_kwargs(require_platform_scope("LLM red team scanner"))
+    if request_hook is not None:
+        kwargs["event_hooks"]["request"].append(request_hook)
+    return kwargs
+
+
+def require_scope(config: "ScanConfig") -> None:
+    """Raise ``PlatformScopeMissing`` unless ``config`` (or the current
+    platform scope) holds the scan to a scope."""
+    _client_kwargs(config.request_hook, config.transport_factory)
+
+
 def _client(timeout, request_hook, transport_factory) -> httpx.AsyncClient:
-    kwargs = {}
-    if transport_factory is not None:
-        kwargs["transport"] = transport_factory()
     return httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=True,
         verify=False,
-        event_hooks=_event_hooks(request_hook),
-        **kwargs,
+        **_client_kwargs(request_hook, transport_factory),
     )
 
 
@@ -342,7 +361,11 @@ async def run_scan(
     2. Send payloads to each endpoint
     3. Analyze responses
     4. Return structured results
+
+    Raises ``target_scope.PlatformScopeMissing`` before anything is sent when
+    neither ``config`` nor the current platform scope holds it to a scope.
     """
+    require_scope(config)
     result = ScanResult(
         target_url=config.target_url,
         scan_started=datetime.utcnow().isoformat(),

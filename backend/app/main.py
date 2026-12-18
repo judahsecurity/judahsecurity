@@ -451,6 +451,7 @@ _run_queue_task = None
 _dreamer_task = None
 _scopesentry_sync_task = None
 _schedule_scope_check_task = None
+_legacy_scope_check_task = None
 
 
 async def _stalled_run_loop():
@@ -531,6 +532,14 @@ async def startup_event():
 
         global _schedule_scope_check_task
         _schedule_scope_check_task = asyncio.create_task(asyncio.to_thread(run_startup_check))
+    # s4: assets tldfinder (before m3) or the Android ingest (before q3)
+    # created in scope for hosts outside the organization's scope are marked
+    # out of scope (never deleted, audited, once per asset); off the event loop.
+    if getattr(settings, "LEGACY_DISCOVERY_SCOPE_STARTUP_CHECK", True):
+        from app.services.legacy_scope_recheck import run_startup_check as _legacy_scope_check
+
+        global _legacy_scope_check_task
+        _legacy_scope_check_task = asyncio.create_task(asyncio.to_thread(_legacy_scope_check))
     # G1: cross-process coordination (Redis when configured; a no-op in memory mode).
     from app.services import coordination
 

@@ -83,6 +83,10 @@ def _hostport(p: PinningProxy) -> str:
 
 # Nuclei protocols that do not use the HTTP proxy and connect by themselves.
 NUCLEI_DIRECT_PROTOCOLS = "tcp,ssl,websocket,javascript"
+# s4: excluded even when every target is a checked address. websocket
+# templates resolve and dial ``{{Hostname}}`` URLs themselves, and javascript
+# templates can open connections to any host the script names.
+NUCLEI_NEVER_DIRECT = "websocket,javascript"
 
 TOOLS: Dict[str, Wiring] = {
     # -- env: the tool's HTTP stack honours the proxy variables -------------------
@@ -103,7 +107,8 @@ TOOLS: Dict[str, Wiring] = {
     # -- flag: the tool ignores (or only partly honours) env proxies --------------
     "nuclei": Wiring(FLAG, flags=lambda p: ["-proxy", p.http_url(), "-ept", NUCLEI_DIRECT_PROTOCOLS],
                      own_proxy_flags=("-p", "-proxy", "-pi", "-proxy-internal"),
-                     note="-proxy; tcp/ssl/websocket/javascript templates excluded (they dial directly)"),
+                     note=("-proxy; tcp/ssl/websocket/javascript templates excluded (they dial "
+                           "directly); s4: tcp/ssl run when every target is a checked address")),
     "httpx": Wiring(FLAG, flags=lambda p: ["-http-proxy", p.http_url()],
                     own_proxy_flags=("-http-proxy", "-proxy"), note="ProjectDiscovery httpx -http-proxy"),
     "pd-httpx": Wiring(FLAG, flags=lambda p: ["-http-proxy", p.http_url()],
@@ -297,11 +302,22 @@ class EgressJob:
             if self._closed:
                 raise EgressRefused("the job has ended; its egress proxy is closed")
             if self._proxy is None:
+                # s4: chain to the configured upstream proxy; a setting that
+                # cannot be used refuses every connection (never direct).
+                from app.services.cli_egress_proxy import upstream_from_settings
+
+                upstream, upstream_error = None, ""
+                try:
+                    upstream = upstream_from_settings()
+                except ValueError as exc:
+                    upstream_error = str(exc)
+                    logger.warning("cli egress (%s): %s", self.label, exc)
                 self._proxy = PinningProxy(
                     self.policy,
                     max_connections=int(_setting("CLI_EGRESS_MAX_CONNECTIONS", 64)),
                     idle_timeout=_setting("CLI_EGRESS_IDLE_SECONDS", 120),
-                    lifetime=_setting("CLI_EGRESS_MAX_LIFETIME_SECONDS", 6 * 3600)).start()
+                    lifetime=_setting("CLI_EGRESS_MAX_LIFETIME_SECONDS", 6 * 3600),
+                    upstream=upstream, upstream_error=upstream_error).start()
             return self._proxy
 
     @property
@@ -412,9 +428,161 @@ def wire(argv: Sequence[str]) -> List[str]:
     if mode != FLAG:
         return argv
     proxy = egress.proxy()
-    flags = entry.flags(proxy)
     prefix_len = len(argv) - len(effective_argv(argv)) + 1
+    if tool == "nuclei":
+        return _wire_nuclei(argv, prefix_len, proxy, egress)
+    flags = entry.flags(proxy)
     return argv[:prefix_len] + flags + argv[prefix_len:]
+
+
+# ---------------------------------------------------------------------------
+# nuclei: tcp / ssl templates on checked addresses (s4)
+# ---------------------------------------------------------------------------
+
+_NUCLEI_EXCLUDE = ("-ept", "-exclude-type")
+_NUCLEI_TYPE = ("-pt", "-type")
+_NUCLEI_TARGET_FILES = ("-l", "-list")
+_NUCLEI_TARGET_VALUES = ("-u", "-target")
+_NUCLEI_ALL_DIRECT = tuple(NUCLEI_DIRECT_PROTOCOLS.split(","))
+
+
+def nuclei_network_on_addresses() -> bool:
+    try:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "CLI_EGRESS_NUCLEI_NETWORK_TEMPLATES", True))
+    except Exception:
+        return True
+
+
+def _nuclei_occurrences(rest: Sequence[str], names: Iterable[str]) -> List[Tuple[int, int, List[str]]]:
+    """``(start, length, values)`` of every occurrence of a comma-list flag."""
+    names = set(names)
+    out = []
+    i = 0
+    while i < len(rest):
+        name, eq, attached = str(rest[i]).partition("=")
+        if name in names:
+            if eq:
+                out.append((i, 1, [v.strip().lower() for v in attached.split(",") if v.strip()]))
+            elif i + 1 < len(rest):
+                out.append((i, 2, [v.strip().lower() for v in rest[i + 1].split(",") if v.strip()]))
+                i += 1
+            else:
+                out.append((i, 1, []))
+        i += 1
+    return out
+
+
+def nuclei_direct_protocols(argv: Sequence[str]) -> set:
+    """Protocols of ``_NUCLEI_ALL_DIRECT`` a nuclei argv may still run. Read
+    pessimistically, whatever nuclei does with repeated flags: a protocol
+    counts as excluded only when every ``-ept`` names it, and as selected
+    when any ``-pt`` does."""
+    rest = effective_argv(argv)[1:]
+    excludes = [set(v) for _s, _n, v in _nuclei_occurrences(rest, _NUCLEI_EXCLUDE)]
+    excluded = set.intersection(*excludes) if excludes else set()
+    types = _nuclei_occurrences(rest, _NUCLEI_TYPE)
+    selected = set().union(*(set(v) for _s, _n, v in types)) if types else set(_NUCLEI_ALL_DIRECT)
+    if "network" in selected:  # the template section name of tcp templates
+        selected.add("tcp")
+    return {p for p in _NUCLEI_ALL_DIRECT if p in selected and p not in excluded}
+
+
+def _nuclei_targets(rest: Sequence[str]) -> Tuple[List[str], Optional[str]]:
+    targets: List[str] = []
+    i = 0
+    while i < len(rest):
+        name, eq, attached = str(rest[i]).partition("=")
+        if name in _NUCLEI_TARGET_FILES or name in _NUCLEI_TARGET_VALUES:
+            value = attached if eq else (rest[i + 1] if i + 1 < len(rest) else "")
+            if not eq:
+                i += 1
+            if name in _NUCLEI_TARGET_FILES:
+                try:
+                    if os.path.getsize(value) > _MAX_TARGET_FILE:
+                        return [], f"the target file {value} is too large to check"
+                    with open(value, "r", encoding="utf-8", errors="replace") as fh:
+                        targets += [ln.strip() for ln in fh
+                                    if ln.strip() and not ln.strip().startswith("#")]
+                except OSError:
+                    return [], f"the target file {value} cannot be read to check it"
+            else:
+                targets += [v.strip() for v in value.split(",") if v.strip()]
+        i += 1
+    return targets, None
+
+
+def nuclei_address_targets_problem(argv: Sequence[str], egress: "EgressJob") -> Optional[str]:
+    """Why nuclei's tcp / ssl templates may not run on this argv's targets
+    (None: every target is an IP, ``ip:port`` or in-scope range this job
+    checked). tcp / ssl templates dial their target themselves, so they are
+    held only when nuclei is given no name to resolve."""
+    targets, problem = _nuclei_targets(effective_argv(argv)[1:])
+    if problem:
+        return problem
+    if not targets:
+        return "no target list to check (stdin or resume input)"
+    proxy = egress.proxy()
+    for target in targets:
+        text = target.split("://", 1)[1].split("/", 1)[0] if "://" in target else target
+        address = _is_address(text)
+        if address is None:
+            return f"the target {target[:200]} is a name, not a checked address"
+        if "/" in address:
+            why = egress.policy.refusal(address)
+            if why:
+                return f"the range {address} is refused ({why})"
+            continue
+        try:
+            proxy.admit(address, 1)
+        except Refused as exc:
+            return f"the target {address} is refused ({exc})"
+    return None
+
+
+def _wire_nuclei(argv: List[str], prefix_len: int, proxy: PinningProxy,
+                 egress: "EgressJob") -> List[str]:
+    """nuclei gets ``-proxy`` and one ``-ept``: the caller's exclusions plus
+    tcp/ssl/websocket/javascript, or only websocket/javascript when every
+    target is a checked address (then tcp / ssl templates dial exactly those
+    addresses: s4)."""
+    head, rest = argv[:prefix_len], argv[prefix_len:]
+    found = _nuclei_occurrences(rest, _NUCLEI_EXCLUDE)
+    excluded: List[str] = []
+    for _start, _n, values in found:
+        excluded += [v for v in values if v not in excluded]
+    drop = set()
+    for start, n, _values in found:
+        drop.update(range(start, start + n))
+    rest = [t for k, t in enumerate(rest) if k not in drop]
+    held = (nuclei_network_on_addresses()
+            and nuclei_address_targets_problem(head + rest, egress) is None)
+    required = NUCLEI_NEVER_DIRECT if held else NUCLEI_DIRECT_PROTOCOLS
+    for value in required.split(","):
+        if value not in excluded:
+            excluded.append(value)
+    order = [p for p in NUCLEI_DIRECT_PROTOCOLS.split(",") if p in excluded]
+    order += [p for p in excluded if p not in order]
+    return head + ["-proxy", proxy.http_url(), "-ept", ",".join(order)] + rest
+
+
+def nuclei_launch_problem(argv: Sequence[str], egress: "EgressJob") -> Optional[str]:
+    """At launch (``apply_env``): websocket / javascript templates never run
+    in a job, and tcp / ssl templates only on checked addresses."""
+    direct = nuclei_direct_protocols(argv)
+    never = sorted(direct & set(NUCLEI_NEVER_DIRECT.split(",")))
+    if never:
+        return (f"{','.join(never)} templates dial directly and cannot be held to the scope "
+                "(exclude them with -ept, or use cli_egress.wire)")
+    if direct & {"tcp", "ssl"}:
+        if not nuclei_network_on_addresses():
+            return "tcp / ssl templates are off (CLI_EGRESS_NUCLEI_NETWORK_TEMPLATES)"
+        problem = nuclei_address_targets_problem(argv, egress)
+        if problem:
+            return (f"tcp / ssl templates dial their targets directly; {problem}. "
+                    "Exclude them with -ept tcp,ssl or give checked addresses")
+    return None
 
 
 def refuse_message(tool: str) -> str:
@@ -453,6 +621,10 @@ def apply_env(command: Any, env: Dict[str, str]) -> Dict[str, str]:
     proxy = egress.proxy()
     if mode == FLAG and proxy.http_url() not in argv and proxy.credential not in argv:
         raise EgressRefused(f"{tool}: launched without the job's proxy flag (use cli_egress.wire)")
+    if tool == "nuclei":
+        problem = nuclei_launch_problem(argv, egress)
+        if problem:
+            raise EgressRefused(f"nuclei: {problem}")
     if mode == ENV and own:
         raise EgressRefused(f"{tool}: its own proxy option {own} is not allowed while CLI egress "
                             "pinning holds scanners to the scope")
@@ -753,6 +925,64 @@ async def apin_targets(targets: Iterable[str]):
     return await asyncio.to_thread(ctx.run, pin_targets, list(targets))
 
 
+def pin_network_targets(targets: Iterable[str]) -> Tuple[List[str], Dict[str, List[str]], List[str]]:
+    """Blocking. Targets for a nuclei tcp / ssl pass (s4): each name (bare,
+    ``host:port`` or URL) resolved once through the job's pinner and replaced
+    by its checked addresses, an explicit port kept (``ip:port`` /
+    ``[v6]:port``); IP and range targets kept when the policy allows them.
+    ``(targets, address -> names, refused)``. Without a job: unchanged."""
+    from urllib.parse import urlsplit
+
+    egress = current()
+    items = [str(t).strip() for t in targets if str(t).strip()]
+    if egress is None:
+        return items, {}, []
+    proxy = egress.proxy()
+    out: List[str] = []
+    names: Dict[str, List[str]] = {}
+    refused: List[str] = []
+    for target in items:
+        cidr = _is_address(target) if "://" not in target and "/" in target else None
+        if cidr is not None:
+            why = egress.policy.refusal(cidr)
+            if why:
+                refused.append(f"{cidr}: {why}")
+            elif cidr not in out:
+                out.append(cidr)
+            continue
+        try:
+            parts = urlsplit(target if "://" in target else f"//{target}")
+            host, port = (parts.hostname or "").lower(), parts.port
+        except ValueError:
+            refused.append(f"{target[:200]}: not a host, URL or address")
+            continue
+        if not host:
+            refused.append(f"{target[:200]}: no host")
+            continue
+        try:
+            addresses, _name = proxy.admit(host, port or 443)
+        except Refused as exc:
+            refused.append(f"{host}: {exc}")
+            continue
+        for address in addresses:
+            text = address if port is None else (
+                f"[{address}]:{port}" if ":" in address else f"{address}:{port}")
+            if _is_address(host) is None:
+                names.setdefault(address, [])
+                if host not in names[address]:
+                    names[address].append(host)
+            if text not in out:
+                out.append(text)
+    return out, names, refused
+
+
+async def apin_network_targets(targets: Iterable[str]):
+    import asyncio
+
+    ctx = contextvars.copy_context()
+    return await asyncio.to_thread(ctx.run, pin_network_targets, list(targets))
+
+
 def _register_package_hook() -> None:
     """asm_scanner_core launches (ZAP, nerva, prowler, ...) get the same check."""
     try:
@@ -768,4 +998,6 @@ _register_package_hook()
 __all__ = ["ADDRESSES", "ALL_MODES", "DNS_ONLY", "ENV", "EgressJob", "EgressRefused", "FLAG", "LOCAL",
            "NETWORK_MODES", "PinnedArgv", "REFUSE", "THIRD_PARTY", "TOOLS", "Wiring", "apin_argv",
            "apin_targets", "apply_env", "current", "vouch", "effective_argv", "enabled", "job", "mode_for",
-           "org_job", "pin_argv", "pin_targets", "scope_job", "tool_of", "wire", "wiring_table"]
+           "org_job", "pin_argv", "pin_targets", "scope_job", "tool_of", "wire", "wiring_table",
+           "NUCLEI_NEVER_DIRECT", "apin_network_targets", "nuclei_address_targets_problem",
+           "nuclei_direct_protocols", "nuclei_launch_problem", "pin_network_targets"]

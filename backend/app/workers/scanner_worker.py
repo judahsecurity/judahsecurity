@@ -7138,7 +7138,12 @@ class ScannerWorker:
                 except Exception:
                     pass
 
-            scan_result = await run_scan(scan_config, progress_callback=progress_cb)
+            # s4: the scanner refuses without a scope; this job's requests are
+            # held to the organization's scope (pinned, every hop checked).
+            from app.services.target_scope import platform_scope as _platform_scope
+
+            with _platform_scope(await _org_platform_scope(organization_id)):
+                scan_result = await run_scan(scan_config, progress_callback=progress_cb)
 
             created = 0
             sev_map = {

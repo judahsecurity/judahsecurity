@@ -121,23 +121,24 @@ class ChatbotDetectionService:
         self.user_agent = user_agent
 
     async def detect_url(self, url: str, render: bool = False, scope=None) -> ChatbotDetectionResult:
-        """With ``scope`` (m3, ``target_scope.OrgTargetScope``) every hop must be
-        in the organization's scope and connections go to the checked address;
-        the headless-browser render is skipped then, because browser
-        connections cannot be pinned the same way."""
-        result = ChatbotDetectionResult(url=url)
-        from app.services.target_scope import scoped_client_kwargs
+        """Every hop must pass the fetch policy and connections go to the
+        checked address. ``scope`` is an ``OrgTargetScope`` or ``FetchPolicy``;
+        without one the current ``target_scope.platform_scope`` applies, and
+        with neither the call raises ``PlatformScopeMissing`` before anything
+        is resolved or sent (s4: no unscoped fallback). The headless-browser
+        render is always skipped: browser connections cannot be pinned."""
+        from app.services.target_scope import policy_client_kwargs, resolve_fetch_policy
 
-        client_kwargs = scoped_client_kwargs(scope)
-        if scope is not None:
-            render = False
+        policy = resolve_fetch_policy(scope, service="chatbot detection")
+        result = ChatbotDetectionResult(url=url)
+        render = False
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=True,
                 verify=False,
                 headers={"User-Agent": self.user_agent},
-                **client_kwargs,
+                **policy_client_kwargs(policy),
             ) as client:
                 response = await client.get(url)
             result.detections.extend(self.detect_html(response.text, source="static_html"))

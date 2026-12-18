@@ -545,12 +545,42 @@ def dns_pin_status() -> dict:
     return out
 
 
-def _pipe(a, b, idle: float = 60.0) -> None:
-    import select
+def _poll_ready(items, timeout, writable=False):
+    """``select.select`` for a few descriptors, without select's FD_SETSIZE
+    limit (s4): in a long-lived process a descriptor numbered 1024 or more
+    made ``select`` raise ``ValueError``, which ended the loop as if the peer
+    had gone. ``(ready, errored)`` in input order; ``timeout`` in seconds
+    (None blocks). A closed descriptor raises as ``select`` would."""
+    import errno as _errno
+    import select as _select
 
+    poller = _select.poll()
+    mask = _select.POLLOUT if writable else (_select.POLLIN | _select.POLLPRI)
+    fds = []
+    for item in items:
+        fd = item if isinstance(item, int) else item.fileno()
+        if fd < 0:
+            raise ValueError("file descriptor cannot be a negative integer")
+        fds.append(fd)
+        poller.register(fd, mask)
+    wait = None if timeout is None else max(0, int(timeout * 1000 + 0.999))
+    events = dict(poller.poll(wait))
+    ready, errored = [], []
+    for item, fd in zip(items, fds):
+        ev = events.get(fd, 0)
+        if ev & _select.POLLNVAL:
+            raise OSError(_errno.EBADF, "bad file descriptor")
+        if ev & _select.POLLERR:
+            errored.append(item)
+        if ev & (mask | _select.POLLHUP | _select.POLLERR):
+            ready.append(item)
+    return ready, errored
+
+
+def _pipe(a, b, idle: float = 60.0) -> None:
     last = time.time()
     while time.time() - last < idle:
-        readable, _, _ = select.select([a, b], [], [], 5)
+        readable, _ = _poll_ready([a, b], 5)
         for sock in readable:
             data = sock.recv(65536)
             if not data:

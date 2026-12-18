@@ -1113,6 +1113,22 @@ class Settings(BaseSettings):
     CLI_EGRESS_MAX_CONNECTIONS: int = 64
     CLI_EGRESS_IDLE_SECONDS: int = 120
     CLI_EGRESS_MAX_LIFETIME_SECONDS: int = 6 * 3600
+    # s4: reach checked destinations through an upstream HTTP proxy (a
+    # corporate egress proxy): "" = direct; "http://[user:pass@]host:port";
+    # "env" = the backend's HTTPS_PROXY/HTTP_PROXY; "assessment" =
+    # AEGIS_ASSESSMENT_PROXY_URL. The pinning proxy still checks scope and
+    # never-list and pins the address; it sends CONNECT <checked-ip>:<port>.
+    CLI_EGRESS_UPSTREAM_PROXY: str = ""
+    # s4: CONNECT by name and let the upstream resolve (for networks where
+    # the backend cannot resolve public names). Weaker: the name is still
+    # scope-checked but the address the upstream picks is not judged.
+    CLI_EGRESS_UPSTREAM_RESOLVE: bool = False
+    # s4: nuclei tcp ("network") and ssl templates run inside a CLI egress
+    # job when every target is a checked address (nuclei dials exactly those
+    # IP:port); platform nuclei scans add a tcp/ssl pass on the pinned
+    # addresses of their name targets. websocket and javascript templates
+    # stay excluded. Off: r2's behaviour (all four excluded in jobs).
+    CLI_EGRESS_NUCLEI_NETWORK_TEMPLATES: bool = True
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.
@@ -1256,6 +1272,11 @@ class Settings(BaseSettings):
     # m3: at API startup, re-check scan schedules' explicit targets against
     # their organization's scope and flag (never delete) out-of-scope ones.
     SCAN_SCHEDULE_SCOPE_STARTUP_CHECK: bool = True
+    # s4: at API startup, re-check (once per asset) in-scope assets that
+    # tldfinder (before m3) or the Android ingest (before q3) created, against
+    # the organization's scope without their own coverage; out-of-scope ones
+    # are marked in_scope=False with a reason (never deleted, audited).
+    LEGACY_DISCOVERY_SCOPE_STARTUP_CHECK: bool = True
     # s3: agent runs stay inside the organization's approved scope
     # (app/services/target_scope.py): a run's scope keeps only hosts the org
     # scope covers (approved scope requests and target-gate exemptions are the
