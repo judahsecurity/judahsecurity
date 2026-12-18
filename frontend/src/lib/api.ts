@@ -1287,11 +1287,63 @@ export interface IdentityMatrixCell {
     baseline_evidence_id?: string; actor_evidence_id?: string; role_needed?: string;
     reason?: string; leaked_fields?: string[]; at?: string;
   } | null;
+  /** s5: what an analyst may do with this cell now, and what analysts did. */
+  actions?: IdentityMatrixCellAction[];
+  analyst_actions?: { action: IdentityMatrixCellAction; by: string; reason: string; from: string; at?: number }[];
+}
+
+/** s5: analyst action on one identity-matrix cell. */
+export type IdentityMatrixCellAction = 'skip' | 'reopen' | 'requeue';
+
+export interface IdentityMatrixCellActionResult {
+  ok: boolean;
+  session_id: string;
+  cell_id: string;
+  action: IdentityMatrixCellAction;
+  applied: 'next_turn' | 'snapshot';
+  queued?: boolean;
+  message?: string;
+}
+
+/** s5: one finding of a run, for the run page findings table. */
+export interface RunFindingRow {
+  id: number;
+  title: string;
+  severity: string;
+  status: string;
+  verification_level: string | null;
+  poe_level: number | null;
+  confirmed: boolean;
+  invalid: boolean;
+  created_here: boolean;
+  retested_here: boolean;
+  asset: string | null;
+  created_at: string | null;
+  report_draft: {
+    state: 'none' | 'draft' | 'accepted' | 'discarded';
+    stale: boolean | null;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+  };
+}
+
+/** s5: a traffic-analyzer result saved to a run. */
+export interface SavedAnalyzerResult {
+  id: number;
+  session_id: string;
+  analyzer: TrafficAnalyzerName;
+  title: string;
+  params: Record<string, unknown>;
+  summary: string;
+  created_by: string;
+  created_at: string | null;
+  result?: Record<string, unknown>;
 }
 
 export interface IdentityMatrixView {
   session_id: string;
   source: 'live' | 'snapshot' | 'none';
+  running?: boolean;
   enabled: boolean;
   actors: string[];
   roster: { name: string; host: string; role: string; tenant: string; status: string; reason: string }[];
@@ -6827,8 +6879,8 @@ class ApiClient {
     }
   }
 
-  /** n3: the run report as a self-contained HTML file or a PDF (Blob for download). */
-  async downloadRunReport(sessionId: string, format: 'html' | 'pdf'): Promise<Blob> {
+  /** n3/s5: the run report as a self-contained HTML file, a PDF or a Word file (Blob for download). */
+  async downloadRunReport(sessionId: string, format: 'html' | 'pdf' | 'docx'): Promise<Blob> {
     try {
       const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/report`, {
         params: { format, download: 1 }, responseType: 'blob', timeout: 180000,
@@ -6848,6 +6900,50 @@ class ApiClient {
   /** n3: operations x actors grid of the run's identity matrix. */
   async getAgentIdentityMatrix(sessionId: string): Promise<IdentityMatrixView> {
     return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/identity-matrix`)).data;
+  }
+
+  /** s5: skip (with a reason), reopen or re-queue one identity-matrix cell (analyst). */
+  async identityMatrixCellAction(sessionId: string, cellId: string, action: IdentityMatrixCellAction,
+                                 reason = ''): Promise<IdentityMatrixCellActionResult> {
+    return (await this.client.post(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/identity-matrix/cells/${encodeURIComponent(cellId)}/action`,
+      { action, reason })).data;
+  }
+
+  /** s5: the findings this run filed or retested. */
+  async getRunFindings(sessionId: string): Promise<{ session_id: string; total: number; truncated: boolean; findings: RunFindingRow[] }> {
+    return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/findings`)).data;
+  }
+
+  /** s5: re-run an analyzer server-side and save its output to the run (analyst). */
+  async saveAgentAnalyzerResult(sessionId: string, analyzer: TrafficAnalyzerName,
+                                params: TrafficAnalyzerParams & { title?: string }): Promise<SavedAnalyzerResult> {
+    const split = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean) : []);
+    const body = analyzer === 'blind_diff'
+      ? { analyzer, title: params.title ?? '', baseline_ids: split(params.baseline_ids),
+          probe_ids: split(params.probe_ids), false_ids: split(params.false_ids), canary: params.canary ?? '' }
+      : { analyzer, title: params.title ?? '', host: params.host ?? '', limit: params.limit };
+    return (await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/analyzer-results`, body,
+      { timeout: 120000 })).data;
+  }
+
+  async listAgentAnalyzerResults(sessionId: string): Promise<{ session_id: string; results: SavedAnalyzerResult[] }> {
+    return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/analyzer-results`)).data;
+  }
+
+  async getAgentAnalyzerResult(sessionId: string, resultId: number): Promise<SavedAnalyzerResult> {
+    return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/analyzer-results/${resultId}`)).data;
+  }
+
+  async deleteAgentAnalyzerResult(sessionId: string, resultId: number): Promise<{ ok: boolean; deleted: number }> {
+    return (await this.client.delete(`/agent/sessions/${encodeURIComponent(sessionId)}/analyzer-results/${resultId}`)).data;
+  }
+
+  /** s5: attach a saved result to one of the run's findings as an evidence note (analyst). */
+  async attachAgentAnalyzerResult(sessionId: string, resultId: number, findingId: number, note = '') {
+    return (await this.client.post(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/analyzer-results/${resultId}/attach`,
+      { finding_id: findingId, note })).data as { ok: boolean; finding_id: number; evidence_notes: number };
   }
 
   /** n3: run one read-only analyzer over the run's recorded traffic (sends no traffic). */

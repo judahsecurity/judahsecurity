@@ -401,6 +401,18 @@ def _accept_command(session_id: str, command: Dict[str, Any]) -> Dict[str, Any]:
             raise LookupError("work item not found")
         if item["state"] in (STATE_PROVEN, STATE_KILLED, STATE_RUNNING):
             raise ValueError(f"work item is {item['state']}; only queued work can be delayed")
+    elif kind == "matrix_cell":
+        # s5: analyst identity-matrix action, checked against the live brain
+        # here (the owner process) and again when the think turn applies it.
+        from app.services.agent import identity_matrix_actions as matrix_actions
+
+        brain = _live_brain(session_id, view.get("organization_id"))
+        if brain is not None:
+            matrix_actions.check_action(matrix_actions.find_cell(brain, item_id),
+                                        str(command.get("action") or ""),
+                                        str(command.get("reason") or ""))
+        elif str(command.get("action") or "") not in matrix_actions.ACTIONS:
+            raise ValueError("unknown action")
     else:
         raise ValueError("unknown command")
     with _lock:
@@ -411,6 +423,20 @@ def _accept_command(session_id: str, command: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError("too many queued work commands for this run")
         queue.append(dict(command, queued_at=now()))
     return {"queued": True, "item": item}
+
+
+def _live_brain(session_id: str, organization_id: Any) -> Optional[Dict[str, Any]]:
+    """The run's in-process engagement brain (owner process only), or None."""
+    if organization_id is None:
+        return None
+    try:
+        from app.services.agent import traffic_workbench as tw
+
+        bucket = tw.live_bucket(int(organization_id), session_id)
+    except Exception:
+        return None
+    brain = bucket.get("_engagement_brain") if isinstance(bucket, dict) else None
+    return brain if isinstance(brain, dict) else None
 
 
 def queue_command(session_id: str, command: Dict[str, Any]) -> Dict[str, Any]:
@@ -463,6 +489,15 @@ def apply_commands(session_id: Optional[str], brain: Optional[Dict[str, Any]], *
                                       by=str(cmd.get("by") or ""))
                 result.update(ok=True, message=f"re-queued '{item['title'][:120]}' "
                                                f"({item['specialist']}), state {item['state']}")
+            elif kind == "matrix_cell":
+                from app.services.agent import identity_matrix_actions as matrix_actions
+
+                action = str(cmd.get("action") or "")
+                cell = matrix_actions.apply_action(working, item_id, action,
+                                                   reason=str(cmd.get("reason") or ""),
+                                                   by=str(cmd.get("by") or ""))
+                result.update(ok=True, action=action,
+                              message=matrix_actions.result_message(cell, action))
             elif kind == "schedule":
                 item = schedule_in_brain(working, item_id, float(cmd.get("not_before") or 0.0))
                 result.update(ok=True, message=(
@@ -482,6 +517,13 @@ def commands_note(results: List[Dict[str, Any]]) -> str:
     for r in results:
         mark = "ok" if r.get("ok") else "refused"
         lines.append(f"  - {r.get('kind')} {r.get('item_id')}: {mark}: {r.get('message', '')}")
+    if any(r.get("ok") and r.get("kind") == "matrix_cell" and r.get("action") == "skip"
+           for r in results):
+        lines.append("Analyst-skipped identity-matrix cells are closed: do not test them.")
+    if any(r.get("ok") and r.get("kind") == "matrix_cell" and r.get("action") in ("reopen", "requeue")
+           for r in results):
+        lines.append("Reopened or re-queued identity-matrix cells are open again: test them "
+                     "(the matrix auto-replay picks up re-queued cells).")
     if any(r.get("ok") and r.get("kind") == "rerun" for r in results):
         lines.append("Re-queued items are ready: dispatch fireteam_dispatch(specialists='auto') "
                      "before concluding the run.")

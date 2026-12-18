@@ -112,8 +112,15 @@ def _session_findings(db: Any, organization_id: int, session_id: str, *, limit: 
     """Agent findings of one session (metadata.session_id), newest first."""
     from app.models.vulnerability import Vulnerability
 
-    rows = _finding_query(db, organization_id).filter(Vulnerability.detected_by == "agent") \
-        .order_by(Vulnerability.id.desc()).limit(limit).all()
+    from sqlalchemy import String, cast
+
+    # s5: narrow by the session id in SQL before the limit. Filtering the
+    # newest ``limit`` agent findings of the whole organization afterwards
+    # dropped every finding of a run once the org had more newer findings.
+    rows = _finding_query(db, organization_id).filter(
+        Vulnerability.detected_by == "agent",
+        cast(Vulnerability.metadata_, String).contains(str(session_id)),
+    ).order_by(Vulnerability.id.desc()).limit(limit).all()
     return [(v, a) for v, a in rows if str((v.metadata_ or {}).get("session_id") or "") == session_id]
 
 

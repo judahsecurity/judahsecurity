@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { FlaskConical, Loader2, Play } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Eye, FlaskConical, Link2, Loader2, Play, Save, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,8 +10,11 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { api, getApiErrorMessage, type TrafficAnalyzerName } from "@/lib/api";
+import {
+  api, getApiErrorMessage, type RunFindingRow, type SavedAnalyzerResult, type TrafficAnalyzerName,
+} from "@/lib/api";
 import { useT } from "@/i18n";
+import { useAuth } from "@/store/auth";
 
 type Key = Parameters<ReturnType<typeof useT>>[0];
 type Row = Record<string, unknown>;
@@ -76,7 +79,103 @@ export function TrafficAnalyzersPanel({ sessionId }: { sessionId: string }) {
   const [limit, setLimit] = useState("");
   const [ids, setIds] = useState({ baseline_ids: "", probe_ids: "", false_ids: "", canary: "" });
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ analyzer: TrafficAnalyzerName; data: Row } | null>(null);
+  const [result, setResult] = useState<{ analyzer: TrafficAnalyzerName; data: Row; savedId?: number } | null>(null);
+  const { user } = useAuth();
+  const readOnly = !!user && !user.is_superuser && user.role !== "admin" && user.role !== "analyst";
+  const [title, setTitle] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<SavedAnalyzerResult[]>([]);
+  const [savedBusy, setSavedBusy] = useState<string>("");
+  const [pendingDelete, setPendingDelete] = useState<number | null>(null);
+  const [attachFor, setAttachFor] = useState<number | null>(null);
+  const [findings, setFindings] = useState<RunFindingRow[] | null>(null);
+  const [findingId, setFindingId] = useState("");
+  const [attachNote, setAttachNote] = useState("");
+
+  const loadSaved = useCallback(async () => {
+    try {
+      setSaved((await api.listAgentAnalyzerResults(sessionId)).results);
+    } catch {
+      /* keep the last list */
+    }
+  }, [sessionId]);
+
+  useEffect(() => { loadSaved(); }, [loadSaved]);
+
+  const currentParams = () => (analyzer === "blind_diff"
+    ? { ...ids }
+    : { host: host.trim(), limit: Number(limit) > 0 ? Math.min(200, Math.round(Number(limit))) : undefined });
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const row = await api.saveAgentAnalyzerResult(sessionId, analyzer, { ...currentParams(), title: title.trim() });
+      if (row.result) setResult({ analyzer: row.analyzer, data: row.result, savedId: row.id });
+      setTitle("");
+      toast({ title: t("trafficAnalyzers.saved") });
+      await loadSaved();
+    } catch (err) {
+      toast({ variant: "destructive", title: t("trafficAnalyzers.saveFailed"), description: getApiErrorMessage(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const view = async (id: number) => {
+    setSavedBusy(`view-${id}`);
+    try {
+      const row = await api.getAgentAnalyzerResult(sessionId, id);
+      setAnalyzer(row.analyzer);
+      setResult({ analyzer: row.analyzer, data: row.result ?? {}, savedId: row.id });
+    } catch (err) {
+      toast({ variant: "destructive", title: t("trafficAnalyzers.failed"), description: getApiErrorMessage(err) });
+    } finally {
+      setSavedBusy("");
+    }
+  };
+
+  const remove = async (id: number) => {
+    setSavedBusy(`delete-${id}`);
+    try {
+      await api.deleteAgentAnalyzerResult(sessionId, id);
+      setPendingDelete(null);
+      if (result?.savedId === id) setResult(null);
+      toast({ title: t("trafficAnalyzers.deleted") });
+      await loadSaved();
+    } catch (err) {
+      toast({ variant: "destructive", title: t("trafficAnalyzers.deleteFailed"), description: getApiErrorMessage(err) });
+    } finally {
+      setSavedBusy("");
+    }
+  };
+
+  const openAttach = async (id: number) => {
+    setAttachFor(id);
+    setFindingId("");
+    setAttachNote("");
+    if (findings === null) {
+      try {
+        setFindings((await api.getRunFindings(sessionId)).findings);
+      } catch (err) {
+        setFindings([]);
+        toast({ variant: "destructive", title: t("trafficAnalyzers.findingsFailed"), description: getApiErrorMessage(err) });
+      }
+    }
+  };
+
+  const attach = async () => {
+    if (attachFor === null || !findingId) return;
+    setSavedBusy(`attach-${attachFor}`);
+    try {
+      await api.attachAgentAnalyzerResult(sessionId, attachFor, Number(findingId), attachNote.trim());
+      toast({ title: t("trafficAnalyzers.attached", { id: findingId }) });
+      setAttachFor(null);
+    } catch (err) {
+      toast({ variant: "destructive", title: t("trafficAnalyzers.attachFailed"), description: getApiErrorMessage(err) });
+    } finally {
+      setSavedBusy("");
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -92,10 +191,7 @@ export function TrafficAnalyzersPanel({ sessionId }: { sessionId: string }) {
   const run = async () => {
     setBusy(true);
     try {
-      const params = analyzer === "blind_diff"
-        ? { ...ids }
-        : { host: host.trim(), limit: Number(limit) > 0 ? Math.min(200, Math.round(Number(limit))) : undefined };
-      const out = await api.runAgentTrafficAnalyzer(sessionId, analyzer, params);
+      const out = await api.runAgentTrafficAnalyzer(sessionId, analyzer, currentParams());
       setResult({ analyzer, data: out.result });
     } catch (err) {
       toast({ variant: "destructive", title: t("trafficAnalyzers.failed"), description: getApiErrorMessage(err) });
@@ -168,6 +264,21 @@ export function TrafficAnalyzersPanel({ sessionId }: { sessionId: string }) {
           <p className="rounded-md border border-destructive/50 p-2 text-destructive" role="alert">
             {String(data.error || t("trafficAnalyzers.failed"))}
           </p>
+        )}
+        {data && ok && !readOnly && result?.savedId === undefined && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Input className="h-8 w-64 text-xs" value={title} maxLength={200}
+              placeholder={t("trafficAnalyzers.titlePlaceholder")} aria-label={t("trafficAnalyzers.titlePlaceholder")}
+              onChange={(e) => setTitle(e.target.value)} />
+            <Button size="sm" variant="outline" className="h-8" disabled={saving} onClick={save}
+              title={t("trafficAnalyzers.saveHint")}>
+              {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />}
+              {t("trafficAnalyzers.save")}
+            </Button>
+          </div>
+        )}
+        {data && result?.savedId !== undefined && (
+          <p className="text-muted-foreground">{t("trafficAnalyzers.showingSaved", { id: result.savedId })}</p>
         )}
         {data && ok && (
           <div className="space-y-2">
@@ -245,6 +356,81 @@ export function TrafficAnalyzersPanel({ sessionId }: { sessionId: string }) {
             </details>
           </div>
         )}
+
+        <div className="space-y-1 border-t pt-2">
+          <p className="font-medium">{t("trafficAnalyzers.savedTitle")}</p>
+          {saved.length === 0 ? (
+            <p className="text-muted-foreground">{t("trafficAnalyzers.savedEmpty")}</p>
+          ) : (
+            <ul className="space-y-1">
+              {saved.map((row) => (
+                <li key={row.id} className="rounded-md border p-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="h-5 text-[10px]">
+                      {t(ANALYZERS.find((a) => a.id === row.analyzer)?.label ?? "trafficAnalyzers.analyzer")}
+                    </Badge>
+                    <span className="min-w-0 flex-1 break-words">{row.title || row.summary}</span>
+                    <span className="text-muted-foreground">{row.created_by}</span>
+                    <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={savedBusy === `view-${row.id}`}
+                      onClick={() => view(row.id)}>
+                      {savedBusy === `view-${row.id}` ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Eye className="mr-1 h-3 w-3" />}
+                      {t("trafficAnalyzers.view")}
+                    </Button>
+                    {!readOnly && (
+                      <>
+                        <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => openAttach(row.id)}>
+                          <Link2 className="mr-1 h-3 w-3" /> {t("trafficAnalyzers.attach")}
+                        </Button>
+                        {pendingDelete === row.id ? (
+                          <Button size="sm" variant="destructive" className="h-6 px-2 text-[11px]"
+                            disabled={savedBusy === `delete-${row.id}`} onClick={() => remove(row.id)}>
+                            {savedBusy === `delete-${row.id}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                            {t("trafficAnalyzers.confirmDelete")}
+                          </Button>
+                        ) : (
+                          <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]"
+                            aria-label={t("trafficAnalyzers.delete")} title={t("trafficAnalyzers.delete")}
+                            onClick={() => setPendingDelete(row.id)}>
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {row.title && <p className="mt-0.5 break-words text-muted-foreground">{row.summary}</p>}
+                  {attachFor === row.id && (
+                    <div className="mt-2 flex flex-wrap items-end gap-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-muted-foreground">{t("trafficAnalyzers.finding")}</span>
+                        <select className={SELECT} value={findingId} onChange={(e) => setFindingId(e.target.value)}>
+                          <option value="">{findings === null ? t("trafficAnalyzers.findingsLoading") : t("trafficAnalyzers.pickFinding")}</option>
+                          {(findings ?? []).map((f) => (
+                            <option key={f.id} value={String(f.id)}>#{f.id} {f.title.slice(0, 80)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-muted-foreground">{t("trafficAnalyzers.attachNote")}</span>
+                        <Input className="h-8 w-56 text-xs" value={attachNote} maxLength={1000}
+                          onChange={(e) => setAttachNote(e.target.value)} />
+                      </label>
+                      <Button size="sm" className="h-8" disabled={!findingId || savedBusy === `attach-${row.id}`} onClick={attach}>
+                        {savedBusy === `attach-${row.id}` && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+                        {t("trafficAnalyzers.attachConfirm")}
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-8" onClick={() => setAttachFor(null)}>
+                        {t("trafficAnalyzers.cancel")}
+                      </Button>
+                      {findings !== null && findings.length === 0 && (
+                        <p className="w-full text-muted-foreground">{t("trafficAnalyzers.noFindings")}</p>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </CardContent>
     </Card>
   );

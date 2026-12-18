@@ -49,7 +49,23 @@ def session_findings(db: Any, organization_id: int, session_id: str) -> List[Any
             .filter(Asset.organization_id == int(organization_id),
                     cast(Vulnerability.metadata_, String).contains(str(session_id)))
             .limit(2000).all())
-    return rows
+    # s5: the text match above is a substring match, so session "run-1" also
+    # matched findings of "run-12" (or any text containing it). Keep rows
+    # whose metadata holds the session id as a whole string value.
+    return [row for row in rows if mentions_session(row.metadata_, str(session_id))]
+
+
+def mentions_session(value: Any, session_id: str, _depth: int = 0) -> bool:
+    """True when ``session_id`` is one of the string values in ``value`` (nested)."""
+    if _depth > 8:
+        return False
+    if isinstance(value, str):
+        return value == session_id
+    if isinstance(value, dict):
+        return any(mentions_session(v, session_id, _depth + 1) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(mentions_session(v, session_id, _depth + 1) for v in value)
+    return False
 
 
 def _usage(db: Any, organization_id: int, session_id: str, conv: Any) -> Dict[str, Any]:

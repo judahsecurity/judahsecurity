@@ -4244,7 +4244,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         # m2: a stubbed login is shaped from the role/permission checks that
         # collect_js_intelligence already found in this run's bundles.
-        if tool_name == "execute_deep_crawl":
+        if tool_name in ("execute_deep_crawl", "execute_browser"):
             self._enrich_stub_login_gates(tool_args)
 
         # -- Request ceiling ----------------------------------------------------

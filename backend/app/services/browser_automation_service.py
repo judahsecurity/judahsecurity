@@ -270,10 +270,18 @@ async def execute_browser_actions(
                 seed_cookies_allowed=not storage_state,
             )
             await context.close()
+            from app.services.agent.stubbed_harvest import forget_socket_route
+
+            forget_socket_route(context)
         finally:
             await browser.close()
 
     return _session_result(session, exported_storage_state, login_authenticated)
+
+
+def _origin_of(url: str) -> str:
+    parts = urlsplit(str(url or ""))
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
 
 async def _run_action_chain(
@@ -288,6 +296,7 @@ async def _run_action_chain(
     ``configure_scope=False`` for a read-only call during an operator hold,
     and ``interrupted`` so an operator take-over stops the chain.
     """
+    shared_context = listen is not None
     listen = listen or (lambda target: target)
     seed_cookies = None if isinstance(spec, list) else spec.get("cookies")
     login_spec = None if isinstance(spec, list) else spec.get("login")
@@ -297,6 +306,8 @@ async def _run_action_chain(
     login_authenticated = False
 
     recorder = None
+    socket_handler = None
+    stub_login_requested = isinstance(spec, dict) and bool(spec.get("stub_login"))
     if allowed_origin and configure_scope:
         from app.services.agent.assessment_sessions import configure_browser_origin
         await configure_browser_origin(
@@ -309,36 +320,73 @@ async def _run_action_chain(
         # m2: a click or submit whose write the run's rules refuse is answered
         # by the harvest stub and recorded instead of aborted; nothing it
         # stubs is sent. Writes the rules allow go out unchanged.
-        from app.services.agent.stubbed_harvest import harvest_socket_route, recorder_for_browser
+        from app.services.agent.stubbed_harvest import (
+            _never_write, harvest_socket_route, real_identity_from_opts, recorder_for_browser,
+        )
 
         recorder = recorder_for_browser(spec)
         if recorder is not None:
             recorder.page_key = lambda: urlsplit(getattr(page, "url", "") or "").path or "/"
             recorder.action_ref = lambda: f"action-{session.actions_executed + 1}"
+            if stub_login_requested and not real_identity_from_opts(spec):
+                # s5: a synthetic signed-in view without a real identity: the
+                # app's state is fake, so no write is let through, whatever
+                # the run's rules say.
+                recorder.write_allowed = _never_write
             # Registered after the scope route, so it runs first.
             await context.route("**/*", recorder)
             if not getattr(recorder.write_allowed, "writes_open", False):
                 # Client frames are writes too: mock in-scope sockets.
-                await context.route_web_socket(
-                    "**/*", harvest_socket_route(recorder, allowed_origin))
+                socket_handler = harvest_socket_route(recorder, allowed_origin)
             recorder.active = True
             session.harvest = recorder
-    elif configure_scope and isinstance(spec, dict) and spec.get("stub_writes") is True:
+    elif configure_scope and isinstance(spec, dict) and (
+            spec.get("stub_writes") is True or stub_login_requested):
         # n1: an unscoped call whose writes are held (AGENT_STUBBED_HARVEST_UNSCOPED
         # or "stub_writes": true). Same recorder; it refuses every write.
+        # s5: ``stub_login`` in an unscoped call holds writes too.
         from app.services.agent.stubbed_harvest import (
             harvest_socket_route, recorder_for_unscoped_browser,
         )
 
-        recorder = recorder_for_unscoped_browser(spec)
+        recorder = recorder_for_unscoped_browser(dict(spec, stub_writes=True))
         if recorder is not None:
             recorder.page_key = lambda: urlsplit(getattr(page, "url", "") or "").path or "/"
             recorder.action_ref = lambda: f"action-{session.actions_executed + 1}"
             await context.route("**/*", recorder)
-            await context.route_web_socket(
-                "**/*", harvest_socket_route(recorder, recorder.allowed_origin))
+            socket_handler = harvest_socket_route(recorder, recorder.allowed_origin)
             recorder.active = True
             session.harvest = recorder
+    if configure_scope:
+        # s5: one replaceable socket route per context; a shared context no
+        # longer keeps an earlier call's harvest socket route.
+        from app.services.agent.stubbed_harvest import route_sockets
+
+        if socket_handler is not None or shared_context:
+            try:
+                await route_sockets(context, socket_handler)
+            except Exception as exc:
+                if socket_handler is not None:
+                    raise
+                session.errors.append(f"socket route: {str(exc)[:120]}")
+    if stub_login_requested and configure_scope:
+        # s5: logged-in stub mode, the same shaped-user logic as the deep crawl.
+        if recorder is None:
+            session.errors.append(
+                "stub_login needs the stubbed harvest (AGENT_STUBBED_HARVEST on and "
+                "stub_writes not false); it was not applied")
+        else:
+            from app.services.agent.stubbed_harvest import apply_stub_login, stub_login_init_script
+
+            apply_stub_login(recorder, spec)
+            if not recorder.real_identity and recorder.allowed_origin:
+                if shared_context:
+                    recorder.note("stub_login: localStorage keys are not seeded in the shared "
+                                  "browser; bootstrap and API calls are still stubbed")
+                else:
+                    await context.add_init_script(stub_login_init_script(
+                        spec, user_override=recorder.synthetic_user,
+                        origin=_origin_of(recorder.allowed_origin)))
     if (configure_scope and seed_cookies_allowed and isinstance(seed_cookies, list)
             and seed_cookies):
         try:
@@ -418,6 +466,11 @@ async def _run_action_chain(
             identity="anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous"), source="browser")
         session.application_operations = merge_operations(session.application_operations, operations)
     page_events.on("websocket", capture_socket)
+    if recorder is not None:
+        # s5: shapes of frames the target sends on sockets that really connect.
+        from app.services.agent.stubbed_harvest import attach_frame_observer
+
+        attach_frame_observer(page_events, recorder)
 
 
     # Optional self-service login before the action chain
@@ -500,7 +553,7 @@ def _session_result(session: BrowserSessionResult, exported_storage_state,
 
         harvest_summary = session.harvest.summary()
         stubbed_requests = stubbed_request_lines(session.harvest.records, limit=100)
-        if session.harvest.records or session.harvest.stubs_served:
+        if session.harvest.records or session.harvest.stubs_served or session.harvest.server_frames:
             output += "\n\n" + format_stubbed_section(
                 session.harvest, heading="## Stubbed requests (recorded, NOT sent)")
     return {

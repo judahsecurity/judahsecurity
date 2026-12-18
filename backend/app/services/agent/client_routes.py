@@ -311,6 +311,99 @@ FORCE_ROUTE_JS = r"""
 }
 """
 
+# s5: navigate through the app's own router instance when one is reachable.
+# Returns {ok, via} or null (no router found; the caller falls back to
+# history.pushState). Read-only discovery of objects the page already holds.
+ROUTER_NAV_JS = r"""
+(route) => {
+  const target = route.startsWith('#') ? route.slice(1) : route;
+  const call = (fn, via) => {
+    try {
+      const r = fn();
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+      return { ok: true, via };
+    } catch (e) { return null; }
+  };
+  try {
+    const nx = window.next && window.next.router;
+    if (nx && typeof nx.push === 'function') return call(() => nx.push(target), 'next_router');
+  } catch (e) {}
+  for (const k of ['__reactRouterDataRouter', '__remixRouter', '__router']) {
+    try {
+      const r = window[k];
+      if (r && typeof r.navigate === 'function') return call(() => r.navigate(target), 'react_router');
+    } catch (e) {}
+  }
+  const roots = Array.from(document.querySelectorAll('[data-v-app], #app, #root, body > div, body > main'))
+    .slice(0, 20);
+  for (const el of roots) {
+    try {
+      const app = el.__vue_app__;
+      const r = app && app.config && app.config.globalProperties && app.config.globalProperties.$router;
+      if (r && typeof r.push === 'function') return call(() => r.push(target), 'vue_router');
+    } catch (e) {}
+    try {
+      const vm = el.__vue__;
+      const r = vm && (vm.$router || (vm.$root && vm.$root.$router));
+      if (r && typeof r.push === 'function') return call(() => r.push(target), 'vue_router');
+    } catch (e) {}
+  }
+  const ngRoot = document.querySelector('[ng-version]');
+  if (ngRoot) {
+    try {
+      if (window.ng && typeof window.ng.getComponent === 'function') {
+        const c = window.ng.getComponent(ngRoot);
+        if (c) {
+          for (const k of Object.keys(c)) {
+            const v = c[k];
+            if (v && typeof v.navigateByUrl === 'function') {
+              return call(() => v.navigateByUrl(target), 'angular_router');
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    if (location.hash.startsWith('#/') && !route.startsWith('#')) {
+      try { location.hash = target; return { ok: true, via: 'angular_hash' }; } catch (e) {}
+    }
+  }
+  // React Router: a <Router navigator> / <RouterProvider router> / v5 history prop in the fiber tree.
+  for (const el of roots) {
+    let fiber = null;
+    try {
+      for (const key of Object.keys(el)) {
+        if (key.startsWith('__reactContainer$') || key.startsWith('__reactFiber$')) { fiber = el[key]; break; }
+      }
+      if (!fiber && el._reactRootContainer) {
+        const rc = el._reactRootContainer;
+        fiber = (rc._internalRoot || rc).current || null;
+      }
+    } catch (e) { fiber = null; }
+    if (!fiber) continue;
+    const stack = [fiber];
+    let seen = 0;
+    while (stack.length && seen < 4000) {
+      const f = stack.pop();
+      seen += 1;
+      if (!f) continue;
+      const p = f.memoizedProps;
+      try {
+        if (p && typeof p === 'object') {
+          if (p.router && typeof p.router.navigate === 'function') return call(() => p.router.navigate(target), 'react_router');
+          if (p.navigator && typeof p.navigator.push === 'function') return call(() => p.navigator.push(target), 'react_router');
+          if (p.history && typeof p.history.push === 'function' && typeof p.history.listen === 'function') {
+            return call(() => p.history.push(target), 'react_router');
+          }
+        }
+      } catch (e) {}
+      if (f.sibling) stack.push(f.sibling);
+      if (f.child) stack.push(f.child);
+    }
+  }
+  return null;
+}
+"""
+
 DOM_SIGNATURE_JS = r"""
 () => {
   const b = document.body;
@@ -327,6 +420,8 @@ async def force_client_routes(page, routes: List[str], *, origin_url: str,
                               on_route: Optional[Callable[[str], Awaitable[None]]] = None,
                               on_action_start: Optional[Callable[[str, str], str]] = None,
                               on_action_complete: Optional[Callable[..., None]] = None,
+                              use_router: bool = True,
+                              full_load_fallback: bool = True,
                               ) -> List[Dict[str, Any]]:
     """Navigate the loaded SPA to each route client-side; returns one row per route.
 
@@ -334,6 +429,12 @@ async def force_client_routes(page, routes: List[str], *, origin_url: str,
     leaves the origin, or a router that answers with a real navigation to
     another origin, stops the pass. ``on_route`` runs after each view settles
     (surface harvest, stubbed submits), inside the per-route time limit.
+
+    s5: the app's own router instance is used when one is detectable
+    (``use_router``: Next.js, React Router, Vue Router, Angular); otherwise
+    ``history.pushState``. When the view does not change, a path route is
+    opened with a full page load (``full_load_fallback``), a same-origin GET
+    through the same routes as every other navigation. Each row says ``via``.
     """
     from app.services.agent.evidence_store import origin
 
@@ -356,20 +457,52 @@ async def force_client_routes(page, routes: List[str], *, origin_url: str,
         before_path = urlsplit(page.url).path or "/"
         status = "completed"
         changed = False
+        via = ""
 
-        async def one() -> None:
-            nonlocal changed, status
-            before = await page.evaluate(DOM_SIGNATURE_JS)
-            outcome = await page.evaluate(FORCE_ROUTE_JS, route)
-            if not outcome.get("ok"):
-                status = "error"
-                return
+        async def settle() -> None:
             try:
-                await page.wait_for_load_state("networkidle", timeout=int(per_route_seconds * 600))
+                await page.wait_for_load_state("networkidle", timeout=int(per_route_seconds * 400))
             except Exception:
                 pass
+
+        async def one() -> None:
+            nonlocal changed, status, via
+            before = await page.evaluate(DOM_SIGNATURE_JS)
+            outcome = None
+            if use_router:
+                try:
+                    outcome = await page.evaluate(ROUTER_NAV_JS, route)
+                except Exception:
+                    outcome = None
+            if isinstance(outcome, dict) and outcome.get("ok"):
+                via = str(outcome.get("via") or "router")[:40]
+            else:
+                outcome = await page.evaluate(FORCE_ROUTE_JS, route)
+                if not outcome.get("ok"):
+                    status = "error"
+                    return
+                via = "hash" if route.startswith("#") else "history"
+            await settle()
             after = await page.evaluate(DOM_SIGNATURE_JS)
             changed = before != after
+            if not changed and full_load_fallback and route.startswith("/"):
+                # The router did not react (server-rendered route, custom
+                # LocationStrategy, ...): open the route as a real page load.
+                base = urlsplit(origin_url)
+                target = f"{base.scheme}://{base.netloc}{route}"
+                await page.goto(target, wait_until="domcontentloaded",
+                                timeout=int(per_route_seconds * 600))
+                await settle()
+                try:
+                    if origin(page.url) != expected:
+                        status = "left_origin"
+                        return
+                except ValueError:
+                    status = "left_origin"
+                    return
+                after = await page.evaluate(DOM_SIGNATURE_JS)
+                changed = before != after
+                via = "full_load"
             if on_route is not None:
                 await on_route(route)
 
@@ -382,7 +515,7 @@ async def force_client_routes(page, routes: List[str], *, origin_url: str,
         if on_action_complete is not None:
             on_action_complete(ref, "force_route", route, status, before_path,
                                urlsplit(page.url).path or "/")
-        rows.append({"route": route, "status": status, "view_changed": changed})
+        rows.append({"route": route, "status": status, "view_changed": changed, "via": via})
     return rows
 
 

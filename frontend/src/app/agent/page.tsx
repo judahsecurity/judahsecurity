@@ -41,6 +41,7 @@ import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
 import { TrafficAnalyzersPanel } from '@/components/agent/TrafficAnalyzersPanel';
 import { IdentityMatrixPanel } from '@/components/agent/IdentityMatrixPanel';
+import { RunFindingsPanel } from '@/components/agent/RunFindingsPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
 import { WorkspacePanel } from '@/components/agent/WorkspacePanel';
 import {
@@ -3297,7 +3298,10 @@ function AgentPageContent() {
                       <p className="p-4 text-sm text-muted-foreground">{tl('agent.candidatesToReviewAppearOnce')}</p>
                     )}
                     {sessionId && runPanelTab === 'review' && (
-                      <IdentityMatrixPanel sessionId={sessionId} runActive={loading} />
+                      <>
+                        <RunFindingsPanel sessionId={sessionId} runActive={loading} />
+                        <IdentityMatrixPanel sessionId={sessionId} runActive={loading} />
+                      </>
                     )}
                     {runAsset && (
                       <Link href={`/assets/${runAsset.asset_id}`} className="block text-xs text-primary hover:underline">
