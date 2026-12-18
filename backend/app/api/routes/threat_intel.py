@@ -34,6 +34,7 @@ from app.api.deps import get_db, get_current_active_user, require_analyst
 from app.core.config import settings
 from app.models.api_config import ExternalService, resolve_api_key
 from app.services.vuln_intel_enrichment import enrich_cve_catalog
+from app.services.cve_analysis_projection import normalize_oracle_cve_analysis
 from app.services.exploit_intelligence import bounded_priority_contribution
 from app.services.external_vuln_indexes import (
     external_index_status,
@@ -736,6 +737,7 @@ def _get_oracle_analysis_for_cves(db: Session, cve_ids: list[str]) -> dict[str, 
                 Vulnerability.oracle_attack_path,
                 Vulnerability.severity,
                 Vulnerability.cvss_score,
+                Vulnerability.metadata_,
             )
             .filter(Vulnerability.cve_id.in_(cve_ids))
             .all()
@@ -751,6 +753,11 @@ def _get_oracle_analysis_for_cves(db: Session, cve_ids: list[str]) -> dict[str, 
                     "severity": sev,
                     "cvss_score": row.cvss_score,
                 }
+            if row.cve_id:
+                meta = row.metadata_ if isinstance(row.metadata_, dict) else {}
+                cached = meta.get("oracle_cve_analysis")
+                if isinstance(cached, dict) and not result[row.cve_id].get("analyst_brief"):
+                    result[row.cve_id].update(cached)
         return result
     except Exception:
         return {}
@@ -893,6 +900,8 @@ def _build_entry(
         pdcp = {}
     if not isinstance(oracle, dict):
         oracle = {}
+    brief = oracle.get("analyst_brief") if isinstance(oracle.get("analyst_brief"), dict) else {}
+    practical_score = _safe_float(brief.get("exploitability_score"))
     cve_id = kev["cve_id"]
     cvss = _safe_float(
         pdcp.get("cvss_score")
@@ -937,6 +946,8 @@ def _build_entry(
         "tags": _as_tag_list(pdcp.get("tags")),
         "affected_products": _as_affected_products(pdcp.get("affected_products")),
         "oracle_analyzed": bool(oracle),
+        "practical_exploitability_score": practical_score if practical_score is not None and 1 <= practical_score <= 5 else None,
+        "practical_exploitability_tier": brief.get("exploitability_tier") if isinstance(brief.get("exploitability_tier"), str) else None,
         "opes_score": oracle.get("opes_score"),
         "opes_category": oracle.get("opes_category"),
         "delphi_priority": oracle.get("delphi_priority"),
@@ -1328,6 +1339,36 @@ async def get_cve_detail(
     }
 
 
+@router.get("/cve/{cve_id}/analysis")
+async def get_cve_analysis(
+    cve_id: str,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_active_user),
+):
+    """Return intrinsic CVE facts, using Oracle's shared cache when needed."""
+    if not _CVE_ID.match(cve_id.strip()):
+        raise HTTPException(status_code=400, detail="Expected a CVE id like CVE-2024-12345")
+    from app.models.vulnerability import Vulnerability
+
+    cve_id = cve_id.upper().strip()
+    rows = db.query(Vulnerability.metadata_).filter(Vulnerability.cve_id == cve_id).limit(100).all()
+    for (metadata,) in rows:
+        if isinstance(metadata, dict) and isinstance(metadata.get("oracle_cve_analysis"), dict):
+            cached = metadata["oracle_cve_analysis"]
+            try:
+                retrieved = datetime.fromisoformat(str(cached.get("retrieved_at", "")).replace("Z", "+00:00"))
+                if retrieved.tzinfo is None:
+                    retrieved = retrieved.replace(tzinfo=timezone.utc)
+                age = datetime.now(timezone.utc) - retrieved
+                if timedelta(0) <= age < timedelta(hours=24):
+                    return cached
+            except ValueError:
+                pass
+    # Feed CVEs often have no organization finding. Oracle caches Phase A by CVE,
+    # so its analysis is still available without creating a finding first.
+    return await analyze_kev_cve(cve_id, db, current_user)
+
+
 @router.post("/analyze/{cve_id}")
 async def analyze_kev_cve(
     cve_id: str,
@@ -1363,40 +1404,10 @@ async def analyze_kev_cve(
     except httpx.RequestError as e:
         raise HTTPException(status_code=503, detail=f"Oracle service unreachable: {e}")
 
-    analysis = data.get("analysis") or {}
-    exploitation = data.get("exploitation") or {}
-    opes = analysis.get("opes") or {}
-
-    def _str(v: Any) -> str | None:
-        """Return v as a string, or None — never returns a raw object to the frontend."""
-        if v is None:
-            return None
-        if isinstance(v, str):
-            return v
-        if isinstance(v, (int, float, bool)):
-            return str(v)
-        return None  # drop objects/lists silently
-
-    result = {
-        "cve_id": cve_id,
-        "analysis_status": _str(data.get("analysis_status")) or "complete",
-        # OPES scoring (present when Oracle has enough signal)
-        "opes_score": opes.get("score") if isinstance(opes.get("score"), (int, float)) else None,
-        "opes_category": _str(opes.get("category")),
-        "opes_label": _str(opes.get("label")),
-        "opes_confidence": _str(opes.get("confidence")),
-        # Intrinsic analysis fields — all forced to str | None so React can render them
-        "attack_path_class": _str(analysis.get("attack_path_class")),
-        "lateral_movement_potential": bool(analysis.get("lateral_movement_potential")),
-        "remote_triggerability": _str(analysis.get("remote_triggerability")),
-        "exploit_complexity": _str(analysis.get("exploit_complexity")),
-        "attacker_capability": _str(analysis.get("attacker_capability")),
-        "confidence": _str(analysis.get("confidence")),
-        "analyst_brief": _str(analysis.get("analyst_brief")),
-        # Exploitation summary scalars only (avoids sending raw object to React)
-        "exploitability_score": exploitation.get("exploitability_score") if isinstance(exploitation.get("exploitability_score"), (int, float)) else None,
-        "exploitability_tier": _str(exploitation.get("exploitability_tier")),
-    }
+    result = normalize_oracle_cve_analysis(cve_id, data)
+    result["retrieved_at"] = datetime.now(timezone.utc).isoformat()
+    analysis = data.get("analysis") if isinstance(data.get("analysis"), dict) else {}
+    opes = analysis.get("opes") if isinstance(analysis.get("opes"), dict) else {}
 
     # If this CVE exists as a Vulnerability in the DB, persist the result
     try:
@@ -1404,7 +1415,8 @@ async def analyze_kev_cve(
         vuln = db.query(Vulnerability).filter(Vulnerability.cve_id == cve_id).first()
         if vuln:
             meta = dict(vuln.metadata_) if isinstance(vuln.metadata_, dict) else {}
-            meta["oracle"] = result
+            # Intrinsic CVE analysis must not replace asset-specific Oracle findings.
+            meta["oracle_cve_analysis"] = result
             vuln.metadata_ = meta
             if opes.get("score") is not None and isinstance(opes.get("score"), (int, float)):
                 vuln.oracle_opes_score = float(opes["score"])
