@@ -8245,6 +8245,59 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
         return compact_sandbox_result(result, max_chars=limit, spill=_spill)
 
+    def _replay_table(self) -> Dict[str, Dict[str, Any]]:
+        table = getattr(self, "_probe_replay_table", None)
+        if not isinstance(table, dict):
+            table = {}
+            self._probe_replay_table = table
+        return table
+
+    def _observe_for_replay(self, exchanges: List[Dict[str, Any]]) -> None:
+        """Remember each cookie-less answer so a third identical request is replayed."""
+        try:
+            from probe_sandbox.egress import (
+                MAX_REPLAY_BODY,
+                MAX_REPLAY_ENTRIES,
+                request_fingerprint,
+                response_digest,
+            )
+        except ImportError:
+            return
+        import base64
+
+        table = self._replay_table()
+        for exchange in exchanges or []:
+            request = exchange.get("request") or {}
+            response = exchange.get("response") or {}
+            if response.get("truncated") or response.get("binary") or request.get("truncated"):
+                continue
+            fp = request_fingerprint(request.get("method", ""), request.get("url", ""),
+                                     request.get("headers") or {}, request.get("body") or "")
+            body = str(response.get("body") or "").encode("utf-8")
+            status = int(response.get("status") or 0)
+            if not fp or not status or len(body) > MAX_REPLAY_BODY:
+                continue
+            row = table.pop(fp, None) or {"digests": []}
+            row["digests"] = (row["digests"] + [response_digest(status, body)])[-3:]
+            row["entry"] = {
+                "fingerprint": fp, "status": status,
+                "headers": [[k, v] for k, v in (response.get("headers") or {}).items()],
+                "body_b64": base64.b64encode(body).decode(),
+            }
+            table[fp] = row  # re-inserted last: oldest entries are evicted first
+            while len(table) > MAX_REPLAY_ENTRIES * 2:
+                table.pop(next(iter(table)))
+
+    def _replay_cache_for_job(self) -> List[Dict[str, Any]]:
+        """Entries whose last two or more answers were identical."""
+        try:
+            from probe_sandbox.egress import MAX_REPLAY_ENTRIES
+        except ImportError:
+            return []
+        rows = [row["entry"] for row in self._replay_table().values()
+                if len(row["digests"]) >= 2 and len(set(row["digests"])) == 1]
+        return rows[-MAX_REPLAY_ENTRIES:]
+
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
@@ -8253,6 +8306,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         """
         from app.services.agent.evidence_store import evidence_store
 
+        try:
+            self._observe_for_replay(exchanges)
+        except Exception:
+            logger.debug("replay table not updated", exc_info=True)
         store = evidence_store(self)
         index: List[Dict[str, Any]] = []
         for exchange in exchanges:
@@ -8467,12 +8524,25 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 reused = self._reused_probe(memo_key)
                 if reused is not None:
                     return reused
-        result = await run_sandbox_shell(
-            command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
-            method_policy=self._probe_method_policy(),
-            oob_allowed=bool(self._oob_callbacks_allowed),
-        )
+        from app.services.agent.custom_probe import current_replay_cache
+
+        replay_token = current_replay_cache.set(
+            [] if str(rerun_reason or "").strip() else self._replay_cache_for_job())
+        try:
+            result = await run_sandbox_shell(
+                command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
+                method_policy=self._probe_method_policy(),
+                oob_allowed=bool(self._oob_callbacks_allowed),
+            )
+        finally:
+            current_replay_cache.reset(replay_token)
         result["execution"] = "isolated"
+        if result.get("requests_replayed"):
+            result["replay_note"] = (
+                f"{result['requests_replayed']} request(s) were answered from earlier identical "
+                "responses without contacting the target (marked X-Prowl-Replayed: 1); the "
+                "same request had already got the same answer twice. To send them to the "
+                "target again, pass rerun_reason.")
         from app.services.agent.probe_provenance import record_sandbox_exec
         result["provenance"] = record_sandbox_exec(
             kind="shell", command=command,
@@ -8529,12 +8599,25 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             reused = self._reused_probe(memo_key)
             if reused is not None:
                 return reused
-        result = await run_sandbox_browser(
-            script, allowed_hosts=hosts, timeout_sec=timeout_sec,
-            method_policy=self._probe_method_policy(),
-            oob_allowed=bool(self._oob_callbacks_allowed),
-        )
+        from app.services.agent.custom_probe import current_replay_cache
+
+        replay_token = current_replay_cache.set(
+            [] if str(rerun_reason or "").strip() else self._replay_cache_for_job())
+        try:
+            result = await run_sandbox_browser(
+                script, allowed_hosts=hosts, timeout_sec=timeout_sec,
+                method_policy=self._probe_method_policy(),
+                oob_allowed=bool(self._oob_callbacks_allowed),
+            )
+        finally:
+            current_replay_cache.reset(replay_token)
         result["execution"] = "isolated_browser"
+        if result.get("requests_replayed"):
+            result["replay_note"] = (
+                f"{result['requests_replayed']} request(s) were answered from earlier identical "
+                "responses without contacting the target (marked X-Prowl-Replayed: 1); the "
+                "same request had already got the same answer twice. To send them to the "
+                "target again, pass rerun_reason.")
         from app.services.agent.probe_provenance import record_sandbox_exec
         result["provenance"] = record_sandbox_exec(
             kind="browser", command=script, scope_hosts=hosts,

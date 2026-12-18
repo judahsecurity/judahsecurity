@@ -34,10 +34,16 @@ The result is a structured map of the *real* attack surface:
     - forms and their inputs, including form-less / JS-submitted inputs
       (search boxes, React controlled inputs) that have no ``<form>`` ancestor
 
-This is read-only reconnaissance: it never submits forms or clicks
-state-mutating controls (logout/delete/pay/submit are filtered out). Because it
-never submits, a form-less input's request is never observed, so the input
-element itself (captured above) is the only record that the sink exists.
+This is read-only reconnaissance: it never clicks state-mutating controls
+(logout/delete/pay/submit are filtered out). By default it does submit each
+*read-only* form shape once (safe_submit): GET forms, and POST forms whose
+button or action names a lookup (search, filter, check stock). That is how
+requests built by page JavaScript, such as an XML stock check, get observed.
+Forms with password or file fields, and any form whose action or button names
+a write (login, cart, checkout, comment, subscribe, account, admin...), are
+never submitted. Pass safe_submit=false for a crawl that submits nothing.
+A form-less input's request is still never observed, so the input element
+itself (captured above) is the only record that the sink exists.
 
 Runs on headless Linux/Ubuntu servers (Playwright + Chromium are baked into the
 Docker images). To look like a *normal user* rather than a bot, the crawl:
@@ -260,6 +266,130 @@ _DESTRUCTIVE_TEXT = re.compile(
     r"unsubscribe|cancel\s?subscription|reset|wipe)",
     re.IGNORECASE,
 )
+
+# Safe-submit (opt-out with safe_submit=false). Forms whose request only
+# reads are submitted once each, so requests built by page JavaScript (an XML
+# stock check, a search XHR) are observed. Never: password or file fields, or
+# an action/button that names a write.
+_UNSAFE_FORM = re.compile(
+    r"(log\s?in|log\s?out|sign\s?(?:in|up|out)|register|password|passwd|reset|"
+    r"delete|remove|destroy|cart|basket|checkout|pay|order|purchase|buy|refund|transfer|"
+    r"comment|review|post|reply|subscribe|newsletter|upload|account|profile|settings|"
+    r"admin|contact|feedback|message|invite|coupon|redeem|vote|follow|like|share)",
+    re.IGNORECASE,
+)
+_SAFE_POST_FORM = re.compile(
+    r"(search|filter|find|look\s?up|check|view|show|preview|calculat|estimate|"
+    r"availab|stock|compare|sort|query|browse|convert)",
+    re.IGNORECASE,
+)
+MAX_SAFE_SUBMITS = 20
+
+# Requests for these resource types are summarised: past this many rows they
+# are counted but not stored, so page, XHR and fetch rows are never crowded out
+# of the log (one crawl stored 555 image rows and dropped 983 others).
+_ASSET_RESOURCE_TYPES = frozenset({"image", "font", "stylesheet", "media"})
+MAX_ASSET_ROWS = 100
+
+
+def safe_form_submit_allowed(form: Dict[str, Any]) -> bool:
+    """Whether a harvested form is safe to submit once during a crawl."""
+    method = str(form.get("method") or "GET").upper()
+    action = str(form.get("action") or "")
+    label = " ".join(str(form.get(k) or "") for k in ("submit_label", "form_id", "form_name"))
+    types = {str(t).lower() for t in form.get("input_types") or []}
+    if types & {"password", "file"}:
+        return False
+    if _UNSAFE_FORM.search(urlparse(action).path or "") or _UNSAFE_FORM.search(label):
+        return False
+    if _DESTRUCTIVE_TEXT.search(str(form.get("submit_label") or "")):
+        return False
+    if method == "GET":
+        return True
+    if method != "POST":
+        return False
+    return bool(_SAFE_POST_FORM.search(label) or _SAFE_POST_FORM.search(urlparse(action).path or ""))
+
+
+_FORMS_JS = r"""
+() => [...document.forms].map((f, i) => {
+  const btn = f.querySelector('button[type=submit], input[type=submit], button:not([type])');
+  return {
+    index: i,
+    method: (f.getAttribute('method') || 'GET').toUpperCase(),
+    action: f.action || location.href,
+    form_id: f.id || '', form_name: f.getAttribute('name') || '',
+    submit_label: btn ? ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '').trim()) : '',
+    input_types: [...f.elements].map(e => (e.type || e.tagName || '').toLowerCase()),
+    input_names: [...f.elements].map(e => e.name || '').filter(Boolean),
+  };
+})
+"""
+
+_FILL_AND_SUBMIT_JS = r"""
+(i) => {
+  const f = document.forms[i];
+  if (!f) return false;
+  for (const e of f.elements) {
+    const t = (e.type || '').toLowerCase();
+    if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'select-one', 'select-multiple'].includes(t)) continue;
+    if (e.value) continue;
+    e.value = t === 'number' ? '1' : t === 'email' ? 'test@example.com' : 'test';
+  }
+  if (typeof f.requestSubmit === 'function') f.requestSubmit(); else f.submit();
+  return true;
+}
+"""
+
+
+async def _submit_safe_forms(page, seen: Set[str], budget: List[int],
+                             on_action_start=None, on_action_complete=None) -> int:
+    """Submit each safe form shape on the page once; return how many were sent."""
+    origin = urlparse(page.url)
+    start_url = page.url
+    try:
+        forms = await page.evaluate(_FORMS_JS)
+    except Exception:
+        return 0
+    sent = 0
+    for form in forms or []:
+        if budget[0] <= 0:
+            break
+        action = urlparse(str(form.get("action") or ""))
+        if action.netloc and action.netloc != origin.netloc:
+            continue
+        key = "|".join((str(form.get("method")), action.path or "/",
+                        ",".join(sorted(form.get("input_names") or []))))
+        if key in seen or not safe_form_submit_allowed(form):
+            continue
+        seen.add(key)
+        budget[0] -= 1
+        before = urlparse(page.url).path or "/"
+        label = f"{form.get('method')} {action.path or '/'}"
+        ref = on_action_start("safe_submit", label) if on_action_start else ""
+        status = "failed"
+        try:
+            if page.url != start_url:
+                await page.goto(start_url, wait_until="domcontentloaded", timeout=15000)
+            if await page.evaluate(_FILL_AND_SUBMIT_JS, int(form.get("index") or 0)):
+                sent += 1
+                status = "completed"
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=4000)
+                except Exception:
+                    await asyncio.sleep(1.0)
+        except Exception:
+            pass
+        if on_action_complete and ref:
+            on_action_complete(ref, "safe_submit", label, status, before,
+                               urlparse(page.url).path or "/")
+    if page.url != start_url:
+        try:
+            await page.goto(start_url, wait_until="domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+    return sent
+
 
 # Prefer pages that reveal *functionality* over static/marketing spam.
 _FUNC_HIGH = re.compile(
@@ -765,6 +895,8 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
         max_pages_per_route (int) — sibling URL samples per route shape (default 3, cap 4)
         depth      (int)  — max link hops from seed (default 3, cap 6)
         interact   (bool) — click safe tabs/menus/buttons (default True)
+        safe_submit (bool) — submit each read-only form shape once (default True;
+                     needs interact). See the module docstring for the rules.
         scope      (str)  — apex to constrain crawl (default: derived from url)
         capture_js (bool) — fetch + mine JS bundles for endpoints (default True)
         timeout_ms (int)  — per-page navigation timeout (default 20000)
@@ -967,6 +1099,10 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     except Exception:
                         pass
                 api_sample_families: Set[tuple] = set()
+                asset_rows = [0]
+                safe_submit = bool(opts.get("safe_submit", True))
+                submitted_forms: Set[str] = set()
+                submit_budget = [MAX_SAFE_SUBMITS]
 
                 def _on_request(req):
                     try:
@@ -995,9 +1131,13 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                                 result.application_operations = merge_operations(
                                     result.application_operations, operations
                                 )
-                            if len(result.network_requests) < MAX_NETWORK_REQUESTS:
+                            is_asset = req.resource_type in _ASSET_RESOURCE_TYPES
+                            if is_asset and asset_rows[0] >= MAX_ASSET_ROWS:
+                                result.network_requests_dropped += 1
+                            elif len(result.network_requests) < MAX_NETWORK_REQUESTS:
                                 request_rows[id(req)] = len(result.network_requests)
                                 result.network_requests.append(metadata)
+                                asset_rows[0] += int(is_asset)
                             else:
                                 result.network_requests_dropped += 1
                         rtype = req.resource_type
@@ -1234,6 +1374,16 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                         await record_surface(depth + 1)
                     except Exception as e:
                         result.errors.append(f"harvest initial {url[:80]}: {str(e)[:120]}")
+
+                    # Submit read-only forms on the page as loaded: the clicks
+                    # below usually navigate away (often to /login) first.
+                    if safe_submit and interact:
+                        try:
+                            await _submit_safe_forms(
+                                page, submitted_forms, submit_budget,
+                                on_action_start=_start_action, on_action_complete=_finish_action)
+                        except Exception as e:
+                            result.errors.append(f"safe_submit {url[:80]}: {str(e)[:120]}")
 
                     # High-value pages get more safe clicks (understand functionality).
                     click_budget = DEFAULT_MAX_CLICKS + (8 if page_score >= 40 else 0)

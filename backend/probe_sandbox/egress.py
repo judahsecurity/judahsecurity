@@ -26,6 +26,7 @@ import base64
 import datetime
 import gzip
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -59,6 +60,7 @@ SOCKS_PORT = int(os.environ.get("PROBE_SOCKS_PORT", "1080"))
 # Raw TCP connections (port scans) per job, logged but counted separately.
 MAX_TCP_PER_JOB = int(os.environ.get("PROBE_MAX_TCP_PER_JOB", "4000"))
 MAX_SCRIPT_BYTES = 200_000
+RUNNER_RETRY_DELAY = float(os.environ.get("PROBE_RUNNER_RETRY_DELAY", "3"))
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
 MAX_HEAD_BYTES = 64 * 1024
@@ -605,6 +607,114 @@ def _body_record(body: bytes, content_type: str) -> dict:
 
 
 # --------------------------------------------------------------------------
+# replay cache: a request that already got the same answer twice in this
+# assessment is answered from the backend's copy instead of the target.
+# --------------------------------------------------------------------------
+
+REPLAY_METHODS = frozenset({"GET", "HEAD", "POST"})
+MAX_REPLAY_ENTRIES = 200
+MAX_REPLAY_BODY = 64 * 1024
+MAX_REPLAY_BYTES = 2 * 1024 * 1024
+_TOKEN_FIELD = re.compile(r"^(?:_?csrf\w*|xsrf\w*|_token|authenticity_token|nonce|__requestverificationtoken)$", re.I)
+_VOLATILE = (
+    re.compile(rb"""(name=["']?(?:_?csrf\w*|xsrf\w*|_token|authenticity_token|nonce)["']?[^>]*?value=["'])[^"']*""", re.I),
+    re.compile(rb"""(value=["'])[^"']*(["'][^>]*?name=["']?(?:_?csrf\w*|xsrf\w*|_token|nonce)\b)""", re.I),
+    re.compile(rb"\b[0-9a-f]{24,}\b", re.I),
+    re.compile(rb"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I),
+)
+
+
+def _header(headers, name: str) -> str:
+    items = headers.items() if isinstance(headers, dict) else headers
+    for key, value in items or []:
+        if str(key).lower() == name:
+            return str(value)
+    return ""
+
+
+def request_fingerprint(method: str, url: str, headers, body: bytes | str) -> str | None:
+    """Identity of a request for replay, or None when it must always be sent.
+
+    Requests with a Cookie or Authorization header are never replayed: two
+    identical requests sent as different users must not share an answer.
+    Query and form/JSON fields are order-insensitive, and anti-CSRF token
+    values are ignored.
+    """
+    import hashlib
+    from urllib.parse import parse_qsl, urlencode
+
+    method = str(method or "").upper()
+    if method not in REPLAY_METHODS or _header(headers, "cookie") or _header(headers, "authorization"):
+        return None
+    parts = urlsplit(str(url or ""))
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+    raw = body.encode() if isinstance(body, str) else (body or b"")
+    ctype = _header(headers, "content-type").split(";", 1)[0].strip().lower()
+    if ctype == "application/x-www-form-urlencoded":
+        pairs = parse_qsl(raw.decode("utf-8", "replace"), keep_blank_values=True)
+        raw = urlencode(sorted((k, "" if _TOKEN_FIELD.match(k) else v) for k, v in pairs)).encode()
+    elif ctype.endswith("json"):
+        try:
+            data = json.loads(raw or b"null")
+            if isinstance(data, dict):
+                data = {k: ("" if _TOKEN_FIELD.match(str(k)) else v) for k, v in data.items()}
+            raw = json.dumps(data, sort_keys=True).encode()
+        except ValueError:
+            pass
+    key = "\n".join([method, parts.scheme, parts.hostname.lower(), str(port),
+                     parts.path or "/", query, ctype]).encode() + b"\n" + raw
+    return hashlib.sha256(key).hexdigest()
+
+
+def response_digest(status: int, body: bytes | str) -> str:
+    """Digest of an answer with anti-CSRF tokens and ids blanked out."""
+    import hashlib
+
+    raw = body.encode() if isinstance(body, str) else (body or b"")
+    for pattern in _VOLATILE:
+        raw = pattern.sub(lambda m: (m.group(1) if m.groups() else b"") + b"<v>"
+                          + (m.group(2) if len(m.groups()) > 1 else b""), raw)
+    return hashlib.sha256(str(int(status or 0)).encode() + b"\n" + raw).hexdigest()
+
+
+def parse_replay_cache(raw) -> dict:
+    """{fingerprint: entry} from the backend's list, within size limits."""
+    out: dict = {}
+    total = 0
+    for item in (raw or [])[:MAX_REPLAY_ENTRIES] if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        fp = str(item.get("fingerprint") or "")
+        try:
+            body = base64.b64decode(str(item.get("body_b64") or ""), validate=True)
+            status = int(item.get("status") or 0)
+        except (ValueError, TypeError):
+            continue
+        if not re.fullmatch(r"[0-9a-f]{64}", fp) or not 100 <= status <= 599 or len(body) > MAX_REPLAY_BODY:
+            continue
+        total += len(body)
+        if total > MAX_REPLAY_BYTES:
+            break
+        headers = [(str(k), str(v)) for k, v in (item.get("headers") or [])
+                   if isinstance(k, str) and "\r" not in str(v) and "\n" not in str(v)
+                   and k.lower() not in {"content-length", "content-encoding", "transfer-encoding",
+                                         "connection", "set-cookie"}][:40]
+        out[fp] = {"status": status, "reason": str(item.get("reason") or "OK")[:40]
+                   .replace("\r", "").replace("\n", ""), "headers": headers, "body": body}
+    return out
+
+
+def serialize_replay(entry: dict) -> bytes:
+    head = [f"HTTP/1.1 {entry['status']} {entry['reason']}"]
+    head += [f"{k}: {v}" for k, v in entry["headers"]]
+    head += [f"Content-Length: {len(entry['body'])}", "X-Prowl-Replayed: 1", "Connection: close"]
+    return ("\r\n".join(head) + "\r\n\r\n").encode("latin-1", "replace") + entry["body"]
+
+
+# --------------------------------------------------------------------------
 # proxy
 # --------------------------------------------------------------------------
 
@@ -727,6 +837,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
             entry.update(allowed=False, reason=why)
             self._deny(403, why, wfile)
             return
+        replay = job.get("replay") or {}
+        if replay:
+            default = 443 if scheme == "https" else 80
+            authority = _norm_host(host) + ("" if port == default else f":{port}")
+            fp = request_fingerprint(method, f"{scheme}://{authority}{target}",
+                                     request.headers, request.body)
+            cached = replay.get(fp) if fp else None
+            if cached is not None:
+                # Answered before, identically, twice: no request is sent.
+                wfile.write(serialize_replay(cached))
+                wfile.flush()
+                entry.update(replayed=True, status=cached["status"])
+                with _jobs_lock:
+                    job["replayed"] = int(job.get("replayed") or 0) + 1
+                return
         # Counted only once the request will actually be sent upstream.
         pacer = job.get("pacer")
         key = pace_key(scheme, host, port)
@@ -1001,7 +1126,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorized"})
             return
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000:
+        # Room for the script plus a full replay cache (base64 grows it 4/3).
+        if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000 + MAX_REPLAY_BYTES * 3 // 2:
             self._json(413, {"error": "bad request size"})
             return
         try:
@@ -1021,6 +1147,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
                 raise ValueError("invalid workspace")
             pacer = parse_pacing(req.get("egress_pacing"))
+            replay = parse_replay_cache(req.get("replay_cache"))
             browser = bool(req.get("browser")) and not command
             ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
@@ -1033,16 +1160,17 @@ class RelayHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(24)
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer}
+               "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer,
+               "replay": replay, "replayed": 0}
         with _jobs_lock:
             _jobs[token] = job
         try:
-            result = _run_on_runner(
+            result = run_with_crash_retry(lambda: _run_on_runner(
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
                 workspace=workspace, browser=browser,
-            )
+            ), job)
         finally:
             with _jobs_lock:
                 _jobs.pop(token, None)
@@ -1052,11 +1180,29 @@ class RelayHandler(BaseHTTPRequestHandler):
         # Upstream requests and TCP connections actually sent to targets, so
         # the backend charges exactly that against the run's ceiling.
         result["requests_sent"] = int(job.get("sent") or 0)
+        result["requests_replayed"] = int(job.get("replayed") or 0)
         result["tcp"] = _tcp_summary(job)
         if pacer is not None:
             result["egress_backoffs"] = pacer.events[-50:]
             result["egress_wait_s"] = round(pacer.waited, 3)
         self._json(200, result)
+
+
+def run_with_crash_retry(run, job: dict) -> dict:
+    """Run a job; retry once if the runner crashed before anything was sent.
+
+    Only a job whose proxy log is still empty is retried, so a retry never
+    repeats traffic to the target.
+    """
+    result = run()
+    with _jobs_lock:
+        untouched = not job["log"] and not job.get("tcp_count")
+    if result.get("runner_crashed") and untouched:
+        time.sleep(RUNNER_RETRY_DELAY)
+        result = run()
+        if not result.get("runner_crashed"):
+            result["note"] = "retried once after a runner crash before any request was sent"
+    return result
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
@@ -1074,6 +1220,12 @@ def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
         with opener.open(request, timeout=timeout + 10) as response:
             data = json.loads(response.read())
             return data if isinstance(data, dict) else {"ok": False, "error": "invalid runner reply"}
+    except (http.client.RemoteDisconnected, ConnectionResetError, http.client.IncompleteRead) as exc:
+        # The runner dropped the connection mid-job without replying: its
+        # process died, most often killed for running out of memory.
+        return {"ok": False, "runner_crashed": True,
+                "error": f"runner crashed: connection dropped before a reply ({type(exc).__name__}); "
+                         "the runner may have run out of memory"}
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return {"ok": False, "error": f"runner failed: {type(exc).__name__}"}
 
