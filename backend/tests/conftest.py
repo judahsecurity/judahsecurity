@@ -32,6 +32,8 @@ os.environ.setdefault("COORDINATION_BACKEND", "memory")
 os.environ.setdefault("AGENT_RUN_ORG_SCOPE", "false")
 # m3: the startup re-check of scan schedules; test_m3_schedule_scope.py drives it.
 os.environ.setdefault("SCAN_SCHEDULE_SCOPE_STARTUP_CHECK", "false")
+# q4: the startup scan of stored secrets is exercised by its own tests.
+os.environ.setdefault("STARTUP_SECRET_CHECK", "false")
 
 
 import sys as _sys

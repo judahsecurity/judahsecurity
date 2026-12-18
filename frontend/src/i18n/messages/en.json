@@ -6497,5 +6497,14 @@
   "trafficAnalyzers.colSummary": "Summary",
   "trafficAnalyzers.oracleBoolean": "Boolean",
   "trafficAnalyzers.oracleTiming": "Timing",
-  "trafficAnalyzers.oracleReflection": "Reflection"
+  "trafficAnalyzers.oracleReflection": "Reflection",
+  "reportDraft.staleBadge": "out of date",
+  "reportDraft.stale": "The finding's evidence changed after this draft was written. Check the draft against the current evidence, or write a new draft.",
+  "reportDraft.markChecked": "Mark as checked",
+  "reportDraft.saveAndAccept": "Save and accept",
+  "reportDraft.empty": "The draft is empty.",
+  "findingEvidence.jsonFormatted": "JSON, formatted",
+  "runObjectsPanel.unrated": "unrated {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} triaged as invalid (false positive or duplicate), not in the severity counts",
+  "runObjectsPanel.byVerification": "By verification level: {value}"
 }

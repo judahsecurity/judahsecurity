@@ -6497,5 +6497,14 @@
   "trafficAnalyzers.colSummary": "概要",
   "trafficAnalyzers.oracleBoolean": "真偽",
   "trafficAnalyzers.oracleTiming": "タイミング",
-  "trafficAnalyzers.oracleReflection": "反射"
+  "trafficAnalyzers.oracleReflection": "反射",
+  "reportDraft.staleBadge": "古い",
+  "reportDraft.stale": "この下書きの作成後に検出事項の証拠が変更されました。現在の証拠と照らし合わせて確認するか、新しい下書きを作成してください。",
+  "reportDraft.markChecked": "確認済みにする",
+  "reportDraft.saveAndAccept": "保存して承認",
+  "reportDraft.empty": "下書きは空です。",
+  "findingEvidence.jsonFormatted": "JSON（整形済み）",
+  "runObjectsPanel.unrated": "未評価 {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} 件が無効と判定（誤検知または重複）され、深刻度の集計から除外されています",
+  "runObjectsPanel.byVerification": "検証レベル別: {value}"
 }

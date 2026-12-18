@@ -31,8 +31,12 @@ class RekeyRequest(BaseModel):
 @router.get("")
 async def key_rotation_status(_user: User = Depends(get_current_superuser)):
     from app.services import rekey_service
+    from app.services.secret_startup_check import last_result
 
-    return await asyncio.to_thread(rekey_service.status)
+    out = await asyncio.to_thread(rekey_service.status)
+    # q4: counts from the startup scan of stored secrets (None when it did not run).
+    out["startup_check"] = last_result()
+    return out
 
 
 @router.post("/rekey")

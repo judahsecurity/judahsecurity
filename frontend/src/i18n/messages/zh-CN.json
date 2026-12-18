@@ -6497,5 +6497,14 @@
   "trafficAnalyzers.colSummary": "摘要",
   "trafficAnalyzers.oracleBoolean": "布尔",
   "trafficAnalyzers.oracleTiming": "时间",
-  "trafficAnalyzers.oracleReflection": "反射"
+  "trafficAnalyzers.oracleReflection": "反射",
+  "reportDraft.staleBadge": "已过期",
+  "reportDraft.stale": "此草稿写成后，该发现的证据已发生变化。请对照当前证据检查草稿，或重新撰写草稿。",
+  "reportDraft.markChecked": "标记为已核对",
+  "reportDraft.saveAndAccept": "保存并接受",
+  "reportDraft.empty": "草稿为空。",
+  "findingEvidence.jsonFormatted": "JSON（已格式化）",
+  "runObjectsPanel.unrated": "未评级 {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} 个被判定为无效（误报或重复），未计入严重性统计",
+  "runObjectsPanel.byVerification": "按验证级别：{value}"
 }

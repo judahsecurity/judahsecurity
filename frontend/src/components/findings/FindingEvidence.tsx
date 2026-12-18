@@ -10,6 +10,7 @@ import { DetectionPanel, hasScannerDetection } from './DetectionPanel';
 import { DemonstratedChain } from './DemonstratedChain';
 import { captureUrl, FindingRecord, webUrl } from './finding-record';
 import { useI18n } from '@/i18n';
+import { formatEvidence, isJsonEvidence } from '@/lib/evidence-format.mjs';
 
 interface Screenshot {
   id: number; url: string; status: string; page_title?: string;
@@ -117,7 +118,7 @@ export function FindingTechnicalEvidence({ finding, onCite }: { finding: Finding
     {!hasEvidence && <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">{t('findingEvidence.noTechnicalEvidenceIsAttached')}</p>}
     {finding.source_evidence?.map(item => <section key={item.id} className="space-y-2 rounded-md border p-3">
       <div className="flex items-start justify-between gap-3">
-        <div><h5 className="text-sm font-medium">{t('findingEvidence.detectionRecord', { source: item.source })}</h5><p className="text-xs text-muted-foreground">{t('findingEvidence.methodBasisProviderStatus', { value: item.detection_method.replaceAll('_', ' '), value2: item.basis.replaceAll('_', ' ') })} {item.source_status || t('common.unknown2')}</p></div>
+        <div><h5 className="text-sm font-medium">{t('findingEvidence.detectionRecord', { source: item.source })}</h5><p className="text-xs text-muted-foreground">{t('findingEvidence.methodBasisProviderStatus', { value: String(item.detection_method ?? '').replaceAll('_', ' '), value2: String(item.basis ?? '').replaceAll('_', ' ') })} {item.source_status || t('common.unknown2')}</p></div>
         {onCite && <Button size="sm" variant="outline" onClick={() => onCite(`${item.source} evidence #${item.id}, source finding ${item.source_finding_id}; observed ${item.observed_at || 'undated'}; basis ${item.basis}`)}>{t('common.cite')}</Button>}
       </div>
       {item.summary && <p className="text-sm">{item.summary}</p>}
@@ -125,7 +126,7 @@ export function FindingTechnicalEvidence({ finding, onCite }: { finding: Finding
       {(['assessment_status', 'assessment_reason', 'evaluation_logic', 'exploit_validation_status', 'rule', 'data_providers', 'services'] as const).map(key => {
         const value = item.details?.[key];
         if (value === undefined || value === null || value === '') return null;
-        return <div key={key}><p className="text-xs font-medium">{key.replaceAll('_', ' ')}</p><pre className="max-h-60 overflow-auto rounded-md bg-muted/30 p-2 text-xs whitespace-pre-wrap break-words">{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre></div>;
+        return <div key={key}><p className="text-xs font-medium">{key.replaceAll('_', ' ')}</p><pre className="max-h-60 overflow-auto rounded-md bg-muted/30 p-2 text-xs whitespace-pre-wrap break-words">{formatEvidence(value)}</pre></div>;
       })}
       <p className="text-xs text-muted-foreground">{t('findingEvidence.providerDetectionAndJudahValidation')}</p>
     </section>)}
@@ -145,6 +146,7 @@ export function FindingTechnicalEvidence({ finding, onCite }: { finding: Finding
       {!!finding.netbrain_exposure.relevant_configuration?.length && <pre className="rounded-md bg-muted/30 p-3 text-xs whitespace-pre-wrap">{finding.netbrain_exposure.relevant_configuration.join('\n')}</pre>}
       {onCite && <Button size="sm" variant="outline" onClick={() => onCite(`NetBrain prerequisite analysis for ${finding.netbrain_exposure?.device_hostname || finding.host || 'device'}: ${finding.netbrain_exposure?.verdict || 'unknown'}; configuration ${finding.netbrain_exposure?.configuration_time || 'undated'}`)}>{t('findingEvidence.citeNetbrainEvidence')}</Button>}
     </section>}
-    {[[t('findingEvidence.recordedEvidence'), finding.evidence], [t('findingEvidence.proofOfConcept'), finding.proof_of_concept], [t('findingEvidence.stepsToReproduce'), finding.steps_to_reproduce], [t('common.notDemonstrated'), finding.agent_detection?.not_demonstrated]].map(([label, content]) => content ? <section key={label} className="space-y-2"><h5 className="text-sm font-medium">{label}</h5><pre className="max-h-96 overflow-auto rounded-md border bg-muted/30 p-3 text-xs whitespace-pre-wrap break-words">{content}</pre></section> : null)}
+    {/* q4: JSON evidence (e.g. PROWL-published findings) is pretty-printed; all text is rendered escaped. */}
+    {[[t('findingEvidence.recordedEvidence'), finding.evidence], [t('findingEvidence.proofOfConcept'), finding.proof_of_concept], [t('findingEvidence.stepsToReproduce'), finding.steps_to_reproduce], [t('common.notDemonstrated'), finding.agent_detection?.not_demonstrated]].map(([label, content]) => content ? <section key={label} className="space-y-2"><h5 className="text-sm font-medium flex items-center gap-2">{label}{isJsonEvidence(content) && <span className="rounded border px-1 text-[10px] font-normal text-muted-foreground">{t('findingEvidence.jsonFormatted')}</span>}</h5><pre className="max-h-96 overflow-auto rounded-md border bg-muted/30 p-3 text-xs whitespace-pre-wrap break-words">{formatEvidence(content)}</pre></section> : null)}
   </div>;
 }

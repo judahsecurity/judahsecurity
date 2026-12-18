@@ -69,6 +69,9 @@ def autonomous_mode_enabled() -> bool:
 
 # Asking a person to approve one DELETE (tools.request_delete_approval).
 DELETE_APPROVAL_TOOL = "request_delete_approval"
+# q4 (E91): the agent's proposal to change a finding's status. Always a
+# person's decision; unlike a DELETE, an explicit policy "deny" refuses it.
+FINDING_STATUS_TOOL = "set_finding_status"
 
 from contextvars import ContextVar as _ContextVar
 
@@ -214,6 +217,36 @@ class PendingConfirmation:
     # approve such a request; ``untrusted`` holds the exact origins shown.
     reason_class: Optional[str] = None
     untrusted: Optional[dict] = None
+    # q4: an approved token is used once (``token_matches``).
+    consumed: bool = False
+
+
+def _comparable_args(tool_args: Any) -> dict:
+    return {k: v for k, v in (tool_args or {}).items()
+            if k not in ("_confirm_token", "rendered_request")} if isinstance(tool_args, dict) else {}
+
+
+def token_matches(pc: "PendingConfirmation", tool_name: str, tool_args: Any,
+                  organization_id: Optional[int], session_id: Optional[str], *,
+                  person_only: bool = False) -> bool:
+    """True if ``pc`` was issued for exactly this call and may still be used.
+
+    The model can put any token it has seen into ``_confirm_token``; without
+    this check an approval of one call (or a turbo/rule approval) would stand
+    for a different tool, arguments, session or organization."""
+    if getattr(pc, "consumed", False):
+        return False
+    if pc.tool_name != tool_name:
+        return False
+    if (pc.organization_id or None) != (organization_id or None):
+        return False
+    if (pc.session_id or None) != (session_id or None):
+        return False
+    if _comparable_args(pc.tool_args) != _comparable_args(tool_args):
+        return False
+    if person_only and pc.status == "approved" and (pc.decided_by_kind or "human") != "human":
+        return False
+    return True
 
 
 def preview_tool_args(tool_args: dict) -> dict:
@@ -480,6 +513,13 @@ class ConfirmationStore:
             if pc.status == "pending":
                 self._sync_decision(token)
         return pc
+
+    def consume(self, token: str) -> None:
+        """Mark an approved token used, so it cannot approve a second call."""
+        with self._lock:
+            pc = self._items.get(token)
+            if pc is not None:
+                pc.consumed = True
 
     def decide(
         self,
@@ -954,6 +994,7 @@ async def gate(
     # request always reaches a human: never auto, never autonomous
     # auto-approve, never the AI reviewer, whatever the policy says.
     delete_request = tool_name == DELETE_APPROVAL_TOOL
+    finding_status_request = tool_name == FINDING_STATUS_TOOL
 
     # Operator interception rules (argument-aware). A matching deny rule
     # refuses the call before any fast path; a confirm rule keeps a call that
@@ -1080,7 +1121,8 @@ async def gate(
     person_only = needs_person(tool_name) or custom_call or untrusted or builtin_hold
 
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
-            and not login_crawl and not delete_request and not rule_confirm
+            and not login_crawl and not delete_request and not finding_status_request
+            and not rule_confirm
             and not custom_call and not untrusted and not builtin_hold):
         if existing_token:
             tool_args.pop("_confirm_token", None)
@@ -1138,7 +1180,8 @@ async def gate(
     judge_asked = judge_allowed = False
     if (decision in ("auto", "confirm") and not existing_token and matched_rule is None
             and not builtin_hold and not untrusted and not fail_closed and not rules_timed_out
-            and not policy_unavailable and not delete_request and not pilot_network_action
+            and not policy_unavailable and not delete_request and not finding_status_request
+            and not pilot_network_action
             and not login_crawl and tool_name not in READONLY_TOOLS
             and tool_name not in SAFE_RECON_TOOLS and not nuclei_recon):
         from app.services.agent import intercept_judge as _judge
@@ -1193,6 +1236,10 @@ async def gate(
         roe_escalated = True
 
     if delete_request:
+        decision = "confirm"
+        roe_escalated = True
+
+    if finding_status_request and decision != "deny":
         decision = "confirm"
         roe_escalated = True
 
@@ -1279,7 +1326,17 @@ async def gate(
     store = get_store()
     if existing_token:
         pc = store.get(existing_token)
+        if pc is not None and not token_matches(
+                pc, tool_name, tool_args, organization_id, session_id,
+                person_only=person_only or delete_request or finding_status_request):
+            # q4: a token approves only the call it was issued for (same tool,
+            # arguments, organization and session) and only once; anything
+            # else asks again.
+            logger.warning("Confirmation token reused for a different call of %s; asking again",
+                           tool_name)
+            pc = None
         if pc and pc.status == "approved":
+            store.consume(pc.token)
             tool_args.pop("_confirm_token", None)
             return {"decision": "auto", "human_approved": True}
         if pc and pc.status == "denied":

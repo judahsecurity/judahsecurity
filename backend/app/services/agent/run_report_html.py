@@ -25,7 +25,9 @@ import re
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
-from app.services.agent.run_report import MAX_FIELD_CHARS, MAX_LIST, _duration
+from app.services.agent.run_report import (
+    MAX_FIELD_CHARS, MAX_LIST, MAX_REPORT_CHARS, _duration, severity_line, verification_line,
+)
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -101,9 +103,10 @@ def render_html(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontie
     f = outcome.get("findings") or {}
     usage = outcome.get("usage") or {}
     tools = outcome.get("tool_calls") or {}
-    sev = f.get("by_severity") or {}
     items = [f"Findings filed: {esc(f.get('total', 0))} ({esc(f.get('confirmed', 0))} confirmed); "
-             + ", ".join(f"{k} {esc(sev.get(k, 0))}" for k in ("critical", "high", "medium", "low", "info"))]
+             + esc(severity_line(f), 400)]
+    if f.get("by_verification"):
+        items.append("By verification level: " + verification_line(f, esc))
     rt = outcome.get("retests") or {}
     if rt.get("total"):
         items.append(f"Retests: {esc(rt['total'])} ("
@@ -166,6 +169,15 @@ def render_html(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontie
                                ("Proof of concept", "proof_of_concept"), ("Impact", "impact")):
                 if x.get(key):
                     body += [f"<p><strong>{label}</strong></p>", esc_block(x[key])]
+            accepted = x.get("accepted_report")
+            if accepted:
+                by = f" (reviewed by {esc(accepted['reviewed_by'], 120)})" if accepted.get("reviewed_by") else ""
+                body.append(f"<p><strong>Accepted report</strong>{by}</p>")
+                if accepted.get("stale"):
+                    body.append("<p class=\"bad\">Out of date: the finding's evidence changed after "
+                                "this report was written.</p>")
+                # Shown as escaped text: no Markdown or HTML from the draft is rendered.
+                body.append(esc_block(accepted["markdown"], MAX_REPORT_CHARS + 200))
 
     body.append("<h2>Coverage</h2>")
     total, tested = frontier.get("total", 0), frontier.get("tested", 0)

@@ -466,6 +466,9 @@ async def _stalled_run_loop():
         await asyncio.sleep(300)
 
 
+_secret_check_task = None
+
+
 @app.on_event("startup")
 async def startup_event():
     """Run on application startup."""
@@ -509,6 +512,17 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
+    # q4 (P66): read-only scan for stored secrets no configured key opens.
+    # Off the event loop; startup waits for it only in strict mode, where an
+    # unreadable value stops startup.
+    if getattr(settings, "STARTUP_SECRET_CHECK", True):
+        from app.services.secret_startup_check import run_on_startup as _secret_check
+
+        global _secret_check_task
+        if getattr(settings, "STARTUP_SECRET_CHECK_STRICT", False):
+            await _secret_check(strict=True)
+        else:
+            _secret_check_task = asyncio.create_task(_secret_check(strict=False))
     # m3: flag (never delete) scan schedules whose targets are outside their
     # organization's approved scope; off the event loop.
     if getattr(settings, "SCAN_SCHEDULE_SCOPE_STARTUP_CHECK", True):

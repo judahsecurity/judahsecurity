@@ -1331,6 +1331,19 @@ class Settings(BaseSettings):
     OTEL_EXPORTER_OTLP_HEADERS: Optional[str] = None
     LANGFUSE_PUBLIC_KEY: Optional[str] = None
     LANGFUSE_SECRET_KEY: Optional[str] = None
+    # q4: one OpenTelemetry GenAI span per model call (model, provider, tokens,
+    # latency, finish reason, error type), sent only when an OTLP endpoint is
+    # set. No prompt, response or thought text leaves the platform unless
+    # AGENT_OTEL_CAPTURE_CONTENT is on (it also governs the thoughts in the
+    # post-run replay export, which earlier versions sent by default).
+    AGENT_OTEL_LLM_SPANS: bool = True
+    AGENT_OTEL_CAPTURE_CONTENT: bool = False
+    # q4 (P66): at startup, a read-only scan of encrypted settings and secrets
+    # for values no configured key opens (rekey dry run, off the event loop).
+    # Counts per table are logged and shown at GET /admin/key-rotation; with
+    # STARTUP_SECRET_CHECK_STRICT a non-zero count stops startup.
+    STARTUP_SECRET_CHECK: bool = True
+    STARTUP_SECRET_CHECK_STRICT: bool = False
     
     class Config:
         env_file = ".env"

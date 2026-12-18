@@ -6497,5 +6497,14 @@
   "trafficAnalyzers.colSummary": "Resumo",
   "trafficAnalyzers.oracleBoolean": "Booleano",
   "trafficAnalyzers.oracleTiming": "Tempo",
-  "trafficAnalyzers.oracleReflection": "Reflexão"
+  "trafficAnalyzers.oracleReflection": "Reflexão",
+  "reportDraft.staleBadge": "desatualizado",
+  "reportDraft.stale": "As evidências do achado mudaram depois que este rascunho foi escrito. Confira o rascunho com as evidências atuais ou escreva um novo.",
+  "reportDraft.markChecked": "Marcar como conferido",
+  "reportDraft.saveAndAccept": "Salvar e aceitar",
+  "reportDraft.empty": "O rascunho está vazio.",
+  "findingEvidence.jsonFormatted": "JSON, formatado",
+  "runObjectsPanel.unrated": "sem classificação {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} classificados como inválidos (falso positivo ou duplicado), fora das contagens por severidade",
+  "runObjectsPanel.byVerification": "Por nível de verificação: {value}"
 }

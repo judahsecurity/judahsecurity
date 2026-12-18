@@ -32,7 +32,9 @@ jobs:
       AGENT_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/checkpoints
     services:
       postgres:
-        image: postgres:15
+        # Public ECR mirror of the Docker Hub library image, same tag: no
+        # anonymous Docker Hub pull, so no 429 rate-limit failures.
+        image: public.ecr.aws/docker/library/postgres:15
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: checkpoints

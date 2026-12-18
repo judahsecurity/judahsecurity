@@ -30,6 +30,7 @@ SECTIONS = (
     ("evidence", "Evidence"),
     ("proof_of_concept", "Proof of concept"),
     ("remediation", "Remediation"),
+    ("accepted_report", "Accepted report"),
 )
 MONOSPACE_FIELDS = {"evidence", "proof_of_concept"}
 MAX_FIELD_CHARS = 20000
@@ -199,12 +200,17 @@ def build_findings_docx(
             if not value:
                 continue
             document.add_heading(label, level=2)
+            if field_name == "accepted_report" and finding.get("accepted_report_stale"):
+                note = document.add_paragraph().add_run(
+                    "Out of date: the finding's evidence changed after this report was written.")
+                note.bold = True
+                note.font.color.rgb = RGBColor(0xA1, 0x62, 0x07)
             _add_text_block(document, value, monospace=field_name in MONOSPACE_FIELDS)
         references = [r for r in (finding.get("references") or []) if r]
         if references:
             document.add_heading("References", level=2)
             for ref in references[:50]:
-                text = ref.get("url") or ref.get("title") if isinstance(ref, dict) else ref
+                text = (ref.get("url") or ref.get("title")) if isinstance(ref, dict) else ref
                 document.add_paragraph(_clean(text), style="List Bullet")
 
     buffer = BytesIO()

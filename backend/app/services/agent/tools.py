@@ -1019,6 +1019,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "check_exposures": self.check_exposures,
             "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
+            "set_finding_status": self.set_finding_status,
             "request_network_access": self.request_network_access,
             "list_created_records": self.list_created_records,
             "test_upload_execution": self.test_upload_execution,
@@ -1872,6 +1873,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                  "baseline_status": baseline["status"],
                                  "probe_status": probe["status"],
                                  "sql_error_family": probe.get("sql_error_family", "")}}
+
+    async def set_finding_status(self, **kwargs: Any) -> Dict[str, Any]:
+        """Propose a status for findings this run filed: fixed, mitigated,
+        accepted_risk, false_positive, duplicate (with duplicate_of) or open.
+        Args: finding_ids (at most 50), status, reason (why, citing what you
+        observed), evidence (evidence ids or short references),
+        duplicate_of. A person always approves or denies it; nothing changes
+        before that. Only findings this run created can be named.
+        """
+        from app.services.agent import finding_status_tool
+        from app.services.agent.confirmation_service import human_approved_tool
+
+        # Only a person's decision at the confirmation gate applies the change;
+        # a call that did not pass through it is refused.
+        if human_approved_tool.get() != finding_status_tool.TOOL_NAME:
+            return {"success": False, "error": "operator_approval_required",
+                    "output": "A finding status change needs a person's approval; it was not given."}
+        human_approved_tool.set("")
+        _user_id, org_id = get_tenant_context()
+        kwargs.pop("proposal", None)
+        return await asyncio.to_thread(finding_status_tool.apply, org_id,
+                                       current_session_id.get(), kwargs)
 
     async def request_delete_approval(self, url: str, reason: str = "", **_: Any) -> Dict[str, Any]:
         """Ask the operator to approve one DELETE before sending it.
@@ -4273,6 +4296,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             # f6: add_asset outside the run's declared scope is confirmed by default.
             elif tool_name == "add_asset":
                 _gate_name, _gate_args = await self._add_asset_gate_view(tool_args or {})
+            # q4 (E91): a finding status proposal is checked (this run's own
+            # findings, this org) before a person is asked to approve it.
+            elif tool_name == "set_finding_status":
+                from app.services.agent.finding_status_tool import gate_view as _fs_gate_view
+
+                _fs_view = await asyncio.to_thread(_fs_gate_view, org_id, _sess, tool_args or {})
+                if _fs_view.get("refused"):
+                    return _fs_view["refused"]
+                _gate_args = _fs_view["args"]
             gate_result = (await _gate_tool(_gate_name, _gate_args, org_id, _sess)
                            if _gate_name else {"decision": "auto"})
             if gate_result.get("decision") == "deny":

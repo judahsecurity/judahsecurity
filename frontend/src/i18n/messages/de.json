@@ -6497,5 +6497,14 @@
   "trafficAnalyzers.colSummary": "Zusammenfassung",
   "trafficAnalyzers.oracleBoolean": "Boolesch",
   "trafficAnalyzers.oracleTiming": "Timing",
-  "trafficAnalyzers.oracleReflection": "Reflexion"
+  "trafficAnalyzers.oracleReflection": "Reflexion",
+  "reportDraft.staleBadge": "veraltet",
+  "reportDraft.stale": "Die Nachweise des Befunds haben sich geändert, nachdem dieser Entwurf geschrieben wurde. Prüfen Sie den Entwurf gegen die aktuellen Nachweise oder schreiben Sie einen neuen.",
+  "reportDraft.markChecked": "Als geprüft markieren",
+  "reportDraft.saveAndAccept": "Speichern und annehmen",
+  "reportDraft.empty": "Der Entwurf ist leer.",
+  "findingEvidence.jsonFormatted": "JSON, formatiert",
+  "runObjectsPanel.unrated": "nicht bewertet {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} als ungültig eingestuft (Fehlalarm oder Duplikat), nicht in den Schweregradzahlen",
+  "runObjectsPanel.byVerification": "Nach Verifizierungsstufe: {value}"
 }

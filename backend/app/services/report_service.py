@@ -32,6 +32,28 @@ SEVERITY_ORDER = {
 }
 
 
+_LINK_SCHEMES = ("http://", "https://")
+
+
+def safe_references(references: Any) -> List[Dict[str, Optional[str]]]:
+    """References as ``{"title", "url"}``; ``url`` is set only for http(s) links.
+
+    References come from scanners, imports and the agent: a ``javascript:`` or
+    ``data:`` value must not become a clickable link in the HTML report."""
+    out: List[Dict[str, Optional[str]]] = []
+    for ref in (references if isinstance(references, list) else [])[:100]:
+        if isinstance(ref, dict):
+            title = str(ref.get("title") or ref.get("url") or "").strip()
+            url = str(ref.get("url") or "").strip()
+        else:
+            title = url = str(ref or "").strip()
+        if not title:
+            continue
+        out.append({"title": title[:500],
+                    "url": url[:2000] if url.lower().startswith(_LINK_SCHEMES) else None})
+    return out
+
+
 class ReportService:
     """Service for generating PDF reports from security findings."""
     
@@ -66,7 +88,7 @@ class ReportService:
             "cvss_vector": finding.cvss_vector,
             "cve_id": finding.cve_id,
             "cwe_id": finding.cwe_id,
-            "references": finding.references or [],
+            "references": safe_references(finding.references),
             "status": status_value,
             "detected_by": finding.detected_by or "Unknown",
             "evidence": finding.evidence,
@@ -81,10 +103,27 @@ class ReportService:
             "tags": finding.tags or [],
             "oracle": oracle,
             "delphi": delphi,
+            # q4: the analyst-accepted reporter draft, when there is one.
+            **self._accepted_report(finding),
             # Proof strength: verification level, POE 0-4, last replay verdict,
             # bound-evidence digest, stale-evidence reasons, report state.
             **self._proof_fields(finding),
         }
+
+    @staticmethod
+    def _accepted_report(finding: Vulnerability) -> Dict[str, Any]:
+        try:
+            from app.services.report_drafts import accepted_draft
+
+            accepted = accepted_draft(finding)
+        except Exception:
+            logger.warning("report draft unavailable for finding %s", finding.id, exc_info=True)
+            accepted = None
+        if not accepted:
+            return {"accepted_report": None, "accepted_report_stale": False}
+        return {"accepted_report": accepted["markdown"],
+                "accepted_report_stale": bool(accepted.get("stale")),
+                "accepted_report_by": accepted.get("reviewed_by")}
 
     @staticmethod
     def _proof_fields(finding: Vulnerability) -> Dict[str, Any]:
