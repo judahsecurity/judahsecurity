@@ -193,6 +193,7 @@ interface Finding {
   // analysis (mode='full'), Phase-A intrinsic only (mode='intrinsic'), or
   // ASM-native non-CVE analysis (mode='generic_finding').
   oracle?: OracleEnrichment;
+  oracle_gate?: { ran: boolean; reasons?: string[]; delphi_tier?: string | null; business_tier?: number | null } | null;
   // Severity evaluation (Likelihood × Impact): effective 1–4 factor values
   // and the analyst triage state. Reasons come from /risk-factors.
   sev_business_impact?: number | null;
@@ -491,11 +492,20 @@ function OracleEnrichmentPanel({
           <Sparkles className="h-4 w-4" /> Aegis Oracle
         </p>
         <div className="rounded-lg border bg-orange-500/5 border-orange-500/30 p-3 text-sm">
-          <p className="text-muted-foreground">
-            No Oracle analysis on this finding yet. Run Oracle to get an OPES
-            priority, attack-path classification, analyst brief, and a
-            recommendation narrative.
-          </p>
+          {finding.oracle_gate?.ran === false ? (
+            <p className="text-muted-foreground">
+              <span className="font-medium text-foreground">Delphi only — not deep-analyzed.</span>{' '}
+              {finding.oracle_gate.reasons?.join('; ')}. Oracle analyzes findings that Delphi rates
+              elevated or higher, that have confirmed exploitation, or that sit on a tier 1–2 business
+              application. You can still run it here.
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              No Oracle analysis on this finding yet. Run Oracle to get an OPES
+              priority, attack-path classification, analyst brief, and a
+              recommendation narrative.
+            </p>
+          )}
           <div className="mt-3 flex items-center gap-2">
             <Button size="sm" disabled={busy || !canEnrich} onClick={() => runEnrich(false)}>
               {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 mr-1.5" />}
@@ -1803,7 +1813,7 @@ export default function FindingsPage() {
       } else {
         toast({
           title: 'Oracle enrichment complete',
-          description: `${result.enriched ?? 0} enriched · ${result.skipped_cached ?? 0} cached · ${result.errors ?? 0} errors. Refresh to see updated badges.`,
+          description: `${result.enriched ?? 0} enriched · ${result.skipped_cached ?? 0} cached · ${result.skipped_gate ?? 0} Delphi-only (below the Oracle gate) · ${result.errors ?? 0} errors. Refresh to see updated badges.`,
         });
         // Refresh in place so updated rows show their new OPES badges.
         try {

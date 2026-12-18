@@ -79,7 +79,23 @@ async def sync_from_servicenow(
     from app.services.graph_service import sync_business_layer
 
     background.add_task(sync_business_layer, organization_id, touched)
+    background.add_task(_regate, touched)
     return result
+
+
+def _regate(asset_ids: List[int]) -> None:
+    """Business tier is an Oracle gate input: re-check findings on assets whose
+    application changed."""
+    from app.db.database import SessionLocal
+    from app.services.scoring_pipeline import resubmit_for_gate
+
+    db = SessionLocal()
+    try:
+        resubmit_for_gate(db, asset_ids)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Oracle re-gate after business app change failed: %s", exc)
+    finally:
+        db.close()
 
 
 class LinkRequest(BaseModel):
@@ -103,6 +119,7 @@ def _reevaluate(db: Session, vulns: List[Vulnerability]) -> None:
 def link_finding(
     vuln_id: int,
     payload: LinkRequest,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst),
 ):
@@ -117,6 +134,7 @@ def link_finding(
     vuln.business_app_id = app.id if app else None
     _reevaluate(db, [vuln])
     db.commit()
+    background.add_task(_regate, [asset.id])
     effective = app or (
         db.query(BusinessApplication).filter(BusinessApplication.id == asset.business_app_id).first()
         if asset.business_app_id else None
@@ -167,6 +185,7 @@ def link_asset(
     from app.services.graph_service import sync_business_layer
 
     background.add_task(sync_business_layer, asset.organization_id, [asset.id])
+    background.add_task(_regate, [asset.id])
     return {
         "business_app": business_app_summary(app) if app else None,
         "link_source": asset.business_app_link_source,

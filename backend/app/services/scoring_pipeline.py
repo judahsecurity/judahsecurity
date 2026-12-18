@@ -26,6 +26,7 @@ Architecture
               │                         │
               ▼                         ▼
     Delphi enrichment (fast)    Delphi enrichment (fast)
+    Oracle gate (Decision 1)    Oracle gate (Decision 1)
     Oracle OPES scoring         Oracle OPES scoring
     Retry w/ backoff on         Retry w/ backoff on
     transient failures          transient failures
@@ -125,6 +126,7 @@ class ScoringPipeline:
         self._processed = 0
         self._skipped_dedup = 0
         self._skipped_cached = 0
+        self._skipped_gate = 0
         self._retried = 0
         self._errors = 0
         self._dead_letters: List[Dict[str, Any]] = []
@@ -227,6 +229,7 @@ class ScoringPipeline:
         from app.models.vulnerability import Vulnerability  # type: ignore[import]
         from app.services.oracle_enrichment_service import (  # type: ignore[import]
             enrich_vulnerability as oracle_enrich,
+            gate_passes,
             OracleUnavailable,
             OracleInputError,
         )
@@ -264,7 +267,15 @@ class ScoringPipeline:
                             item.vuln_id, exc,
                         )
 
-                # ── 2. Oracle OPES scoring ─────────────────────────────────
+                # ── 2. Gate: deep analysis only where it can change a decision
+                # (Decision 1). Forced runs are analyst requests and skip it.
+                if not item.force and not gate_passes(db, vuln):
+                    with self._lock:
+                        self._skipped_gate += 1
+                    logger.debug("ScoringPipeline: gate skipped vuln %s", item.vuln_id)
+                    continue
+
+                # ── 3. Oracle OPES scoring ─────────────────────────────────
                 oracle_enrich(db, vuln, force=item.force)
 
                 with self._lock:
@@ -352,6 +363,7 @@ class ScoringPipeline:
                 "processed_total": self._processed,
                 "skipped_dedup": self._skipped_dedup,
                 "skipped_cached": self._skipped_cached,
+                "skipped_gate": self._skipped_gate,
                 "retried": self._retried,
                 "errors": self._errors,
                 "dead_letter_count": len(self._dead_letters),
@@ -375,6 +387,38 @@ def get_scoring_pipeline() -> ScoringPipeline:
             retry_base_delay=float(os.getenv("ORACLE_SCORE_RETRY_BASE", "2.0")),
         )
     return _pipeline
+
+
+def resubmit_for_gate(db: Any, asset_ids: List[int]) -> int:
+    """Send the open CVE findings of these assets back through the pipeline.
+
+    Called after their business application changed: a finding the gate
+    skipped may now qualify (tier 1/2). Findings Oracle already analyzed are
+    served from its cache, because business impact is not an Oracle input.
+    """
+    if not asset_ids:
+        return 0
+    pipeline = get_scoring_pipeline()
+    if not pipeline._running:
+        return 0
+    from app.models.vulnerability import Vulnerability, VulnerabilityStatus  # type: ignore[import]
+
+    submitted = 0
+    for i in range(0, len(asset_ids), 500):
+        rows = (
+            db.query(Vulnerability.id, Vulnerability.severity)
+            .filter(
+                Vulnerability.asset_id.in_(asset_ids[i : i + 500]),
+                Vulnerability.cve_id.isnot(None),
+                Vulnerability.status.in_([VulnerabilityStatus.OPEN, VulnerabilityStatus.IN_PROGRESS]),
+            )
+            .all()
+        )
+        for vuln_id, severity in rows:
+            sev = severity.value if hasattr(severity, "value") else str(severity or "medium")
+            if pipeline.submit(vuln_id, severity=sev):
+                submitted += 1
+    return submitted
 
 
 # ── SQLAlchemy event hooks ────────────────────────────────────────────────────

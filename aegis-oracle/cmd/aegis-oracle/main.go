@@ -294,6 +294,9 @@ func buildMux(
 			CVEID   string        `json:"cve_id"`
 			AssetID string        `json:"asset_id"`
 			Asset   *schema.Asset `json:"asset"`
+			// Confirmed-exploitation facts the ASM already holds (Delphi).
+			// They can only add to Oracle's own evidence.
+			ExploitationHints *schema.ExploitationHints `json:"exploitation_hints"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
@@ -323,6 +326,9 @@ func buildMux(
 		}
 
 		exploitation := buildExploitationEvidence(r.Context(), req.CVEID, vulnCheckToken)
+		if added := exploitation.ApplyHints(req.ExploitationHints); len(added) > 0 {
+			slog.Info("exploitation hints applied", "cve", req.CVEID, "added", added)
+		}
 
 		var result *pipeline.RunResult
 		if req.Asset != nil {

@@ -62,8 +62,11 @@ def _metadata_input_changed(vuln) -> bool:
         return False
     before = dict((hist.deleted or [None])[0] or {})
     after = dict((hist.added or [None])[0] or {})
-    before.pop("severity_eval", None)
-    after.pop("severity_eval", None)
+    # The evaluator's own output and the Oracle gate's bookkeeping are not
+    # severity inputs.
+    for key in ("severity_eval", "oracle_gate"):
+        before.pop(key, None)
+        after.pop(key, None)
     # A plain in-place mutation + flag_modified leaves no "before"; be safe.
     return not hist.deleted or before != after
 

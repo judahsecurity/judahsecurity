@@ -3261,6 +3261,7 @@ class ApiClient {
     enriched?: number;
     enriched_generic?: number;
     skipped_cached?: number;
+    skipped_gate?: number;
     errors?: number;
     message?: string;
   }> {

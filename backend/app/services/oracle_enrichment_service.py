@@ -55,6 +55,9 @@ from sqlalchemy.orm import Session
 
 from app.models.asset import Asset, AssetType
 from app.models.vulnerability import Vulnerability
+from app.services.oracle_gate import decide as gate_decide
+from app.services.oracle_gate import exploitation_hints
+from app.services.oracle_gate import record_decision as record_gate
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +139,7 @@ def enrich_vulnerability(db: Session, vuln: Vulnerability, *, force: bool = Fals
     cve_id = _normalise_cve_id(vuln.cve_id)
     if oracle_asset is not None:
         if cve_id:
-            payload = _call_analyze(cve_id, oracle_asset)
+            payload = _call_analyze(cve_id, oracle_asset, exploitation_hints(vuln))
         else:
             payload = _call_generic_finding(vuln, oracle_asset)
         payload["context_hash"] = context_hash
@@ -148,19 +151,33 @@ def enrich_vulnerability(db: Session, vuln: Vulnerability, *, force: bool = Fals
     raise OracleInputError(f"vulnerability {vuln.id} has no usable cve_id and no usable asset context")
 
 
-def enrich_many(db: Session, vulns: Iterable[Vulnerability], *, force: bool = False) -> Dict[str, int]:
+def enrich_many(
+    db: Session,
+    vulns: Iterable[Vulnerability],
+    *,
+    force: bool = False,
+    gated: bool = False,
+) -> Dict[str, int]:
     """Run `enrich_vulnerability` over a batch.
 
+    With ``gated=True`` each finding first passes the Oracle gate
+    (app.services.oracle_gate): findings Delphi rates low, with no confirmed
+    exploitation and no tier-1/2 business application, are recorded as
+    skipped instead of analyzed.
+
     Returns counts: {"enriched": n, "enriched_generic": n, "skipped_cached": n,
-    "errors": n}. Continues on per-row failures so a single bad CVE id does
-    not abort the batch.
+    "skipped_gate": n, "errors": n}. Continues on per-row failures so a single
+    bad CVE id does not abort the batch.
     """
-    counts = {"enriched": 0, "enriched_generic": 0, "skipped_cached": 0, "errors": 0}
+    counts = {"enriched": 0, "enriched_generic": 0, "skipped_cached": 0, "skipped_gate": 0, "errors": 0}
     for v in vulns:
         try:
             cached = _existing_fresh_payload(v) if not force else None
             if cached is not None:
                 counts["skipped_cached"] += 1
+                continue
+            if gated and not gate_passes(db, v):
+                counts["skipped_gate"] += 1
                 continue
             payload = enrich_vulnerability(db, v, force=force)
             if payload.get("mode") == "generic_finding":
@@ -179,6 +196,17 @@ def enrich_many(db: Session, vulns: Iterable[Vulnerability], *, force: bool = Fa
             logger.exception("oracle enrichment failed for vuln=%s: %s", v.id, e)
             counts["errors"] += 1
     return counts
+
+
+def gate_passes(db: Session, vuln: Vulnerability) -> bool:
+    """Apply the Oracle gate, record the decision on the finding, and commit
+    it when the finding is skipped (no Oracle write will follow)."""
+    decision = gate_decide(vuln, db)
+    record_gate(vuln, decision)
+    if not decision.run:
+        db.add(vuln)
+        db.commit()
+    return decision.run
 
 
 def get_oracle_payload(vuln: Vulnerability) -> Optional[Dict[str, Any]]:
@@ -298,6 +326,8 @@ def _context_hash(vuln: Vulnerability, asset_payload: Optional[Dict[str, Any]]) 
         "proof_of_concept": getattr(vuln, "proof_of_concept", None),
         "detection_confidence": getattr(vuln, "detection_confidence", None),
         "asset": asset_payload,
+        # Delphi facts sent to Oracle: a new KEV listing re-runs the analysis.
+        "exploitation_hints": exploitation_hints(vuln),
     }
     encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:24]
@@ -606,7 +636,11 @@ def _detect_waf(asset: Asset) -> str:
     return ""
 
 
-def _call_analyze(cve_id: str, asset_payload: Dict[str, Any]) -> Dict[str, Any]:
+def _call_analyze(
+    cve_id: str,
+    asset_payload: Dict[str, Any],
+    hints: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """POST /analyze — full Phase A + Phase B + OPES pipeline with the
     asset supplied inline. Oracle never touches the ASM's asset DB.
 
@@ -616,7 +650,11 @@ def _call_analyze(cve_id: str, asset_payload: Dict[str, Any]) -> Dict[str, Any]:
         (LLM timeout, provider error, etc.)
     HTTP 4xx signals a permanent input problem; other errors are transient.
     """
-    payload = {"cve_id": cve_id, "asset": asset_payload}
+    payload: Dict[str, Any] = {"cve_id": cve_id, "asset": asset_payload}
+    if hints:
+        # Delphi's confirmed-exploitation facts. Oracle only adds them to its
+        # own evidence; older Oracle builds ignore the field.
+        payload["exploitation_hints"] = hints
     try:
         with httpx.Client(base_url=ORACLE_URL, timeout=ORACLE_TIMEOUT) as client:
             resp = client.post("/analyze", json=payload)

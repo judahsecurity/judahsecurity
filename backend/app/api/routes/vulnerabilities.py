@@ -188,6 +188,9 @@ def build_vuln_response(
         oracle = vuln.metadata_.get("oracle")
         if oracle:
             d["oracle"] = oracle
+        oracle_gate = vuln.metadata_.get("oracle_gate")
+        if oracle_gate:
+            d["oracle_gate"] = oracle_gate
         agent_detection = vuln.metadata_.get("agent_detection")
         if agent_detection:
             d["agent_detection"] = agent_detection
