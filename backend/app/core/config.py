@@ -448,6 +448,10 @@ class Settings(BaseSettings):
     # Cap standalone enumeration/timing/CORS findings at low unless they name
     # what they chain into (finding_gate.cap_standalone_oracle_severity).
     AGENT_ORACLE_SEVERITY_CAP: bool = True
+    # Verified, held capabilities unlock chain cards (capability_ledger.py).
+    AGENT_CAPABILITY_CHAINS: bool = True
+    # Down-rank hosts whose last N specialist runs produced nothing new.
+    AGENT_HOST_STAGNATION_RUNS: int = 8
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;

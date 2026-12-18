@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1–6 are merged; phase 7 (assessment discipline) is in progress (7a, 7b, 7d, 7e and the 7c traffic leads shipped; the capability ledger is open). Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is shipped (7a–7e). Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -790,7 +790,7 @@ anonymous says nothing about a logged-in user").
 | `capability.go` + `chain_perceptor.go`: a capability ledger (`held`, `required`, `closed`; actor can *verb* *object*, with proving ids). Rules unlock the next step of a chain when a capability or credential meets its precondition. A host that has had 8 runs with no new fact is flagged as stagnant. | Chains start only from a confirmed finding (`queue_finding_followups`). A credential found mid-hunt is stored in `brain.credentials` but does not unlock anything until the commander notices it. | Add `capabilities` to `EngagementBrain`, written by `independent_verify` and `add_credential`. Re-run the follow-up rules whenever a capability is added, not only when a finding is filed. Track facts per host and down-rank hosts with 8 runs and no new facts in `claim_next`. |
 
 **7c first row shipped** — `passive_signals.py` (`AGENT_PASSIVE_SIGNALS`,
-on). The capability ledger row is still open (step 5).
+on). The capability ledger row shipped after it (below).
 
 - **Where it runs.** `EvidenceStore.record` reads every `http_exchange` it
   records (and the persisted ones it reloads on resume) once, after the
@@ -821,6 +821,48 @@ on). The capability ledger row is still open (step 5).
 Not done: leads don't create hypothesis cards on their own, and specialists
 don't see them in their projection yet; the commander decides what to
 dispatch.
+
+**7c second row shipped** — `capability_ledger.py`.
+
+- **Ledger.** `EngagementBrain.capabilities`: holder + verb + object on a
+  host, `held` / `required` / `closed`, `verified`, source, the proving
+  finding and evidence ids (at most 100). Verbs: `authenticate`,
+  `read_other_user_data`, `write_other_user_data`, `admin_access`,
+  `read_database`, `read_server_files`, `execute_code`,
+  `reach_internal_network`, `forge_token`, `obtain_secret`. Shown in the
+  commander's brain view.
+- **Writers.** The independent verifier's `confirmed` verdict
+  (`apply_verdict`) maps the candidate's class: SQL/NoSQL injection →
+  `read_database`, authorization → `read_other_user_data`, traversal/XXE →
+  `read_server_files`, SSRF → `reach_internal_network`, command injection
+  and SSTI → `execute_code`, JWT → `forge_token`; other classes record
+  nothing. `add_credential` with `valid_on` records `authenticate` (verified)
+  for a login secret, or an unverified `obtain_secret` for a key or client
+  secret lifted from a bundle. The commander's `record_capability` tool adds
+  one by hand; it is verified only when every cited evidence id is an HTTP
+  exchange from this run.
+- **Chain rules** (`AGENT_CAPABILITY_CHAINS`, on). The first time a
+  capability is held and verified, each rule for its verb adds one card
+  (`source="chain"`, high priority, the proving finding as parent): e.g.
+  `authenticate` → an authorization matrix as that identity, a read IDOR →
+  write/delete reach on the same object class, file read → configuration
+  secrets, SSRF → internal services (never cloud metadata), code execution
+  → id/whoami/hostname only. Card text carries the same testing bounds as
+  7e. A new `authenticate` also turns killed blindspot cards on that host
+  whose untested dimensions name an identity into "Re-test as <identity>"
+  cards (7b). Unverified capabilities unlock nothing.
+- **Host stagnation** (`AGENT_HOST_STAGNATION_RUNS`, 8; 0 = off). The task
+  graph keeps, per host, whether each finished specialist run produced a
+  positive result (proof, spawn, lead, key finding or observed positive
+  fact; kills are not gain), last 40 runs. A host whose last 8 runs all
+  produced nothing goes behind other hosts in `claim_next`, whatever the
+  priority (follow-through cards exempt), and the scheduler view lists it
+  under "stagnant hosts" with the advice to pivot, chain from a capability
+  or close.
+
+Not done: `required` capabilities are recorded but nothing plans toward
+them yet, and ARTEX's free-text chain detection over facts (its
+`chain_perceptor` regexes) was not copied; chains come from capabilities.
 
 #### 7d. Worker write-back
 

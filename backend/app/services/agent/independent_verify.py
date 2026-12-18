@@ -2573,6 +2573,14 @@ def apply_verdict(
     if cand.hypothesis_id and verdict == "confirmed":
         from app.services.agent.engagement_brain import update_hypothesis
         update_hypothesis(brain, cand.hypothesis_id, status="proven", evidence=evidence)
+    if verdict == "confirmed":
+        # What the confirmed bug lets the tester do next (capability_ledger.py).
+        try:
+            from app.services.agent.capability_ledger import from_candidate
+
+            from_candidate(brain, cand)
+        except Exception:
+            logging.getLogger(__name__).debug("capability from verified candidate failed", exc_info=True)
     for cell in brain.authorization_matrix:
         if cell.get('hypothesis_id') != cand.hypothesis_id:
             continue

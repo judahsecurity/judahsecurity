@@ -127,6 +127,8 @@ class EngagementBrain:
     task_graph: Dict[str, Any] = field(default_factory=dict)
     hypothesis_wave_history: List[str] = field(default_factory=list)
     pending_risk_assessments: List[Dict[str, Any]] = field(default_factory=list)
+    # Exploitation capabilities gained (capability_ledger.py).
+    capabilities: List[Dict[str, Any]] = field(default_factory=list)
     # Observation -> follow-up assignment path (observation_followups.py).
     observation_events: List[Dict[str, Any]] = field(default_factory=list)
     followup_proposals: List[Dict[str, Any]] = field(default_factory=list)
@@ -163,6 +165,7 @@ class EngagementBrain:
             "task_graph": dict(self.task_graph or {}),
             "hypothesis_wave_history": list(self.hypothesis_wave_history[-100:]),
             "pending_risk_assessments": list(self.pending_risk_assessments or []),
+            "capabilities": list(self.capabilities or []),
             "observation_events": list(self.observation_events or []),
             "followup_proposals": list(self.followup_proposals or []),
             "assignment_chains": list(self.assignment_chains or []),
@@ -2951,15 +2954,21 @@ def add_credential(
         notes=notes,
     )
     # de-dupe
+    from app.services.agent.capability_ledger import from_credential
+
     for existing in brain.credentials:
         if existing.username == username and existing.secret == secret:
             for v in rec.valid_on:
                 if v not in existing.valid_on:
                     existing.valid_on.append(v)
+            from_credential(brain, existing)
             return existing
     brain.credentials.append(rec)
     if "authenticated" not in brain.identities:
         brain.identities.append("authenticated")
+    # A login valid on a host is a capability: it unlocks the authenticated
+    # chain cards and re-tests identity blindspots (capability_ledger.py).
+    from_credential(brain, rec)
     brain.next_steps = _derive_next_steps(brain)
     return rec
 
@@ -3192,6 +3201,12 @@ def format_engagement_brain_for_prompt(
         from app.services.agent.scoped_negatives import format_blindspots
 
         lines.extend(format_blindspots(brain))
+    except Exception:
+        pass
+    try:
+        from app.services.agent.capability_ledger import format_capabilities
+
+        lines.extend(format_capabilities(brain))
     except Exception:
         pass
 

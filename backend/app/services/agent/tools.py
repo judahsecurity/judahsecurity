@@ -854,6 +854,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "add_engagement_credential": self.add_engagement_credential,
             "get_engagement_brain": self.get_engagement_brain,
             "list_passive_signals": self.list_passive_signals,
+            "record_capability": self.record_capability,
             "get_methodology_progress": self.get_methodology_progress,
             "lookup_methodology_procedure": self.lookup_methodology_procedure,
             "ingest_urls_into_map": self.ingest_urls_into_map,
@@ -12490,6 +12491,49 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             },
             indent=2,
         )[:_tool_output_max_chars()]
+
+    async def record_capability(
+        self,
+        verb: str,
+        target: str,
+        holder: str = "",
+        object: str = "",
+        status: str = "held",
+        evidence_ids: Optional[List[str]] = None,
+        proving: str = "",
+    ) -> str:
+        """Record a capability the test gained (held), needs (required) or cannot get (closed).
+
+        verb: authenticate | read_other_user_data | write_other_user_data | admin_access |
+        read_database | read_server_files | execute_code | reach_internal_network |
+        forge_token | obtain_secret. A held capability is verified only when every
+        evidence_id is an HTTP exchange from this run; a verified held capability
+        unlocks its chain cards at once. Unverified ones unlock nothing.
+        """
+        from app.services.agent.capability_ledger import STATUSES, VERBS, record_capability
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.evidence_store import evidence_store
+
+        ids = [str(i) for i in (evidence_ids or []) if i]
+        records = evidence_store(self).records
+        verified = bool(ids) and all(
+            i in records and records[i].get("kind") == "http_exchange" for i in ids)
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        cap, cards = record_capability(
+            brain, verb=verb, host=target, target=target, holder=holder, obj=object,
+            status=status, verified=verified, source="commander", evidence_ids=ids,
+            proving=proving,
+        )
+        if cap is None:
+            return json.dumps({"error": f"verb must be one of {list(VERBS)}, status one of "
+                                        f"{list(STATUSES)}, and target a host or URL"})
+        self._engagement_brain = brain.to_dict()
+        return json.dumps({
+            "capability": cap,
+            "unlocked": [{"id": c.id, "title": c.title, "specialist": c.specialist} for c in cards],
+            **({"note": "Unverified: cite this run's HTTP evidence ids to unlock chain cards."}
+               if not cap.get("verified") and cap.get("status") == "held" else {}),
+        }, indent=2)
 
     async def list_passive_signals(self, min_severity: str = "low", host: str = "",
                                    kind: str = "", limit: int = 20) -> str:
