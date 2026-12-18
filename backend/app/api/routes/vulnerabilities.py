@@ -2104,6 +2104,48 @@ def get_finding_verification(
     }
 
 
+@router.get("/{vuln_id}/analyst-view")
+def get_analyst_view(
+    vuln_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """One finding for an analyst: a verdict sentence, the attack path from the
+    internet with the certainty of each step, the precondition checklist, and
+    places to break the attack (cheapest-looking first)."""
+    from app.services.analyst_view import build_view
+
+    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
+    if not vuln:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vulnerability not found")
+    if not check_org_access(db, current_user, vuln.asset_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+
+    graph_path, note = None, None
+    try:
+        from app.services.graph_service import get_graph_service
+
+        graph = get_graph_service()
+        if asset is not None and graph.connect():
+            paths = graph.get_attack_paths(asset.organization_id, target_asset_id=asset.id, limit=1)
+            graph_path = paths[0] if paths else None
+            if graph_path is None:
+                note = "No path from the internet to this asset in the graph"
+        else:
+            note = "Attack graph unavailable"
+    except Exception as exc:  # noqa: BLE001 — the view still works without the graph
+        logger.warning("Analyst view: attack path lookup failed for vuln %s: %s", vuln_id, exc)
+        note = "Attack graph unavailable"
+
+    validation = db.query(FindingValidation).filter(
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
+        FindingValidation.status == ValidationStatus.COMPLETED,
+    ).order_by(FindingValidation.completed_at.desc()).first()
+    return build_view(vuln, graph_path=graph_path, validation=validation, graph_note=note)
+
+
 class VerificationApproval(BaseModel):
     reason: str = ""
 

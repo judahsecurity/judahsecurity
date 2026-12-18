@@ -193,7 +193,7 @@ def test_first_run_scores_open_and_resolved_findings(Session):
     s = Session()
     rows = s.query(Vulnerability).filter(Vulnerability.id.in_([100, 101])).all()
     assert all(v.sev_score is not None and v.sev_dirty is False for v in rows)
-    assert all(v.final_priority_version == "fp/v1" and v.cmdb_gap is True for v in rows)
+    assert all(v.final_priority_version == "fp/v2" and v.cmdb_gap is True for v in rows)
     s.close()
     assert full_sweep(Session) == 2
 

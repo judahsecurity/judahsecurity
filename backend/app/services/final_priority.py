@@ -19,7 +19,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-VERSION = "fp/v1"
+# v2: adds impact_app (the business application name) to the stored detail.
+VERSION = "fp/v2"
 
 # Exploitability row → impact tier column (1 = most critical) → final level.
 GRID: dict[str, dict[int, str]] = {
@@ -59,8 +60,8 @@ def exploitability(vuln: Any) -> tuple[str | None, str | None, str]:
     return None, None, "Not scored yet by Delphi or Oracle"
 
 
-def impact(vuln: Any, db: Any = None) -> tuple[int, bool, str]:
-    """(tier, assumed, reason)."""
+def impact(vuln: Any, db: Any = None) -> tuple[int, bool, str, str | None]:
+    """(tier, assumed, reason, application name)."""
     from app.services.oracle_gate import business_tier
 
     level = business_tier(vuln, db)
@@ -71,14 +72,15 @@ def impact(vuln: Any, db: Any = None) -> tuple[int, bool, str]:
             from app.models.business_application import BusinessApplication
 
             row = db.query(BusinessApplication.name).filter(BusinessApplication.id == app_id).first()
-            name = f" ({row[0]})" if row else ""
-        return int(level), False, f"Business application{name} tier {level} (ServiceNow)"
-    return ASSUMED_TIER, True, "No business application linked: assumed tier 3 (CMDB gap)"
+            name = row[0] if row else ""
+        label = f" ({name})" if name else ""
+        return int(level), False, f"Business application{label} tier {level} (ServiceNow)", name or None
+    return ASSUMED_TIER, True, "No business application linked: assumed tier 3 (CMDB gap)", None
 
 
 def compute(vuln: Any, db: Any = None) -> dict[str, Any]:
     band, source, x_reason = exploitability(vuln)
-    tier, assumed, i_reason = impact(vuln, db)
+    tier, assumed, i_reason, app_name = impact(vuln, db)
     level = GRID[band][tier] if band else None
     sla = SLA_DAYS.get(level) if level else None
     start = getattr(vuln, "first_detected", None) or getattr(vuln, "created_at", None)
@@ -91,6 +93,7 @@ def compute(vuln: Any, db: Any = None) -> dict[str, Any]:
         "impact_tier": tier,
         "impact_assumed": assumed,
         "impact_reason": i_reason,
+        "impact_app": app_name,
         "sla_days": sla,
         "due_at": due.isoformat() if due else None,
         "version": VERSION,

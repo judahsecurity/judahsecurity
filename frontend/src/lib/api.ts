@@ -1477,6 +1477,11 @@ class ApiClient {
   }
 
   // Finding validation (native detector / steps replay on scanner)
+  async getAnalystView(vulnId: number) {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/analyst-view`);
+    return response.data as import('@/components/findings/AnalystView').AnalystViewData;
+  }
+
   async getFindingVerification(vulnId: number) {
     const response = await this.client.get(`/vulnerabilities/${vulnId}/verification`);
     return response.data as {

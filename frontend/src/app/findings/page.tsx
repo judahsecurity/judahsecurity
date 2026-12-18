@@ -78,6 +78,7 @@ import {
   type RiskFactorsView,
 } from '@/components/findings/RiskFactorTriagePanel';
 import { VerificationPanel } from '@/components/findings/VerificationPanel';
+import { AnalystView } from '@/components/findings/AnalystView';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
@@ -2667,6 +2668,17 @@ export default function FindingsPage() {
                 Review the finding, inspect its evidence, and record analyst decisions.
               </SheetDescription>
             </SheetHeader>
+
+            {/* Analyst view: verdict, attack path with certainty, where to break it,
+                and the exploit's conditions — the summary an analyst acts on. */}
+            {selectedFinding && (
+              <div className="mt-4 mb-6">
+                <AnalystView
+                  findingId={selectedFinding.id}
+                  refreshKey={`${selectedFinding.oracle?.enriched_at ?? ''}|${selectedFinding.final_priority ?? ''}`}
+                />
+              </div>
+            )}
 
             {selectedFinding && <FindingDetailWorkspace
               key={selectedFinding.id}
