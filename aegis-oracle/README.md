@@ -201,7 +201,7 @@ The `asset_table` config key points Aegis Oracle at your existing asset inventor
 - CVE in **KEV** → floor at 8.5, P0 "Actively Exploited"
 - Any blocker precondition **unknown** → cap at 5.5 (P3-territory) until verified
 
-Weights, thresholds, and bucketing are all configurable per deployment in `config.yaml → opes`.
+Weights, thresholds, and bucketing are all configurable per deployment in `config.yaml → opes`. Keys: `weights.X`…`weights.T`, `dampeners.unknown_blocker_cap` / `kev_floor_threshold` / `kev_floor_score`, `bucketing.P0`…`P3`. A section left out (or all zeros) falls back to the built-in defaults; a single weight set to 0, such as `C: 0`, is kept. The shipped `cmd/aegis-oracle/config.yaml` is baked into the image and must equal `opes.DefaultConfig()` — `cmd/aegis-oracle/config_test.go` enforces that.
 
 ## Knowledge base
 
