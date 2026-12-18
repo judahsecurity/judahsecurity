@@ -2908,6 +2908,38 @@ class AgentOrchestrator:
             })
             return {"_current_step": step_data}
 
+        # Commander discipline (ARTEX planner rule): don't repeat a kickoff
+        # recon stream, and leave exploit probes to specialists once cards exist.
+        gate = None
+        if step_data.get("decision_source") != "forced":
+            try:
+                from app.services.agent.commander_probe_gate import check_commander_call
+
+                brain = getattr(getattr(self, "tool_manager", None), "_engagement_brain", None)
+                if not isinstance(brain, dict):
+                    brain = state.get("engagement_brain")
+                gate = check_commander_call(
+                    tool_name, tool_args, session_id=str(session_id or ""),
+                    brain=brain, mode=str(state.get("mode") or "agent"),
+                )
+            except Exception:
+                logger.debug("commander probe gate failed", exc_info=True)
+        if gate is not None:
+            step_data["tool_args"] = safe_args
+            step_data["tool_output"] = gate.message
+            step_data["success"] = False
+            step_data["error_message"] = f"commander_gate:{gate.rule}"
+            record_skip(f"commander_gate:{gate.rule}")
+            logger.info("[%s] Commander gate refused %s (%s)", user_id, tool_name, gate.rule)
+            await self._emit_status({
+                "type": "tool_complete",
+                "tool_name": tool_name,
+                "success": False,
+                "output_summary": gate.message[:300],
+                "iteration": iteration,
+            })
+            return {"_current_step": step_data}
+
         logger.info(f"[{user_id}] Executing tool: {tool_name} args={safe_args}")
 
         await self._emit_status({

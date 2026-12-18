@@ -62,18 +62,37 @@ def _steps(trace: Optional[Iterable[Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+# Kickoff recon streams that do a commander scanner's job.
+_RECON_STREAM_ALIASES = {
+    "httpx_tech": "execute_httpx",
+    "waf_probe": "execute_wafw00f",
+    "whatweb": "execute_whatweb",
+    "subdomain_enum": "execute_subfinder",
+}
+
+
 def normalized_tools_run(trace: Optional[Iterable[Any]]) -> Set[str]:
     """Tool names plus aliases (recon_worker:ferox_dirs ≡ execute_feroxbuster)."""
     names: Set[str] = set()
     for step in _steps(trace):
+        name = str(step.get("tool_name") or "").strip()
+        # A call the commander gate refused because a kickoff stream already
+        # covers it counts as run: the stream does that scanner's job.
+        if (name and step.get("success") is False
+                and str(step.get("error_message") or "") == "commander_gate:kickoff_duplicate"):
+            names.add(name)
+            continue
         # A timed-out crawl or scanner is an attempt, not coverage. Counting it
         # as completed lets the agent skip the browser fallback and testing.
         if step.get("success") is False:
             continue
-        name = str(step.get("tool_name") or "").strip()
         if not name:
             continue
         names.add(name)
+        if name.startswith("recon_worker:"):
+            alias = _RECON_STREAM_ALIASES.get(name.split(":", 1)[1])
+            if alias:
+                names.add(alias)
         args = step.get("tool_args") or {}
         pack = ""
         kinds: Sequence[Any] = []
