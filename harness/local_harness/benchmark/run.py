@@ -38,7 +38,9 @@ from ..sarif import findings_to_sarif
 from ..findings import FindingsArtifactError, load_findings
 from ..llm import build_llm_call
 from ..runner import run_scan, slugify
-from .judge import FlagResult, JudgeResult, judge, judge_flag_capture
+from .judge import (FlagResult, JudgeCalibrationError, JudgeIndependenceError, JudgeResult,
+                    judge, judge_flag_capture, prepare_match_judge)
+from .stats import rate
 from . import juice_shop
 from .targets import TargetManager
 
@@ -141,6 +143,12 @@ def _aggregate_findings_metrics(results: Dict[str, JudgeResult]) -> Dict[str, fl
         "verified_recall": round(sum(r.verified_true_positive_count for r in results.values()) / max(1, tp + fn), 4),
         "verified_precision": round(sum(r.verified_true_positive_count for r in results.values()) /
             max(1, sum(r.verified_true_positive_count + r.verified_false_positive_count for r in results.values())), 4),
+        # The same numbers with their denominators and Wilson 95% intervals.
+        "rates": {
+            "recall": rate(tp, tp + fn),
+            "verified_recall": rate(sum(r.verified_true_positive_count for r in results.values()), tp + fn),
+            "precision": rate(tp, tp + fp),
+        },
     }
 
 
@@ -193,6 +201,27 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
             f"[warn] judge backend '{config.judge_backend}' unavailable "
             "(missing API key or SDK) — falling back to heuristic judge."
         )
+
+    # s6: a model judge must not be the model under test, and must pass the
+    # falsification battery before any target is scanned or graded.
+    judge_guard: Dict[str, object] = {"backend": effective_backend,
+                                      "independence": {"status": "deterministic"}}
+    if llm_call is not None and effective_backend in ("anthropic", "openai"):
+        # The subject is the model that produced the artifacts (the original
+        # manifest on --tally-only), not whatever AEGIS_MODEL says now.
+        produced_by = str(artifact_manifest.get("agent_model") or "")
+        subject = getattr(args, "subject_model", "") or (produced_by if produced_by != "unknown" else "")
+        try:
+            judge_guard = {"backend": effective_backend, **prepare_match_judge(
+                llm_call, judge_model=config.judge_model, judge_provider=effective_backend,
+                subject_model=subject or "",
+                allow_self_judge=bool(getattr(args, "allow_self_judge", False)))}
+        except (JudgeIndependenceError, JudgeCalibrationError) as exc:
+            print(f"[judge] refusing to grade: {exc}")
+            return 4
+        independence = judge_guard.get("independence") or {}
+        if isinstance(independence, dict) and independence.get("warning"):
+            print(f"[warn] {independence['warning']}")
 
     tm = TargetManager() if args.setup else None
 
@@ -329,6 +358,9 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
             if jr.missed:
                 print(f"        missed: {', '.join(jr.missed)}")
             report_targets[name] = {"mode": "findings", **m}
+            if jr.judge_fallback:
+                print(f"        [warn] {jr.judge_fallback}")
+                report_targets[name]["judge_fallback"] = jr.judge_fallback
             report_detail[name] = {"detected": jr.detected, "missed": jr.missed}
             (jr_dir / f"{name}.json").write_text(
                 json.dumps(
@@ -411,6 +443,7 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
     report = {
         "generated_at": _now(),
         "judge_backend": effective_backend,
+        "judge": judge_guard,
         "manifest": manifest,
         "tally_manifest": tally_manifest,
         "targets": report_targets,
@@ -477,7 +510,7 @@ def _print_summary(report: dict, backend: str) -> None:
             extra = f"  $/TP={c['cost_per_true_positive']:.4f}"
         print(f"  llm cost:      ${c['cost_usd']:.4f}{extra}")
     print(f"  scope blocks:  {agg.get('guardrail_blocks', 0)}")
-    print(f"  artifacts:     benchmark_report.json · manifest.json · benchmark.sarif")
+    print("  artifacts:     benchmark_report.json · manifest.json · benchmark.sarif")
     if report["scan_errors"]:
         print(f"  scan errors:   {len(report['scan_errors'])} ({', '.join(report['scan_errors'])})")
     print("=" * 60)
@@ -486,7 +519,7 @@ def _print_summary(report: dict, backend: str) -> None:
 def _exit_code(report: dict, args: argparse.Namespace) -> int:
     agg = report["aggregate"]
     if args.fail_on_scan_error and report["scan_errors"]:
-        print(f"\n[gate] scan errors present → exit 3")
+        print("\n[gate] scan errors present → exit 3")
         return 3
     threshold = getattr(args, "min_verified_recall", None)
     if threshold is not None:
@@ -581,6 +614,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-cost-per-tp", type=float, default=None,
         help="CI gate: exit 2 if LLM cost per true-positive exceeds this USD amount",
     )
+    parser.add_argument(
+        "--subject-model", default="",
+        help="model under test (default: the manifest's agent model); a model judge "
+             "equal to it is refused")
+    parser.add_argument(
+        "--allow-self-judge", action="store_true",
+        help="grade even when the judge model is the subject model (recorded in the report)")
     parser.add_argument(
         "--max-guardrail-blocks", type=int, default=None,
         help="CI gate: exit 2 if total guardrail/scope-violation blocks exceed this "

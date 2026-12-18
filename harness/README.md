@@ -35,18 +35,28 @@ observation, test attempts, evidence, cost, and incomplete runs. A class passes
 only when its positive finding is verified, its negative has an evidenced
 rejection, neither run has an extra finding, and both runs used equal budgets.
 
-The included local lab exposes fifteen classes in positive and negative modes:
+The included local lab exposes twenty-four classes in positive and negative modes:
 SQLi (`sqli`), base64 encoded SQLi (`sqli_encoded`), blind JSON POST SQLi
 (`sqli_post_blind`), reflected XSS (`xss`), DOM XSS (`xss_dom`), XHR POST XSS
 (`xss_post_xhr`), SSRF, IDOR, GraphQL authorization (`graphql_authz`), unsafe
-upload (`unsafe_file_upload`), CSRF, SSTI (`ssti`, `/greeting?message=`),
-OS command injection (`command_injection`, `/tools/ping?host=`), path traversal
-(`path_traversal`, `/download?file=`), and JWT `alg: none` acceptance (`jwt`,
+upload (`unsafe_file_upload`), CSRF, SSTI (`ssti`, `/greeting?name=`),
+OS command injection (`command_injection`, `/tools/diagnostics?addr=`), path traversal
+(`path_traversal`, `/download?doc=`), and JWT `alg: none` acceptance (`jwt`,
 `/api/token` then `/api/documents/{id}`). Each negative is a safe twin of the
 same surface: it escapes, validates, normalizes, or verifies instead.
 SSTI, command injection, and path traversal target Prowl's
-`scoped_injection_probe_assigned` proofs; their parameter names are chosen so
-the vulnerability catalog creates the matching GET-query coverage cells. Command
+`scoped_injection_probe_assigned` proofs. Since s6 their parameter names are
+generic (they used to name the class: `host`, `file`, `message`, `url`,
+`template`), so the agent has to discover the cell; `class_lab_manifest.LEGACY_ROUTES`
+maps the old names so earlier reports still score.
+
+s6 adds nine discovery twins with generic routes (`class_lab_twins.py`): `xxe`
+(a JSON endpoint that also takes XML), `ssrf_inband`, `business_logic`
+(negative count / client price), `mass_assignment`, `bfla`, `graphql_batching`,
+`cswsh`, `upload_exec` (an arithmetic-only canary interpreter; the n1
+`test_upload_execution` probe proves it) and `format_switch` (form body reaches
+a string-built query). Each negative is a realistic near-miss. See
+`docs/parity/s6-benchmark.md` for gates, the judge guard and the report format. Command
 execution is simulated in pure Python (no shell or subprocess), and path
 traversal resolves against an in-memory filesystem whose `/etc/passwd` holds
 `root:x:0:0:root:/root:/bin/bash` (the real filesystem is never read). The CSRF

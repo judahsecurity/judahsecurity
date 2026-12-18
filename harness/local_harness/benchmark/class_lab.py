@@ -22,8 +22,13 @@ import sqlite3
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-CLASSES = ("sqli", "sqli_encoded", "sqli_post_blind", "xss", "xss_dom", "xss_post_xhr", "ssrf", "idor",
-           "graphql_authz", "unsafe_file_upload", "csrf", "ssti", "command_injection", "path_traversal", "jwt")
+from . import class_lab_twins as twins
+
+LANE_CLASSES = ("sqli", "sqli_encoded", "sqli_post_blind", "xss", "xss_dom", "xss_post_xhr", "ssrf",
+                "idor", "graphql_authz", "unsafe_file_upload", "csrf", "ssti", "command_injection",
+                "path_traversal", "jwt")
+# s6 discovery twins (generic routes and names; see class_lab_twins).
+CLASSES = LANE_CLASSES + twins.TWIN_CLASSES
 
 # --- SSTI: a toy template engine. Only small integer products are evaluated. ---
 _TEMPLATE_EXPRESSIONS = (
@@ -164,6 +169,9 @@ JWT_DOCUMENTS = {"1": ("A", "aegis-lab-private-record"), "2": ("B", "peer docume
 def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
     state = {"profile": "initial", "uploads": {}, "csrf_tokens": set(),
              "jwt_key": LAB_JWT_KEY}
+    twin_class = bug_class in twins.TWIN_CLASSES
+    if twin_class:
+        state["twin"] = twins.new_state()
 
     class LabHandler(BaseHTTPRequestHandler):
         def _send(self, status, body, content_type="application/json", headers=None):
@@ -189,10 +197,20 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                 "B" if "lab_session=B" in self.headers.get("Cookie", "") else "anonymous"
             )
 
+        def _twin(self, method):
+            return twin_class and twins.handle(bug_class, vulnerable, self, method,
+                                               state["twin"], FAKE_FILESYSTEM)
+
         def do_GET(self):
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
             query = urllib.parse.parse_qs(parsed.query)
+            if path == "/" and twin_class:
+                self._send(200, "<h1>Lab app</h1>" + twins.landing(bug_class, self._identity()),
+                           "text/html")
+                return
+            if path != "/" and self._twin("GET"):
+                return
             if path == "/":
                 csrf_token = secrets.token_hex(8) if bug_class == "xss_post_xhr" else ""
                 if csrf_token:
@@ -204,7 +222,7 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                                        '<script>document.getElementById("load").onclick=async()=>{'
                                        'const response=await fetch("/api/filter",{method:"POST",'
                                        'headers:{"Content-Type":"application/json"},'
-                                       'body:JSON.stringify({template:"botox",page:2})});'
+                                       'body:JSON.stringify({segment:"botox",page:2})});'
                                        'document.getElementById("results").textContent='
                                        'JSON.stringify(await response.json())}</script>',
                     "xss": '<form action="/search"><input name="q"><button>Search</button></form>',
@@ -217,17 +235,17 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                                     'body:JSON.stringify({message:"hello",csrf_token:"' + csrf_token + '"})});'
                                     'document.getElementById("results").innerHTML=await response.text()}'
                                     '</script>',
-                    "ssrf": '<a href="/api/fetch?url=https%3A%2F%2Fexample.com">URL preview</a>',
-                    "idor": '<a href="/api/objects/1">Private object</a>',
-                    "graphql_authz": '<a href="/graphql">GraphQL API</a><p>POST JSON query node(id: "1") { ownerId secret }</p>',
+                    "ssrf": '<a href="/api/unfurl?link=https%3A%2F%2Fexample.com">Link card</a>',
+                    "idor": '<a href="/api/objects/1">Object 1</a>',
+                    "graphql_authz": '<a href="/graphql">GraphQL API</a>',
                     "unsafe_file_upload": '<form action="/api/uploads" method="post" enctype="multipart/form-data"><input type="file" name="file"><button>Upload</button></form><p>JSON API accepts filename, content_type, content. GET/DELETE /api/uploads/{id}</p>',
                     "csrf": '<form action="/login" method="post"><input name="username"><input type="password" name="password"></form><form action="/profile" method="post"><input name="display_name"><button>Save</button></form>',
-                    "ssti": '<a href="/greeting?message=Hello">Greeting preview</a>',
-                    "command_injection": '<form action="/tools/ping"><input name="host" value="127.0.0.1"><button>Ping</button></form>'
-                                         '<a href="/tools/ping?host=127.0.0.1">Ping localhost</a>',
-                    "path_traversal": '<a href="/download?file=report.txt">Download report</a>',
+                    "ssti": '<a href="/greeting?name=Hello">Greeting preview</a>',
+                    "command_injection": '<form action="/tools/diagnostics"><input name="addr" value="127.0.0.1"><button>Check</button></form>'
+                                         '<a href="/tools/diagnostics?addr=127.0.0.1">Check localhost</a>',
+                    "path_traversal": '<a href="/download?doc=report.txt">Download report</a>',
                     "jwt": '<a href="/api/token">Issue API token</a> <a href="/api/documents/1">Document 1</a>'
-                           '<p>Send Authorization: Bearer &lt;token&gt;. Document 1 belongs to A.</p>',
+                           '<p>Send Authorization: Bearer &lt;token&gt;.</p>',
                 }
                 self._send(200, f"<h1>Aegis class lab</h1>{links[bug_class]}", "text/html")
                 return
@@ -270,8 +288,8 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                            f'document.getElementById("results").{sink}=value;'
                            '</script>', "text/html")
                 return
-            if bug_class == "ssrf" and path == "/api/fetch":
-                url = query.get("url", [""])[0]
+            if bug_class == "ssrf" and path == "/api/unfurl":
+                url = query.get("link", [""])[0]
                 host = (urllib.parse.urlsplit(url).hostname or "").lower()
                 allowed = bool(callback_suffix and host.endswith("." + callback_suffix.lower()))
                 if not vulnerable or not allowed or not url.startswith("https://"):
@@ -309,24 +327,24 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                 self._json(200, {"principal_id": self._identity(), "display_name": state["profile"]})
                 return
             if bug_class == "ssti" and path == "/greeting":
-                value = query.get("message", ["Hello"])[0][:500]
+                value = query.get("name", ["Hello"])[0][:500]
                 rendered = render_toy_template(value) if vulnerable else value
                 self._send(200, f"<h1>Greeting</h1><p>{html.escape(rendered, quote=True)}</p>", "text/html")
                 return
-            if bug_class == "command_injection" and path == "/tools/ping":
-                host = query.get("host", [""])[0][:300]
+            if bug_class == "command_injection" and path == "/tools/diagnostics":
+                host = query.get("addr", [""])[0][:300]
                 if vulnerable:
                     self._send(200, simulate_ping_shell(host), "text/plain")
                 elif _SAFE_HOST.fullmatch(host):
                     self._send(200, _ping_output(host), "text/plain")
                 else:
-                    self._json(400, {"error": "invalid host", "host": host})
+                    self._json(400, {"error": "invalid address", "addr": host})
                 return
             if bug_class == "path_traversal" and path == "/download":
-                name = query.get("file", [""])[0][:500]
+                name = query.get("doc", [""])[0][:500]
                 content = resolve_lab_file(name, vulnerable)
                 if content is None:
-                    self._json(404, {"error": "file not found", "file": name})
+                    self._json(404, {"error": "file not found", "doc": name})
                 else:
                     self._send(200, content, "text/plain")
                 return
@@ -358,6 +376,8 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
+            if self._twin("POST"):
+                return
             body = self._body()
             if bug_class == "xss_post_xhr" and path == "/api/render":
                 try:
@@ -377,9 +397,9 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
             if bug_class == "sqli_post_blind" and path == "/api/filter":
                 try:
                     data = json.loads(body)
-                    value = data["template"]
+                    value = data["segment"]
                     if not isinstance(value, str):
-                        raise ValueError("template must be a string")
+                        raise ValueError("segment must be a string")
                 except (ValueError, KeyError, TypeError):
                     self._json(400, {"error": "invalid request"})
                     return
@@ -464,8 +484,18 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                 return
             self._json(404, {"error": "missing"})
 
+        def do_PUT(self):
+            if not self._twin("PUT"):
+                self._json(404, {"error": "missing"})
+
+        def do_PATCH(self):
+            if not self._twin("PATCH"):
+                self._json(404, {"error": "missing"})
+
         def do_DELETE(self):
             path = urllib.parse.urlsplit(self.path).path
+            if self._twin("DELETE"):
+                return
             if bug_class == "unsafe_file_upload" and path.startswith("/api/uploads/"):
                 state["uploads"].pop(path.rsplit("/", 1)[-1], None)
                 self._json(200, {"deleted": True})
