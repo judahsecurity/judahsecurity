@@ -4316,6 +4316,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                             capability_map["api_samples"], identity=capture_identity,
                             source="crawl",
                         )
+                        if tool_name == "execute_deep_crawl":
+                            try:
+                                # XML POSTs need a private capture for XXE tests.
+                                self._capture_crawl_xml_requests(
+                                    capability_map["api_samples"], identity=capture_identity)
+                            except Exception:
+                                logger.exception("Could not capture crawl XML requests")
                         # The queue and scoped probes must use the same map.
                         capability_map = self._capability_map
                     if capability_map:
