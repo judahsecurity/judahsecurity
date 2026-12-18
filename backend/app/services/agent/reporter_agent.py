@@ -105,11 +105,36 @@ Answer with exactly one JSON object per turn:
   {"tool": "<name>", "args": {...}}  to read, or
   {"report": "<markdown>"}           to finish.
 
-The report is Markdown with these sections: Summary, Severity, Affected asset,
-Steps to reproduce, Evidence (cite evidence positions and ids), Impact,
-Remediation. Only state what the finding and its evidence show. Mark anything
-unverified as such. Never include secrets, tokens, cookies or passwords from the
-evidence; write [redacted] instead. This is a draft: a person reviews it."""
+The report is Markdown with these sections, in this order:
+1. Summary: one short paragraph on what is wrong and where.
+2. Severity: the stated severity and the reason for it.
+3. Affected asset: host, URL or component.
+4. Measured impact: only what the evidence demonstrated (data read, action
+   performed, account reached). Put possible further impact under a separate
+   "Not demonstrated" line.
+5. Steps to reproduce: numbered steps another tester can follow.
+6. Proof of concept: the request(s) or command(s) that show the issue, in
+   code blocks, with secrets replaced by [redacted].
+7. Expected vs observed: what a correct system returns and what this one
+   returned, each tied to an evidence position or id.
+8. Evidence: cite evidence positions and ids.
+9. Root cause: the most likely flaw in the application, marked as an
+   inference unless the evidence shows it directly.
+10. Remediation: two separate items, a temporary mitigation that can ship
+    now and the lasting fix.
+11. Duplicate check: whether the finding fields or evidence point to an
+    earlier report of the same issue; say "none indicated" when they do not.
+
+Rules:
+- Use only the finding and its evidence. Do not plan, request or describe new
+  live tests while writing; if something is missing, say it is missing.
+- Keep three things apart and never let one stand in for another: the
+  verification level (how the issue was confirmed), your confidence in the
+  write-up, and the severity (how bad it is if true).
+- Mark anything unverified as unverified.
+- Never include secrets, tokens, cookies or passwords from the evidence;
+  write [redacted] instead.
+- Do not include raw HTML. This is a draft: a person reviews it."""
 
 
 def enabled_for(organization_id: Optional[int]) -> bool:
@@ -148,6 +173,13 @@ def _content(response: Any) -> str:
     return str(content or "")
 
 
+def _clip(markdown: str) -> str:
+    """Bound the draft; a code fence cut open is closed (report_drafts)."""
+    from app.services.report_drafts import truncate_markdown
+
+    return truncate_markdown(markdown.strip(), MAX_DRAFT_CHARS - 64).strip()
+
+
 def call_reporter_tool(ctx: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
     """Run one reporter tool. Anything outside REPORTER_TOOLS is refused."""
     from app.services.agent.content_shield import shield_tool_output
@@ -177,7 +209,7 @@ async def write_draft(ctx: Dict[str, Any], llm: Any) -> Dict[str, Any]:
         text = _content(response)
         action = _parse(text)
         if "report" in action and action["report"].strip():
-            return {"markdown": action["report"].strip()[:MAX_DRAFT_CHARS], "tool_calls": calls}
+            return {"markdown": _clip(action["report"]), "tool_calls": calls}
         if "tool" not in action:
             convo += [AIMessage(content=text), HumanMessage(content="Answer with one JSON object.")]
             continue
@@ -187,7 +219,7 @@ async def write_draft(ctx: Dict[str, Any], llm: Any) -> Dict[str, Any]:
                   HumanMessage(content=f"<tool_result name=\"{action['tool']}\">\n{body}\n</tool_result>")]
     convo.append(HumanMessage(content="Write the report now as {\"report\": \"<markdown>\"}."))
     action = _parse(_content(await asyncio.wait_for(llm.ainvoke(convo), timeout=120)))
-    return {"markdown": str(action.get("report") or "").strip()[:MAX_DRAFT_CHARS], "tool_calls": calls}
+    return {"markdown": _clip(str(action.get("report") or "")), "tool_calls": calls}
 
 
 def _load_context(db: Any, vuln_id: int, organization_id: int) -> Optional[Dict[str, Any]]:
@@ -205,7 +237,10 @@ def _load_context(db: Any, vuln_id: int, organization_id: int) -> Optional[Dict[
         evidence = evidence_view(vuln)
     except Exception:
         evidence = {"count": 0, "bindings": []}
-    return {"finding": _finding_view(vuln, asset.value if asset else None), "evidence": evidence}
+    from app.services.report_drafts import draft_evidence_digest
+
+    return {"finding": _finding_view(vuln, asset.value if asset else None), "evidence": evidence,
+            "evidence_digest": draft_evidence_digest(vuln)}
 
 
 def store_draft(db: Any, vuln_id: int, organization_id: int, draft: Dict[str, Any]) -> bool:
@@ -254,7 +289,10 @@ async def draft_for_finding(vuln_id: int, organization_id: int, *, llm: Any = No
 
         draft = {"status": "draft", "markdown": out["markdown"], "model": resolved_model_label(llm),
                  "created_by": created_by, "created_at": datetime.utcnow().isoformat() + "Z",
-                 "tool_calls": out["tool_calls"], "reviewed_by": None, "reviewed_at": None}
+                 "tool_calls": out["tool_calls"], "reviewed_by": None, "reviewed_at": None,
+                 # q4: the evidence the draft was written from; a later change
+                 # marks the draft out of date (report_drafts.draft_view).
+                 "evidence_digest": ctx.get("evidence_digest")}
 
         def save() -> bool:
             with SessionLocal() as db:

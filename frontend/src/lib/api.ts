@@ -410,6 +410,12 @@ export interface ReportDraft {
   created_at?: string;
   reviewed_by?: string | null;
   reviewed_at?: string | null;
+  edited_by?: string | null;
+  /** q4: digest of the evidence the draft was written from. */
+  evidence_digest?: string | null;
+  evidence_digest_current?: string | null;
+  /** q4: true when the finding's evidence changed after the draft was written; null if unknown. */
+  stale?: boolean | null;
 }
 
 /** User-created chat assistant (f5, AGENT_CUSTOM_ASSISTANTS). */
@@ -2931,9 +2937,13 @@ export interface RunOutcome {
     total: number;
     confirmed: number;
     by_severity: Record<string, number>;
+    /** q4: findings triaged invalid (false positive or duplicate), not in by_severity. */
+    invalid?: number;
+    /** q4: valid findings by verification level ("none" when not recorded). */
+    by_verification?: Record<string, number>;
     by_status: Record<string, number>;
     by_poe: Record<string, number>;
-    items: { id: number; title: string; severity: string; status: string; poe_level: number | null; confirmed: boolean }[];
+    items: { id: number; title: string; severity: string; status: string; poe_level: number | null; confirmed: boolean; invalid?: boolean }[];
   };
   retests: { total: number; by_verdict: Record<string, number>; items: { finding_id: number; title: string; verdict: string }[] };
   usage: { source: string; llm_calls: number; input_tokens: number; output_tokens: number; cost_usd: number;
@@ -4386,7 +4396,7 @@ class ApiClient {
     return response.data;
   }
 
-  async updateReportDraft(findingId: number, payload: { markdown?: string; status?: ReportDraft['status'] }): Promise<{ finding_id: number; report_draft: ReportDraft }> {
+  async updateReportDraft(findingId: number, payload: { markdown?: string; status?: ReportDraft['status']; acknowledge_evidence?: boolean }): Promise<{ finding_id: number; report_draft: ReportDraft }> {
     const response = await this.client.put(`/vulnerabilities/${findingId}/report-draft`, payload);
     return response.data;
   }

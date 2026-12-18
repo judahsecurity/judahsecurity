@@ -26,6 +26,8 @@ from typing import Any, Dict, Iterable, List, Optional
 MAX_FINDINGS = 200
 MAX_FIELD_CHARS = 4000
 MAX_LIST = 50
+# q4: an accepted reporter draft is included up to this many characters.
+MAX_REPORT_CHARS = 12_000
 
 
 class ReportDataError(RuntimeError):
@@ -80,6 +82,7 @@ def _finding_proofs(db: Any, organization_id: int, session_id: str) -> tuple:
     """``(items, total)``; raises ``ReportDataError`` when findings or proof cannot be read."""
     from app.services.agent import finding_evidence
     from app.services.agent.run_outcome import is_confirmed, session_findings
+    from app.services.report_drafts import accepted_draft
 
     try:
         rows = session_findings(db, organization_id, session_id)
@@ -118,6 +121,7 @@ def _finding_proofs(db: Any, organization_id: int, session_id: str) -> tuple:
                 "steps_to_reproduce": row.steps_to_reproduce,
                 "proof_of_concept": row.proof_of_concept,
                 "impact": row.impact,
+                "accepted_report": accepted_draft(row, limit=MAX_REPORT_CHARS),
             })
         return out, len(rows)
     except ReportDataError:
@@ -155,6 +159,23 @@ def coverage_map(db: Any, organization_id: int, session_id: str) -> Optional[Dic
 
 # ---------------------------------------------------------------- render
 
+SEVERITY_KEYS = ("critical", "high", "medium", "low", "info", "unrated")
+
+
+def severity_line(findings: Dict[str, Any]) -> str:
+    """Severity counts (triaged-invalid findings left out and counted apart)."""
+    sev = findings.get("by_severity") or {}
+    text = ", ".join(f"{k} {sev.get(k, 0)}" for k in SEVERITY_KEYS if k != "unrated" or sev.get(k))
+    if findings.get("invalid"):
+        text += f"; {findings['invalid']} triaged invalid (not counted)"
+    return text
+
+
+def verification_line(findings: Dict[str, Any], escape) -> str:
+    levels = findings.get("by_verification") or {}
+    return ", ".join(f"{escape(k, 40)} {v}" for k, v in sorted(levels.items()))
+
+
 
 def _table(headers: List[str], rows: Iterable[List[Any]]) -> List[str]:
     lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
@@ -178,9 +199,10 @@ def render(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontier: Di
     usage = outcome.get("usage") or {}
     tools = outcome.get("tool_calls") or {}
     out += ["## Outcome", ""]
-    sev = f.get("by_severity") or {}
     out.append(f"- Findings filed: {f.get('total', 0)} ({f.get('confirmed', 0)} confirmed); "
-               + ", ".join(f"{k} {sev.get(k, 0)}" for k in ("critical", "high", "medium", "low", "info")))
+               + severity_line(f))
+    if f.get("by_verification"):
+        out.append("- By verification level: " + verification_line(f, inline))
     rt = outcome.get("retests") or {}
     if rt.get("total"):
         out.append(f"- Retests: {rt['total']} ("
@@ -239,6 +261,17 @@ def render(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontier: Di
                                ("Proof of concept", "proof_of_concept"), ("Impact", "impact")):
                 if x.get(key):
                     out += ["", f"**{label}**", "", block(x[key])]
+            accepted = x.get("accepted_report")
+            if accepted:
+                from app.services.report_drafts import embed_markdown
+
+                head = "**Accepted report**"
+                if accepted.get("reviewed_by"):
+                    head += f" (reviewed by {inline(accepted['reviewed_by'], 120)})"
+                out += ["", head, ""]
+                if accepted.get("stale"):
+                    out += ["> Out of date: the finding's evidence changed after this report was written.", ""]
+                out.append(embed_markdown(accepted["markdown"], limit=MAX_REPORT_CHARS))
             out.append("")
 
     out += ["## Coverage", ""]

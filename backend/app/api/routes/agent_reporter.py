@@ -4,7 +4,12 @@
 * ``GET  /vulnerabilities/{id}/report-draft`` (analyst): the stored draft.
 * ``POST /vulnerabilities/{id}/report-draft`` (analyst): write a draft now.
 * ``PUT  /vulnerabilities/{id}/report-draft`` (analyst): edit the Markdown or set
-  the review status (``draft``, ``accepted``, ``discarded``).
+  the review status (``draft``, ``accepted``, ``discarded``);
+  ``acknowledge_evidence: true`` records that the draft was checked against
+  the finding's current evidence.
+
+q4: every draft carries the ``evidence_digest`` it was written from; responses
+add ``evidence_digest_current`` and ``stale`` (the evidence changed since).
 
 The draft lives on the finding's metadata (``report_draft``); the P56
 pre-submission review uses it when the analyst does not paste a draft.
@@ -33,6 +38,13 @@ class ReporterSettings(BaseModel):
 class DraftUpdate(BaseModel):
     markdown: Optional[str] = Field(default=None, max_length=reporter_agent.MAX_DRAFT_CHARS)
     status: Optional[str] = None
+    acknowledge_evidence: bool = False
+
+
+def _view(vuln):
+    from app.services.report_drafts import draft_view
+
+    return draft_view(vuln)
 
 
 def _org(user: User) -> int:
@@ -87,8 +99,7 @@ def set_settings(body: ReporterSettings, request: Request, db: Session = Depends
 @router.get("/vulnerabilities/{vuln_id}/report-draft")
 def get_draft(vuln_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_analyst)):
     vuln = _finding(db, current_user, vuln_id)
-    meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
-    return {"finding_id": vuln_id, "report_draft": meta.get("report_draft")}
+    return {"finding_id": vuln_id, "report_draft": _view(vuln)}
 
 
 @router.post("/vulnerabilities/{vuln_id}/report-draft")
@@ -99,7 +110,8 @@ async def write_draft(vuln_id: int, db: Session = Depends(get_db),
     draft = await reporter_agent.draft_for_finding(vuln_id, org, created_by=_by(current_user))
     if draft is None:
         raise HTTPException(status_code=502, detail="The reporter could not write a draft")
-    return {"finding_id": vuln_id, "report_draft": draft}
+    db.refresh(vuln)
+    return {"finding_id": vuln_id, "report_draft": _view(vuln) or draft}
 
 
 @router.put("/vulnerabilities/{vuln_id}/report-draft")
@@ -113,12 +125,22 @@ def update_draft(vuln_id: int, body: DraftUpdate, request: Request, db: Session 
     draft = dict(meta.get("report_draft") or {})
     if not draft and body.markdown is None:
         raise HTTPException(status_code=404, detail="No report draft")
+    if body.markdown is not None and not body.markdown.strip():
+        raise HTTPException(status_code=422, detail="markdown must not be empty")
     if body.status is not None and body.status not in reporter_agent.DRAFT_STATUSES:
         raise HTTPException(status_code=422, detail="status must be draft, accepted or discarded")
-    if body.markdown is not None:
+    from app.services.report_drafts import draft_evidence_digest
+
+    if body.markdown is not None and body.markdown != draft.get("markdown"):
         draft["markdown"] = body.markdown
         draft["edited_by"] = _by(current_user)
         draft.setdefault("status", "draft")
+        if not draft.get("evidence_digest"):
+            # A draft written by hand starts from the evidence as it is now.
+            draft["evidence_digest"] = draft_evidence_digest(vuln)
+    if body.acknowledge_evidence:
+        draft["evidence_digest"] = draft_evidence_digest(vuln)
+        draft["evidence_acknowledged_by"] = _by(current_user)
     if body.status is not None:
         draft["status"] = body.status
         draft["reviewed_by"] = _by(current_user)
@@ -128,5 +150,6 @@ def update_draft(vuln_id: int, body: DraftUpdate, request: Request, db: Session 
     db.commit()
     record("finding.report_draft.review", user=current_user, organization_id=org,
            target=f"finding:{vuln_id}", request=request,
-           detail={"status": draft.get("status"), "edited": body.markdown is not None})
-    return {"finding_id": vuln_id, "report_draft": draft}
+           detail={"status": draft.get("status"), "edited": body.markdown is not None,
+                   "acknowledged_evidence": bool(body.acknowledge_evidence)})
+    return {"finding_id": vuln_id, "report_draft": _view(vuln)}

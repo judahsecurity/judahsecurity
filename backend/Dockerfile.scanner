@@ -45,7 +45,8 @@ WORKDIR /tools
 # Set architecture variable and download tools using curl (more reliable with GitHub redirects)
 # Updated to latest versions with arm64 support (Jan 2026)
 ARG TARGETARCH
-RUN if [ "$TARGETARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; fi && \
+RUN TA="${TARGETARCH:-$(dpkg --print-architecture)}" && \
+    case "$TA" in amd64) PD_ARCH="amd64" ;; arm64) PD_ARCH="arm64" ;; *) echo "unsupported architecture '$TA' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     echo "Building for architecture: $PD_ARCH" && \
     # Nuclei v3.7.0
     curl -sL "https://github.com/projectdiscovery/nuclei/releases/download/v3.7.0/nuclei_3.7.0_linux_${PD_ARCH}.zip" -o nuclei.zip && \
@@ -73,7 +74,7 @@ RUN if [ "$TARGETARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; 
 ENV GOTOOLCHAIN=go1.26.12
 ENV GO_VERSION=1.26.12
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then GO_ARCH="arm64"; else GO_ARCH="amd64"; fi && \
+    case "$ARCH" in amd64) GO_ARCH="amd64" ;; arm64) GO_ARCH="arm64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     curl -sSfL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o /tmp/go.tgz && \
     rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
 ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
@@ -98,7 +99,7 @@ RUN go install github.com/lc/gau/v2/cmd/gau@v2.2.4 && \
 
 # Download Kiterunner (API endpoint brute-forcer)
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then KR_ARCH="arm64"; else KR_ARCH="amd64"; fi && \
+    case "$ARCH" in amd64) KR_ARCH="amd64" ;; arm64) KR_ARCH="arm64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     curl -sL "https://github.com/assetnote/kiterunner/releases/download/v1.0.2/kiterunner_1.0.2_linux_${KR_ARCH}.tar.gz" -o kiterunner.tgz && \
     tar -xzf kiterunner.tgz -C /tools && rm kiterunner.tgz || echo "Kiterunner download skipped"
 
@@ -188,7 +189,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # AEGIS_VALIDATOR_MODE=docker; compose mounts the host docker.sock.
 ARG DOCKER_CLI_VERSION=27.5.1
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then DARCH="aarch64"; else DARCH="x86_64"; fi && \
+    case "$ARCH" in amd64) DARCH="x86_64" ;; arm64) DARCH="aarch64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
       | tar -xz -C /tmp && \
     mv /tmp/docker/docker /usr/local/bin/docker && \
@@ -317,6 +318,10 @@ RUN chmod +x /usr/local/bin/nuclei /usr/local/bin/subfinder /usr/local/bin/subfa
     /usr/local/bin/gau /usr/local/bin/kiterunner /usr/local/bin/pius /usr/local/bin/titus \
     /usr/local/bin/trufflehog /usr/local/bin/puredns /usr/local/bin/subjack \
     /usr/local/bin/jsluice /usr/local/bin/uncover /usr/local/bin/interactsh-client
+
+# Fail the build if a copied binary was built for another architecture.
+COPY docker/check-binary-arch.sh /usr/local/lib/check-binary-arch.sh
+RUN sh /usr/local/lib/check-binary-arch.sh --arch "$(dpkg --print-architecture)" /usr/local/bin
 
 # Copy application code
 COPY . .

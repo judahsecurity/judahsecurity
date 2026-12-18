@@ -611,8 +611,12 @@ def find_duplicate_findings(
     """
     from app.services.finding_deduplication_service import get_deduplication_service
     
-    # Use organization from user if not specified
-    if organization_id is None and not current_user.is_superuser:
+    # Non-superusers always work on their own organization: a named
+    # organization_id of another tenant used to be honored (and with
+    # dry_run=false, its findings were linked).
+    if not current_user.is_superuser:
+        if organization_id is not None and organization_id != current_user.organization_id:
+            raise HTTPException(status_code=403, detail="Access denied")
         organization_id = current_user.organization_id
     
     if organization_id is None:
@@ -969,6 +973,19 @@ def bulk_update_vulnerabilities(
     new_status = update_data.get("status")
     assigned_to = update_data.get("assigned_to")
     remediation_deadline = update_data.get("remediation_deadline")
+    # Validate before anything changes: an unknown status or a malformed date
+    # used to raise mid-loop (500) after some rows were already modified.
+    if new_status:
+        try:
+            VulnerabilityStatus(new_status)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="status must be one of "
+                                + ", ".join(s.value for s in VulnerabilityStatus))
+    if remediation_deadline:
+        try:
+            datetime.fromisoformat(str(remediation_deadline).replace('Z', '+00:00'))
+        except ValueError:
+            raise HTTPException(status_code=422, detail="remediation_deadline must be an ISO date")
     fp_templates: set = set()  # templates newly marked false_positive
     
     status_changes = []

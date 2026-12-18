@@ -6498,5 +6498,14 @@
   "trafficAnalyzers.colSummary": "Résumé",
   "trafficAnalyzers.oracleBoolean": "Booléen",
   "trafficAnalyzers.oracleTiming": "Temporel",
-  "trafficAnalyzers.oracleReflection": "Réflexion"
+  "trafficAnalyzers.oracleReflection": "Réflexion",
+  "reportDraft.staleBadge": "obsolète",
+  "reportDraft.stale": "Les preuves de la vulnérabilité ont changé après la rédaction de ce brouillon. Vérifiez le brouillon par rapport aux preuves actuelles ou rédigez-en un nouveau.",
+  "reportDraft.markChecked": "Marquer comme vérifié",
+  "reportDraft.saveAndAccept": "Enregistrer et accepter",
+  "reportDraft.empty": "Le brouillon est vide.",
+  "findingEvidence.jsonFormatted": "JSON, mis en forme",
+  "runObjectsPanel.unrated": "non évalué {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} classés comme non valides (faux positif ou doublon), exclus des décomptes par sévérité",
+  "runObjectsPanel.byVerification": "Par niveau de vérification : {value}"
 }

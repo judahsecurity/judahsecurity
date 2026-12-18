@@ -22,12 +22,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /tools
 
-# Detect architecture and download appropriate binaries
-ARG TARGETARCH=amd64
+# Detect architecture and download appropriate binaries. Only amd64 and arm64
+# are supported: any other platform fails here instead of silently fetching
+# amd64 binaries. BuildKit sets TARGETARCH; it must match the stage's arch.
+ARG TARGETARCH
+RUN ARCH=$(dpkg --print-architecture) && \
+    case "$ARCH" in amd64|arm64) ;; \
+      *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
+    if [ -n "${TARGETARCH:-}" ] && [ "$TARGETARCH" != "$ARCH" ]; then \
+      echo "TARGETARCH=$TARGETARCH but this build stage runs on $ARCH" >&2; exit 1; fi
 
 # ProjectDiscovery tools - download pre-built binaries (much faster than compiling)
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; fi && \
+    case "$ARCH" in amd64) PD_ARCH="amd64" ;; arm64) PD_ARCH="arm64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     # Each tool is downloaded independently so a single failure doesn't abort the build
     (wget -q "https://github.com/projectdiscovery/nuclei/releases/download/v3.3.7/nuclei_3.3.7_linux_${PD_ARCH}.zip" && \
      unzip -o -q "nuclei_3.3.7_linux_${PD_ARCH}.zip" -d /tools && \
@@ -59,7 +66,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
 
 # Other Go tools (pre-built releases)
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then ARCH_SUFFIX="arm64"; else ARCH_SUFFIX="amd64"; fi && \
+    case "$ARCH" in amd64) ARCH_SUFFIX="amd64" ;; arm64) ARCH_SUFFIX="arm64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     # ffuf
     wget -q "https://github.com/ffuf/ffuf/releases/download/v2.1.0/ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" && \
     tar -xzf "ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" -C /tools && \
@@ -98,7 +105,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends golang \
 
 # Feroxbuster (Rust — download release binary)
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then FX_ARCH="aarch64"; else FX_ARCH="x86_64"; fi && \
+    case "$ARCH" in amd64) FX_ARCH="x86_64" ;; arm64) FX_ARCH="aarch64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     (wget -q "https://github.com/epi052/feroxbuster/releases/download/v2.11.0/${FX_ARCH}-linux-feroxbuster.zip" -O /tmp/ferox.zip && \
      unzip -o -q /tmp/ferox.zip -d /tmp/ferox && \
      find /tmp/ferox -type f -name feroxbuster -exec cp {} /tools/ \; && \
@@ -106,14 +113,14 @@ RUN ARCH=$(dpkg --print-architecture) && \
 
 # Download Gitleaks (secret scanner - Go binary)
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then GL_ARCH="arm64"; else GL_ARCH="x64"; fi && \
+    case "$ARCH" in amd64) GL_ARCH="x64" ;; arm64) GL_ARCH="arm64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     wget -q "https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_${GL_ARCH}.tar.gz" -O gitleaks.tar.gz && \
     tar -xzf gitleaks.tar.gz -C /tools && \
     rm gitleaks.tar.gz || echo "Gitleaks download skipped"
 
 # Download Kiterunner (API endpoint brute-forcer)
 RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then KR_ARCH="arm64"; else KR_ARCH="amd64"; fi && \
+    case "$ARCH" in amd64) KR_ARCH="amd64" ;; arm64) KR_ARCH="arm64" ;; *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac && \
     wget -q "https://github.com/assetnote/kiterunner/releases/download/v1.0.2/kiterunner_1.0.2_linux_${KR_ARCH}.tar.gz" -O kiterunner.tar.gz && \
     tar -xzf kiterunner.tar.gz -C /tools && \
     rm kiterunner.tar.gz || echo "Kiterunner download skipped (release may not exist for ${KR_ARCH})"
@@ -174,6 +181,11 @@ RUN mkdir -p /opt/projectdiscovery && \
     [ -f "/tmp/downloaded-tools/kr" ] && cp /tmp/downloaded-tools/kr /usr/local/bin/kiterunner || true && \
     rm -rf /tmp/downloaded-tools && \
     chmod +x /usr/local/bin/* 2>/dev/null || true
+
+# Fail the build if a copied binary was built for another architecture.
+COPY docker/check-binary-arch.sh /usr/local/lib/check-binary-arch.sh
+RUN sh /usr/local/lib/check-binary-arch.sh --arch "$(dpkg --print-architecture)" \
+      /usr/local/bin /opt/projectdiscovery
 
 # Curated high-value directory list for post-crawl path context (not full SecLists).
 COPY wordlists/ /opt/wordlists/

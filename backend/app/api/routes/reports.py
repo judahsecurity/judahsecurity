@@ -22,6 +22,21 @@ def _audit_export(user, *, organization_id, target, fmt, detail=None):
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
+# q4: the HTML report is opened inline from the API origin. It is fully
+# escaped and needs no script, frame or remote resource; the policy keeps it
+# that way if escaping ever misses something.
+HTML_REPORT_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox")
+
+
+def safe_filename(value: str, fallback: str = "report") -> str:
+    """ASCII file name part for Content-Disposition (an asset value may hold
+    quotes, CR/LF or non-Latin-1 text, which broke or crashed the header)."""
+    import re as _re
+
+    cleaned = _re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("._")[:100]
+    return cleaned or fallback
+
 
 class FindingsReportRequest(BaseModel):
     """Request body for generating a findings report."""
@@ -80,12 +95,12 @@ def generate_asset_report(
                 include_info_findings=include_info,
                 organization_name=org_name
             )
-            safe_filename = asset.value.replace("/", "_").replace("\\", "_").replace(":", "_")
+            safe_name = safe_filename(asset.value)
             return Response(
                 content=docx_bytes,
                 media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 headers={
-                    "Content-Disposition": f'attachment; filename="findings_report_{safe_filename}.docx"'
+                    "Content-Disposition": f'attachment; filename="findings_report_{safe_name}.docx"'
                 }
             )
         if format.lower() == "html":
@@ -98,7 +113,9 @@ def generate_asset_report(
                 content=html_content,
                 media_type="text/html",
                 headers={
-                    "Content-Disposition": f'inline; filename="report_{asset.value}.html"'
+                    "Content-Disposition": f'inline; filename="report_{safe_filename(asset.value)}.html"',
+                    "Content-Security-Policy": HTML_REPORT_CSP,
+                    "X-Content-Type-Options": "nosniff",
                 }
             )
         else:
@@ -108,13 +125,13 @@ def generate_asset_report(
                 organization_name=org_name
             )
             
-            safe_filename = asset.value.replace("/", "_").replace("\\", "_").replace(":", "_")
+            safe_name = safe_filename(asset.value)
             
             return Response(
                 content=pdf_bytes,
                 media_type="application/pdf",
                 headers={
-                    "Content-Disposition": f'attachment; filename="findings_report_{safe_filename}.pdf"'
+                    "Content-Disposition": f'attachment; filename="findings_report_{safe_name}.pdf"'
                 }
             )
     except ImportError as e:
@@ -201,7 +218,9 @@ def generate_findings_report(
                 content=html_content,
                 media_type="text/html",
                 headers={
-                    "Content-Disposition": 'inline; filename="findings_report.html"'
+                    "Content-Disposition": 'inline; filename="findings_report.html"',
+                    "Content-Security-Policy": HTML_REPORT_CSP,
+                    "X-Content-Type-Options": "nosniff",
                 }
             )
         else:

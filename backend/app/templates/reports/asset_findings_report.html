@@ -807,13 +807,24 @@
             </div>
             {% endif %}
             
+            <!-- Accepted analyst report (reporter draft accepted by an analyst; shown as text) -->
+            {% if finding.accepted_report %}
+            <div class="finding-section">
+                <div class="section-title">Accepted Report{% if finding.accepted_report_by %} (reviewed by {{ finding.accepted_report_by }}){% endif %}</div>
+                {% if finding.accepted_report_stale %}
+                <div class="stale-warning"><strong>Out of date:</strong> the finding's evidence changed after this report was written.</div>
+                {% endif %}
+                <div class="code-block">{{ finding.accepted_report }}</div>
+            </div>
+            {% endif %}
+
             <!-- References -->
             {% if finding.references and finding.references|length > 0 %}
             <div class="finding-section">
                 <div class="section-title">References</div>
                 <ul class="references-list">
                     {% for ref in finding.references %}
-                    <li><a href="{{ ref }}">{{ ref }}</a></li>
+                    <li>{% if ref.url %}<a href="{{ ref.url }}" rel="noopener noreferrer">{{ ref.title }}</a>{% else %}{{ ref.title }}{% endif %}</li>
                     {% endfor %}
                 </ul>
             </div>

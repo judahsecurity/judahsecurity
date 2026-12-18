@@ -279,7 +279,22 @@ export function RunObjectsPanel({
                     {s} {outcome.findings.by_severity[s] ?? 0}
                   </span>
                 ))}
+                {(outcome.findings.by_severity.unrated ?? 0) > 0 && (
+                  <span className="text-muted-foreground">
+                    {t('runObjectsPanel.unrated', { count: outcome.findings.by_severity.unrated })}
+                  </span>
+                )}
               </div>
+              {(outcome.findings.invalid ?? 0) > 0 && (
+                <p className="text-muted-foreground">
+                  {t('runObjectsPanel.invalidNotCounted', { count: outcome.findings.invalid ?? 0 })}
+                </p>
+              )}
+              {Object.keys(outcome.findings.by_verification ?? {}).length > 0 && (
+                <p className="text-muted-foreground">
+                  {t('runObjectsPanel.byVerification', { value: Object.entries(outcome.findings.by_verification ?? {}).map(([k, v]) => `${k.replaceAll('_', ' ')} ${v}`).join(' · ') })}
+                </p>
+              )}
               {Object.keys(outcome.findings.by_status).length > 0 && (
                 <p className="text-muted-foreground">
                   Disposition: {Object.entries(outcome.findings.by_status).map(([k, v]) => `${k} ${v}`).join(" · ")}

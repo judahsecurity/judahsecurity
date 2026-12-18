@@ -416,6 +416,11 @@ def export_otlp_replay(
     if not endpoint:
         return False
     url = endpoint if endpoint.endswith("/v1/traces") else f"{endpoint}/v1/traces"
+    # q4: model thoughts are content; they are exported only when the operator
+    # turned on AGENT_OTEL_CAPTURE_CONTENT (default off).
+    from app.services.agent.llm_tracing import capture_content
+
+    with_thoughts = capture_content()
     now_ns = int(time.time() * 1_000_000_000)
     trace_id = _hex_id(16)
     spans = []
@@ -433,9 +438,8 @@ def export_otlp_replay(
                 "attributes": [
                     _attr("session.id", session_id),
                     _attr("iteration", step.get("iteration") or 0),
-                    _attr("thought", step.get("thought") or ""),
                     _attr("success", bool(step.get("success"))),
-                ],
+                ] + ([_attr("thought", step.get("thought") or "")] if with_thoughts else []),
                 "status": {"code": 1 if step.get("success") is not False else 2},
             }
         )

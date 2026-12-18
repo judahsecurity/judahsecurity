@@ -23,7 +23,11 @@ COLUMNS = (
     "last_detected", "verification_level", "poe_level", "poe_basis", "last_replay_verdict",
     "last_replay_at", "evidence_count", "evidence_digest", "evidence_stale", "report_state",
     "risk_level", "triage_status", "kev", "description", "confidence_rationale", "counterevidence",
+    "report_draft_status", "report_draft_stale", "accepted_report",
 )
+# q4: an accepted reporter draft is exported, cut to this many characters
+# with any code fence left open closed (report_drafts.truncate_markdown).
+MAX_REPORT_CHARS = 20_000
 
 _FORMULA_PREFIX = ("=", "+", "-", "@", "\t", "\r")
 
@@ -38,11 +42,14 @@ def _iso(value: Any) -> Optional[str]:
 
 def finding_row(vuln: Any) -> Dict[str, Any]:
     from app.services.finding_proof import proof_fields
+    from app.services.report_drafts import accepted_draft, draft_view
 
     meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
     proof = proof_fields(vuln, meta, verify_hashes=False)
     delphi = meta.get("delphi") if isinstance(meta.get("delphi"), dict) else {}
     asset = getattr(vuln, "asset", None)
+    draft = draft_view(vuln)
+    accepted = accepted_draft(vuln, limit=MAX_REPORT_CHARS)
     return {
         "id": vuln.id,
         "title": vuln.title,
@@ -74,6 +81,9 @@ def finding_row(vuln: Any) -> Dict[str, Any]:
         "description": vuln.description,
         "confidence_rationale": proof.get("confidence_rationale"),
         "counterevidence": proof.get("counterevidence"),
+        "report_draft_status": (draft or {}).get("status"),
+        "report_draft_stale": (draft or {}).get("stale"),
+        "accepted_report": (accepted or {}).get("markdown"),
     }
 
 

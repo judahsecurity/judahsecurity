@@ -17,6 +17,16 @@ from sqlalchemy import String, cast, func
 logger = logging.getLogger(__name__)
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
+# q4: findings triaged as invalid (false positive, or marked a duplicate of
+# another finding) are left out of the severity counts; they are counted
+# under ``invalid`` instead. A severity outside SEVERITIES is "unrated".
+INVALID_STATUSES = frozenset({"false_positive"})
+UNRATED = "unrated"
+
+
+def is_invalid(status: str, metadata: Any) -> bool:
+    meta = metadata if isinstance(metadata, dict) else {}
+    return status in INVALID_STATUSES or bool(meta.get("duplicate_of"))
 
 
 def _enum(value: Any) -> str:
@@ -104,7 +114,8 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
         level = str(row.verification_level or meta.get("verification_level") or "")
         item = {"id": row.id, "title": row.title, "severity": severity, "status": status,
                 "poe_level": poe.get("level"), "verification_level": level or None,
-                "confirmed": is_confirmed(status, level, poe.get("level"))}
+                "confirmed": is_confirmed(status, level, poe.get("level")),
+                "invalid": is_invalid(status, meta)}
         if str(meta.get("session_id") or "") == str(session_id):
             created.append(item)
         for retest in meta.get("retests") or []:
@@ -113,9 +124,15 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
                                 "verdict": retest.get("verdict"), "basis": retest.get("basis"),
                                 "at": retest.get("at") or retest.get("recorded_at")})
 
-    by_severity = {s: 0 for s in SEVERITIES}
+    by_severity = {s: 0 for s in SEVERITIES + (UNRATED,)}
+    by_verification: Counter = Counter()
+    invalid = 0
     for f in created:
-        by_severity[f["severity"] if f["severity"] in by_severity else "info"] += 1
+        if f["invalid"]:
+            invalid += 1
+            continue
+        by_severity[f["severity"] if f["severity"] in SEVERITIES else UNRATED] += 1
+        by_verification[f["verification_level"] or "none"] += 1
     by_status = dict(Counter(f["status"] for f in created))
     by_poe = dict(Counter(str(f["poe_level"]) if f["poe_level"] is not None else "unknown"
                           for f in created))
@@ -184,6 +201,8 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
             "total": len(created),
             "confirmed": confirmed,
             "by_severity": by_severity,
+            "invalid": invalid,
+            "by_verification": dict(by_verification),
             "by_status": by_status,
             "by_poe": by_poe,
             "items": created[:100],

@@ -6498,5 +6498,14 @@
   "trafficAnalyzers.colSummary": "Resumen",
   "trafficAnalyzers.oracleBoolean": "Booleano",
   "trafficAnalyzers.oracleTiming": "Tiempo",
-  "trafficAnalyzers.oracleReflection": "Reflejo"
+  "trafficAnalyzers.oracleReflection": "Reflejo",
+  "reportDraft.staleBadge": "desactualizado",
+  "reportDraft.stale": "La evidencia del hallazgo cambió después de escribir este borrador. Compruebe el borrador con la evidencia actual o escriba uno nuevo.",
+  "reportDraft.markChecked": "Marcar como revisado",
+  "reportDraft.saveAndAccept": "Guardar y aceptar",
+  "reportDraft.empty": "El borrador está vacío.",
+  "findingEvidence.jsonFormatted": "JSON, con formato",
+  "runObjectsPanel.unrated": "sin calificar {count}",
+  "runObjectsPanel.invalidNotCounted": "{count} clasificados como no válidos (falso positivo o duplicado), fuera de los recuentos por severidad",
+  "runObjectsPanel.byVerification": "Por nivel de verificación: {value}"
 }

@@ -39,13 +39,17 @@ RUN if [ "$PROBE_TOOLBOX" = "full" ]; then \
       pip install --no-cache-dir httpx==0.25.2 requests==2.34.2; \
     else echo "PROBE_TOOLBOX must be full or minimal" && exit 1; fi
 ARG FFUF_VERSION=2.1.0
+# Fails the build if a downloaded binary does not match the image architecture.
+COPY docker/check-binary-arch.sh /usr/local/lib/check-binary-arch.sh
 RUN if [ "$PROBE_TOOLBOX" = "full" ]; then \
       ARCH=$(dpkg --print-architecture) \
-      && case "$ARCH" in arm64) FFUF_ARCH=arm64 ;; *) FFUF_ARCH=amd64 ;; esac \
+      && case "$ARCH" in amd64) FFUF_ARCH=amd64 ;; arm64) FFUF_ARCH=arm64 ;; \
+           *) echo "unsupported architecture '$ARCH' (amd64 or arm64)" >&2; exit 1 ;; esac \
       && curl -fsSL -o /tmp/ffuf.tgz \
          "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${FFUF_ARCH}.tar.gz" \
       && tar -xzf /tmp/ffuf.tgz -C /usr/local/bin ffuf \
-      && rm -f /tmp/ffuf.tgz; fi
+      && rm -f /tmp/ffuf.tgz \
+      && sh /usr/local/lib/check-binary-arch.sh --arch "$ARCH" --require-elf /usr/local/bin/ffuf; fi
 # s2: Frida client tools (frida, frida-ps, frida-trace, ...), every package
 # hash-pinned. They reach a device's frida-server only through the ADB broker:
 # `adb forward tcp:27042 tcp:27042` (the sandbox adb client) + `frida -H

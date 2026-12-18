@@ -74,6 +74,7 @@ NEVER_AUTO_TOOLS = frozenset({
     "run_poc_python",
     "execute_masscan",
     "run_intruder_batch",
+    "set_finding_status",
 })
 NEVER_AUTO_PREFIXES = ("execute_metasploit",)
 

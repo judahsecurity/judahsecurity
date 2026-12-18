@@ -334,6 +334,16 @@ def report_call(
 
     ``status`` overrides the derived ``ok``/``error`` (``skipped`` for a pool
     member passed over before any call; no record body is kept for it)."""
+    # q4: one OpenTelemetry GenAI span per call when an OTLP endpoint is set
+    # (llm_tracing; no content unless AGENT_OTEL_CAPTURE_CONTENT).
+    try:
+        from app.services.agent.llm_tracing import record_call
+
+        record_call(tags=tags, member=member, messages=messages, result=result,
+                    error_class=error_class or (type(error).__name__ if error is not None else None),
+                    latency_ms=latency_ms, status=status)
+    except Exception:
+        logger.debug("llm span skipped", exc_info=True)
     if not usage_logging_enabled():
         return
     try:

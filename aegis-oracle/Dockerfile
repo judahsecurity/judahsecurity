@@ -19,9 +19,15 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -ldflags="-s -w" -o aegis-oracle ./cmd/aegis-oracle && \
-    go build -ldflags="-s -w" -o aegis-oracle-cli ./cmd/aegis-oracle-cli
+# Build for the image's platform (BuildKit sets TARGETOS/TARGETARCH; a plain
+# build uses the builder's own GOARCH). No architecture is hardcoded.
+ARG TARGETOS
+ARG TARGETARCH
+RUN export GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" && \
+    case "$GOARCH" in amd64|arm64) ;; \
+      *) echo "unsupported TARGETARCH '$GOARCH' (supported: amd64, arm64)" >&2; exit 1 ;; esac && \
+    CGO_ENABLED=0 go build -ldflags="-s -w" -o aegis-oracle ./cmd/aegis-oracle && \
+    CGO_ENABLED=0 go build -ldflags="-s -w" -o aegis-oracle-cli ./cmd/aegis-oracle-cli
 
 # ── Runtime image ──────────────────────────────────────────────────────
 FROM alpine:3.24
@@ -38,6 +44,12 @@ COPY --from=builder /build/aegis-oracle-cli      ./aegis-oracle-cli
 COPY --from=builder /go/bin/vulnx              ./vulnx
 COPY knowledgebase/                              ./knowledgebase/
 COPY cmd/aegis-oracle/config.yaml               ./config.yaml
+
+# Fail the build if a copied binary was built for another architecture.
+ARG TARGETARCH
+COPY docker/check-binary-arch.sh /usr/local/bin/check-binary-arch
+RUN chmod 0755 /usr/local/bin/check-binary-arch && \
+    check-binary-arch --require-elf ./aegis-oracle ./aegis-oracle-cli ./vulnx
 
 # Put vulnx on PATH so the react tool can exec it
 ENV PATH="/app:${PATH}"
