@@ -15217,7 +15217,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     "scoped_browser_check_xss", "scoped_string_sqli",
                 ):
                     raise ValueError("tested_clean evidence_id must reference live transport evidence")
-                if identity and evidence.get("identity") != identity:
+                # s9: passive-lead cells carry identity "unspecified" (the lead
+                # does not know who sent the request): any identity's live
+                # exchange can close them; a named identity must still match.
+                if (identity and identity != "unspecified"
+                        and evidence.get("identity") != identity):
                     raise ValueError("coverage identity does not match the cited evidence")
                 if kind.startswith("scoped_"):
                     from urllib.parse import urlsplit
@@ -16018,6 +16022,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     # A follow-up runs only as the identities it was approved for.
                     allowed = set(directive.allowed_identities or needed)
                     directive.allowed_identities = [i for i in needed if i in allowed]
+        # s9: a state-changing endpoint cell learns up front whether this run
+        # lets it send the write (the gate itself is unchanged).
+        from app.services.agent.operation_directive import annotate_write_permission
+
+        annotate_write_permission(directives, self)
 
         refused_duplicates: list[dict] = []
         for name in list(chosen) if running_specialists else []:
@@ -16548,20 +16557,33 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 ),
                 "",
             )
-            release_coverage_cell_lease(
+            release_reason = (
+                getattr(final_report, "error", "")
+                or getattr(final_report, "evidence", "")
+                or getattr(final_report, "summary", "")
+                if final_report
+                else "Specialist did not return a coverage receipt"
+            )
+            work = getattr(directives.get(specialist), "parameter_work", None) or {}
+            closed_write = isinstance(work, dict) and work.get("writes") == "closed"
+            if closed_write:
+                # s9: a write this run does not permit is recorded as such,
+                # never left as a bare "inconclusive".
+                release_reason = (
+                    f"needs write permission: {work.get('method')} {work.get('path', '/')}"
+                    f" is not an operator-approved write in this run; {release_reason}"
+                )
+            released = release_coverage_cell_lease(
                 brain,
                 lease,
                 verdict=(getattr(final_report, "verdict", "") or "inconclusive"),
                 evidence_ids=evidence_ids,
                 candidate_id=candidate_id,
-                reason=(
-                    getattr(final_report, "error", "")
-                    or getattr(final_report, "evidence", "")
-                    or getattr(final_report, "summary", "")
-                    if final_report
-                    else "Specialist did not return a coverage receipt"
-                ),
+                reason=release_reason,
             )
+            if (closed_write and released is not None
+                    and released.get("status") in {"untested", "inconclusive"}):
+                released["needs_write_permission"] = True
         # Endpoints a specialist saw outside its lane become capture events,
         # so the follow-up planner validates and assigns them like any capture.
         from urllib.parse import urlsplit

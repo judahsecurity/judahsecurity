@@ -256,7 +256,8 @@ def test_ingest_seeds_hypotheses_and_coverage_cells():
     ingest_operations(brain, [])
     specialists = {h.id: h.specialist for h in brain.hypotheses}
     op_id = brain.application_operations[0]["id"]
-    assert specialists[f"harvest-mass-{op_id}"] == "business_logic"
+    # s9: mass assignment (BOPLA) is api_authz's, like the write_echoes_object lead.
+    assert specialists[f"harvest-mass-{op_id}"] == "api_authz"
     assert specialists[f"harvest-authz-{op_id}"] == "api_authz"
     assert specialists[f"harvest-sxss-{op_id}"] == "xss"
     cells = migrate_coverage_cells(brain)
@@ -269,6 +270,9 @@ def test_ingest_seeds_hypotheses_and_coverage_cells():
     assert all(not c.get("evidence_ids") for c in harvest_cells)
     by_type = {c["test_type"]: c["specialist"] for c in harvest_cells}
     assert by_type["stored_xss"] == "xss" and by_type["authz"] == "api_authz"
+    assert by_type["business_logic"] == "api_authz"
+    assert next(c for c in harvest_cells
+                if c["test_type"] == "business_logic")["check"] == "mass_assignment"
     # Idempotent.
     ingest_operations(brain, [])
     assert len([h for h in brain.hypotheses if h.id.startswith("harvest-")]) == 3

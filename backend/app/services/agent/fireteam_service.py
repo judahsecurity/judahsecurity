@@ -167,6 +167,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "get_engagement_brain",
             "add_engagement_credential",
             "queue_finding_followups",
+            "record_surface_coverage",
             "update_hypothesis",
             "sanitize_evidence",
             "validate_finding",
@@ -224,6 +225,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "fingerprint_passive_stack",
             "analyze_attack_surface",
             "rank_attack_surface",
+            "record_surface_coverage",
         ],
         llm_task="recon",
     ),
@@ -311,6 +313,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "compare_requests",
             "create_scan",
             "query_assets",
+            "record_surface_coverage",
             "update_hypothesis",
             "validate_finding",
             "submit_finding_candidate",
@@ -347,6 +350,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "list_captured_requests",
             "fingerprint_api",
             "mutate_list",
+            "record_surface_coverage",
         ],
         max_iterations=4,
         llm_task="recon",
@@ -456,6 +460,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_arjun",
             "scoped_jwt_probe",
             "compare_requests",
+            # s9: mass-assignment cells need a plain write and a read-back of
+            # the object (record_surface_coverage cites the read-back).
+            "replay_http_request",
             "mutate_captured_request",
             "list_captured_requests",
             "plan_intruder_mutations",
@@ -483,6 +490,10 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "One bounded canary write if the DB is up — do not enable ICS schedules or dump "
             "OT/ICS asset trees. queue_finding_followups(vuln_type='mass_assignment'). "
             "Kill only if fields are readOnly / extra_kwargs or object-level 403. "
+            "A leased business_logic cell with check=mass_assignment is yours: send the "
+            "observed write (or its stubbed-harvest shape) once with one extra privileged "
+            "field and a unique canary value, read the object back, and close the cell "
+            "with record_surface_coverage citing the exchange evidence_id. "
             "Unauth account lookup: schema security: {} on /api/auth/account/?email= "
             "plus is_staff/role, or compare_requests sibling 401 vs lookup 200/404/500. "
             "One canary email (aegis-enum-canary@example.invalid) — do not spray. "
@@ -543,14 +554,25 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "Business-logic specialist. Abuse workflows: step skipping, price/quantity "
             "tamper, mass assignment, insecure state transitions on mapped forms/APIs."
         ),
+        # s9: business_logic and race_condition coverage cells route here, so
+        # the lane holds the tools that close them: record_surface_coverage for
+        # every cell, scoped_race_assigned for race cells, the operation and
+        # capture inventories to find the observed (or stubbed-harvest) request
+        # shape. Writes still pass assessment_scope.assert_method_allowed: nothing
+        # here opens a write the run's policy keeps closed.
         allowed_tools=[
+            "get_api_operation_inventory",
+            "list_captured_requests",
             "compare_requests",
             "replay_http_request",
             "mutate_captured_request",
             "run_custom_probe",
             "execute_curl",
             "execute_browser",
+            "scoped_race_assigned",
+            "record_surface_coverage",
             "update_hypothesis",
+            "queue_finding_followups",
             "log_engagement_approach",
             "validate_finding",
             "submit_finding_candidate",
@@ -563,7 +585,14 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "leads for running totals, objects returned whole after a write, or an "
             "object moving between states. "
             "Mutate one control at a time. Demonstrate expected vs actual state; "
-            "do not complete fraudulent transactions — prove the bypass."
+            "do not complete fraudulent transactions — prove the bypass. "
+            "A leased race_condition cell goes through scoped_race_assigned (operator-"
+            "approved action path, observed readback, cleanup template). Close every "
+            "leased cell with record_surface_coverage and the live exchange evidence_id. "
+            "If the run refuses the write (\"requires an exact operator-approved path\"), "
+            "do not retry it: plan from the observed or stubbed-harvest request shape "
+            "(get_api_operation_inventory, harvested_unsent operations) and record the "
+            "cell inconclusive with reason \"needs write permission: <METHOD> <path>\"."
         ),
     ),
     SpecialistProfile(
@@ -902,6 +931,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_curl",
             "execute_browser",
             "compare_requests",
+            "record_surface_coverage",
             "update_hypothesis",
             "validate_finding",
             "submit_finding_candidate",

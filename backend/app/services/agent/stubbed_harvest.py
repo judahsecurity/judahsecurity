@@ -1194,6 +1194,8 @@ def _param_name(param: str) -> str:
 
 def harvest_test_plan(op: Dict[str, Any]) -> List[Dict[str, str]]:
     """Mass-assignment, write-authorization and stored-XSS work for one harvested write."""
+    from app.services.agent.vulnerability_catalog import MASS_ASSIGNMENT_CHECK
+
     method = str(op.get("method") or "GET").upper()
     if method in SAFE_METHODS:
         return []
@@ -1209,6 +1211,7 @@ def harvest_test_plan(op: Dict[str, Any]) -> List[Dict[str, str]]:
                                "subscription, message injection)."})
     if method in ("POST", "PUT", "PATCH"):
         plan.append({"test_type": "business_logic", "parameter": "endpoint", "kind": "mass",
+                     "check": MASS_ASSIGNMENT_CHECK,
                      "reason": "Mass assignment: harvested write (not sent). Replay it for real "
                                "through scoped tools with extra privileged fields (role, is_admin, "
                                "owner/tenant id, price, status) and check what persists."})
@@ -1232,7 +1235,9 @@ def harvest_test_plan(op: Dict[str, Any]) -> List[Dict[str, str]]:
 
 
 _HYPOTHESIS_TEXT = {
-    "mass": ("Mass assignment on {m} {p}", "business_logic",
+    # s9: mass assignment (BOPLA) is the API authorization lane's work, as for
+    # the write_echoes_object passive lead and the class-lab manifest.
+    "mass": ("Mass assignment on {m} {p}", "api_authz",
              "The handler binds more request fields than the form sends",
              "Send the harvested body for real with privileged fields added; read the object back",
              "A privileged field the client never sends persists on the object",

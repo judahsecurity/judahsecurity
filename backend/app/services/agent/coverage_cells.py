@@ -28,6 +28,8 @@ MAX_COVERAGE_CELLS = 10_000
 # AI classes. Cells are cheap, but keep the planner's list readable.
 EVIDENCE_ENDPOINT_CLASSES = frozenset({"business_logic", "race_condition", "oauth",
                                        "saml_sso", "llm_ai"})
+# Passive lead kinds (passive_signals) that are mass-assignment leads.
+_MASS_ASSIGNMENT_LEADS = frozenset({"write_echoes_object"})
 MAX_EVIDENCE_ENDPOINT_CELLS = 48
 # Entry vector of a cell (E62). ``web`` is the default and is left out of the
 # cell id so every pre-existing id stays stable; ``android_static`` cells come
@@ -238,26 +240,35 @@ def _specialist_for(
     hypothesis_id: str,
     brain: Any,
     specialists: dict[str, str] | None = None,
+    check: str = "",
 ) -> str:
     if specialists is None:
         specialists = _hypothesis_specialists(brain)
     if hypothesis_id in specialists:
         return specialists[hypothesis_id] or "app_mapper"
-    from app.services.agent.vulnerability_catalog import specialist_for_class
+    from app.services.agent.vulnerability_catalog import (
+        MASS_ASSIGNMENT_CHECK,
+        specialist_for_class,
+    )
 
     kind = _text(test_type).lower()
+    if kind == "business_logic" and _text(check) == MASS_ASSIGNMENT_CHECK:
+        # s9: an object update with no workflow evidence is mass assignment
+        # (BOPLA); api_authz owns it, as it owns the write_echoes_object lead.
+        return "api_authz"
     catalog_specialist = specialist_for_class(kind)
     if catalog_specialist != "app_mapper":
         return catalog_specialist
-    if kind in {"authorization", "auth", "authz", "csrf", "business_logic"}:
+    # s9: jwt and websocket cells (commander records, proof escalations,
+    # harvested channels past the hypothesis cap) used to fall through to
+    # app_mapper, which has neither scoped_jwt_probe nor record_surface_coverage.
+    if kind in {"authorization", "auth", "authz", "csrf", "jwt", "websocket"}:
         return "auth_logic"
     if "xss" in kind:
         return "xss"
     if kind == "js_secret_review":
         return "js_secrets"
     if "sql" in kind:
-        return "sqli"
-    if kind == "xxe":
         return "sqli"
     if "ssrf" in kind or "url_fetch" in kind:
         return "ssrf"
@@ -287,6 +298,7 @@ def _new_cell(
     specialists: dict[str, str] | None = None,
     vector: str = "",
     requires_device: bool | None = None,
+    check: str = "",
     **trace: Any,
 ) -> dict[str, Any]:
     method, path, host, surface_key = _surface_parts(method, path, host)
@@ -317,7 +329,8 @@ def _new_cell(
         "parameter": parameter,
         "test_type": test_type,
         "hypothesis_id": hypothesis_id,
-        "specialist": _specialist_for(test_type, hypothesis_id, brain, specialists),
+        "specialist": _specialist_for(test_type, hypothesis_id, brain, specialists,
+                                      check=check),
         "status": _status(status),
         "source": _text(source) or "coverage",
         "reason": _text(reason)[:500],
@@ -347,6 +360,10 @@ def _new_cell(
             vector == VECTOR_DEVICE if requires_device is None else bool(requires_device)
         ),
     }
+    if _text(check):
+        # s9: a narrower check within the class (mass_assignment); it can
+        # change the lane, never the cell id.
+        cell["check"] = _text(check)[:40]
     if vector != VECTOR_WEB:
         # Static APK / device work is never a web specialist's lease.
         cell["specialist"] = "mobile_device" if cell["requires_device"] else "mobile_static"
@@ -436,6 +453,7 @@ def migrate_coverage_cells(
                 "requires_device": (
                     raw.get("requires_device") if "requires_device" in raw else None
                 ),
+                "check": raw.get("check", ""),
                 **{
                     key: raw.get(key)
                     for key in (
@@ -555,6 +573,7 @@ def migrate_coverage_cells(
                         hypothesis_id=f"harvest-{item['kind']}-{_text(operation.get('id'))}",
                         source="stubbed_harvest",
                         reason=item["reason"],
+                        check=item.get("check", ""),
                     )
                     put(cell)
 
@@ -774,7 +793,10 @@ def _seed_endpoint_cells(brain: Any, inventory: list[dict[str, Any]],
     observed value or protocol parameter ranks 1; a route word alone ranks 2;
     a passive lead on the endpoint ranks 0.
     """
-    from app.services.agent.vulnerability_catalog import endpoint_class_evidence
+    from app.services.agent.vulnerability_catalog import (
+        business_logic_check,
+        endpoint_class_evidence,
+    )
 
     groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     for raw in inventory:
@@ -804,8 +826,10 @@ def _seed_endpoint_cells(brain: Any, inventory: list[dict[str, Any]],
             found = {k: v for k, v in found.items()
                      if k in {"oauth", "saml_sso", "llm_ai"} and v == "evidence"}
         raised = lead_classes.get((method, path), set())
+        business_check = business_logic_check(anchor, rows) if "business_logic" in found else ""
         for test_type, why in sorted(found.items()):
-            specialist = _specialist_for(test_type, "", brain)
+            check = business_check if test_type == "business_logic" else ""
+            specialist = _specialist_for(test_type, "", brain, check=check)
             hypothesis = next((
                 h for h in getattr(brain, "hypotheses", []) or []
                 if getattr(h, "specialist", "") == specialist
@@ -818,6 +842,7 @@ def _seed_endpoint_cells(brain: Any, inventory: list[dict[str, Any]],
                 parameter="endpoint", test_type=test_type,
                 hypothesis_id=getattr(hypothesis, "id", ""),
                 source="surface_applicability", capture_id=anchor.get("artifact_id", ""),
+                check=check,
             )
             if test_type in raised:
                 rank = 0
@@ -845,6 +870,15 @@ def _seed_endpoint_cells(brain: Any, inventory: list[dict[str, Any]],
             existing[cell["id"]] = cell
 
 
+def _same_host(a: Any, b: Any) -> bool:
+    """Same netloc, or the same hostname when one side carries no port."""
+    a, b = _text(a).lower(), _text(b).lower()
+    if a == b:
+        return True
+    pa, pb = urlsplit("//" + a), urlsplit("//" + b)
+    return bool(pa.hostname) and pa.hostname == pb.hostname and (pa.port is None or pb.port is None)
+
+
 def seed_lead_endpoint_cells(brain: Any, leads: Iterable[Any]) -> int:
     """Endpoint cells for passive traffic leads of the evidence classes (s8).
 
@@ -853,6 +887,8 @@ def seed_lead_endpoint_cells(brain: Any, leads: Iterable[Any]) -> int:
     was seen. Returns the number of cells added; bounded with
     ``MAX_EVIDENCE_ENDPOINT_CELLS``.
     """
+    from app.services.agent.vulnerability_catalog import MASS_ASSIGNMENT_CHECK
+
     existing = {row.get("id"): row for row in getattr(brain, "coverage_cells", []) or []
                 if isinstance(row, dict)}
     budget = MAX_EVIDENCE_ENDPOINT_CELLS - _evidence_cell_count(brain)
@@ -865,13 +901,22 @@ def seed_lead_endpoint_cells(brain: Any, leads: Iterable[Any]) -> int:
             continue
         method = str(get("method", "") or "GET").upper()
         path = str(get("path", "") or "")
-        host = str(get("host", "") or "")
+        # s9: a lead's host is a bare hostname while inventory cells carry the
+        # netloc (host:port). Use the lead's origin so a lead on a
+        # non-default port merges into the observed cell instead of opening a
+        # second, unclosable "unspecified" twin of it.
+        origin = str(get("origin", "") or "")
+        host = (urlsplit(origin).netloc if "://" in origin else "") or str(get("host", "") or "")
         if not path:
             continue
         cell = _new_cell(
             brain, method=method, path=path, host=host, identity="unspecified",
             parameter="endpoint", test_type=klass, source="passive_lead",
             reason=f"Passive traffic lead {get('id', '')}: {get('detail', '')}"[:300],
+            # s9: an object returned whole after a write is a mass-assignment
+            # lead; its cell goes to api_authz with the lead's hypothesis.
+            check=(MASS_ASSIGNMENT_CHECK if str(get("kind", "") or "") in _MASS_ASSIGNMENT_LEADS
+                   else ""),
         )
         # The lead's exchange is the observation, not a test result.
         cell["lead_evidence_id"] = str(get("evidence_id", "") or "")[:80]
@@ -882,7 +927,8 @@ def seed_lead_endpoint_cells(brain: Any, leads: Iterable[Any]) -> int:
             row for row in existing.values()
             if row.get("method") == cell["method"] and row.get("path") == cell["path"]
             and row.get("test_type") == klass and row.get("parameter") == "endpoint"
-            and (not host or not row.get("host") or row.get("host") == cell["host"])), None)
+            and (not host or not row.get("host") or _same_host(row.get("host"), cell["host"]))),
+            None)
         if prior is not None:
             if prior.get("status") in CELL_OPEN and not prior.get("lease_id"):
                 prior["priority_rank"] = 0

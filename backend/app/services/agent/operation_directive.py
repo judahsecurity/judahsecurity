@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from app.services.agent.aegis_pantheon import epithet_for, pantheon_line
 from app.services.agent.autonomy_limits import current_autonomy_limits
 from app.services.agent.coverage_cells import lead_packet_for_cell, scoped_replay_eligible
+from app.services.agent.vulnerability_catalog import MASS_ASSIGNMENT_CHECK
 
 
 @dataclass
@@ -150,6 +151,16 @@ class OperationDirective:
                 "Cite a live exchange ID when closing its coverage cell; leave it "
                 "open if the check did not execute or the result is ambiguous."
             )
+            if work.get("writes") == "closed" and str(work.get("method") or "GET").upper() in {
+                    "POST", "PUT", "PATCH", "DELETE"}:
+                # s9: say it up front instead of letting the write fail silently.
+                block += (
+                    f" Writes to {work.get('method')} {work.get('path', '/')} are closed in "
+                    "this run (no operator-approved write path). Do not send it: plan the "
+                    "test from the observed or stubbed-harvest request shape, then record "
+                    "this cell inconclusive with reason \"needs write permission: "
+                    f"{work.get('method')} {work.get('path', '/')}\"."
+                )
         elif self.parameter_work:
             work = self.parameter_work
             block += (
@@ -171,6 +182,11 @@ class OperationDirective:
                 "exchange evidence when closing its coverage cell. Other inputs remain open "
                 "for later waves; get_parameter_inventory can page through the full worklist."
             )
+        if self.parameter_work:
+            # s9: endpoint cells (csrf, cors, race_condition, business_logic,
+            # xxe) used to skip this class guidance: it sat under the
+            # observed-input branch only.
+            work = self.parameter_work
             kind = work.get("test_type")
             if kind == "sqli" and work.get("value_type") != "positive_integer":
                 block += (
@@ -283,6 +299,25 @@ class OperationDirective:
                     "not proof. Submit a positive candidate with vulnerability_class=race_condition "
                     "and its evidence_id for independent replay. Without the approvals and a "
                     "readback, leave the proof inconclusive."
+                )
+            elif kind == "business_logic" and work.get("check") == MASS_ASSIGNMENT_CHECK:
+                block += (
+                    " Mass-assignment check: send this observed write once more with one "
+                    "extra privileged field the client never sent (role, is_admin, owner or "
+                    "tenant id, credits, plan) carrying a unique canary, then read the object "
+                    "back as the same identity. The canary persisting is the signal; a 200 "
+                    "that ignores the field closes the cell tested_clean with the readback "
+                    "evidence_id. Restore the original value if the write took."
+                )
+            elif kind == "business_logic":
+                block += (
+                    " Business-logic check: replay this observed request with one control "
+                    "changed at a time (a negative or oversized count, a client-sent price "
+                    "or total, a reused one-use code, a skipped or repeated step) and read "
+                    "the resulting state (cart, order, balance). An accepted tamper that "
+                    "changes the computed state is the signal; consistent server-side "
+                    "rejection or recomputation closes the cell tested_clean with that "
+                    "evidence_id. Do not complete a real payment or order."
                 )
         if self.js_work:
             if self.js_work.get("test_type") == "dom_xss":
@@ -437,6 +472,7 @@ def directives_from_hypotheses(
                     "identity": str(coverage_cell.get("identity") or "anonymous"),
                     "capture_id": str(coverage_cell.get("capture_id") or ""),
                     "test_type": str(coverage_cell.get("test_type") or ""),
+                    "check": str(coverage_cell.get("check") or ""),
                     "value_type": str(coverage_cell.get("value_type") or ""),
                     "xss_next_tests": next_xss,
                     "scoped_capture_id": (
@@ -595,3 +631,30 @@ def merge_directive_into_mission(mission: str, directive: Optional[OperationDire
         return mission
     block = directive.to_prompt_block()
     return f"{mission.strip()}\n\n{block}"
+
+
+def annotate_write_permission(directives: Dict[str, OperationDirective], manager: Any) -> None:
+    """Mark each state-changing endpoint assignment ``writes=open|closed`` (s9).
+
+    Uses the same rule the transports enforce (assessment_scope.
+    assert_method_allowed), so the directive tells a specialist whether its
+    write will be refused before it spends turns finding out. Nothing is
+    opened here.
+    """
+    from app.services.agent.assessment_scope import assert_method_allowed
+
+    for directive in (directives or {}).values():
+        work = getattr(directive, "parameter_work", None)
+        if not isinstance(work, dict) or work.get("location") != "endpoint":
+            continue
+        method = str(work.get("method") or "GET").upper()
+        if method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            continue
+        try:
+            assert_method_allowed(manager, "https://scope.invalid" + str(work.get("path") or "/"),
+                                  method)
+        except ValueError:
+            work["writes"] = "closed"
+        else:
+            work["writes"] = "open"
+
