@@ -382,7 +382,8 @@ async def _probe_http(hostname: str, timeout: float = 8.0) -> tuple[Optional[int
     # q5: in a scan job, pinned and every hop (redirects included) checked
     # against the organization's scope; never environment proxies.
     async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=True, verify=False, **platform_client_kwargs()
+        timeout=timeout, follow_redirects=True, verify=False,
+        **platform_client_kwargs(service="takeover probe"),
     ) as client:
         for url in urls:
             try:
@@ -552,11 +553,18 @@ async def _subjack_engine(hostnames: list[str]) -> dict[tuple[str, str], Takeove
             "-v3",
             "-m",
         ]
+        # r1: build the environment here, in the job's context, so the r2 CLI
+        # egress job applies (subjack cannot be proxied: refused inside a
+        # scoped job). ``run_in_executor`` did not carry the context, so the
+        # lambda saw no job and subjack ran unpinned.
         try:
-            loop = asyncio.get_running_loop()
-            proc = await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(cmd, env=scanner_env(cmd), capture_output=True, text=True, timeout=900),
+            env = scanner_env(cmd)
+        except Exception as exc:
+            logger.warning("subjack not run: %s", exc)
+            return {}
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run, cmd, env=env, capture_output=True, text=True, timeout=900,
             )
         except subprocess.TimeoutExpired:
             logger.warning("subjack timed out")
@@ -668,6 +676,10 @@ async def scan_takeovers(
     """Run every enabled engine against ``hostnames`` and return merged findings."""
     from datetime import datetime
 
+    from app.services.target_scope import require_platform_scope
+
+    # r1: no scope, no requests (DNS lookups and CLI engines included).
+    require_platform_scope("takeover scan")
     start = datetime.utcnow()
     result = TakeoverScanResult()
     hostlist = [h.strip().lower() for h in hostnames if h and h.strip()]

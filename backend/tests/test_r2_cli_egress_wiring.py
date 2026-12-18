@@ -207,7 +207,11 @@ def test_no_job_changes_nothing():
     argv = ["nuclei", "-u", "https://app.example.com"]
     assert cli_egress.wire(argv) == argv
     env = scanner_env(argv)
-    assert "127.0.0.1" not in env.get("HTTP_PROXY", "")
+    # No job proxy: only the process's own proxy variables pass through (in
+    # tests, the r1 network guard's refusing proxy).
+    import os
+
+    assert env.get("HTTP_PROXY", "") == os.environ.get("HTTP_PROXY", "")
 
 
 def test_flag_tools_get_their_flag_and_env():

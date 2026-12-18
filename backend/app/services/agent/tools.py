@@ -7704,8 +7704,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         except (TypeError, ValueError):
             mu = 30
         mu = max(1, min(mu, 100))
+        from app.services.target_scope import platform_scope
+
         try:
-            result = await asyncio.to_thread(run_scan, urls, mu)
+            with platform_scope(self._platform_fetch_policy()):
+                result = await asyncio.to_thread(run_scan, urls, mu)
         except Exception as e:
             logger.exception("scan_js_urls_for_secrets failed")
             return json.dumps({"success": False, "error": str(e)}, indent=2)
@@ -7747,10 +7750,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 script.scheme not in {"http", "https"} or not script.path or
                 script.query or script.fragment or script.path != cell.get("path")):
             return json.dumps({"success": False, "error": "scope_mismatch"})
+        from app.services.target_scope import platform_scope
+
         try:
-            result = await asyncio.to_thread(
-                run_scan, url, 1, same_origin_only=True,
-            )
+            with platform_scope(self._platform_fetch_policy()):
+                result = await asyncio.to_thread(
+                    run_scan, url, 1, same_origin_only=True,
+                )
         except Exception as exc:
             logger.exception("Assigned JS scan failed")
             result = {"success": False, "error": type(exc).__name__, "downloads": []}
@@ -7844,10 +7850,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 or script.scheme not in {"http", "https"} or not script.path
                 or script.path != cell.get("path") or script.query or script.fragment):
             return json.dumps({"success": False, "error": "scope_mismatch"})
+        from app.services.target_scope import platform_scope
+
         try:
-            result = await asyncio.to_thread(
-                scan_js_urls_for_vulns, url, 1, same_origin_only=True,
-            )
+            with platform_scope(self._platform_fetch_policy()):
+                result = await asyncio.to_thread(
+                    scan_js_urls_for_vulns, url, 1, same_origin_only=True,
+                )
         except Exception:
             logger.exception("Assigned dependency review failed")
             result = {"success": False, "downloads": [], "retire_error": "scanner_failed"}
@@ -7915,8 +7924,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         except (TypeError, ValueError):
             mu = 30
         mu = max(1, min(mu, 100))
+        from app.services.target_scope import platform_scope
+
         try:
-            result = await asyncio.to_thread(run_scan, url_input, mu)
+            with platform_scope(self._platform_fetch_policy()):
+                result = await asyncio.to_thread(run_scan, url_input, mu)
         except Exception as e:
             logger.exception("scan_js_urls_for_vulns failed")
             return json.dumps({"success": False, "error": str(e)}, indent=2)
@@ -10137,6 +10149,41 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.assessment_scope import scope_check
 
         return scoped_assessment_options(check=scope_check(self), verify=False, governed=governed)
+
+    def _platform_fetch_policy(self):
+        """r1: the fetch policy for platform services this run calls (JS URL
+        secrets, retire.js): the run's assessment scope and the organization's
+        scope checked before every request and redirect hop, connections on
+        the assessment pinner (never-list, RoE exclusions, approval pins), or
+        through the assessment proxy when one is set. A host a person approved
+        for this run (``request_network_access``) skips the organization check
+        only; the never-list still applies."""
+        from app.services import target_scope
+        from app.services.agent.assessment_pinning import assessment_pinner
+        from app.services.agent.assessment_proxy import assessment_ca_bundle, assessment_proxy_url
+        from app.services.agent.assessment_scope import scope_check
+        from app.services.agent.tool_target_scope import _call_approved
+
+        run_check = scope_check(self)
+        _user_id, organization_id = get_tenant_context()
+        approved_now = frozenset(_call_approved.get())
+
+        def check(url: str):
+            why = run_check(url)
+            if why:
+                return why
+            host = target_scope.target_host(url)
+            if host in approved_now or host in (getattr(self, "_scope_grants", None) or {}):
+                return target_scope.never_refusal(host)
+            ok, reason = target_scope.agent_check(organization_id, url)
+            return None if ok else f"outside the organization's scope ({reason})"
+
+        proxy = assessment_proxy_url()
+        return target_scope.FetchPolicy(
+            check=check, pinner=assessment_pinner(), label="agent run scope",
+            proxy=proxy or None, proxy_verify=assessment_ca_bundle(proxy) if proxy else None,
+            organization_id=int(organization_id) if organization_id not in (None, "") else None,
+        )
 
     async def _fetch_homepage(self, url: str) -> tuple:
         from app.services.agent.passive_stack import origin_from_url

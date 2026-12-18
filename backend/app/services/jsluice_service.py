@@ -214,6 +214,9 @@ async def run_jsluice_scan(
     the service will fetch the target homepages and extract ``<script src>``
     links first.
     """
+    from app.services.target_scope import require_platform_scope
+
+    require_platform_scope("jsluice scan")  # r1: refuse with no scope
     start = datetime.utcnow()
     result = JSluiceResult()
 
@@ -227,7 +230,7 @@ async def run_jsluice_scan(
     async with httpx.AsyncClient(
         http2=True,
         verify=False,
-        **platform_client_kwargs(),
+        **platform_client_kwargs(service="jsluice scan"),
         headers={"User-Agent": "ASM-jsluice/1.0"},
         timeout=httpx.Timeout(30.0),
         limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),

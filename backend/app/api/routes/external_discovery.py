@@ -468,6 +468,17 @@ async def run_external_discovery(
     """
     if not check_org_access(current_user, request.organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
+
+    # r1: the HTTP probe runs under the organization's scope. Read it before
+    # any discovery work, so an unreadable scope refuses the request (403)
+    # rather than leaving a probe that would run unscoped.
+    probe_scope = None
+    if request.run_http_probe:
+        from app.services.target_scope import refuse_unless_in_scope
+
+        probe_scope = refuse_unless_in_scope(
+            db, organization_id=request.organization_id, targets=[],
+            action="external_discovery.http_probe", user=current_user)
     
     start_time = time.time()
     
@@ -1011,6 +1022,7 @@ async def run_external_discovery(
                 organization_id=request.organization_id,
                 hosts=all_hosts,
                 max_hosts=request.max_http_probe,
+                scope=probe_scope,
             )
         
         # DNS resolution - get IP addresses (runs if HTTP probe didn't already resolve)

@@ -402,56 +402,167 @@ def scoped_sync_client_kwargs(scope: Optional["OrgTargetScope"], *, verify: Any 
 
 
 # ---------------------------------------------------------------------------
-# platform scan jobs (q5)
+# platform scan services (q5, r1)
 # ---------------------------------------------------------------------------
 #
-# Scanner-worker jobs (takeover, GraphQL, JS recon, jsluice, JS secrets) send
-# HTTP requests from service code several calls below the job. The job sets
-# the organization's scope here once; every client those services create then
-# takes the pinned, per-hop-checked transport and ignores environment
-# proxies. The worker fails a job closed when the scope cannot be loaded.
+# Some platform services fetch target URLs from code several calls below
+# their caller: takeover (``_probe_http``), GraphQL, JS recon, jsluice, JS URL
+# secrets, retire.js and the HTTP probe used by discovery. Every caller sets a
+# fetch policy here once (``platform_scope``); every client those services
+# create takes the policy's pinned transport and per-hop check and ignores
+# environment proxies.
+#
+# r1: there is no unscoped fallback. A service called with no policy refuses
+# (``PlatformScopeMissing``) before anything is sent. The callers are:
+#
+# * scanner-worker jobs: the job organization's ``OrgTargetScope``;
+# * the agent's tools: ``FetchPolicy`` holding the run's assessment scope plus
+#   the organization's scope, on the assessment pinner (``tools.py``);
+# * MCP wrappers: the calling organization's scope (``mcp/server.py``);
+# * routes: the requesting user's organization's scope (403 if unreadable).
 
-_platform_scope: "contextvars.ContextVar[Optional[OrgTargetScope]]" = contextvars.ContextVar(
+
+class PlatformScopeMissing(RuntimeError):
+    """A target-fetching platform service was called with no fetch policy."""
+
+    def __init__(self, service: str = "platform service"):
+        super().__init__(
+            f"{service}: refused, no organization or run scope is set for this fetch "
+            "(target_scope.platform_scope)")
+        self.service = service
+
+
+@dataclass(frozen=True)
+class FetchPolicy:
+    """What a platform service may fetch, and how it connects.
+
+    ``check(url)`` returns a refusal reason or None; it runs before every
+    request, redirect hops included. ``pinner`` judges every address at
+    connect time. ``proxy`` (with ``proxy_verify``) routes through an
+    explicit proxy (the assessment proxy) instead: the proxy resolves names,
+    so nothing is pinned, as for every other assessment client."""
+
+    check: Any
+    pinner: Any
+    label: str = "platform fetch"
+    proxy: Optional[str] = None
+    proxy_verify: Any = None
+    organization_id: Optional[int] = None
+    org_scope: Optional["OrgTargetScope"] = None
+
+
+def org_fetch_policy(scope: "OrgTargetScope", extra_hosts: Iterable[str] = ()) -> FetchPolicy:
+    """The policy of one organization's scope (``extra_hosts``: hosts a person
+    approved for an agent call; the never-list still applies to them)."""
+    extra = frozenset(str(h).lower().rstrip(".") for h in extra_hosts if h)
+
+    def check(url: str) -> Optional[str]:
+        host = target_host(url)
+        if host in extra and not never_refusal(host):
+            return None
+        ok, reason = scope.check(str(url))
+        return None if ok else f"outside the organization's scope ({reason})"
+
+    return FetchPolicy(check=check, pinner=scope_pinner(scope), label="organization scope",
+                       organization_id=getattr(scope, "organization_id", None), org_scope=scope)
+
+
+def _as_policy(value: Any) -> Optional[FetchPolicy]:
+    if value is None or isinstance(value, FetchPolicy):
+        return value
+    if callable(getattr(value, "check", None)):  # an OrgTargetScope (or a stand-in)
+        return org_fetch_policy(value)
+    raise TypeError(f"platform_scope needs an OrgTargetScope or FetchPolicy, not {type(value).__name__}")
+
+
+_platform_scope: "contextvars.ContextVar[Optional[FetchPolicy]]" = contextvars.ContextVar(
     "platform_scan_scope", default=None)
 
 
 @contextlib.contextmanager
-def platform_scope(scope: Optional["OrgTargetScope"]):
-    """Hold service HTTP clients created inside this block to ``scope``."""
-    token = _platform_scope.set(scope)
+def platform_scope(scope: Any):
+    """Hold service HTTP clients created inside this block to ``scope`` (an
+    ``OrgTargetScope`` or a ``FetchPolicy``). ``None`` leaves no policy, so
+    the services refuse."""
+    policy = _as_policy(scope)
+    token = _platform_scope.set(policy)
     try:
-        yield scope
+        yield policy
     finally:
         _platform_scope.reset(token)
 
 
-def current_platform_scope() -> Optional["OrgTargetScope"]:
+def current_platform_scope() -> Optional[FetchPolicy]:
     return _platform_scope.get()
 
 
-def platform_client_kwargs(*, verify: Any = False) -> dict:
+def require_platform_scope(service: str = "platform service") -> FetchPolicy:
+    """The current policy; raises ``PlatformScopeMissing`` without one."""
+    policy = _platform_scope.get()
+    if policy is None:
+        raise PlatformScopeMissing(service)
+    return policy
+
+
+def _refusal(request, policy: FetchPolicy):
+    import httpx
+
+    try:
+        why = policy.check(str(request.url))
+    except ValueError as exc:
+        why = str(exc) or "outside the scope"
+    if why:
+        raise httpx.ConnectError(f"Refused {request.url.host}: {why}"[:400], request=request)
+
+
+def _transport(policy: FetchPolicy, *, asynchronous: bool, verify: Any):
+    import httpx
+
+    from app.services.pinned_transport import pinned_transport
+
+    if policy.proxy:
+        cls = httpx.AsyncHTTPTransport if asynchronous else httpx.HTTPTransport
+        bundle = policy.proxy_verify if policy.proxy_verify is not None else verify
+        return cls(proxy=httpx.Proxy(policy.proxy), verify=bundle, trust_env=False)
+    return pinned_transport(policy.pinner, asynchronous=asynchronous, verify=verify,
+                            trust_env=False)
+
+
+def platform_client_kwargs(*, verify: Any = False, service: str = "platform service") -> dict:
     """``httpx.AsyncClient`` options for a service request to a scan target:
-    never environment proxies; inside :func:`platform_scope`, the pinned
-    transport and the per-hop scope hook."""
-    out: dict = {"trust_env": False}
-    out.update(scoped_client_kwargs(_platform_scope.get(), verify=verify))
-    return out
+    never environment proxies, the policy's pinned transport and the per-hop
+    check. Raises ``PlatformScopeMissing`` with no policy (fail closed)."""
+    policy = require_platform_scope(service)
+
+    async def hook(request):
+        _refusal(request, policy)
+
+    return {"trust_env": False,
+            "transport": _transport(policy, asynchronous=True, verify=verify),
+            "event_hooks": {"request": [hook]}}
 
 
-def platform_sync_client_kwargs(*, verify: Any = False) -> dict:
+def platform_sync_client_kwargs(*, verify: Any = False, service: str = "platform service") -> dict:
     """``httpx.Client`` form of :func:`platform_client_kwargs`."""
-    out: dict = {"trust_env": False}
-    out.update(scoped_sync_client_kwargs(_platform_scope.get(), verify=verify))
-    return out
+    policy = require_platform_scope(service)
+
+    def hook(request):
+        _refusal(request, policy)
+
+    return {"trust_env": False,
+            "transport": _transport(policy, asynchronous=False, verify=verify),
+            "event_hooks": {"request": [hook]}}
 
 
 def platform_check(url: str) -> Optional[str]:
-    """Why ``url`` is outside the job's scope (None inside it or with no job scope)."""
-    scope = _platform_scope.get()
-    if scope is None:
-        return None
-    ok, reason = scope.check(url)
-    return None if ok else reason
+    """Why ``url`` may not be fetched: outside the policy, or no policy at all."""
+    policy = _platform_scope.get()
+    if policy is None:
+        return "no organization or run scope is set for this fetch"
+    try:
+        return policy.check(url)
+    except ValueError as exc:
+        return str(exc) or "outside the scope"
 
 
 def load_org_scope(organization_id: Any) -> Optional["OrgTargetScope"]:
@@ -600,4 +711,7 @@ __all__ = [
     "check_target_in_org_scope", "ensure_loaded", "invalidate", "never_refusal", "prime",
     "pinned_transport_factory", "redirect_guard", "refusal_message", "scope_pinner",
     "scope_validator", "scoped_client_kwargs", "refuse_unless_in_scope", "target_host",
+    "FetchPolicy", "PlatformScopeMissing", "current_platform_scope", "load_org_scope",
+    "org_fetch_policy", "platform_check", "platform_client_kwargs", "platform_scope",
+    "platform_sync_client_kwargs", "require_platform_scope",
 ]

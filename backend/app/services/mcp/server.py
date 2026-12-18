@@ -46,6 +46,32 @@ def _current_tenant_context() -> tuple:
     except Exception:
         return (None, None, None)
 
+async def _tenant_fetch_policy():
+    """r1: the calling organization's fetch policy for a platform service
+    (JS URL secrets, retire.js) run by an MCP wrapper, or None when there is
+    no calling organization or its scope cannot be read (the wrapper refuses:
+    there is no unscoped fallback). Hosts a person approved for the current
+    agent call skip the organization check, as in the Lictor scope hook."""
+    from app.services import target_scope
+
+    _user, org_id, _session = _current_tenant_context()
+    if org_id in (None, ""):
+        return None
+    scope = await asyncio.to_thread(target_scope.load_org_scope, org_id)
+    if scope is None:
+        return None
+    from app.services.agent.tool_target_scope import _call_approved
+
+    return target_scope.org_fetch_policy(scope, _call_approved.get())
+
+
+def _scope_refusal() -> Dict[str, Any]:
+    return {"success": False, "output": "",
+            "error": ("scope_unavailable: no calling organization, or its scope could not be "
+                      "read; nothing was fetched"),
+            "exit_code": -1}
+
+
 async def _tenant_scan_scope() -> Optional[Dict[str, Any]]:
     """``{"scope": ..., "extra_hosts": ...}`` for an in-process probe under the
     current organization (m3), ``{}`` without one or with enforcement off,
@@ -2623,8 +2649,14 @@ class MCPServer:
             mu = 30
         mu = max(1, min(mu, 100))
 
+        policy = await _tenant_fetch_policy()
+        if policy is None:
+            return _scope_refusal()
+        from app.services.target_scope import platform_scope
+
         try:
-            result = await asyncio.to_thread(scan_js_urls_for_secrets, urls, mu)
+            with platform_scope(policy):
+                result = await asyncio.to_thread(scan_js_urls_for_secrets, urls, mu)
         except Exception as e:
             logger.exception("scan_js_urls_for_secrets failed")
             return {
@@ -2687,8 +2719,14 @@ class MCPServer:
             mu = 30
         mu = max(1, min(mu, 100))
 
+        policy = await _tenant_fetch_policy()
+        if policy is None:
+            return _scope_refusal()
+        from app.services.target_scope import platform_scope
+
         try:
-            result = await asyncio.to_thread(scan_js_urls_for_vulns, url_input, mu)
+            with platform_scope(policy):
+                result = await asyncio.to_thread(scan_js_urls_for_vulns, url_input, mu)
         except Exception as e:  # noqa: BLE001
             logger.exception("retirejs scan failed")
             return {"success": False, "output": "", "error": str(e), "exit_code": -1}

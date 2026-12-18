@@ -18,7 +18,7 @@ import asyncio
 import logging
 import socket
 from datetime import datetime
-from typing import Iterable, List, Optional
+from typing import Iterable, List
 
 import httpx
 
@@ -56,9 +56,16 @@ async def _probe_single_host(
         - ip_address: str or None (resolved IP)
         - server: str or None (Server header)
     """
+    from app.services.target_scope import platform_check, require_platform_scope
+
+    # r1: no scope, no lookup and no request.
+    require_platform_scope("HTTP probe")
     host = (host or "").strip().lower()
     if not host:
         return {"host": host, "is_alive": False}
+    refused = platform_check(f"https://{host}/")
+    if refused:
+        return {"host": host, "is_alive": False, "skipped_out_of_scope": refused[:300]}
     
     result = {
         "host": host,
@@ -89,7 +96,7 @@ async def _probe_single_host(
                 timeout=timeout,
                 follow_redirects=True,
                 verify=False,  # Allow self-signed certs
-                **platform_client_kwargs(),
+                **platform_client_kwargs(service="HTTP probe"),
             ) as client:
                 response = await client.get(
                     url,
@@ -150,6 +157,9 @@ async def _probe_hosts_async(
     Returns:
         Summary dict with probe statistics
     """
+    from app.services.target_scope import require_platform_scope
+
+    require_platform_scope("HTTP probe")  # r1: fail the batch, not each host
     hosts_to_probe = [h.strip().lower() for h in hosts[:max_hosts] if h and h.strip()]
     total_hosts = len(hosts_to_probe)
     
@@ -249,6 +259,7 @@ def run_http_probe_for_hosts(
     organization_id: int,
     hosts: Iterable[str],
     max_hosts: int = 500,
+    scope=None,
 ) -> dict:
     """
     Synchronous entrypoint (FastAPI BackgroundTasks-friendly).
@@ -262,17 +273,27 @@ def run_http_probe_for_hosts(
     Returns:
         Summary dict with probe statistics
     """
+    from app.services.target_scope import load_org_scope, platform_scope
+
+    # r1: the organization's scope (the route passes the one it checked);
+    # nothing is probed when it cannot be read.
+    if scope is None:
+        scope = load_org_scope(organization_id)
+    if scope is None or str(getattr(scope, "organization_id", "")) != str(organization_id):
+        logger.warning("HTTP probe refused: no readable scope for organization %s", organization_id)
+        return {"error": "scope_unavailable", "hosts_probed": 0}
     db = SessionLocal()
     try:
         logger.info(f"Starting background HTTP probe for organization {organization_id}")
-        result = asyncio.run(
-            _probe_hosts_async(
-                db,
-                organization_id=organization_id,
-                hosts=list(hosts),
-                max_hosts=max_hosts,
+        with platform_scope(scope):
+            result = asyncio.run(
+                _probe_hosts_async(
+                    db,
+                    organization_id=organization_id,
+                    hosts=list(hosts),
+                    max_hosts=max_hosts,
+                )
             )
-        )
         logger.info(f"Background HTTP probe complete: {result}")
         return result
     except Exception as e:
@@ -990,15 +1011,9 @@ async def run_full_geo_enrichment(
     
     for i in range(0, len(assets_to_lookup), batch_size):
         batch = assets_to_lookup[i:i + batch_size]
-        batch_num = (i // batch_size) + 1
-        total_batches = (len(assets_to_lookup) + batch_size - 1) // batch_size
-        
         for asset in batch:
             try:
                 geo_data = None
-                
-                # Determine IP to lookup
-                ip_to_lookup = asset.ip_address or asset.value
                 
                 if asset.asset_type == AssetType.IP_ADDRESS:
                     geo_data = await geo_service.lookup_ip(asset.value)

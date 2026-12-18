@@ -267,6 +267,14 @@ def scan_js_urls_for_secrets(
         regex_hints (by URL), client_signing_findings (CWE-321 Object.keys HMAC /
         MQTT / RFID), errors.
     """
+    from app.services.target_scope import current_platform_scope
+
+    if current_platform_scope() is None:
+        # r1: no organization or run scope, nothing is fetched.
+        return {"success": False, "error": "scope_unavailable",
+                "detail": "no organization or run scope is set for this fetch",
+                "urls_scanned": 0, "gitleaks_findings": [], "regex_hints": [],
+                "client_signing_findings": [], "downloads": []}
     parsed = _parse_url_list(urls)[: max(1, min(max_urls, 100))]
     if not parsed:
         return {
@@ -291,7 +299,7 @@ def scan_js_urls_for_secrets(
 
         # q5: pinned and scope-checked per hop inside a scan job; no env proxies.
         with httpx.Client(headers={"User-Agent": "JudahSecurity-JS-Secrets/1.0"},
-                          **platform_sync_client_kwargs(verify=True)) as client:
+                          **platform_sync_client_kwargs(verify=True, service="JS URL secrets")) as client:
             for url in parsed:
                 body, err, meta = _fetch_url(
                     client, url, max_bytes, timeout, same_origin_only=same_origin_only,

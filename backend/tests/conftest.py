@@ -103,3 +103,176 @@ def _reset_agent_tenant_context():
             if var is not None:
                 var.set(None)
     yield
+
+
+# ---------------------------------------------------------------------------
+# r1: no test reaches the network
+# ---------------------------------------------------------------------------
+#
+# Each test process gets a refusing proxy on loopback. The proxy variables
+# (HTTP(S)_PROXY, ALL_PROXY, both cases) and the JVM proxy properties point
+# at it, so any client or subprocess (curl, Go scanners, java, httpx/requests
+# with trust_env) that would have gone through the machine's outbound proxy
+# lands there instead and is refused. In-process TCP connections (and UDP
+# datagrams) to a non-loopback address are refused at the socket. Either
+# fails the test that was running. A test that truly needs the network says
+# so with ``@pytest.mark.allow_network``.
+
+import socket as _socket
+import threading as _threading
+from types import SimpleNamespace
+
+_net_violations: list = []
+_net_lock = _threading.Lock()
+_net_state = {"test": None, "allowed": False}
+_LOOPBACK_NAMES = {"localhost", "ip6-localhost", "ip6-loopback"}
+
+
+def _net_record(kind: str, detail: str) -> None:
+    with _net_lock:
+        _net_violations.append((_net_state["test"], kind, detail[:300]))
+
+
+def _is_loopback(address) -> bool:
+    import ipaddress
+
+    if not isinstance(address, tuple) or not address:
+        return True  # AF_UNIX paths and the like
+    host = str(address[0]).split("%", 1)[0].strip("[]").lower()
+    if host in _LOOPBACK_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # a name: it would be resolved and reached off-box
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+_net_proxy = {"port": None}
+
+
+def _proxy_client_stack(address) -> None:
+    """An in-process client dialled the guard proxy: keep where from, so the
+    failure names the code (the proxy itself sees only the request line)."""
+    if (isinstance(address, tuple) and len(address) >= 2 and address[1] == _net_proxy["port"]
+            and str(address[0]) in ("127.0.0.1", "localhost")):
+        import traceback
+
+        frames = [f for f in traceback.extract_stack()[:-2]
+                  if "/site-packages/" not in f.filename and "/lib/python3" not in f.filename]
+        where = " <- ".join(f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}" for f in frames[-6:][::-1])
+        _net_record("proxy-client", f"thread={_threading.current_thread().name} {where}")
+
+
+def _guarded(real, kind):
+    def method(self, address, *args):
+        _proxy_client_stack(address)
+        if (self.family in (_socket.AF_INET, _socket.AF_INET6) and not _net_state["allowed"]
+                and not _is_loopback(address)):
+            # A UDP connect() sends nothing (it only picks a route); sending does.
+            if not (kind == "connect" and self.type & _socket.SOCK_DGRAM):
+                _net_record(kind, f"{address!r}")
+                raise OSError(101, f"blocked by the test network guard: {address!r}")
+        return real(self, address, *args)
+    return method
+
+
+def _guard_sendto(real):
+    def sendto(self, data, *args):
+        address = args[-1] if args else None
+        if (address is not None and self.family in (_socket.AF_INET, _socket.AF_INET6)
+                and not _net_state["allowed"] and not _is_loopback(address)):
+            _net_record("sendto", f"{address!r}")
+            raise OSError(101, f"blocked by the test network guard: {address!r}")
+        return real(self, data, *args)
+    return sendto
+
+
+class _RefusingProxy(_threading.Thread):
+    """Answers every proxy request with 403 and records its request line."""
+
+    def __init__(self):
+        super().__init__(name="test-network-guard-proxy", daemon=True)
+        self.server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        self.server.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(64)
+        self.port = self.server.getsockname()[1]
+
+    def run(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            _threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _serve(conn):
+        try:
+            conn.settimeout(5)
+            data = b""
+            while b"\n" not in data and len(data) < 4096:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                data += chunk
+            line = data.split(b"\n", 1)[0].decode("latin-1", "replace").strip()
+            if line:
+                _net_record("proxy", line)
+            conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "allow_network: the test may reach non-loopback addresses (r1 guard off)")
+    if getattr(_socket.socket.connect, "_r1_guard", False):
+        return
+    proxy = _RefusingProxy()
+    proxy.start()
+    _net_proxy["port"] = proxy.port
+    # Reachable from tests whatever name this conftest was imported under.
+    _socket._r1_net_guard = SimpleNamespace(violations=_net_violations, lock=_net_lock,
+                                            state=_net_state, port=proxy.port)
+    url = f"http://127.0.0.1:{proxy.port}"
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        os.environ[name] = url
+        os.environ[name.lower()] = url
+    for name in ("NO_PROXY", "no_proxy"):
+        os.environ[name] = "localhost,127.0.0.1,::1"
+    os.environ["JAVA_TOOL_OPTIONS"] = (
+        f"-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={proxy.port} "
+        f"-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={proxy.port} "
+        "-Dhttp.nonProxyHosts=localhost|127.0.0.1")
+    for attr, kind in (("connect", "connect"), ("connect_ex", "connect")):
+        wrapped = _guarded(getattr(_socket.socket, attr), kind)
+        wrapped._r1_guard = True
+        setattr(_socket.socket, attr, wrapped)
+    _socket.socket.sendto = _guard_sendto(_socket.socket.sendto)
+
+
+@_pytest.fixture(autouse=True)
+def _no_network(request):
+    """Fail a test that tried to reach a non-loopback address (r1)."""
+    allowed = request.node.get_closest_marker("allow_network") is not None
+    with _net_lock:
+        start = len(_net_violations)
+    _net_state.update(test=request.node.nodeid, allowed=allowed)
+    try:
+        yield
+    finally:
+        _net_state.update(test=None, allowed=False)
+        with _net_lock:
+            new = _net_violations[start:]
+        if any(kind != "proxy-client" for _test, kind, _detail in new) and not allowed:
+            lines = "\n".join(f"  {kind}: {detail}" for _test, kind, detail in new[:10])
+            _pytest.fail(f"test tried to reach the network (r1 guard):\n{lines}", pytrace=False)
