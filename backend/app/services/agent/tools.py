@@ -611,6 +611,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
     _request_capture_store = SessionValue(lambda: None)
     _pilot_request_cookie_headers = SessionValue(dict)
     _scoped_browser_exchanges = SessionValue(dict)
+    # Per-assessment probe state: the manager is shared by every session.
+    _probe_replay_table = SessionValue(dict)
+    _sandbox_probe_memo = SessionValue(dict)
+    _loop_guard_history = SessionValue(list)
     _scoped_sweep_responses = SessionValue(dict)
     _scoped_link_baselines = SessionValue(dict)
     _scoped_get_count = SessionValue(lambda: 0)
@@ -4316,6 +4320,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                             capability_map["api_samples"], identity=capture_identity,
                             source="crawl",
                         )
+                        if tool_name == "execute_deep_crawl":
+                            try:
+                                # XML POSTs need a private capture for XXE tests.
+                                self._capture_crawl_xml_requests(
+                                    capability_map["api_samples"], identity=capture_identity)
+                            except Exception:
+                                logger.exception("Could not capture crawl XML requests")
                         # The queue and scoped probes must use the same map.
                         capability_map = self._capability_map
                     if capability_map:
@@ -7091,6 +7102,31 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "redactions": redactions[:100],
         }, indent=2)
 
+    def _absolutize_script_urls(self, urls: Any) -> str:
+        """Resolve paths like ``/resources/js/app.js`` against the assessment target.
+
+        Agents often pass the paths they saw in the capability map; the scanner
+        only accepts absolute http(s) URLs and used to fail with "No valid
+        http(s) URLs in input" for every such call.
+        """
+        from urllib.parse import urljoin, urlsplit
+
+        if isinstance(urls, (list, tuple)):
+            urls = "\n".join(str(u) for u in urls)
+        cmap = getattr(self, "_capability_map", None) or {}
+        base = str(cmap.get("target") or cmap.get("scope") or "")
+        if urlsplit(base).scheme not in ("http", "https"):
+            return str(urls or "")
+        out = []
+        for raw in str(urls or "").replace(",", "\n").split("\n"):
+            u = raw.strip()
+            if not u:
+                continue
+            if not u.startswith(("http://", "https://")):
+                u = urljoin(base.rstrip("/") + "/", u)
+            out.append(u)
+        return "\n".join(out)
+
     async def scan_js_urls_for_secrets(
         self,
         urls: str,
@@ -7106,6 +7142,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         except (TypeError, ValueError):
             mu = 30
         mu = max(1, min(mu, 100))
+        urls = self._absolutize_script_urls(urls)
         try:
             result = await asyncio.to_thread(run_scan, urls, mu)
         except Exception as e:
@@ -8221,6 +8258,80 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
         return compact_sandbox_result(result, max_chars=limit, spill=_spill)
 
+    def _replay_table(self) -> Dict[str, Dict[str, Any]]:
+        table = getattr(self, "_probe_replay_table", None)
+        if not isinstance(table, dict):
+            table = {}
+            self._probe_replay_table = table
+        return table
+
+    def _observe_for_replay(self, exchanges: List[Dict[str, Any]]) -> None:
+        """Remember each cookie-less answer so a third identical request is replayed."""
+        try:
+            from probe_sandbox.egress import (
+                MAX_REPLAY_BODY,
+                MAX_REPLAY_ENTRIES,
+                REPLAY_MAX_ELAPSED,
+                request_fingerprint,
+                response_digest,
+            )
+        except ImportError:
+            return
+        import base64
+
+        table = self._replay_table()
+        for exchange in exchanges or []:
+            request = exchange.get("request") or {}
+            response = exchange.get("response") or {}
+            if (response.get("truncated") or response.get("binary") or request.get("truncated")
+                    or response.get("decode_note")):
+                # A body egress could not decode is stored still encoded.
+                continue
+            fp = request_fingerprint(request.get("method", ""), request.get("url", ""),
+                                     request.get("headers") or {}, request.get("body") or "")
+            body = str(response.get("body") or "").encode("utf-8")
+            status = int(response.get("status") or 0)
+            if not fp or not status or len(body) > MAX_REPLAY_BODY:
+                continue
+            row = table.pop(fp, None) or {"digests": []}
+            row["digests"] = (row["digests"] + [response_digest(status, body)])[-3:]
+            # A slow answer may be the signal (time-based probes); an instant
+            # replay would hide it, so such requests are always sent.
+            try:
+                elapsed = float(response.get("elapsed_s") or 0)
+            except (TypeError, ValueError):
+                elapsed = 0.0
+            row["slow"] = bool(row.get("slow")) or elapsed >= REPLAY_MAX_ELAPSED
+            row["entry"] = {
+                "fingerprint": fp, "status": status,
+                "headers": [[str(k)[:100], str(v)[:1000]]
+                            for k, v in list((response.get("headers") or {}).items())[:40]],
+                "body_b64": base64.b64encode(body).decode(),
+            }
+            table[fp] = row  # re-inserted last: oldest entries are evicted first
+            while len(table) > MAX_REPLAY_ENTRIES * 2:
+                table.pop(next(iter(table)))
+
+    def _replay_cache_for_job(self) -> List[Dict[str, Any]]:
+        """Entries whose last two or more answers were identical."""
+        try:
+            from probe_sandbox.egress import MAX_REPLAY_BYTES, MAX_REPLAY_ENTRIES
+        except ImportError:
+            return []
+        rows = [row["entry"] for row in self._replay_table().values()
+                if len(row["digests"]) >= 2 and len(set(row["digests"])) == 1
+                and not row.get("slow")]
+        # Newest first, within the relay's byte budget (it rejects larger jobs).
+        out: List[Dict[str, Any]] = []
+        total = 0
+        for entry in reversed(rows[-MAX_REPLAY_ENTRIES:]):
+            size = len(entry["body_b64"]) * 3 // 4
+            if total + size > MAX_REPLAY_BYTES:
+                continue
+            total += size
+            out.append(entry)
+        return out[::-1]
+
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
@@ -8229,6 +8340,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         """
         from app.services.agent.evidence_store import evidence_store
 
+        try:
+            self._observe_for_replay(exchanges)
+        except Exception:
+            logger.debug("replay table not updated", exc_info=True)
         store = evidence_store(self)
         index: List[Dict[str, Any]] = []
         for exchange in exchanges:
@@ -8340,11 +8455,87 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             )
         return self._sandbox_result_text(result)
 
+    # ------------------------------------------------------------------
+    # Probe reuse: an identical sandbox script is not re-sent to the target.
+    # ------------------------------------------------------------------
+
+    _PROBE_SCRIPT_FILE = re.compile(
+        r"""(?:^|[\s;&|(])(?:python3?|bash|sh|node|ruby|perl|php)?\s*(?:\./)?([\w./-]+\.(?:py|sh|js|rb|pl|php))\b"""
+    )
+
+    # Data files a command reads: curl -d @f, -b/-K/-T f, shell < f.
+    _PROBE_INPUT_FILE = re.compile(
+        r"""(?:(?<=[\s='"])@|(?:^|\s)<(?!<)\s*|(?:^|\s)(?:-b|--cookie|-K|--config|-T|--upload-file)\s*)['"]?([\w./-]*[\w-])(?=['"\s;|&)]|$)"""
+    )
+
+    @classmethod
+    def _probe_reusable(cls, command: str) -> bool:
+        """True when ``command`` is self-contained, so its text fixes what it sends.
+
+        A command that runs a script file written by an earlier call can send
+        something new with the same text, so it is never reused; one that
+        writes the file itself (heredoc, echo, tee) is.
+        """
+        text = str(command or "")
+        if not text.strip():
+            return False
+        names = set(cls._PROBE_SCRIPT_FILE.findall(text)) | {
+            name for name in cls._PROBE_INPUT_FILE.findall(text)
+            if not name.startswith(("http", "-")) and "=" not in name}
+        for name in names:
+            written = re.search(
+                rf"(?:>>?|\btee(?:\s+-a)?)\s*['\"]?{re.escape(name)}\b", text,
+            )
+            if not written:
+                return False
+        return True
+
+    def _probe_memo(self) -> Dict[str, Dict[str, Any]]:
+        memo = getattr(self, "_sandbox_probe_memo", None)
+        if not isinstance(memo, dict):
+            memo = {}
+            self._sandbox_probe_memo = memo
+        return memo
+
+    def _probe_memo_key(self, kind: str, command: str, hosts: Any) -> str:
+        import hashlib
+
+        raw = json.dumps([kind, str(command or "").strip(), hosts,
+                          self._probe_method_policy()], sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+    def _reused_probe(self, key: str) -> Optional[str]:
+        prior = self._probe_memo().get(key)
+        if not prior:
+            return None
+        prior["reuse_count"] = int(prior.get("reuse_count") or 0) + 1
+        result = dict(prior["result"])
+        result["reused"] = True
+        result["reuse_note"] = (
+            "This exact script already ran in this assessment, so its earlier result is "
+            "returned and no request was sent. The evidence IDs below are from that run. "
+            "Change the script to test something new; to deliberately send it again "
+            "(the target's state changed, e.g. after logging in), pass rerun_reason."
+        )
+        return self._sandbox_result_text(result)
+
+    def _remember_probe(self, key: str, result: Dict[str, Any]) -> None:
+        if result.get("error") or result.get("timed_out") or result.get("ok") is False:
+            return
+        exit_code = result.get("exit_code", result.get("returncode", 0))
+        if exit_code not in (0, None):
+            return
+        memo = self._probe_memo()
+        memo[key] = {"result": result}
+        if len(memo) > 500:
+            memo.pop(next(iter(memo)))
+
     async def sandbox_shell(
         self,
         command: str,
         allowed_hosts: Optional[str] = None,
         timeout_sec: float = 60,
+        rerun_reason: str = "",
         **kwargs: Any,
     ) -> str:
         """Run a shell command in the isolated probe runner (bash, curl, jq,
@@ -8357,7 +8548,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         only; SYN/UDP/OS detection are unavailable); connections are logged in
         tcp. Inside a hunt task, files persist between calls in the task's own
         workspace (your working directory and HOME), so you can write a script
-        once and rerun it; outside one, each call starts empty.
+        once and rerun it; outside one, each call starts empty. A command
+        identical to one that already succeeded returns the earlier result
+        without sending requests; set rerun_reason to send it again.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_shell
 
@@ -8366,12 +8559,32 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "error": "sandbox_shell_disabled",
                 "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_SHELL=true.",
             })
-        result = await run_sandbox_shell(
-            command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
-            method_policy=self._probe_method_policy(),
-            oob_allowed=bool(self._oob_callbacks_allowed),
-        )
+        memo_key = ""
+        if self._probe_reusable(command):
+            memo_key = self._probe_memo_key("shell", command, self._probe_scope_hosts(allowed_hosts))
+            if not str(rerun_reason or "").strip():
+                reused = self._reused_probe(memo_key)
+                if reused is not None:
+                    return reused
+        from app.services.agent.custom_probe import current_replay_cache
+
+        replay_token = current_replay_cache.set(
+            [] if str(rerun_reason or "").strip() else self._replay_cache_for_job())
+        try:
+            result = await run_sandbox_shell(
+                command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
+                method_policy=self._probe_method_policy(),
+                oob_allowed=bool(self._oob_callbacks_allowed),
+            )
+        finally:
+            current_replay_cache.reset(replay_token)
         result["execution"] = "isolated"
+        if result.get("requests_replayed"):
+            result["replay_note"] = (
+                f"{result['requests_replayed']} request(s) were answered from earlier identical "
+                "responses without contacting the target (marked X-Prowl-Replayed: 1); the "
+                "same request had already got the same answer twice. To send them to the "
+                "target again, pass rerun_reason.")
         from app.services.agent.probe_provenance import record_sandbox_exec
         result["provenance"] = record_sandbox_exec(
             kind="shell", command=command,
@@ -8384,6 +8597,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
             )
+        if memo_key:
+            self._remember_probe(memo_key, result)
         return self._sandbox_result_text(result)
 
     async def sandbox_browser(
@@ -8391,6 +8606,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         script: str,
         allowed_hosts: Optional[str] = None,
         timeout_sec: float = 90,
+        rerun_reason: str = "",
         **kwargs: Any,
     ) -> str:
         """Run a Playwright (Python, sync API) script in headless Chromium in the
@@ -8408,6 +8624,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         sinks, client-side template injection, prototype pollution and
         client-side redirects; prove a finding with the structured browser
         checks, which the independent verifier replays. Print results to stdout.
+        A script identical to one that already succeeded returns the earlier
+        result without sending requests; set rerun_reason to send it again.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_browser
 
@@ -8418,12 +8636,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_BROWSER=true.",
             })
         hosts = self._probe_scope_hosts(allowed_hosts)
-        result = await run_sandbox_browser(
-            script, allowed_hosts=hosts, timeout_sec=timeout_sec,
-            method_policy=self._probe_method_policy(),
-            oob_allowed=bool(self._oob_callbacks_allowed),
-        )
+        memo_key = self._probe_memo_key("browser", script, hosts) if str(script or "").strip() else ""
+        if memo_key and not str(rerun_reason or "").strip():
+            reused = self._reused_probe(memo_key)
+            if reused is not None:
+                return reused
+        from app.services.agent.custom_probe import current_replay_cache
+
+        replay_token = current_replay_cache.set(
+            [] if str(rerun_reason or "").strip() else self._replay_cache_for_job())
+        try:
+            result = await run_sandbox_browser(
+                script, allowed_hosts=hosts, timeout_sec=timeout_sec,
+                method_policy=self._probe_method_policy(),
+                oob_allowed=bool(self._oob_callbacks_allowed),
+            )
+        finally:
+            current_replay_cache.reset(replay_token)
         result["execution"] = "isolated_browser"
+        if result.get("requests_replayed"):
+            result["replay_note"] = (
+                f"{result['requests_replayed']} request(s) were answered from earlier identical "
+                "responses without contacting the target (marked X-Prowl-Replayed: 1); the "
+                "same request had already got the same answer twice. To send them to the "
+                "target again, pass rerun_reason.")
         from app.services.agent.probe_provenance import record_sandbox_exec
         result["provenance"] = record_sandbox_exec(
             kind="browser", command=script, scope_hosts=hosts,
@@ -8435,6 +8671,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 "a client-side issue, run the matching structured browser check so the "
                 "independent verifier can replay it."
             )
+        if memo_key:
+            self._remember_probe(memo_key, result)
         return self._sandbox_result_text(result)
 
     def _probe_method_policy(self) -> Optional[Dict[str, Any]]:
@@ -11185,8 +11423,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
         The target request remains subject to assessment scope and identity
         controls. ``location`` may be query, query_template, header, body_json,
-        body_form, or raw; raw bodies must contain ``{{callback_url}}``. A
-        callback returns a proof object ready for ``record_verify_verdict``.
+        body_form, or raw. A raw body needs ``{{callback_url}}`` where the
+        callback goes, except plain XML: for XXE pass the request's normal XML
+        and, in ``field``, the element to replace (default: the first text
+        node); the server adds the external entity. A callback returns a
+        proof object ready for ``record_verify_verdict``.
 
         When ``sql_family`` is set (mysql/postgresql/oracle/sqlserver), the
         server builds a bounded, server-owned out-of-band SQLi payload for the
@@ -12201,7 +12442,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         status = (status or "").strip().lower()
         if status not in ("open", "in_progress", "proven", "killed"):
             return json.dumps(
-                {"error": "status must be one of open|in_progress|proven|killed"},
+                {"error": "status must be one of open|in_progress|proven|killed",
+                 "hint": "For an inconclusive or blocked result, leave the hypothesis open and "
+                         "call record_surface_coverage(status='inconclusive', reason=...) "
+                         "with the proof gap."},
                 indent=2,
             )
         if status == "proven":
@@ -12234,6 +12478,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             request = (rows[0].get("payload") or {}).get("request") or {}
             method = str(request.get("method") or "") if isinstance(request, dict) else ""
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        if status == "killed":
+            from app.services.agent.engagement_brain import contradicting_signals
+
+            hyp_row = next((h for h in brain.hypotheses
+                            if h.id == hypothesis_id or h.title == hypothesis_id), None)
+            contradictions = contradicting_signals(brain, hyp_row) if hyp_row else []
+            if contradictions:
+                return json.dumps({
+                    "error": "hypothesis_contradicted",
+                    "detail": "Confirmed results in this hypothesis's class and scope disprove "
+                              "a negative. Leave it for independent verification to mark proven.",
+                    "contradictions": contradictions[:10],
+                }, indent=2)
         hyp = _update(
             brain, hypothesis_id, status=status, evidence=evidence,
             evidence_ids=evidence_ids if status == "killed" else None, method=method,

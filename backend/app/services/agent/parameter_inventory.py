@@ -88,7 +88,19 @@ def cookie_names(*values: object) -> list[str]:
     return names[:40]
 
 
+# Cache-busters the harness and its agents add themselves (prowlcb from
+# test_cache_poisoning, aegis-cb from agent-written probes). Their values are
+# ours, so testing them tests nothing on the target.
+_HARNESS_PARAM = re.compile(r"^(?:aegis|prowl)[-_]?(?:cb|cachebust(?:er)?)\d*$", re.I)
+
+
+def is_harness_parameter(name: str) -> bool:
+    return bool(_HARNESS_PARAM.match(str(name or "").strip()))
+
+
 def _testable(location: str, name: str) -> bool:
+    if is_harness_parameter(name):
+        return False
     if location == "cookie":
         return not (is_credential_cookie(name) or _CLIENT_ONLY_COOKIE.search(name))
     if location == "header":

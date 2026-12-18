@@ -480,6 +480,13 @@ class ScopedAssessmentTools:
             response_body=response_body, request_content_type=request_content_type,
             page_url=page_url, request_headers=request_headers,
         )
+        artifact_id = self._store_scoped_exchange(public, private, allowed, identity)
+        return json.dumps({**public, "artifact_id": artifact_id,
+                           "identity": identity, "source": "caido"})
+
+    def _store_scoped_exchange(self, public: dict, private: bytes, allowed: str,
+                               identity: str) -> str:
+        """Keep one packaged exchange private and record its public shape."""
         artifact_id = evidence_store(self).record(
             "scoped_browser_exchange", public, target=allowed + public["path"],
             identity=identity,
@@ -494,8 +501,81 @@ class ScopedAssessmentTools:
         persist_capture(evidence_store(self).namespace, artifact_id, store_row)
         self._scoped_browser_exchanges = private_store
         self._scoped_assessment_started = True
-        return json.dumps({**public, "artifact_id": artifact_id,
-                           "identity": identity, "source": "caido"})
+        return artifact_id
+
+    def _capture_crawl_xml_requests(self, samples: list, identity: str = "anonymous") -> list[str]:
+        """Turn crawl-observed XML POSTs into private captures and XXE cells.
+
+        The deep crawl keeps a request sample (method, URL, safe headers, body)
+        for each XHR/fetch it sees, but no private capture. The scoped XXE tool
+        replays only a private capture tied to a ``browser_traffic`` cell, so an
+        XML POST found by the crawl (a stock check, say) was never tested. This
+        packages each such sample exactly as a browser capture: same origin,
+        credentials dropped, the full body kept private. It then seeds the cell
+        through the same inventory path the scoped browser uses.
+        """
+        cmap = getattr(self, "_capability_map", None) or {}
+        try:
+            allowed = self._scoped_origin(str(cmap.get("target") or cmap.get("scope")
+                                              or getattr(self, "_fallback_target", "") or ""))
+        except (TypeError, ValueError):
+            return []
+        seen = {
+            (row["public"].get("method"), row["public"].get("path"), row["public"].get("request_sha256"))
+            for row in (getattr(self, "_scoped_browser_exchanges", None) or {}).values()
+            if isinstance(row, dict) and isinstance(row.get("public"), dict)
+        }
+        traffic = []
+        for sample in (samples or [])[:60]:
+            if not isinstance(sample, dict) or len(traffic) >= 10:
+                continue
+            headers = {str(k): str(v) for k, v in (sample.get("headers") or {}).items()}
+            request_type = next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+            mime = request_type.split(";", 1)[0].strip().lower()
+            body = sample.get("body")
+            if (str(sample.get("method") or "").upper() != "POST"
+                    or sample.get("resource_type") not in {"xhr", "fetch"}
+                    or not (mime in {"application/xml", "text/xml"} or mime.endswith("+xml"))
+                    or not isinstance(body, str) or not body.strip()
+                    or not isinstance(sample.get("status"), int)):
+                continue
+            response_type = str((sample.get("response_headers") or {}).get("content-type") or "")
+            try:
+                public, private = browser_traffic.package_exchange(
+                    url=str(sample.get("url") or ""), expected_origin=allowed,
+                    action_ref=str(sample.get("action_ref") or "deep_crawl")[:80],
+                    method="POST", resource_type=sample["resource_type"],
+                    status=sample["status"], content_type=response_type,
+                    request_body=body.encode("utf-8"), response_body=b"",
+                    request_content_type=request_type, request_headers=headers,
+                )
+            except (TypeError, ValueError):
+                continue
+            key = (public.get("method"), public.get("path"), public.get("request_sha256"))
+            if key in seen:
+                continue
+            seen.add(key)
+            artifact_id = self._store_scoped_exchange(public, private, allowed, identity)
+            traffic.append({**public, "artifact_id": artifact_id})
+        if not traffic:
+            return []
+        from app.services.agent.capability_map import merge_capability_maps
+        from app.services.agent.coverage_cells import seed_parameter_coverage_cells
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.parameter_inventory import collect_parameter_inventory
+        from app.services.agent.prowl_service_bridge import capability_map_from_observation
+
+        observed = capability_map_from_observation({
+            "signal": "browser_crawl",
+            "result": {"final_origin": allowed, "identity": identity, "traffic": traffic},
+        })
+        if observed:
+            merged = merge_capability_maps(getattr(self, "_capability_map", None), observed)
+            self._capability_map = merged
+            brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            seed_parameter_coverage_cells(brain, collect_parameter_inventory(merged))
+            self._engagement_brain = brain.to_dict()
+        return [row["artifact_id"] for row in traffic]
 
     async def scoped_browser_assessment(
         self, operation: str, url: str, identity: str = "anonymous",

@@ -74,6 +74,34 @@ def plan_xml_entity_probe(private_exchange: bytes, *, allowed_origin: str,
             "callback_body": callback, "headers": safe_replay_headers(private_exchange)}
 
 
+def inject_callback_entity(raw: str, element: str = "") -> str:
+    """Return ``raw`` XML with one text node replaced by an external entity.
+
+    The entity's SYSTEM id is the workflow's ``{{callback_url}}`` placeholder,
+    so a resolving parser calls back. ``element`` picks the text node (its
+    first simple occurrence); without it the first simple text node is used.
+    Raises ValueError for bodies that are not plain, DTD-free XML.
+    """
+    if not raw or len(raw.encode("utf-8")) > MAX_XML_BYTES or _FORBIDDEN.search(raw):
+        raise ValueError("XML body is empty, oversized, or already has a DTD")
+    root = _ROOT.match(raw)
+    if not root:
+        raise ValueError("Body is not XML")
+    try:
+        ElementTree.fromstring(raw)
+    except ElementTree.ParseError as exc:
+        raise ValueError("XML body is malformed") from exc
+    leaf = next((m for m in _LEAF.finditer(raw)
+                 if not element or m.group("name") == element), None)
+    if not leaf:
+        raise ValueError(f"No simple text node{' named ' + element if element else ''} to replace")
+    changed = raw[:leaf.start("value")] + "&prowl;" + raw[leaf.end("value"):]
+    declaration = re.match(r"\s*<\?xml\s+[^<>]*\?>", changed)
+    at = declaration.end() if declaration else 0
+    return (changed[:at] + f'<!DOCTYPE {root.group("name")} '
+            '[<!ENTITY prowl SYSTEM "{{callback_url}}">]>' + changed[at:])
+
+
 async def send_xml_callback(manager, plan: dict, *, identity: str) -> dict:
     """Use the existing approval-gated, freshly registered callback workflow."""
     if not getattr(manager, "_oob_callbacks_allowed", False):

@@ -31,6 +31,11 @@ class VerificationRun:
     nonce: str
 
 
+# The hypothesis the running specialist was assigned. Evidence recorded while
+# it is set (sandbox probes, replays) is tagged with it, so that specialist can
+# later cite its own exchanges to close the hypothesis.
+current_hypothesis_id: ContextVar[str] = ContextVar("current_hypothesis_id", default="")
+
 verification_run: ContextVar[VerificationRun | None] = ContextVar(
     "verification_run", default=None
 )
@@ -353,6 +358,7 @@ class EvidenceStore:
         finding_id: str = "",
         success: bool = True,
     ) -> str:
+        hypothesis_id = hypothesis_id or current_hypothesis_id.get()
         run = verification_run.get()
         # Redaction erases JWTs and known secret formats: read their passive
         # markers (kinds and hashes, never values) from the raw payload first.

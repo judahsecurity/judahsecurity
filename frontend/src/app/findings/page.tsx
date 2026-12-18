@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import {
+  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -53,6 +54,7 @@ import {
   TrendingUp,
   Sparkles,
   ArrowUpDown,
+  Columns3,
   RefreshCw,
   Ticket,
   ShieldCheck,
@@ -85,7 +87,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { JiraProjectPicker } from '@/components/integrations/JiraProjectPicker';
 
 type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
@@ -169,6 +171,7 @@ interface Finding {
   impact?: string;
   steps_to_reproduce?: string;
   affected_component?: string;
+  wiz_fixed_version?: string;
   agent_detection?: AgentDetection;
   risk_assessment?: RiskAssessment;
   detection?: ScannerDetection;
@@ -182,6 +185,8 @@ interface Finding {
   validation_status?: string;
   last_validation_verdict?: string;
   last_validated_at?: string;
+  proof_state?: string;
+  proof_basis?: string;
   // Latest asset screenshot for analyst visual context
   screenshot_id?: number | null;
   screenshot_page_title?: string | null;
@@ -900,12 +905,48 @@ const statusConfig: Record<string, { label: string; color: string }> = {
   false_positive: { label: 'False Positive', color: 'bg-gray-600/20 text-gray-400 border-gray-600/30' },
 };
 
+const proofConfig: Record<string, { label: string; color: string }> = {
+  demonstrated: { label: 'Demonstrated', color: 'border-green-500/40 bg-green-500/10 text-green-400' },
+  refuted: { label: 'Refuted', color: 'border-gray-500/40 bg-gray-500/10 text-gray-400' },
+  needs_evidence: { label: 'Needs evidence', color: 'border-amber-500/40 bg-amber-500/10 text-amber-400' },
+  validating: { label: 'Validating', color: 'border-blue-500/40 bg-blue-500/10 text-blue-400' },
+  source_verified: { label: 'Source verified', color: 'border-violet-500/40 bg-violet-500/10 text-violet-400' },
+  endpoint_confirmed: { label: 'Endpoint confirmed', color: 'border-sky-500/40 bg-sky-500/10 text-sky-400' },
+  detected: { label: 'Detected only', color: 'border-border bg-muted/40 text-muted-foreground' },
+  unknown: { label: 'Unclassified', color: 'border-border bg-muted/40 text-muted-foreground' },
+};
+
+const originLabel = (origin?: string) => {
+  if (!origin) return 'Unknown';
+  const normalized = origin.trim().toLowerCase();
+  if (normalized === 'wiz') return 'Wiz';
+  if (normalized === 'crowdstrike') return 'CrowdStrike';
+  if (normalized === 'tenable_vm') return 'Tenable VM';
+  if (normalized === 'tenable_agent') return 'Tenable Agent';
+  if (normalized === 'tenable_credentialed') return 'Tenable Credentialed';
+  if (normalized === 'prowl') return 'Prowl';
+  return normalized.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+};
+
+const formatTableDate = (value?: string) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+};
+
 export default function FindingsPage() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSeverity, setSelectedSeverity] = useState<Severity | null>(null);
+  const [selectedStatus, setSelectedStatus] = useState('all');
+  const [selectedOrigin, setSelectedOrigin] = useState('all');
+  const [minimumCvss, setMinimumCvss] = useState('all');
+  const [minimumEpss, setMinimumEpss] = useState('all');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [extraColumns, setExtraColumns] = useState<string[]>([]);
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [stats, setStats] = useState<any>(null);
   const [remediationData, setRemediationData] = useState<any>(null);
@@ -916,19 +957,11 @@ export default function FindingsPage() {
   const [assignee, setAssignee] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('opes');
   const [onlyKev, setOnlyKev] = useState(false);
-  const [onlyAgent, setOnlyAgent] = useState(false);
+  const [selectedProof, setSelectedProof] = useState<'all' | 'demonstrated' | 'not_demonstrated'>('all');
   const [onlyNeedsTriage, setOnlyNeedsTriage] = useState(false);
   const [severityEvalBusy, setSeverityEvalBusy] = useState(false);
   const [oracleBatchBusy, setOracleBatchBusy] = useState(false);
   const findingReviewDirty = useRef(false);
-  const topTableScroll = useRef<HTMLDivElement>(null);
-  const tableScroll = useRef<HTMLDivElement>(null);
-  const scrollFindingColumns = (direction: -1 | 1) => {
-    const element = tableScroll.current;
-    if (element) {
-      element.scrollBy({ left: direction * Math.max(240, element.clientWidth - 424), behavior: 'smooth' });
-    }
-  };
   const { toast } = useToast();
 
   // Generate Nuclei Template state
@@ -1746,9 +1779,11 @@ export default function FindingsPage() {
       // Fetch findings and summary in parallel
       const [findingsData, summaryData] = await Promise.all([
         api.getFindings({
-          // Top chips filter by OPES priority score (scanner severity as unscored fallback)
-          opes_category: selectedSeverity || undefined,
-          detected_by: onlyAgent ? 'agent' : undefined,
+          severity: selectedSeverity || undefined,
+          status: selectedStatus === 'all' ? undefined : selectedStatus,
+          search: debouncedSearch || undefined,
+          detected_by: selectedOrigin === 'all' ? undefined : selectedOrigin,
+          demonstrated: selectedProof === 'all' ? undefined : selectedProof === 'demonstrated',
           limit: 100,
         }),
         api.getFindingsSummary(),
@@ -1779,14 +1814,26 @@ export default function FindingsPage() {
     api.getOrganizations().then((orgs: any[]) => {
       if (orgs?.length) setFirstOrgId(orgs[0].id);
     }).catch(() => {});
-  }, [selectedSeverity, onlyAgent]);
+  }, [selectedSeverity, selectedStatus, selectedOrigin, selectedProof, debouncedSearch]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const severity = params.get('severity');
+    if (severity && severities.includes(severity as Severity)) setSelectedSeverity(severity as Severity);
+    if (params.get('search')) setSearchQuery(params.get('search') || '');
+    const findingId = Number(params.get('id'));
+    if (Number.isInteger(findingId) && findingId > 0) {
+      api.getVulnerability(findingId).then((finding) => handleSelectFinding(finding)).catch(() => {});
+    }
+  }, []);
 
   const handleSearch = (query: string) => {
     setSearchQuery(query);
-  };
-
-  const handleSeverityFilter = (severity: Severity | null) => {
-    setSelectedSeverity(severity === selectedSeverity ? null : severity);
   };
 
   const handleOracleBatchEnrich = async () => {
@@ -1827,7 +1874,7 @@ export default function FindingsPage() {
     if (filteredFindings.length === 0) {
       toast({
         title: 'No Data',
-        description: 'No findings to export.',
+        description: 'No vulnerabilities to export.',
         variant: 'destructive',
       });
       return;
@@ -1841,13 +1888,17 @@ export default function FindingsPage() {
         template_id: f.template_id || '',
         cve_id: f.cve_id || '',
         cvss_score: f.cvss_score || '',
+        affected_version: f.affected_component || '',
+        fixed_version: f.wiz_fixed_version || '',
         status: f.status || 'open',
         detected_by: f.detected_by || '',
+        proof_state: f.proof_state || '',
+        proof_basis: f.proof_basis || '',
         matched_at: f.matched_at || '',
         first_detected: f.first_detected || f.created_at,
         description: f.description || '',
       })),
-      'findings'
+      'vulnerabilities'
     );
     toast({
       title: 'Export Started',
@@ -1867,17 +1918,10 @@ export default function FindingsPage() {
   // Filter findings by search query
   const filteredFindings = findings
     .filter((f) => {
-      const searchLower = searchQuery.toLowerCase();
-      const matchesSearch =
-        (f.title || f.name || '').toLowerCase().includes(searchLower) ||
-        (f.host || '').toLowerCase().includes(searchLower) ||
-        (f.template_id || '').toLowerCase().includes(searchLower) ||
-        (f.description || '').toLowerCase().includes(searchLower) ||
-        (f.cve_id || '').toLowerCase().includes(searchLower);
-      if (!matchesSearch) return false;
       if (onlyKev && !f.delphi?.kev) return false;
-      if (onlyAgent && (f.detected_by || '').toLowerCase() !== 'agent') return false;
       if (onlyNeedsTriage && f.sev_status === 'triaged') return false;
+      if (minimumCvss !== 'all' && (f.cvss_score ?? -1) < Number(minimumCvss)) return false;
+      if (minimumEpss !== 'all' && (f.delphi?.epss?.score ?? -1) < Number(minimumEpss)) return false;
       return true;
     })
     .sort((a, b) => {
@@ -1929,8 +1973,6 @@ export default function FindingsPage() {
 
   const kevCount = findings.filter((f) => f.delphi?.kev).length;
   const ransomwareCount = findings.filter((f) => isRansomwareKev(f.delphi?.kev)).length;
-  const agentCount = findings.filter((f) => (f.detected_by || '').toLowerCase() === 'agent').length;
-  const needsTriageCount = findings.filter((f) => f.sev_status !== 'triaged').length;
 
   // Keep the table row in step with the triage panel after a save.
   const applyRiskView = (findingId: number, view: RiskFactorsView, businessApp?: BusinessAppSummary | null) => {
@@ -1964,17 +2006,21 @@ export default function FindingsPage() {
     }
   };
 
-  // Priority chip counts — OPES category (falls back to scanner severity when unscored)
-  const opesCounts = stats?.by_opes_category || {};
-  const severityCounts: Record<Severity, number> = {
-    critical: opesCounts.critical || 0,
-    high: opesCounts.high || 0,
-    medium: opesCounts.medium || 0,
-    low: opesCounts.low || 0,
-    info: opesCounts.informational || opesCounts.info || 0,
-  };
-
   const totalCount = stats?.total || findings.length;
+  const origins = Array.from(new Set(findings.map((finding) => finding.detected_by?.trim().toLowerCase()).filter((origin): origin is string => Boolean(origin)))).sort();
+  const visibleColumnCount = 8 + extraColumns.length;
+  const toggleExtraColumn = (column: string) => setExtraColumns((current) => current.includes(column) ? current.filter((item) => item !== column) : [...current, column]);
+  const clearFilters = () => {
+    setSearchQuery('');
+    setSelectedSeverity(null);
+    setSelectedStatus('all');
+    setSelectedOrigin('all');
+    setOnlyKev(false);
+    setSelectedProof('all');
+    setOnlyNeedsTriage(false);
+    setMinimumCvss('all');
+    setMinimumEpss('all');
+  };
 
   const getSeverityBadgeClass = (severity: string) => {
     const config = severityConfig[severity.toLowerCase() as Severity];
@@ -1994,147 +2040,67 @@ export default function FindingsPage() {
 
   return (
     <MainLayout>
-      <Header title="Findings" subtitle="Security vulnerabilities and issues discovered in your assets" />
+      <Header title="Vulnerabilities" subtitle="Review exposure, evidence, and remediation across your assets" />
 
       <div className="p-6 space-y-6">
-        {/* Priority Filter Pills — OPES score (scanner severity only when unscored) */}
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            Filter by OPES priority score
-          </p>
-          <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => handleSeverityFilter(null)}
-            className={cn(
-              'rounded-full px-4 py-2 text-sm font-medium transition-all',
-              !selectedSeverity
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-secondary text-muted-foreground hover:bg-secondary/80'
+        <Card>
+          <CardContent className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[240px] flex-1">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input aria-label="Search vulnerabilities" placeholder="Search vulnerabilities, CVEs, or assets" value={searchQuery} onChange={(e) => handleSearch(e.target.value)} className="pl-10" />
+              </div>
+              <Select value={selectedSeverity || 'all'} onValueChange={(value) => setSelectedSeverity(value === 'all' ? null : value as Severity)}>
+                <SelectTrigger aria-label="Filter by severity" className="w-[150px]"><SelectValue placeholder="Severity" /></SelectTrigger>
+                <SelectContent><SelectItem value="all">All severities</SelectItem>{severities.map((severity) => <SelectItem key={severity} value={severity}>{severity.charAt(0).toUpperCase() + severity.slice(1)}</SelectItem>)}</SelectContent>
+              </Select>
+              <Select value={selectedStatus} onValueChange={setSelectedStatus}>
+                <SelectTrigger aria-label="Filter by status" className="w-[160px]"><SelectValue placeholder="Status" /></SelectTrigger>
+                <SelectContent><SelectItem value="all">All statuses</SelectItem>{Object.entries(statusConfig).map(([status, config]) => <SelectItem key={status} value={status}>{config.label}</SelectItem>)}</SelectContent>
+              </Select>
+              <Select value={selectedOrigin} onValueChange={setSelectedOrigin}>
+                <SelectTrigger aria-label="Filter by origin" className="w-[150px]"><SelectValue placeholder="Origin" /></SelectTrigger>
+                <SelectContent><SelectItem value="all">All origins</SelectItem>{Array.from(new Set([...origins, 'wiz', 'crowdstrike', 'tenable_vm', 'tenable_agent', 'tenable_credentialed', 'nuclei', 'agent', 'prowl', 'port_scanner'])).sort().map((origin) => <SelectItem key={origin} value={origin}>{originLabel(origin)}</SelectItem>)}</SelectContent>
+              </Select>
+              <Button variant={onlyKev ? 'default' : 'outline'} size="sm" onClick={() => setOnlyKev((value) => !value)} aria-pressed={onlyKev}>CISA KEV</Button>
+              <Select value={selectedProof} onValueChange={(value) => setSelectedProof(value as 'all' | 'demonstrated' | 'not_demonstrated')}>
+                <SelectTrigger aria-label="Filter by exploit proof" className="w-[190px]"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All proof states</SelectItem>
+                  <SelectItem value="demonstrated">Demonstrated</SelectItem>
+                  <SelectItem value="not_demonstrated">No exploit proof</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button variant={onlyNeedsTriage ? 'default' : 'outline'} size="sm" onClick={() => setOnlyNeedsTriage((value) => !value)} aria-pressed={onlyNeedsTriage}>Needs triage</Button>
+              <Button variant="outline" size="sm" onClick={() => setShowAdvancedFilters((value) => !value)} aria-expanded={showAdvancedFilters}><Filter className="mr-2 h-4 w-4" />More filters</Button>
+              <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>
+            </div>
+            {showAdvancedFilters && (
+              <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                <Select value={minimumCvss} onValueChange={setMinimumCvss}>
+                  <SelectTrigger aria-label="Minimum CVSS" className="w-[150px]"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="all">Any CVSS</SelectItem><SelectItem value="4">CVSS 4+</SelectItem><SelectItem value="7">CVSS 7+</SelectItem><SelectItem value="9">CVSS 9+</SelectItem></SelectContent>
+                </Select>
+                <Select value={minimumEpss} onValueChange={setMinimumEpss}>
+                  <SelectTrigger aria-label="Minimum EPSS" className="w-[150px]"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="all">Any EPSS</SelectItem><SelectItem value="0.1">EPSS 10%+</SelectItem><SelectItem value="0.5">EPSS 50%+</SelectItem><SelectItem value="0.9">EPSS 90%+</SelectItem></SelectContent>
+                </Select>
+                <Select value={sortMode} onValueChange={(value) => setSortMode(value as SortMode)}>
+                  <SelectTrigger aria-label="Sort vulnerabilities" className="w-[180px]"><ArrowUpDown className="mr-2 h-4 w-4" /><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="opes">OPES priority</SelectItem><SelectItem value="risk">Risk (L × I)</SelectItem><SelectItem value="severity">Severity</SelectItem><SelectItem value="delphi">Delphi likelihood</SelectItem><SelectItem value="cvss">CVSS score</SelectItem><SelectItem value="recent">Most recent</SelectItem></SelectContent>
+                </Select>
+                <span className="text-xs text-muted-foreground">KEV, triage, CVSS, and EPSS filter loaded results.</span>
+              </div>
             )}
-          >
-            All ({totalCount})
-          </button>
-          {severities.map((severity) => {
-            const config = severityConfig[severity];
-            return (
-              <button
-                key={severity}
-                onClick={() => handleSeverityFilter(severity)}
-                className={cn(
-                  'rounded-full px-4 py-2 text-sm font-medium transition-all flex items-center gap-2',
-                  selectedSeverity === severity
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-secondary text-muted-foreground hover:bg-secondary/80'
-                )}
-              >
-                <span className={cn('w-2 h-2 rounded-full', config.color)} />
-                <span className="capitalize">{severity}</span>
-                <span className={cn('text-xs px-1.5 py-0.5 rounded-full', config.bgColor, config.textColor)}>
-                  {severityCounts[severity]}
-                </span>
-              </button>
-            );
-          })}
-          </div>
-        </div>
-
-        {/* Search and Actions */}
-        <div className="flex gap-4 flex-wrap">
-          <div className="relative flex-1 min-w-[250px] max-w-md">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Search findings by title, host, CVE, template..."
-              value={searchQuery}
-              onChange={(e) => handleSearch(e.target.value)}
-              className="pl-10 bg-secondary/50 border-border"
-            />
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <Select value={sortMode} onValueChange={(v) => setSortMode(v as SortMode)}>
-              <SelectTrigger className="h-9 w-[200px] text-sm">
-                <ArrowUpDown className="h-4 w-4 mr-2" />
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="opes">
-                  <span className="flex items-center gap-2">
-                    <Sparkles className="h-3.5 w-3.5 text-orange-400" />
-                    Sort: OPES priority
-                  </span>
-                </SelectItem>
-                <SelectItem value="risk">Sort: Risk (L × I)</SelectItem>
-                <SelectItem value="severity">Sort: Scanner severity</SelectItem>
-                <SelectItem value="delphi">
-                  <span className="flex items-center gap-2">
-                    <Sparkles className="h-3.5 w-3.5 text-purple-400" />
-                    Sort: Delphi likelihood
-                  </span>
-                </SelectItem>
-                <SelectItem value="cvss">Sort: CVSS score</SelectItem>
-                <SelectItem value="recent">Sort: Most recent</SelectItem>
-              </SelectContent>
-            </Select>
-            <Button
-              variant={onlyKev ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setOnlyKev((v) => !v)}
-              title="Show only findings on the CISA Known Exploited Vulnerabilities catalog"
-            >
-              <Flame className="h-4 w-4 mr-2" />
-              KEV only {kevCount > 0 && <span className="ml-1 text-xs opacity-70">({kevCount})</span>}
-            </Button>
-            <Button
-              variant={onlyAgent ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setOnlyAgent((v) => !v)}
-              title="Show only findings demonstrated by the agent with a live proof chain"
-            >
-              <Bot className="h-4 w-4 mr-2" />
-              Agent detections {agentCount > 0 && <span className="ml-1 text-xs opacity-70">({agentCount})</span>}
-            </Button>
-            <Button
-              variant={onlyNeedsTriage ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setOnlyNeedsTriage((v) => !v)}
-              title="Show findings whose risk factors still need an analyst"
-            >
-              <AlertTriangle className="h-4 w-4 mr-2" />
-              Needs triage {needsTriageCount > 0 && <span className="ml-1 text-xs opacity-70">({needsTriageCount})</span>}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleSeverityEvaluateAll}
-              disabled={severityEvalBusy}
-              title="Re-run severity evaluation (Likelihood × Impact) on every open finding"
-            >
-              {severityEvalBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Gauge className="h-4 w-4 mr-2" />}
-              Evaluate severity
-            </Button>
-            <Button variant="outline" size="sm">
-              <Filter className="h-4 w-4 mr-2" />
-              More Filters
-            </Button>
-            <Button variant="outline" size="sm" onClick={handleExport}>
-              <Download className="h-4 w-4 mr-2" />
-              Export Report
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleOracleBatchEnrich}
-              disabled={oracleBatchBusy}
-              title="Run Aegis Oracle analysis on open vulnerabilities in your organization"
-            >
-              {oracleBatchBusy ? (
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-              ) : (
-                <Sparkles className="h-4 w-4 mr-2 text-orange-400" />
-              )}
-              Enrich with Oracle
-            </Button>
-          </div>
-        </div>
+            <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+              <span className="text-sm font-medium mr-1">Actions</span>
+              <Button variant="outline" size="sm" onClick={handleSeverityEvaluateAll} disabled={severityEvalBusy}><Gauge className="mr-2 h-4 w-4" />Evaluate severity</Button>
+              <Button variant="outline" size="sm" onClick={handleExport}><Download className="mr-2 h-4 w-4" />Export CSV</Button>
+              <Button variant="outline" size="sm" onClick={handleOracleBatchEnrich} disabled={oracleBatchBusy}>{oracleBatchBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}Enrich with Oracle</Button>
+              <span className="ml-auto text-sm text-muted-foreground">{filteredFindings.length} shown · {findings.length} loaded{totalCount > findings.length ? ` of ${totalCount.toLocaleString()}` : ''}</span>
+            </div>
+          </CardContent>
+        </Card>
 
         {/* Delphi summary strip */}
         {(kevCount > 0 || findings.some((f) => f.delphi?.epss)) && (
@@ -2173,7 +2139,7 @@ export default function FindingsPage() {
             <CardContent className="p-4 flex items-center gap-3">
               <AlertCircle className="h-5 w-5 text-red-400" />
               <div>
-                <p className="text-red-400 font-medium">Failed to load findings</p>
+                <p className="text-red-400 font-medium">Failed to load vulnerabilities</p>
                 <p className="text-sm text-muted-foreground">{error}</p>
               </div>
               <Button variant="outline" size="sm" onClick={fetchData} className="ml-auto">
@@ -2257,279 +2223,96 @@ export default function FindingsPage() {
           </Card>
         )}
 
-        {/* Findings Table */}
-        <Card className="overflow-hidden border-border/70">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/20 px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold">Finding queue</span>
-              <span className="rounded-full bg-secondary px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
-                {filteredFindings.length} shown
-              </span>
+        {/* Vulnerabilities table */}
+        <Card>
+          <div className="flex items-center justify-between border-b px-4 py-3">
+            <div>
+              <h2 className="font-semibold">Vulnerabilities</h2>
+              <p className="text-xs text-muted-foreground">Proof on this asset is separate from sensor reports, severity, and CISA KEV status.</p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">One value per column</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="h-7 w-7"
-                aria-label="Scroll to earlier columns"
-                onClick={() => scrollFindingColumns(-1)}
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="h-7 w-7"
-                aria-label="Scroll to later columns"
-                onClick={() => scrollFindingColumns(1)}
-              >
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" aria-label="Manage columns"><Columns3 className="mr-2 h-4 w-4" />Columns</Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {['CVSS', 'EPSS', 'OPES', 'Risk', 'Triage', 'Business app', 'Assigned', 'KEV', 'Affected version', 'Fixed version'].map((column) => (
+                  <DropdownMenuCheckboxItem key={column} checked={extraColumns.includes(column)} onCheckedChange={() => toggleExtraColumn(column)}>{column}</DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
-          <div
-            ref={topTableScroll}
-            className="overflow-x-auto border-b border-border/70"
-            aria-label="Scroll finding columns"
-            onScroll={(event) => {
-              if (tableScroll.current && tableScroll.current.scrollLeft !== event.currentTarget.scrollLeft) {
-                tableScroll.current.scrollLeft = event.currentTarget.scrollLeft;
-              }
-            }}
-          >
-            <div className="h-px w-[3408px]" />
-          </div>
-          <div
-            ref={tableScroll}
-            className="relative w-full overflow-x-auto"
-            onScroll={(event) => {
-              if (topTableScroll.current && topTableScroll.current.scrollLeft !== event.currentTarget.scrollLeft) {
-                topTableScroll.current.scrollLeft = event.currentTarget.scrollLeft;
-              }
-            }}
-          >
-            <table className="w-[3408px] table-fixed caption-bottom text-sm">
-            <colgroup>
-              {[44, 380, 210, 135, 190, 100, 120, 100, 100, 95, 105, 100, 155, 80, 100, 95, 120, 190, 100, 80, 125, 95, 120, 120, 125, 180, 44].map((width, index) => (
-                <col key={index} style={{ width }} />
-              ))}
-            </colgroup>
-            <TableHeader className="bg-muted/30 [&_th]:h-10 [&_th]:px-3 [&_th]:text-[11px] [&_th]:font-semibold [&_th]:uppercase [&_th]:tracking-wider">
+          <Table>
+            <TableHeader>
               <TableRow>
-                <TableHead className="sticky left-0 z-20 bg-muted">
-                  <Checkbox
-                    checked={filteredFindings.length > 0 && selectedFindingIds.size === filteredFindings.length}
-                    onCheckedChange={toggleAllFindings}
-                    aria-label="Select all"
-                  />
-                </TableHead>
-                <TableHead className="sticky left-[44px] z-20 border-r border-border/70 bg-muted">Finding</TableHead>
-                <TableHead>Host</TableHead>
+                <TableHead className="w-[40px]"><Checkbox checked={filteredFindings.length > 0 && selectedFindingIds.size === filteredFindings.length} onCheckedChange={toggleAllFindings} aria-label="Select all" /></TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Assigned</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>OPES level</TableHead>
-                <TableHead>OPES score</TableHead>
-                <TableHead>Risk level</TableHead>
-                <TableHead>Risk score / 100</TableHead>
-                <TableHead>Triage</TableHead>
-                <TableHead>Pending factors</TableHead>
-                <TableHead>CVE</TableHead>
-                <TableHead>CVSS</TableHead>
-                <TableHead>Source</TableHead>
-                <TableHead>Agent steps</TableHead>
-                <TableHead>Scanner severity</TableHead>
-                <TableHead>App</TableHead>
-                <TableHead>App ID</TableHead>
-                <TableHead>KEV</TableHead>
-                <TableHead>Ransomware</TableHead>
-                <TableHead>EPSS score</TableHead>
-                <TableHead>EPSS percentile</TableHead>
-                <TableHead>Delphi priority</TableHead>
-                <TableHead>Delphi likelihood</TableHead>
-                <TableHead>Detected</TableHead>
-                <TableHead><span className="sr-only">Open finding</span></TableHead>
+                <TableHead>Exploit proof</TableHead>
+                <TableHead>Severity</TableHead>
+                <TableHead className="min-w-[340px]">Vulnerability</TableHead>
+                <TableHead>Origin</TableHead>
+                <TableHead>First seen</TableHead>
+                <TableHead>Last seen</TableHead>
+                {extraColumns.includes('CVSS') && <TableHead>CVSS</TableHead>}
+                {extraColumns.includes('EPSS') && <TableHead>EPSS</TableHead>}
+                {extraColumns.includes('OPES') && <TableHead>OPES</TableHead>}
+                {extraColumns.includes('Risk') && <TableHead>Risk</TableHead>}
+                {extraColumns.includes('Triage') && <TableHead>Triage</TableHead>}
+                {extraColumns.includes('Business app') && <TableHead>Business app</TableHead>}
+                {extraColumns.includes('Assigned') && <TableHead>Assigned</TableHead>}
+                {extraColumns.includes('KEV') && <TableHead>KEV</TableHead>}
+                {extraColumns.includes('Affected version') && <TableHead>Affected version</TableHead>}
+                {extraColumns.includes('Fixed version') && <TableHead>Fixed version</TableHead>}
               </TableRow>
             </TableHeader>
-            <TableBody className="[&_td]:px-3 [&_td]:py-3">
-              {loading ? (
-                <TableRow>
-                  <TableCell colSpan={27} className="text-center !py-12">
-                    <div className="flex flex-col items-center gap-2">
-                      <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                      <p className="text-muted-foreground">Loading findings...</p>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ) : filteredFindings.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={27} className="text-center !py-12">
-                    <div className="flex flex-col items-center gap-2">
-                      <Shield className="h-12 w-12 text-muted-foreground/50" />
-                      <p className="text-muted-foreground">
-                        {searchQuery 
-                          ? 'No findings match your search criteria.' 
-                          : 'No findings discovered yet. Run a scan to discover security issues.'}
-                      </p>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ) : (
-                filteredFindings.map((finding) => (
-                  <TableRow
-                    key={finding.id}
-                    className={cn(
-                      "group cursor-pointer border-border/50 transition-colors hover:bg-primary/[0.04]",
-                      selectedFindingIds.has(finding.id) && "bg-primary/[0.07]"
-                    )}
-                    onClick={() => handleSelectFinding(finding)}
-                  >
-                    <TableCell
-                      className={cn(
-                        'sticky left-0 z-10 bg-card group-hover:bg-secondary/40',
-                        selectedFindingIds.has(finding.id) && 'bg-primary/[0.07]'
-                      )}
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      <Checkbox
-                        checked={selectedFindingIds.has(finding.id)}
-                        onCheckedChange={() => toggleFindingSelection(finding.id)}
-                        aria-label={`Select finding ${finding.id}`}
-                      />
-                    </TableCell>
-                    <TableCell className={cn(
-                      'sticky left-[44px] z-10 border-r border-border/70 bg-card group-hover:bg-secondary/40',
-                      selectedFindingIds.has(finding.id) && 'bg-primary/[0.07]'
-                    )}>
-                      <button
-                        type="button"
-                        className="w-full break-words text-left font-medium leading-5 text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          handleSelectFinding(finding);
-                        }}
-                      >
-                        {finding.title || finding.name || finding.template_id}
-                      </button>
-                    </TableCell>
-                    <TableCell>
-                      {finding.host ? (
-                        <a
-                          href={`https://${finding.host}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex min-w-0 items-center gap-1 text-primary hover:underline"
-                          title={finding.host}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <span className="truncate">{finding.host}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      ) : <span className="text-muted-foreground">—</span>}
-                    </TableCell>
+            <TableBody>
+              {loading ? <TableRow><TableCell colSpan={visibleColumnCount} className="py-12 text-center"><Loader2 className="mx-auto h-7 w-7 animate-spin text-primary" />Loading vulnerabilities…</TableCell></TableRow>
+              : filteredFindings.length === 0 ? <TableRow><TableCell colSpan={visibleColumnCount} className="py-12 text-center text-muted-foreground">No vulnerabilities match these filters.</TableCell></TableRow>
+              : filteredFindings.map((finding) => {
+                const isWiz = (finding.detected_by || '').toLowerCase() === 'wiz';
+                const title = finding.title || finding.name || finding.template_id;
+                const primary = isWiz && finding.cve_id ? finding.cve_id : title;
+                const packageName = isWiz && finding.cve_id && title !== finding.cve_id ? title : null;
+                const proof = proofConfig[finding.proof_state || ''] || proofConfig.unknown;
+                return (
+                  <TableRow key={finding.id} className={cn('cursor-pointer hover:bg-muted/50', selectedFindingIds.has(finding.id) && 'bg-primary/5')} onClick={() => handleSelectFinding(finding)}>
+                    <TableCell onClick={(event) => event.stopPropagation()}><Checkbox checked={selectedFindingIds.has(finding.id)} onCheckedChange={() => toggleFindingSelection(finding.id)} aria-label={`Select vulnerability ${finding.id}`} /></TableCell>
                     <TableCell onClick={(event) => event.stopPropagation()}>
-                      <Select
-                        value={finding.status || 'open'}
-                        onValueChange={(value) => handleInlineStatusChange(finding.id, value)}
-                      >
-                        <SelectTrigger className="h-8 w-full text-xs"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="open"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-red-500" />Open</span></SelectItem>
-                          <SelectItem value="in_progress"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-yellow-500" />In Progress</span></SelectItem>
-                          <SelectItem value="resolved"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-500" />Resolved</span></SelectItem>
-                          <SelectItem value="mitigated"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-cyan-500" />Mitigated</span></SelectItem>
-                          <SelectItem value="accepted"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-blue-500" />Risk Accepted</span></SelectItem>
-                          <SelectItem value="false_positive"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-gray-500" />False Positive</span></SelectItem>
-                        </SelectContent>
+                      <Select value={finding.status || 'open'} onValueChange={(value) => handleInlineStatusChange(finding.id, value)}>
+                        <SelectTrigger aria-label={`Status for ${primary}`} className="h-8 min-w-[118px] text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>{Object.entries(statusConfig).map(([status, config]) => <SelectItem key={status} value={status}>{config.label}</SelectItem>)}</SelectContent>
                       </Select>
                     </TableCell>
-                    <TableCell className="text-sm" title={finding.assigned_to || undefined}>
-                      <span className="block truncate">{finding.assigned_to || '—'}</span>
+                    <TableCell title={finding.proof_basis || undefined}>
+                      <Badge variant="outline" className={proof.color}>{proof.label}</Badge>
+                      {finding.proof_basis && <p className="mt-1 max-w-[210px] truncate text-xs text-muted-foreground">{finding.proof_basis}</p>}
                     </TableCell>
+                    <TableCell><Badge className={getSeverityBadgeClass(finding.severity || 'info')}>{finding.severity || 'Unknown'}</Badge></TableCell>
                     <TableCell>
-                      {(() => {
-                        const label = priorityBadgeLabel(effectivePriority(finding));
-                        return <Badge className={cn('w-fit capitalize', getSeverityBadgeClass(label === 'info' ? 'info' : label))}>{label}</Badge>;
-                      })()}
+                      <div className="max-w-[520px] space-y-0.5">
+                        <div className="truncate font-medium" title={primary}>{primary}</div>
+                        {packageName && <div className="truncate text-xs text-muted-foreground" title={packageName}>{packageName}</div>}
+                        {isWiz && finding.affected_component && <div className="truncate text-xs text-muted-foreground">{finding.affected_component}{finding.wiz_fixed_version ? ` → ${finding.wiz_fixed_version}` : ''}</div>}
+                        <div className="truncate text-xs text-muted-foreground" title={finding.host || ''}>{finding.host || 'Asset unavailable'}{!isWiz && finding.cve_id ? ` · ${finding.cve_id}` : ''}</div>
+                      </div>
                     </TableCell>
-                    <TableCell className="capitalize">
-                      {finding.oracle?.opes_category || '—'}
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums">
-                      {finding.oracle?.opes_score != null ? finding.oracle.opes_score.toFixed(1) : '—'}
-                    </TableCell>
-                    <TableCell>
-                      {finding.sev_level ? (
-                        <Badge variant="outline" className={cn('w-fit capitalize', RISK_LEVEL_STYLE[finding.sev_level])}>
-                          {finding.sev_level === 'informational' ? 'info' : finding.sev_level}
-                        </Badge>
-                      ) : <span className="text-muted-foreground">—</span>}
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums">
-                      {finding.sev_score != null ? finding.sev_score.toFixed(1) : '—'}
-                    </TableCell>
-                    <TableCell>
-                      {finding.sev_status === 'triaged' ? (
-                        <span className="text-xs text-green-400">Triaged</span>
-                      ) : finding.sev_status ? (
-                        <span className="text-xs text-amber-400">Needs scoring</span>
-                      ) : <span className="text-muted-foreground">—</span>}
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums" title="Risk factors awaiting analyst input">
-                      {finding.sev_status && finding.sev_pending != null ? finding.sev_pending : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-primary" title={finding.cve_id || undefined}>
-                      <span className="block truncate">{finding.cve_id || '—'}</span>
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums">
-                      {finding.cvss_score != null ? finding.cvss_score.toFixed(1) : '—'}
-                    </TableCell>
-                    <TableCell className="capitalize">{finding.detected_by || '—'}</TableCell>
-                    <TableCell className="font-mono tabular-nums">
-                      {finding.agent_detection?.step_count != null ? finding.agent_detection.step_count : '—'}
-                    </TableCell>
-                    <TableCell className="capitalize">{finding.severity || '—'}</TableCell>
-                    <TableCell title={finding.business_app?.name || undefined}>
-                      <span className="block truncate">{finding.business_app?.name || '—'}</span>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs" title={finding.business_app?.app_id || undefined}>
-                      <span className="block truncate">{finding.business_app?.app_id || '—'}</span>
-                    </TableCell>
-                    <TableCell>
-                      {finding.delphi?.kev ? <span className="text-red-400">Yes</span> : finding.delphi ? 'No' : '—'}
-                    </TableCell>
-                    <TableCell>
-                      {isRansomwareKev(finding.delphi?.kev) ? (
-                        <span className="text-red-400">Known</span>
-                      ) : finding.delphi?.kev ? 'No' : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums" title="EPSS is informational and does not affect priority scoring">
-                      {finding.delphi?.epss ? finding.delphi.epss.score.toFixed(3) : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums" title="EPSS is informational and does not affect priority scoring">
-                      {finding.delphi?.epss ? `${(finding.delphi.epss.percentile * 100).toFixed(1)}%` : '—'}
-                    </TableCell>
-                    <TableCell className="capitalize" title={finding.delphi?.priority_reason || undefined}>
-                      {finding.delphi?.priority && finding.delphi.priority !== 'none' ? finding.delphi.priority : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono tabular-nums">
-                      {finding.delphi?.likelihood_score != null ? finding.delphi.likelihood_score : '—'}
-                    </TableCell>
-                    <TableCell className="text-xs tabular-nums text-muted-foreground">
-                      {formatDate(finding.first_detected || finding.created_at)}
-                    </TableCell>
-                    <TableCell>
-                      <ChevronRight className="h-4 w-4 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
-                    </TableCell>
+                    <TableCell><Badge variant="outline">{originLabel(finding.detected_by)}</Badge></TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatTableDate(finding.first_detected || finding.created_at)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatTableDate(finding.last_detected || finding.updated_at || finding.first_detected || finding.created_at)}</TableCell>
+                    {extraColumns.includes('CVSS') && <TableCell className="font-mono text-xs">{finding.cvss_score != null ? finding.cvss_score.toFixed(1) : '—'}</TableCell>}
+                    {extraColumns.includes('EPSS') && <TableCell className="font-mono text-xs">{finding.delphi?.epss?.score != null ? `${(finding.delphi.epss.score * 100).toFixed(1)}%` : '—'}</TableCell>}
+                    {extraColumns.includes('OPES') && <TableCell className="text-xs">{finding.oracle?.opes_score != null ? `${finding.oracle.opes_category || 'Scored'} · ${finding.oracle.opes_score.toFixed(1)}` : '—'}</TableCell>}
+                    {extraColumns.includes('Risk') && <TableCell className="text-xs">{finding.sev_level ? `${finding.sev_level} · ${(finding.sev_score ?? 0).toFixed(1)}/100` : '—'}</TableCell>}
+                    {extraColumns.includes('Triage') && <TableCell className="text-xs">{finding.sev_status === 'triaged' ? 'Triaged' : finding.sev_status ? `${finding.sev_pending ?? 0} to score` : '—'}</TableCell>}
+                    {extraColumns.includes('Business app') && <TableCell className="max-w-[160px] truncate text-xs">{finding.business_app?.name || '—'}</TableCell>}
+                    {extraColumns.includes('Assigned') && <TableCell className="max-w-[160px] truncate text-xs">{finding.assigned_to || '—'}</TableCell>}
+                    {extraColumns.includes('KEV') && <TableCell className="text-xs">{finding.delphi?.kev ? 'Yes' : '—'}</TableCell>}
+                    {extraColumns.includes('Affected version') && <TableCell className="max-w-[150px] truncate text-xs">{finding.affected_component || '—'}</TableCell>}
+                    {extraColumns.includes('Fixed version') && <TableCell className="max-w-[150px] truncate text-xs">{finding.wiz_fixed_version || '—'}</TableCell>}
                   </TableRow>
-                ))
-              )}
+                );
+              })}
             </TableBody>
-          </table>
-          </div>
+          </Table>
         </Card>
 
         {/* Finding Detail Flyout */}
@@ -2571,6 +2354,11 @@ export default function FindingsPage() {
                     </Badge>
                   )}
                 {selectedFinding?.status && getStatusBadge(selectedFinding.status)}
+                {selectedFinding?.proof_state && (
+                  <Badge variant="outline" className={(proofConfig[selectedFinding.proof_state] || proofConfig.unknown).color} title={selectedFinding.proof_basis}>
+                    {(proofConfig[selectedFinding.proof_state] || proofConfig.unknown).label}
+                  </Badge>
+                )}
                 {selectedFinding?.cvss_score != null && (
                   <Badge variant="outline" className="font-mono">
                     CVSS: {selectedFinding.cvss_score.toFixed(1)}

@@ -82,7 +82,7 @@ def test_raw_location_rejects_missing_placeholder():
     with pytest.raises(ValueError):
         _inject_callback(url="https://app.example.test/x", payload_url="http://x/",
                          payload_host="x", location="raw", field="",
-                         headers={}, body="<x>no placeholder</x>")
+                         headers={}, body="no placeholder")
 
 
 # ── proof classing ───────────────────────────────────────────────────────────
