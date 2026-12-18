@@ -997,6 +997,50 @@ class ScannerWorker:
             # Message will return to queue after visibility timeout (SQS)
             # For DB messages, the scan status will be set to FAILED by handlers
     
+    def _run_precondition_checks(self, db, validation, vuln) -> None:
+        """Read-only checks for Oracle verification tasks (Decision 2), then
+        re-run Oracle so OPES reflects what was observed. Never touches the
+        finding's own validation verdict."""
+        from app.models.finding_validation import ValidationStatus, ValidationVerdict
+        from app.services import precondition_verification as pv
+
+        asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+        results = []
+        try:
+            if asset is None or not asset.in_scope:
+                validation.error = "asset_out_of_scope"
+            else:
+                tasks = pv.refresh_plan(vuln, asset)
+                results = pv.run_read_only(pv.due_read_only(tasks), asset)
+                changed = pv.apply_results(vuln, asset, results)
+                validation.raw_output = {"results": results, "signals_changed": changed}
+                validation.reasoning = (
+                    f"{sum(r['conclusive'] for r in results)} of {len(results)} read-only checks conclusive; "
+                    f"{changed} asset signal(s) updated"
+                )
+            validation.verdict = ValidationVerdict.NEEDS_MORE_EVIDENCE
+            validation.status = ValidationStatus.COMPLETED
+            validation.completed_at = datetime.utcnow()
+            db.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"PRECONDITION_CHECKS: failed for vuln {vuln.id}: {exc}")
+            db.rollback()
+            validation.status = ValidationStatus.FAILED
+            validation.error = str(exc)[:255]
+            validation.completed_at = datetime.utcnow()
+            db.commit()
+            return
+
+        if any(r.get("conclusive") for r in results):
+            # New evidence changes Oracle's context hash, so this re-analyzes.
+            try:
+                from app.services.oracle_enrichment_service import enrich_vulnerability
+
+                db.refresh(vuln)
+                enrich_vulnerability(db, vuln)
+            except Exception as exc:  # noqa: BLE001 — next scheduled pass retries
+                logger.warning(f"PRECONDITION_CHECKS: Oracle re-score failed for vuln {vuln.id}: {exc}")
+
     async def handle_validate_finding(self, job_data: dict):
         """Validate a single finding by replaying the original detection path.
 
@@ -1081,6 +1125,10 @@ class ScannerWorker:
                 if not validation.started_at:
                     validation.started_at = datetime.utcnow()
                 db.commit()
+
+            if getattr(validation, "kind", "finding") == "preconditions":
+                self._run_precondition_checks(db, validation, vuln)
+                return
 
             # Resolve a target for the validator to re-test. Findings come from many
             # sources (nuclei, port_scanner, js_recon, trufflehog, manual, ...), each
@@ -1190,6 +1238,12 @@ class ScannerWorker:
                 # originals) for an exact replay instead of re-proving.
                 "evidence_bindings": evidence_state(meta)["bindings"],
             }
+            # An analyst-approved Oracle verification task (Decision 2): tells
+            # the validator which precondition to settle.
+            approved_task = (validation.raw_output or {}).get("approved_task") if isinstance(
+                validation.raw_output, dict) else None
+            if approved_task:
+                finding_payload["verification_task"] = approved_task
             finding_json = json.dumps(finding_payload, default=str)
 
             scope = ""

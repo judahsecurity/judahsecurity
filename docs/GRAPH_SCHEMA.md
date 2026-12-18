@@ -2,10 +2,12 @@
 
 ## Layers
 
-The graph has two layers:
+The graph has four layers:
 
 1. **Technical topology** — what infrastructure exists and how it connects
 2. **Discovery provenance** — how each asset was found and what it shares with other assets
+3. **Reachability** — how traffic can actually flow from the internet to an asset (see below)
+4. **Business** — which ServiceNow business application each asset serves (see below)
 
 ## Technical topology chain
 
@@ -58,6 +60,78 @@ IP    ──[HOSTED_BY]──────> HostingProvider
 **SAME_IP_AS** is created between Subdomains that resolve to the same IP (per organization). Use it to answer "what else is on this IP?" and to reason about shared infrastructure (RedAmon-style graph robustness).
 
 **FORWARDS_TO** links an internet-facing VIP IP to internal pool-member IPs discovered via the F5 BIG-IP integration. Edge properties: `source` (`f5`), `pool`, `virtual`, `port`, `organization_id`. Use it to answer "what internal IPs are reachable from the internet through this VIP?"
+
+## Reachability layer
+
+Topology and provenance edges say what is *related*. Reachability edges say
+what traffic can *reach*, and attack-path queries traverse only these
+(`CAN_REACH|FORWARDS_TO`). Built by `backend/app/services/graph_connectivity.py`
+on every organization sync.
+
+```
+(Internet)-[:CAN_REACH {hop:'exposure', port}]->(IP)      open port on a public IP
+(Internet)-[:CAN_REACH {hop:'exposure', port?}]->(Asset)  Wiz / Falcon reported exposure
+(IP)-[:FORWARDS_TO {hop:'load_balancer'}]->(IP)           F5 VIP → pool member
+(IP)-[:CAN_REACH {hop:'host'}]->(Asset)                   traffic to this IP lands on this asset
+(Asset)-[:CAN_REACH {hop:<edge_type>}]->(Asset)           provider exposure-path step
+```
+
+There is one `Internet` node per organization. Every reachability edge
+carries `organization_id`, `source`, `evidence`, `last_seen` and `sync_id`;
+a full sync prunes `CAN_REACH` edges it did not re-create.
+
+| Evidence | Meaning |
+|---|---|
+| `proven` | An exploit or validation reproduced it |
+| `observed` | Judah saw it directly (external scan, DNS) |
+| `reported` | A connected provider asserts it (Wiz, Falcon, F5 config) |
+| `inferred` | Ambiguous signal (e.g. `open|filtered` port) |
+
+A path is only as strong as its weakest hop. Private IPs never get an
+`Internet` edge, and a CrowdStrike host's `external_ip` is treated as egress
+NAT: it never produces an inbound edge.
+
+`GET /api/v1/graph/attack-paths` (organization-wide or `target_id`) and
+`GraphService.get_attack_paths` return each path with per-hop `hop`,
+`evidence`, `source_system` and `port`, plus the path's weakest `evidence`.
+
+Not yet modeled: CDN/WAF → origin (no origin data is stored), firewall and
+ACL hops (NetBrain path calculation), and cloud identity hops (Wiz).
+
+## Business layer
+
+```
+(Asset)-[:SUPPORTS {source:'cmdb'|'manual'}]->(BusinessApplication)
+```
+
+`BusinessApplication` nodes mirror the `business_applications` table (synced
+from ServiceNow `cmdb_ci_business_app`): `app_pk`, `name`, `app_id`
+(APM number), `criticality_level` (1 = most critical … 4), `owner`,
+`organization_id`. Built by `backend/app/services/graph_business.py` on every
+organization sync, and refreshed right after a ServiceNow business-app sync or
+an analyst link change.
+
+An asset has at most one `SUPPORTS` edge, from `Asset.business_app_id`:
+
+- `source: 'cmdb'` — set by `business_app_cmdb_links.py`, which walks
+  `cmdb_rel_ci` down from each business application (up to 3 hops, never
+  through another business application), reads the reached CIs from
+  `cmdb_ci`, and matches them to assets by exact IP or fully qualified host
+  name. An asset serving several applications links to the most critical one.
+- `source: 'manual'` — an analyst link. CMDB never overwrites it, and an
+  analyst clearing a link is also kept. `PUT /business-apps/assets/{id}` with
+  `{"follow_cmdb": true}` hands the asset back to CMDB.
+
+The ServiceNow account needs read access to `cmdb_ci_business_app`,
+`cmdb_rel_ci` and `cmdb_ci`. Without the last two, applications still sync
+and the result reports why assets were not linked. A CMDB link that no longer
+matches is cleared only after a complete walk.
+
+Attack paths return `business_app`, `business_tier` and
+`business_tier_assumed`, and are ordered by tier (most critical first), then
+critical findings, then path length. Assets with no linked application count
+as tier 3, assumed (Decision 4 in `docs/EXPLOITABILITY_PRIORITIZATION.md`);
+no placeholder edge is written for them.
 
 ## Logical connections (query patterns)
 

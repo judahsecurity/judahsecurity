@@ -1480,6 +1480,28 @@ class ApiClient {
   }
 
   // Finding validation (native detector / steps replay on scanner)
+  async getAnalystView(vulnId: number) {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/analyst-view`);
+    return response.data as import('@/components/findings/AnalystView').AnalystViewData;
+  }
+
+  async getFindingVerification(vulnId: number) {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/verification`);
+    return response.data as {
+      asset_in_scope: boolean;
+      tasks: VerificationTask[];
+      last_run: { status: string; reasoning?: string | null; completed_at?: string | null } | null;
+    };
+  }
+
+  async approveVerificationTask(vulnId: number, taskId: string, reason: string) {
+    const response = await this.client.post(
+      `/vulnerabilities/${vulnId}/verification/${encodeURIComponent(taskId)}/approve`,
+      { reason },
+    );
+    return response.data as { task: VerificationTask };
+  }
+
   async validateFinding(vulnId: number) {
     const response = await this.client.post(`/vulnerabilities/${vulnId}/validate`);
     return response.data;
@@ -1548,14 +1570,41 @@ class ApiClient {
     return response.data;
   }
 
-  async syncBusinessApps() {
-    const response = await this.client.post('/business-apps/sync');
-    return response.data as { synced: number };
+  async syncBusinessApps(orgId?: number) {
+    const response = await this.client.post('/business-apps/sync', null, { params: orgId ? { org_id: orgId } : undefined });
+    return response.data as {
+      synced: number;
+      links?: {
+        error?: string;
+        linked?: number;
+        changed?: number;
+        unlinked?: number;
+        assets_matched?: number;
+        kept_analyst_link?: number;
+        multiple_apps?: number;
+        configuration_items?: number;
+        complete?: boolean;
+        note?: string;
+      };
+    };
   }
 
   async linkFindingBusinessApp(vulnId: number, businessAppId: number | null) {
     const response = await this.client.put(`/business-apps/findings/${vulnId}`, { business_app_id: businessAppId });
     return response.data;
+  }
+
+  async getCmdbGap(limit = 100) {
+    const response = await this.client.get('/business-apps/cmdb-gap', { params: { limit } });
+    return response.data as {
+      asset_id: number;
+      asset: string;
+      asset_type: string;
+      in_scope: boolean;
+      top_priority: 'critical' | 'high' | 'medium' | 'low' | 'info' | null;
+      max_opes: number | null;
+      open_findings: number;
+    }[];
   }
 
   async linkAssetBusinessApp(assetId: number, businessAppId: number | null) {
@@ -3250,6 +3299,7 @@ class ApiClient {
     enriched?: number;
     enriched_generic?: number;
     skipped_cached?: number;
+    skipped_gate?: number;
     errors?: number;
     message?: string;
   }> {
@@ -4244,4 +4294,19 @@ export interface LocalModelDetectResult {
   presets: LocalModelPreset[];
   hosts: string[];
   probed: number;
+}
+
+export interface VerificationTask {
+  id: string;
+  key: string;
+  precondition_id?: string | null;
+  summary?: string | null;
+  signal?: string | null;
+  method?: string | null;
+  tier: 'read_only' | 'needs_approval' | 'needs_host_evidence' | 'manual' | 'out_of_scope';
+  tier_reason: string;
+  status: 'pending' | 'verified' | 'inconclusive' | 'approved';
+  checked_at?: string;
+  result?: { value?: string | null; evidence?: string; source?: string };
+  approval?: { approver?: string; reason?: string; approved_at?: string };
 }

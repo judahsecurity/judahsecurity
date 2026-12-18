@@ -118,7 +118,7 @@ def check_org_access(db: Session, user: User, asset_id: int) -> bool:
     return user.organization_id == asset.organization_id
 
 
-def business_app_summary(app: Any, *, inherited: bool = False) -> dict:
+def business_app_summary(app: Any, *, inherited: bool = False, link_source: Optional[str] = None) -> dict:
     return {
         "id": app.id,
         "app_id": app.app_id,
@@ -128,6 +128,8 @@ def business_app_summary(app: Any, *, inherited: bool = False) -> dict:
         "owner": app.owner,
         "external_url": app.external_url,
         "inherited_from_asset": inherited,
+        # "cmdb" when the link came from ServiceNow CMDB relationships.
+        "link_source": link_source,
     }
 
 
@@ -154,7 +156,9 @@ def build_vuln_response(
             from app.models.business_application import BusinessApplication
             app_id = vuln.business_app_id or (getattr(vuln.asset, "business_app_id", None) if vuln.asset else None)
             app = db.query(BusinessApplication).filter(BusinessApplication.id == app_id).first() if app_id else None
-            d["business_app"] = business_app_summary(app, inherited=vuln.business_app_id is None) if app else None
+            inherited = vuln.business_app_id is None
+            source = getattr(vuln.asset, "business_app_link_source", None) if inherited and vuln.asset else "manual"
+            d["business_app"] = business_app_summary(app, inherited=inherited, link_source=source) if app else None
 
     # Latest asset screenshot for analyst visual context on the findings page
     screenshot_id = getattr(vuln.asset, "latest_screenshot_id", None) if vuln.asset else None
@@ -189,6 +193,12 @@ def build_vuln_response(
         oracle = vuln.metadata_.get("oracle")
         if oracle:
             d["oracle"] = oracle
+        oracle_gate = vuln.metadata_.get("oracle_gate")
+        if oracle_gate:
+            d["oracle_gate"] = oracle_gate
+        final_priority = vuln.metadata_.get("final_priority")
+        if final_priority:
+            d["final_priority_detail"] = final_priority
         agent_detection = vuln.metadata_.get("agent_detection")
         if agent_detection:
             d["agent_detection"] = agent_detection
@@ -318,9 +328,14 @@ def list_vulnerabilities(
         description="Filter by severity triage status: needs_analyst, triaged, incomplete, or not_evaluated",
     ),
     business_app_id: Optional[int] = Query(None, description="Filter by business application"),
+    final_priority: Optional[str] = Query(
+        None, description="Filter by final priority (critical/high/medium/low/info), or 'unscored'",
+    ),
+    cmdb_gap: Optional[bool] = Query(None, description="Only findings whose asset has no business application"),
     sort: Optional[str] = Query(
         None,
-        description="'risk' orders by severity-evaluation score; default orders by OPES priority",
+        description="'priority' orders by final priority then due date; 'risk' by severity-evaluation "
+                    "score; default orders by OPES priority",
     ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
@@ -406,7 +421,28 @@ def list_vulnerabilities(
             )
         )
 
-    if sort == "risk":
+    if final_priority:
+        fp = final_priority.strip().lower()
+        query = query.filter(Vulnerability.final_priority.is_(None) if fp == "unscored"
+                             else Vulnerability.final_priority == fp)
+    if cmdb_gap is not None:
+        query = query.filter(Vulnerability.cmdb_gap.is_(cmdb_gap))
+
+    if sort == "priority":
+        ordering = (
+            case(
+                (Vulnerability.final_priority == "critical", 0),
+                (Vulnerability.final_priority == "high", 1),
+                (Vulnerability.final_priority == "medium", 2),
+                (Vulnerability.final_priority == "low", 3),
+                (Vulnerability.final_priority == "info", 4),
+                else_=5,
+            ),
+            Vulnerability.final_priority_due_at.asc().nullslast(),
+            Vulnerability.oracle_opes_score.desc().nullslast(),
+            Vulnerability.created_at.desc(),
+        )
+    elif sort == "risk":
         ordering = (
             Vulnerability.sev_score.desc().nullslast(),
             Vulnerability.oracle_opes_score.desc().nullslast(),
@@ -1165,6 +1201,15 @@ def get_prioritization_funnel(
             "output_total": 0,
             "reduction_pct": 0,
             "deprioritized_total": 0,
+            "scored_total": 0,
+            "scored_critical": 0,
+            "scored_high": 0,
+            "scored_below_priority": 0,
+            "scored_reduction_pct": 0,
+            "scored_coverage_pct": 0,
+            "unscored_total": 0,
+            "unscored_critical": 0,
+            "unscored_high": 0,
         },
         "value_funnel": {
             "open_critical_high": 0, "likely_exploitable": 0, "not_scored": 0,
@@ -1205,6 +1250,17 @@ def get_prioritization_funnel(
     return build_prioritization_funnel(rows)
 
 
+def _reduction_pct(total: int, kept: int) -> float:
+    """Share removed, one decimal: 2 of 5,666 kept is 99.96%, which must not
+    read as "100%" while anything survives."""
+    if not total:
+        return 0
+    pct = round((1 - (kept / total)) * 100, 1)
+    if kept and pct >= 100:
+        pct = 99.9
+    return max(0, pct)
+
+
 def build_prioritization_funnel(rows) -> Dict[str, Any]:
     """Count open Critical/High findings through Delphi -> OPES -> Priority -> proof.
 
@@ -1222,6 +1278,8 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
     out_c = out_h = 0
 
     unscored = 0
+    judged_total = judged_c = judged_h = 0
+    unjudged_c = unjudged_h = 0
     agent_tested = 0
     proven = 0
     proven_elsewhere = 0
@@ -1240,7 +1298,8 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
         delphi = meta.get("delphi") if isinstance(meta, dict) else {}
         delphi = delphi if isinstance(delphi, dict) else {}
         d_bucket = _bucket_delphi(delphi.get("priority"))
-        if d_bucket == "unscored":
+        delphi_scored = d_bucket != "unscored"
+        if not delphi_scored:
             # Keep it at scanner severity (as the OPES stage already does for
             # unscored findings) so it is never counted as noise.
             unscored += 1
@@ -1253,8 +1312,32 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
             verification_level == "exploit_verified" or verdict_l == "confirmed"
         )
         was_tested = is_proven or bool(agent.get("chain")) or bool(verification_level) or bool(verdict_l)
-        o_bucket = _bucket_opes(opes_cat, scanner)
-        p_bucket = _bucket_priority(o_bucket, opes_score, on_kev)
+        opes_ran = bool((opes_cat or "").strip())
+        if opes_ran:
+            o_bucket = _bucket_opes(opes_cat, scanner)
+            p_bucket = _bucket_priority(o_bucket, opes_score, on_kev)
+        else:
+            # OPES has not scored it: carry the previous stage forward. Applying
+            # the "High needs KEV or OPES >= 7" rule to a missing score used to
+            # drop every unscored scanner High while keeping unscored Criticals.
+            o_bucket = d_bucket if d_bucket in ("critical", "high") else "filtered"
+            p_bucket = o_bucket
+
+        # Final Judah level, and whether Judah actually judged it: a Delphi
+        # tier, an OPES category, or proof. Anything else is "not yet scored",
+        # never "doesn't need urgent work".
+        final = p_bucket if d_bucket in ("critical", "high") else "filtered"
+        judged = delphi_scored or opes_ran or is_proven
+        if judged:
+            judged_total += 1
+            if final == "critical":
+                judged_c += 1
+            elif final == "high":
+                judged_h += 1
+        elif final == "critical":
+            unjudged_c += 1
+        elif final == "high":
+            unjudged_h += 1
 
         s_to_d[(scanner, d_bucket)] = s_to_d.get((scanner, d_bucket), 0) + 1
         if d_bucket == "critical":
@@ -1369,12 +1452,7 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
 
     input_total = input_c + input_h
     output_total = out_c + out_h
-    # One decimal: 2 of 5,666 kept is 99.96%, which must not read as "100%".
-    reduction_pct = (
-        round((1 - (output_total / input_total)) * 100, 1) if input_total else 0
-    )
-    if output_total and reduction_pct >= 100:
-        reduction_pct = 99.9
+    reduction_pct = _reduction_pct(input_total, output_total)
 
     columns = [
         {
@@ -1417,6 +1495,18 @@ def build_prioritization_funnel(rows) -> Dict[str, Any]:
             "output_total": output_total,
             "reduction_pct": max(0, reduction_pct),
             "deprioritized_total": input_total - output_total,
+            # Split for "Scanner severity vs Judah priority": only findings
+            # Judah has judged (Delphi tier, OPES category or proof) can be
+            # called below priority; the rest are reported as not yet scored.
+            "scored_total": judged_total,
+            "scored_critical": judged_c,
+            "scored_high": judged_h,
+            "scored_below_priority": judged_total - judged_c - judged_h,
+            "scored_reduction_pct": _reduction_pct(judged_total, judged_c + judged_h),
+            "scored_coverage_pct": round(judged_total / input_total * 100, 1) if input_total else 0,
+            "unscored_total": input_total - judged_total,
+            "unscored_critical": unjudged_c,
+            "unscored_high": unjudged_h,
         },
         # Stepped value funnel, each stage nested in the one before:
         # open Critical/High -> likely exploitable (Delphi, unscored kept)
@@ -1973,6 +2063,7 @@ def validate_finding(
     # Avoid stacking duplicate in-flight validations for the same finding.
     in_flight = db.query(FindingValidation).filter(
         FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
         FindingValidation.status.in_([ValidationStatus.QUEUED, ValidationStatus.RUNNING]),
     ).first()
     if in_flight:
@@ -2016,11 +2107,166 @@ def get_finding_validation(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     validation = db.query(FindingValidation).filter(
-        FindingValidation.vulnerability_id == vuln.id
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
     ).order_by(FindingValidation.created_at.desc()).first()
     if not validation:
         return None
     return _validation_to_dict(validation)
+
+
+@router.get("/{vuln_id}/verification")
+def get_finding_verification(
+    vuln_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Oracle's verification tasks for this finding, each with its autonomy
+    tier (read-only / needs approval / needs host evidence / manual / out of
+    scope), last result, and the latest read-only check run."""
+    from app.services.precondition_verification import plan
+
+    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
+    if not vuln:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vulnerability not found")
+    if not check_org_access(db, current_user, vuln.asset_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+    last_run = db.query(FindingValidation).filter(
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "preconditions",
+    ).order_by(FindingValidation.created_at.desc()).first()
+    return {
+        "asset_in_scope": bool(asset and asset.in_scope),
+        "tasks": plan(vuln, asset),
+        "last_run": _validation_to_dict(last_run) if last_run else None,
+    }
+
+
+@router.get("/{vuln_id}/analyst-view")
+def get_analyst_view(
+    vuln_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """One finding for an analyst: a verdict sentence, the attack path from the
+    internet with the certainty of each step, the precondition checklist, and
+    places to break the attack (cheapest-looking first)."""
+    from app.services.analyst_view import build_view
+
+    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
+    if not vuln:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vulnerability not found")
+    if not check_org_access(db, current_user, vuln.asset_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+
+    graph_path, note = None, None
+    try:
+        from app.services.graph_service import get_graph_service
+
+        graph = get_graph_service()
+        if asset is not None and graph.connect():
+            paths = graph.get_attack_paths(asset.organization_id, target_asset_id=asset.id, limit=1)
+            graph_path = paths[0] if paths else None
+            if graph_path is None:
+                note = "No path from the internet to this asset in the graph"
+        else:
+            note = "Attack graph unavailable"
+    except Exception as exc:  # noqa: BLE001 — the view still works without the graph
+        logger.warning("Analyst view: attack path lookup failed for vuln %s: %s", vuln_id, exc)
+        note = "Attack graph unavailable"
+
+    validation = db.query(FindingValidation).filter(
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
+        FindingValidation.status == ValidationStatus.COMPLETED,
+    ).order_by(FindingValidation.completed_at.desc()).first()
+    return build_view(vuln, graph_path=graph_path, validation=validation, graph_note=note)
+
+
+class VerificationApproval(BaseModel):
+    reason: str = ""
+
+
+@router.post("/{vuln_id}/verification/{task_id}/approve")
+def approve_verification_task(
+    vuln_id: int,
+    task_id: str,
+    payload: VerificationApproval,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Approve one active verification check (Decision 2). Queues the Vanguard
+    validator for this finding with the approved task as context, and records
+    who approved it and why in the audit chain."""
+    from app.core.permissions import user_can
+    from app.services.agent.governance.approvals import APPROVE_PERMISSION
+    from app.services.precondition_verification import NEEDS_APPROVAL, refresh_plan
+
+    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
+    if not vuln:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vulnerability not found")
+    if not check_org_access(db, current_user, vuln.asset_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if not user_can(current_user, APPROVE_PERMISSION):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Approving an active check requires the '{APPROVE_PERMISSION}' permission")
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Say why you approve this check")
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+    tasks = refresh_plan(vuln, asset)
+    task = next((t for t in tasks if t["id"] == task_id), None)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Verification task not found")
+    if task["tier"] != NEEDS_APPROVAL:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"This task is '{task['tier']}', not an active check awaiting approval")
+
+    approval = {
+        "approver_user_id": current_user.id,
+        "approver": current_user.email or current_user.username,
+        "reason": reason[:500],
+        "approved_at": datetime.utcnow().isoformat(),
+    }
+    meta = dict(vuln.metadata_ or {})
+    state = dict(meta.get("verification") or {})
+    state["tasks"] = [
+        {**t, "approval": approval, "status": "approved"} if t["id"] == task_id else t
+        for t in state.get("tasks") or tasks
+    ]
+    meta["verification"] = state
+    vuln.metadata_ = meta
+
+    in_flight = db.query(FindingValidation).filter(
+        FindingValidation.vulnerability_id == vuln.id,
+        FindingValidation.kind == "finding",
+        FindingValidation.status.in_([ValidationStatus.QUEUED, ValidationStatus.RUNNING]),
+    ).first()
+    validation = in_flight or FindingValidation(
+        vulnerability_id=vuln.id,
+        organization_id=asset.organization_id,
+        status=ValidationStatus.QUEUED,
+        requested_by_user_id=current_user.id,
+        raw_output={"approved_task": {**task, "approval": approval}},
+    )
+    if in_flight is None:
+        db.add(validation)
+        vuln.validation_status = "queued"
+    db.commit()
+    db.refresh(validation)
+    if in_flight is None:
+        send_validation_to_sqs(validation)
+
+    from app.services.audit_chain import append
+
+    append("vanguard.verification_approve", organization_id=asset.organization_id, user_id=current_user.id,
+           actor=approval["approver"] or "", target=f"vuln:{vuln.id}:{task_id}", outcome="success",
+           risk_class="active_check",
+           detail={"task": {k: task.get(k) for k in ("id", "signal", "summary", "method")}, **approval})
+    return {"task": {**task, "approval": approval, "status": "approved"},
+            "validation": _validation_to_dict(validation)}
 
 
 class RiskAssessmentWrite(BaseModel):

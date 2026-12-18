@@ -190,6 +190,9 @@ class EnrichBatchRequest(BaseModel):
     limit: int = 200
     force: bool = False
     organization_id: Optional[int] = None  # superuser-only override
+    # Analyze every selected finding, ignoring the Oracle gate (Delphi tier,
+    # confirmed exploitation, business tier). Costs an LLM call per CVE finding.
+    include_gated: bool = False
 
 
 class BackfillRequest(BaseModel):
@@ -197,6 +200,7 @@ class BackfillRequest(BaseModel):
 
     force: bool = False
     organization_id: Optional[int] = None  # superuser-only override
+    include_gated: bool = False  # see EnrichBatchRequest.include_gated
 
 
 class EnrichResponse(BaseModel):
@@ -309,14 +313,14 @@ def oracle_enrich_batch(
         return {"queued": False, "selected": 0, "message": "no open vulnerabilities matched"}
 
     if len(vulns) <= 25:
-        counts = enrich_many(db, vulns, force=body.force)
+        counts = enrich_many(db, vulns, force=body.force, gated=not body.include_gated)
         return {"queued": False, "selected": len(vulns), **counts}
 
     # Large batch → background. Pull primary keys so the background task
     # opens a fresh session and re-fetches the rows (Session objects don't
     # cross tasks safely).
     vuln_ids: List[int] = [v.id for v in vulns]
-    background.add_task(_run_batch_in_background, vuln_ids, body.force)
+    background.add_task(_run_batch_in_background, vuln_ids, body.force, not body.include_gated)
     return {"queued": True, "selected": len(vuln_ids), "message": "batch running in background"}
 
 
@@ -347,7 +351,7 @@ def oracle_enrich_backfill(
         return {"queued": False, "selected": 0, "message": "no open vulnerabilities found"}
 
     vuln_ids: List[int] = [v.id for v in vulns]
-    background.add_task(_run_batch_in_background, vuln_ids, body.force)
+    background.add_task(_run_batch_in_background, vuln_ids, body.force, not body.include_gated)
     return {
         "queued": True,
         "selected": len(vuln_ids),
@@ -355,7 +359,7 @@ def oracle_enrich_backfill(
     }
 
 
-def _run_batch_in_background(vuln_ids: List[int], force: bool) -> None:
+def _run_batch_in_background(vuln_ids: List[int], force: bool, gated: bool = True) -> None:
     """Worker entry point for batch/backfill enrichment.
 
     Opens its own DB session and processes each vulnerability via the
@@ -369,7 +373,7 @@ def _run_batch_in_background(vuln_ids: List[int], force: bool) -> None:
             .filter(Vulnerability.id.in_(vuln_ids))
             .all()
         )
-        counts = enrich_many(session, vulns, force=force)
+        counts = enrich_many(session, vulns, force=force, gated=gated)
         logger.info("oracle batch enrichment finished: %s", counts)
     except OracleUnavailable as e:
         logger.warning("oracle batch aborted (transient): %s", e)

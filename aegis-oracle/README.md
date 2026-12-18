@@ -188,12 +188,17 @@ The `asset_table` config key points Aegis Oracle at your existing asset inventor
 
 | Component | Weight | What it measures |
 |---|---|---|
-| **X** — Active exploitation | 0.25 | KEV listing, inthewild observations, PoC recency |
-| **P** — Preconditions | 0.20 | Fraction of blockers satisfied vs unknown |
-| **R** — Reachability | 0.15 | Network reach per AV vector + asset exposure |
-| **E** — Exploit difficulty | 0.15 | AC vector, attacker capability, blocker count (inverted) |
-| **C** — Asset criticality | 0.15 | Blast radius if compromised |
-| **T** — Time pressure | 0.10 | Days since disclosure + patch availability |
+| **X** — Active exploitation | 0.29 | KEV listing, inthewild observations, PoC recency |
+| **P** — Preconditions | 0.24 | Fraction of blockers satisfied vs unknown |
+| **R** — Reachability | 0.18 | Network reach per AV vector + asset exposure |
+| **E** — Exploit difficulty | 0.18 | AC vector, attacker capability, blocker count (inverted) |
+| **C** — Asset criticality | 0 | Blast radius if compromised — reported, not scored |
+| **T** — Time pressure | 0.11 | Days since disclosure + patch availability |
+
+OPES measures exploitability only. Business impact is applied afterwards, from
+the asset's ServiceNow business application, in the exploitability × impact
+matrix (`docs/EXPLOITABILITY_PRIORITIZATION.md` in the platform repo). Giving
+C a weight would count impact twice.
 
 **Overrides** (deterministic, not weighted):
 - Any blocker precondition **unsatisfied** → score 0, P4 "Not Exploitable"

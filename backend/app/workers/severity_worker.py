@@ -48,6 +48,10 @@ def tick(session_factory) -> Dict[str, Any]:
         # Stop when drained, or when a whole batch failed (don't spin on errors).
         if result["selected"] < BATCH_SIZE or result["evaluated"] == 0 or _shutdown.is_set():
             break
+    # One bounded backfill batch per tick for findings without a final priority.
+    from app.services.severity_evaluation import run_final_priority_backfill
+
+    totals["final_priority_backfilled"] = run_final_priority_backfill(session_factory, BATCH_SIZE)["selected"]
     return totals
 
 

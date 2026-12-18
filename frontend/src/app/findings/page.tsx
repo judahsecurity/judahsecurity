@@ -79,6 +79,8 @@ import {
   type BusinessAppSummary,
   type RiskFactorsView,
 } from '@/components/findings/RiskFactorTriagePanel';
+import { VerificationPanel } from '@/components/findings/VerificationPanel';
+import { AnalystView } from '@/components/findings/AnalystView';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
@@ -198,6 +200,7 @@ interface Finding {
   // analysis (mode='full'), Phase-A intrinsic only (mode='intrinsic'), or
   // ASM-native non-CVE analysis (mode='generic_finding').
   oracle?: OracleEnrichment;
+  oracle_gate?: { ran: boolean; reasons?: string[]; delphi_tier?: string | null; business_tier?: number | null } | null;
   // Severity evaluation (Likelihood × Impact): effective 1–4 factor values
   // and the analyst triage state. Reasons come from /risk-factors.
   sev_business_impact?: number | null;
@@ -210,6 +213,20 @@ interface Finding {
   sev_exploit_realism?: string | null;
   sev_score?: number | null;
   sev_level?: string | null;
+  final_priority?: 'critical' | 'high' | 'medium' | 'low' | 'info' | null;
+  final_priority_due_at?: string | null;
+  cmdb_gap?: boolean | null;
+  final_priority_detail?: {
+    level: string | null;
+    exploitability: string | null;
+    exploitability_source: 'oracle' | 'delphi' | null;
+    exploitability_reason: string;
+    impact_tier: number;
+    impact_assumed: boolean;
+    impact_reason: string;
+    sla_days: number | null;
+    due_at: string | null;
+  } | null;
   sev_status?: 'triaged' | 'needs_analyst' | 'incomplete' | null;
   sev_pending?: number | null;
   business_app?: BusinessAppSummary | null;
@@ -322,6 +339,24 @@ function effectivePriority(finding: {
   if (opes) return opes === 'urgent' ? 'critical' : opes;
   const sev = (finding.severity || 'info').toLowerCase();
   return sev === 'info' ? 'informational' : sev;
+}
+
+/** Final priority (exploitability × business tier) when the backend has set
+ *  it; until then, the older OPES-or-scanner-severity view. */
+function displayPriority(finding: {
+  severity?: string;
+  final_priority?: string | null;
+  oracle?: { opes_category?: string; opes_score?: number | null } | null;
+}): string {
+  if (finding.final_priority) return finding.final_priority === 'info' ? 'informational' : finding.final_priority;
+  return effectivePriority(finding);
+}
+
+function priorityExplanation(finding: { final_priority_detail?: Finding['final_priority_detail'] }): string | undefined {
+  const d = finding.final_priority_detail;
+  if (!d || !d.level) return undefined;
+  const due = d.due_at ? `, fix by ${new Date(d.due_at).toLocaleDateString()}` : d.level === 'low' ? ', backlog' : '';
+  return `${d.exploitability} (${d.exploitability_reason}) × tier ${d.impact_tier} (${d.impact_reason}) → ${d.level}${due}`;
 }
 
 function priorityBadgeLabel(category: string): string {
@@ -496,11 +531,20 @@ function OracleEnrichmentPanel({
           <Sparkles className="h-4 w-4" /> Aegis Oracle
         </p>
         <div className="rounded-lg border bg-orange-500/5 border-orange-500/30 p-3 text-sm">
-          <p className="text-muted-foreground">
-            No Oracle analysis on this finding yet. Run Oracle to get an OPES
-            priority, attack-path classification, analyst brief, and a
-            recommendation narrative.
-          </p>
+          {finding.oracle_gate?.ran === false ? (
+            <p className="text-muted-foreground">
+              <span className="font-medium text-foreground">Delphi only — not deep-analyzed.</span>{' '}
+              {finding.oracle_gate.reasons?.join('; ')}. Oracle analyzes findings that Delphi rates
+              elevated or higher, that have confirmed exploitation, or that sit on a tier 1–2 business
+              application. You can still run it here.
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              No Oracle analysis on this finding yet. Run Oracle to get an OPES
+              priority, attack-path classification, analyst brief, and a
+              recommendation narrative.
+            </p>
+          )}
           <div className="mt-3 flex items-center gap-2">
             <Button size="sm" disabled={busy || !canEnrich} onClick={() => runEnrich(false)}>
               {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 mr-1.5" />}
@@ -1850,7 +1894,7 @@ export default function FindingsPage() {
       } else {
         toast({
           title: 'Oracle enrichment complete',
-          description: `${result.enriched ?? 0} enriched · ${result.skipped_cached ?? 0} cached · ${result.errors ?? 0} errors. Refresh to see updated badges.`,
+          description: `${result.enriched ?? 0} enriched · ${result.skipped_cached ?? 0} cached · ${result.skipped_gate ?? 0} Delphi-only (below the Oracle gate) · ${result.errors ?? 0} errors. Refresh to see updated badges.`,
         });
         // Refresh in place so updated rows show their new OPES badges.
         try {
@@ -1926,9 +1970,12 @@ export default function FindingsPage() {
     })
     .sort((a, b) => {
       if (sortMode === 'opes') {
-        const aRank = opesSortRank[effectivePriority(a)] ?? 5;
-        const bRank = opesSortRank[effectivePriority(b)] ?? 5;
+        const aRank = opesSortRank[displayPriority(a)] ?? 5;
+        const bRank = opesSortRank[displayPriority(b)] ?? 5;
         if (aRank !== bRank) return aRank - bRank;
+        const aDue = a.final_priority_due_at ? Date.parse(a.final_priority_due_at) : Infinity;
+        const bDue = b.final_priority_due_at ? Date.parse(b.final_priority_due_at) : Infinity;
+        if (aDue !== bDue) return aDue - bDue;
         const aScore = a.oracle?.opes_score ?? -1;
         const bScore = b.oracle?.opes_score ?? -1;
         if (aScore !== bScore) return bScore - aScore;
@@ -2008,7 +2055,7 @@ export default function FindingsPage() {
 
   const totalCount = stats?.total || findings.length;
   const origins = Array.from(new Set(findings.map((finding) => finding.detected_by?.trim().toLowerCase()).filter((origin): origin is string => Boolean(origin)))).sort();
-  const visibleColumnCount = 8 + extraColumns.length;
+  const visibleColumnCount = 9 + extraColumns.length;
   const toggleExtraColumn = (column: string) => setExtraColumns((current) => current.includes(column) ? current.filter((item) => item !== column) : [...current, column]);
   const clearFilters = () => {
     setSearchQuery('');
@@ -2247,6 +2294,7 @@ export default function FindingsPage() {
                 <TableHead className="w-[40px]"><Checkbox checked={filteredFindings.length > 0 && selectedFindingIds.size === filteredFindings.length} onCheckedChange={toggleAllFindings} aria-label="Select all" /></TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Exploit proof</TableHead>
+                <TableHead title="Final priority: exploitability × business tier">Priority</TableHead>
                 <TableHead>Severity</TableHead>
                 <TableHead className="min-w-[340px]">Vulnerability</TableHead>
                 <TableHead>Origin</TableHead>
@@ -2285,6 +2333,22 @@ export default function FindingsPage() {
                     <TableCell title={finding.proof_basis || undefined}>
                       <Badge variant="outline" className={proof.color}>{proof.label}</Badge>
                       {finding.proof_basis && <p className="mt-1 max-w-[210px] truncate text-xs text-muted-foreground">{finding.proof_basis}</p>}
+                    </TableCell>
+                    <TableCell title={priorityExplanation(finding)}>
+                      {(() => {
+                        const label = priorityBadgeLabel(displayPriority(finding));
+                        return (
+                          <div className="flex flex-col gap-0.5">
+                            <Badge className={cn('w-fit capitalize', getSeverityBadgeClass(label === 'info' ? 'info' : label))}>{label}</Badge>
+                            {finding.final_priority_due_at && (
+                              <span className="whitespace-nowrap text-[10px] text-muted-foreground">
+                                due {new Date(finding.final_priority_due_at).toLocaleDateString()}
+                              </span>
+                            )}
+                            {finding.cmdb_gap && <span className="whitespace-nowrap text-[10px] text-amber-400">no business app</span>}
+                          </div>
+                        );
+                      })()}
                     </TableCell>
                     <TableCell><Badge className={getSeverityBadgeClass(finding.severity || 'info')}>{finding.severity || 'Unknown'}</Badge></TableCell>
                     <TableCell>
@@ -2334,21 +2398,33 @@ export default function FindingsPage() {
               <div className="flex items-center gap-2 flex-wrap pr-8">
                 {(() => {
                   const priority = selectedFinding
-                    ? effectivePriority(selectedFinding)
+                    ? displayPriority(selectedFinding)
                     : 'info';
                   const label = priorityBadgeLabel(priority);
                   const score = selectedFinding?.oracle?.opes_score;
                   return (
-                    <Badge className={getSeverityBadgeClass(label === 'info' ? 'info' : label)}>
+                    <Badge
+                      className={getSeverityBadgeClass(label === 'info' ? 'info' : label)}
+                      title={selectedFinding ? priorityExplanation(selectedFinding) : undefined}
+                    >
                       {label}
                       {score != null ? ` · OPES ${score.toFixed(1)}` : ''}
                     </Badge>
                   );
                 })()}
+                {selectedFinding?.final_priority_detail?.level && (
+                  <Badge variant="outline" className="font-normal" title={priorityExplanation(selectedFinding)}>
+                    {selectedFinding.final_priority_detail.exploitability} × tier {selectedFinding.final_priority_detail.impact_tier}
+                    {selectedFinding.final_priority_detail.impact_assumed ? ' (assumed)' : ''}
+                    {selectedFinding.final_priority_due_at
+                      ? ` · fix by ${new Date(selectedFinding.final_priority_due_at).toLocaleDateString()}`
+                      : ''}
+                  </Badge>
+                )}
                 {selectedFinding?.oracle?.opes_category &&
                   selectedFinding.severity &&
                   selectedFinding.severity.toLowerCase() !==
-                    priorityBadgeLabel(effectivePriority(selectedFinding)) && (
+                    priorityBadgeLabel(displayPriority(selectedFinding)) && (
                     <Badge variant="outline" className="text-muted-foreground">
                       Scanner: {selectedFinding.severity}
                     </Badge>
@@ -2387,6 +2463,17 @@ export default function FindingsPage() {
                 Review the finding, inspect its evidence, and record analyst decisions.
               </SheetDescription>
             </SheetHeader>
+
+            {/* Analyst view: verdict, attack path with certainty, where to break it,
+                and the exploit's conditions — the summary an analyst acts on. */}
+            {selectedFinding && (
+              <div className="mt-4 mb-6">
+                <AnalystView
+                  findingId={selectedFinding.id}
+                  refreshKey={`${selectedFinding.oracle?.enriched_at ?? ''}|${selectedFinding.final_priority ?? ''}`}
+                />
+              </div>
+            )}
 
             {selectedFinding && <FindingDetailWorkspace
               key={selectedFinding.id}
@@ -2655,6 +2742,12 @@ export default function FindingsPage() {
                   );
                 }}
               />
+              {selectedFinding.oracle && (
+                <VerificationPanel
+                  key={`${selectedFinding.id}-${selectedFinding.oracle.enriched_at ?? ''}`}
+                  findingId={selectedFinding.id}
+                />
+              )}
               </>}
               riskTriage={(reloadReview, onDirtyChange) => <RiskFactorTriagePanel
                 findingId={selectedFinding.id}

@@ -19,8 +19,11 @@ func TestOPES_CVE_2025_55130_TenantContainer(t *testing.T) {
 	in := cve202555130Input()
 	score := Compute(in, DefaultConfig())
 
-	if score.Category != schema.PriorityMedium {
-		t.Errorf("category: got %s, want %s", score.Category, schema.PriorityMedium)
+	// Low, not Medium: a local-only exploit with two unverified blockers.
+	// It reached Medium (5.0) only while OPES weighted asset criticality;
+	// OPES is now exploitability-only and business impact is applied later.
+	if score.Category != schema.PriorityLow {
+		t.Errorf("category: got %s, want %s", score.Category, schema.PriorityLow)
 	}
 	if score.Value < 3.5 || score.Value > 5.5 {
 		t.Errorf("score: got %.2f, want 3.5..5.5 (Low territory)", score.Value)
@@ -303,5 +306,38 @@ func TestExploitationVulnCheckSignals(t *testing.T) {
 	}
 	if got := exploitation(ransomware); got < 9.0 {
 		t.Fatalf("ransomware-associated VulnCheck score = %.1f; want >= 9.0", got)
+	}
+}
+
+// OPES is exploitability-only: asset criticality is reported but never moves
+// the score or explains it (business impact is applied after OPES).
+func TestOPES_AssetCriticalityDoesNotMoveTheScore(t *testing.T) {
+	low := cve202555130Input()
+	high := cve202555130Input()
+	low.Asset.Criticality = schema.CriticalityLow
+	high.Asset.Criticality = schema.CriticalityCritical
+
+	a, b := Compute(low, DefaultConfig()), Compute(high, DefaultConfig())
+	if a.Value != b.Value || a.Category != b.Category {
+		t.Fatalf("criticality moved OPES: low=%.1f/%s critical=%.1f/%s", a.Value, a.Category, b.Value, b.Category)
+	}
+	if a.Components.C == b.Components.C {
+		t.Fatalf("C should still be computed and reported (got %.1f for both)", a.Components.C)
+	}
+	for _, line := range b.TopContributors {
+		if strings.Contains(line, "Asset criticality") {
+			t.Fatalf("unweighted C listed as a top contributor: %q", line)
+		}
+	}
+}
+
+func TestDefaultWeightsSumToOne(t *testing.T) {
+	w := DefaultConfig().Weights
+	sum := w.X + w.P + w.R + w.E + w.C + w.T
+	if sum < 0.999 || sum > 1.001 {
+		t.Fatalf("weights sum to %.3f, want 1.0", sum)
+	}
+	if w.C != 0 {
+		t.Fatalf("C weight = %.2f, want 0 (exploitability only)", w.C)
 	}
 }
