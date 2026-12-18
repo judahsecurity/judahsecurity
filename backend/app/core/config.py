@@ -437,6 +437,13 @@ class Settings(BaseSettings):
     # Below this share of the run's time or spend, only follow-through work
     # (finding follow-ups, chains, deeper investigation) is dispatched. 0 = off.
     AGENT_ENDGAME_FRACTION: float = 0.25
+    # One specialist at a time may send state-changing requests to a host
+    # (host_write_lease.py); others get read-only work or report blocked.
+    AGENT_HOST_WRITE_LEASE: bool = True
+    # A specialist stops as blocked after its first environmental failure
+    # (missing binary, TLS interception, proxy refusal) instead of hunting for
+    # a workaround (fireteam_service.environment_failure).
+    AGENT_STOP_ON_ENVIRONMENT_FAILURE: bool = True
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;
