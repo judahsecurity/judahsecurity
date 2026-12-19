@@ -4,8 +4,10 @@ import { cn } from '@/lib/utils';
 import type { AgentRunLedger } from './RunLedgerPanel';
 import { tr } from '@/i18n';
 
-const TESTED = ['proven_with_evidence', 'proven_unverified', 'negative_with_evidence', 'tested_no_evidence'];
-const AGENT_CONFIRMED = ['proven_with_evidence', 'proven_unverified'];
+const TESTED = ['proven_with_evidence', 'proven_unverified', 'awaiting_verification',
+  'negative_with_evidence', 'tested_no_evidence'];
+// A proven claim waiting for the independent verifier is still the agent's own verdict.
+const AGENT_CONFIRMED = ['proven_with_evidence', 'proven_unverified', 'awaiting_verification'];
 
 export interface FunnelStage {
   key: string;

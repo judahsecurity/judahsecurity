@@ -49,6 +49,7 @@ MISS_REASONS = (
     "interrupted",             # a test started but its run stopped mid-way
     "not_attempted",           # hypotheses existed but nothing was tried
     "found_not_published",     # a hypothesis was proven but no verified finding shipped
+    "awaiting_verification",   # a proven claim with evidence the verifier has not ruled on
     "tested_no_signal",        # tests ran and found nothing (probe/payload gap)
     "false_positive",          # an unexpected finding was published
     "negative_not_evidenced",  # a safe twin was not rejected with evidence
@@ -75,6 +76,8 @@ def miss_reason(*, polarity: str, completed: bool, hypotheses: list[dict],
     states = {str(h.get("state") or "") for h in hypotheses}
     if states & {"proven_with_evidence", "proven_unverified"}:
         return "found_not_published"
+    if "awaiting_verification" in states:
+        return "awaiting_verification"
     if not any(int(h.get("attempts") or 0) > 0 for h in hypotheses):
         for state in ("skipped_by_budget", "blocked", "interrupted"):
             if state in states:

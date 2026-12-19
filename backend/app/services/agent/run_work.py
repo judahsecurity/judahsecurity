@@ -59,6 +59,8 @@ STATE_RETRY = "retry"
 STATE_PROVEN = "proven"
 STATE_KILLED = "killed"
 STATE_PENDING = "pending"
+# v1: a proven claim the independent verifier has not ruled on yet.
+STATE_AWAITING_VERIFICATION = "awaiting_verification"
 RERUNNABLE = {STATE_BLOCKED, STATE_EXHAUSTED}
 
 _lock = threading.RLock()
@@ -98,6 +100,9 @@ def classify(node: Any, graph: Any, *, at: Optional[float] = None) -> str:
     from app.services.agent import penetration_task_graph as ptg
 
     status = node.status
+    if ptg.ledger_status(status, bool(getattr(node, "awaiting_verification", False))) \
+            == ptg.AWAITING_VERIFICATION:
+        return STATE_AWAITING_VERIFICATION
     if status in (ptg.NODE_PROVEN, ptg.NODE_KILLED, ptg.NODE_RUNNING, ptg.NODE_PENDING):
         return status
     if status == ptg.NODE_BLOCKED:

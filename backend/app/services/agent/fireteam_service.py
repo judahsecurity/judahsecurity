@@ -463,6 +463,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             # s9: mass-assignment cells need a plain write and a read-back of
             # the object (record_surface_coverage cites the read-back).
             "replay_http_request",
+            # v1: control + extra-field write with read-backs and restore; its
+            # receipt is the mass_assignment_readback proof.
+            "test_logic_tamper",
             "mutate_captured_request",
             "list_captured_requests",
             "plan_intruder_mutations",
@@ -490,10 +493,13 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "One bounded canary write if the DB is up — do not enable ICS schedules or dump "
             "OT/ICS asset trees. queue_finding_followups(vuln_type='mass_assignment'). "
             "Kill only if fields are readOnly / extra_kwargs or object-level 403. "
-            "A leased business_logic cell with check=mass_assignment is yours: send the "
-            "observed write (or its stubbed-harvest shape) once with one extra privileged "
-            "field and a unique canary value, read the object back, and close the cell "
-            "with record_surface_coverage citing the exchange evidence_id. "
+            "A leased business_logic cell with check=mass_assignment is yours: run "
+            "test_logic_tamper(mode='mass_assignment') on the observed write (or its "
+            "stubbed-harvest shape) with one extra privileged field and a unique canary "
+            "value, plus the GET that reads the object back. It sends the control, the "
+            "tamper and the read-backs, and restores the field. Close the cell with "
+            "record_surface_coverage citing an exchange evidence_id from its steps; on "
+            "proof_confirmed submit vulnerability_class='mass_assignment' with the receipt. "
             "Unauth account lookup: schema security: {} on /api/auth/account/?email= "
             "plus is_staff/role, or compare_requests sibling 401 vs lookup 200/404/500. "
             "One canary email (aegis-enum-canary@example.invalid) — do not spray. "
@@ -570,6 +576,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_curl",
             "execute_browser",
             "scoped_race_assigned",
+            # v1: control vs tampered write, read back from the same state, restored.
+            "test_logic_tamper",
             "record_surface_coverage",
             "update_hypothesis",
             "queue_finding_followups",
@@ -587,7 +595,13 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "Mutate one control at a time. Demonstrate expected vs actual state; "
             "do not complete fraudulent transactions — prove the bypass. "
             "A leased race_condition cell goes through scoped_race_assigned (operator-"
-            "approved action path, observed readback, cleanup template). Close every "
+            "approved action path, observed readback, cleanup template). A price, "
+            "quantity, coupon or state tamper goes through test_logic_tamper(mode='workflow'): "
+            "the observed write and body, the one field to tamper, tamper_value, the GET that "
+            "shows the resulting total/balance/state (readback_url, readback_field) and, for a "
+            "POST that adds something, the request that undoes it (cleanup). On "
+            "proof_confirmed submit vulnerability_class='business_logic' with the receipt. "
+            "Close every "
             "leased cell with record_surface_coverage and the live exchange evidence_id. "
             "If the run refuses the write (\"requires an exact operator-approved path\"), "
             "do not retry it: plan from the observed or stubbed-harvest request shape "
@@ -1197,6 +1211,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "get_notes",
             # n1: removed per run unless the operator granted upload_exec_allowed.
             "test_upload_execution",
+            # v1: repeat a logic tamper with a new value (writes follow the run's rules).
+            "test_logic_tamper",
         ],
         max_iterations=6,
         system_prompt_suffix=(
@@ -1245,7 +1261,7 @@ def operator_granted_tools(tools_manager: Any, tools: Any) -> list[str]:
 SENDS_HTTP_TOOLS = frozenset({
     "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
     "mutate_captured_request", "compare_requests", "probe_observed_input_batch",
-    "scoped_assessment_probe", "scoped_assessment_probe_assigned",
+    "scoped_assessment_probe", "scoped_assessment_probe_assigned", "test_logic_tamper",
 })
 
 

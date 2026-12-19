@@ -572,24 +572,19 @@ class ScriptedSpecialist:
 
 
 def _ledger_rows(brain):
-    """The run ledger's hypothesis rows (action_ledger.latest_run's state rule)."""
+    """The run ledger's hypothesis rows: the status record_hypotheses stores
+    (penetration_task_graph.ledger_status) mapped by latest_run's rule
+    (action_ledger.hypothesis_coverage_state)."""
+    from app.services.agent.action_ledger import hypothesis_coverage_state
+    from app.services.agent.penetration_task_graph import ledger_status
+
     rows = []
     for node in ((brain.task_graph or {}).get("nodes") or {}).values():
-        status = node.get("status")
-        if status == "proven":
-            state = "proven_with_evidence" if node.get("evidence_ids") else "proven_unverified"
-        elif status == "killed":
-            state = "negative_with_evidence" if node.get("evidence_ids") else "tested_no_evidence"
-        elif status == "blocked":
-            state = "blocked"
-        elif status == "running":
-            state = "in_progress"
-        elif status in ("ready", "pending"):
-            state = "not_attempted"
-        else:
-            state = "incomplete"
+        status = ledger_status(str(node.get("status") or "pending"),
+                               bool(node.get("awaiting_verification")))
         rows.append({"id": node.get("id"), "title": node.get("title"),
-                     "specialist": node.get("specialist"), "state": state,
+                     "specialist": node.get("specialist"),
+                     "state": hypothesis_coverage_state(status, node.get("evidence_ids")),
                      "attempts": node.get("attempts", 0),
                      "evidence_ids": node.get("evidence_ids") or []})
     return rows
@@ -686,10 +681,11 @@ async def test_class_lab_twins_through_dispatch_and_scoring(monkeypatch, tmp_pat
     assert (lane, "business_logic", "compare_requests") in script.calls
     assert scored["test_attempted"] and scored["evidence_captured"]
     # The tamper signal is on the cell (in_focus, evidence); the hypothesis node
-    # waits for independent verification, which the ledger shows as attempted
-    # with evidence but not proven. No deterministic validator exists for these
-    # classes, so nothing is published: tested_no_signal, never not_attempted.
-    assert scored["miss_reason"] == "tested_no_signal"
+    # holds a proven claim that waits for independent verification. This plan
+    # submits no tamper receipt, so nothing is published. v1: the ledger says
+    # awaiting_verification, never not_attempted or tested_no_signal (the
+    # receipt plan that reaches verified is in test_v1_logic_verifier.py).
+    assert scored["miss_reason"] == "awaiting_verification"
     assert scored["metrics"]["verified_true_positives"] == 0
 
     cell, scored, _script = results["negative"]

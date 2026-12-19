@@ -96,7 +96,8 @@ python -m local_harness.product_class_benchmark runs/class_lab/corpus.json \
 
 Each failed case carries a `miss_reason` naming the earliest stage that lost
 the bug: `surface_not_reached`, `skipped_by_budget`, `blocked`, `not_attempted`,
-`interrupted`, `found_not_published`, `tested_no_signal`, `false_positive`,
+`interrupted`, `found_not_published`, `awaiting_verification` (a proven claim
+the independent verifier has not ruled on), `tested_no_signal`, `false_positive`,
 `negative_not_evidenced`, or `incomplete_run`. The report totals them per class
 and overall. Use them to tell a coverage gap from a budget gap, a payload gap,
 or a publication-gate gap before tuning the agent.

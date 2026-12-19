@@ -1023,6 +1023,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "request_network_access": self.request_network_access,
             "list_created_records": self.list_created_records,
             "test_upload_execution": self.test_upload_execution,
+            "test_logic_tamper": self.test_logic_tamper,
             "lease_status": self.lease_status,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -2040,6 +2041,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         upload_exec.py; the model picks only the upload form and language.
         """
         from app.services.agent.upload_exec import run_tool
+
+        return await run_tool(self, **kwargs)
+
+    async def test_logic_tamper(self, **kwargs: Any) -> Dict[str, Any]:
+        """Control vs tampered write, each read back from the same state, then restored.
+
+        Business-logic (mode=workflow) and mass-assignment (mode=mass_assignment)
+        proof; see logic_tamper.py. Writes follow the run's write rules.
+        """
+        from app.services.agent.logic_tamper import run_tool
 
         return await run_tool(self, **kwargs)
 
@@ -14669,6 +14680,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         Set vulnerability_class to exposure, sql_injection, xss, authorization,
         ssrf, xxe, command_injection, path_traversal, csrf, known_cve,
         account_enumeration, or one of the quoted-replay classes above.
+        A confirmed test_logic_tamper receipt is submitted as business_logic
+        (mode=workflow) or mass_assignment (mode=mass_assignment); the verifier
+        repeats it with a fresh canary.
         Unsupported classes remain inconclusive. Hunters must not create_finding.
         """
         from app.services.agent.engagement_brain import engagement_brain_from_dict
@@ -16640,6 +16654,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 verification_deferred = True
                 logger.warning("Fireteam verification deferred after %.0fs", verification_window)
             brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            # v1: verdicts moved hypotheses (confirmed -> proven). Re-sync the
+            # graph from the verified brain so the ledger checkpoint records
+            # them, not the pre-verification node states.
+            graph = sync_graph_from_brain(brain)
+            self._engagement_brain = brain.to_dict()
             _checkpoint_task_graph()
         out = {
             # What this wave changed, first and compact, so the planner reacts

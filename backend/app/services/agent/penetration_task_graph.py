@@ -30,6 +30,20 @@ NODE_RETRY = "retry"
 
 _TERMINAL = {NODE_PROVEN, NODE_KILLED}
 
+# v1: ledger/run-work state of a node whose executor returned a proven claim
+# with evidence that the independent verifier has not ruled on yet. The node
+# keeps its scheduler status (ready/retry); only reporting changes, so a
+# claim in hand never reads as "not attempted" or "tested, no signal".
+AWAITING_VERIFICATION = "awaiting_verification"
+_AWAITING_STATUSES = {NODE_READY, NODE_RETRY, NODE_PENDING}
+
+
+def ledger_status(status: str, awaiting_verification: bool) -> str:
+    """The status a run ledger records for a node."""
+    if awaiting_verification and status in _AWAITING_STATUSES:
+        return AWAITING_VERIFICATION
+    return status
+
 
 def _clock() -> float:
     """Wall clock used for leases and delays (tests replace it)."""
@@ -91,6 +105,9 @@ class TaskNode:
     not_before: float = 0.0
     # Operator reruns granted to this node (E65, run_work.py).
     reruns: int = 0
+    # v1: the last executor result was a proven claim with evidence, waiting
+    # for the independent verifier (see AWAITING_VERIFICATION).
+    awaiting_verification: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -161,6 +178,9 @@ class PenetrationTaskGraph:
                 "lease_id": n.lease_id,
                 "lease_deadline": n.lease_deadline,
                 "recovery_required": n.recovery_required,
+                "awaiting_verification": bool(n.awaiting_verification
+                                              and n.status in _AWAITING_STATUSES),
+                "ledger_status": ledger_status(n.status, n.awaiting_verification),
                 "not_before": float(n.not_before or 0.0),
                 "waiting_until": _iso(n.not_before) if is_delayed(n, now) else "",
                 "blocked_reason": n.blocked_reason or (
@@ -254,9 +274,15 @@ def sync_graph_from_brain(brain: Any) -> PenetrationTaskGraph:
 
         if h.status in ("proven", "killed"):
             node.status = _hyp_status_to_node(h.status)
+            node.awaiting_verification = False
         elif node.status in _TERMINAL:
             pass
-        elif h.status == "in_progress" and node.status not in (NODE_RETRY, NODE_RUNNING):
+        elif (h.status == "in_progress" and node.status not in (NODE_RETRY, NODE_RUNNING)
+              and not (node.status == NODE_READY and node.attempts and not node.lease_id)):
+            # v1: a node the graph itself sent back (a proven claim awaiting
+            # verification, a weak-negative re-check) also leaves its hypothesis
+            # in_progress. Turning that ready node into a lease-less "running"
+            # one stranded it: never claimable again, shown as in progress.
             node.status = NODE_RUNNING
 
     # Drop nodes whose hypothesis disappeared (reset).
@@ -769,6 +795,10 @@ def apply_executor_summary(
         else:
             # Discovery/proven claims wait for independent verification.
             node.status, hyp_status = NODE_RETRY, "in_progress"
+        # v1: a proven claim with evidence is reported as awaiting verification
+        # until the verifier rules (independent_verify.apply_verdict).
+        node.awaiting_verification = bool(
+            verdict == "proven" and node.evidence_ids and node.status == NODE_RETRY)
         node.evidence = evidence
         _release_lease(node)
         update_hypothesis(brain, node.id, status=hyp_status, evidence=evidence)

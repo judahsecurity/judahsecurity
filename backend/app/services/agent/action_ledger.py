@@ -11,6 +11,7 @@ import logging
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 
 from app.db.database import SessionLocal
@@ -226,13 +227,36 @@ def record_hypotheses(run_id: str | None, snapshot: dict) -> None:
                 existing[hypothesis_id] = row
             row.title = redact_string(str(item.get("title") or ""))[:240]
             row.specialist = str(item.get("specialist") or "")[:64]
-            row.status = str(item.get("status") or "pending")[:24]
+            from app.services.agent.penetration_task_graph import ledger_status
+
+            row.status = ledger_status(str(item.get("status") or "pending"),
+                                       bool(item.get("awaiting_verification")))[:24]
             row.attempts = max(0, int(item.get("attempts") or 0))
             row.blocked_reason = redact_string(str(item.get("blocked_reason") or ""))[:300]
             refs = item.get("evidence_ids") or []
             row.evidence_ids = [str(ref)[:64] for ref in refs[:16]] if isinstance(refs, list) else []
             row.updated_at = datetime.utcnow()
         db.commit()
+
+
+def hypothesis_coverage_state(status: str, evidence_ids: Any = None, *, partial: bool = False,
+                              budget_stop: bool = False) -> str:
+    """Ledger coverage state of one hypothesis row (also the benchmark's rule)."""
+    if status == "proven":
+        return "proven_with_evidence" if evidence_ids else "proven_unverified"
+    if status == "killed":
+        return "negative_with_evidence" if evidence_ids else "tested_no_evidence"
+    if status == "blocked":
+        return "blocked"
+    if status == "running":
+        return "interrupted" if partial else "in_progress"
+    if status == "awaiting_verification":
+        # v1: a proven claim with evidence the independent verifier has not
+        # ruled on. Neither not_attempted nor tested-without-signal.
+        return "awaiting_verification"
+    if status in ("ready", "pending"):
+        return "skipped_by_budget" if budget_stop else "not_attempted"
+    return "incomplete"
 
 
 def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
@@ -279,19 +303,11 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
     partial_status = row.status in ("partial", "timeout", "cancelled", "error") or deadline_passed
     hypothesis_rows = []
     hypothesis_counts: dict[str, int] = {}
+    budget_stop = partial_status and "budget" in (row.reason or "").lower()
     for hypothesis in hypotheses:
-        if hypothesis.status == "proven":
-            coverage_state = "proven_with_evidence" if hypothesis.evidence_ids else "proven_unverified"
-        elif hypothesis.status == "killed":
-            coverage_state = "negative_with_evidence" if hypothesis.evidence_ids else "tested_no_evidence"
-        elif hypothesis.status == "blocked":
-            coverage_state = "blocked"
-        elif hypothesis.status == "running":
-            coverage_state = "interrupted" if partial_status else "in_progress"
-        elif hypothesis.status in ("ready", "pending"):
-            coverage_state = "skipped_by_budget" if partial_status and "budget" in (row.reason or "").lower() else "not_attempted"
-        else:
-            coverage_state = "incomplete"
+        coverage_state = hypothesis_coverage_state(
+            hypothesis.status, hypothesis.evidence_ids, partial=partial_status,
+            budget_stop=budget_stop)
         hypothesis_counts[coverage_state] = hypothesis_counts.get(coverage_state, 0) + 1
         hypothesis_rows.append({
             "id": hypothesis.hypothesis_id, "title": hypothesis.title,

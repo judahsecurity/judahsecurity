@@ -49,6 +49,7 @@ function statusStyle(state: string) {
   if (state === 'proven_with_evidence') return { label: tr('trustBoundaryMap.provenEvidence'), color: TRUST_COLORS.green };
   if (state === 'negative_with_evidence') return { label: tr('trustBoundaryMap.testedNegative'), color: TRUST_COLORS.blue };
   if (state === 'proven_unverified') return { label: tr('trustBoundaryMap.claimedUnverified'), color: TRUST_COLORS.yellow };
+  if (state === 'awaiting_verification') return { label: tr('trustBoundaryMap.awaitingVerification'), color: TRUST_COLORS.purple };
   if (state === 'tested_no_evidence') return { label: tr('trustBoundaryMap.testedNoEvidence'), color: TRUST_COLORS.yellow };
   if (state === 'in_progress') return { label: 'testing', color: TRUST_COLORS.orange };
   if (state === 'blocked' || state === 'interrupted') return { label: state, color: TRUST_COLORS.salmon };

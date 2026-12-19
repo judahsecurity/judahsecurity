@@ -9,8 +9,10 @@
   "pending_upstream": {},
   "classes": {
     "account_enumeration": {
-      "proof_kinds": [],
-      "confirmable": false,
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
       "severity_cap": null,
       "coverage_classes": []
     },
@@ -26,6 +28,25 @@
       "coverage_classes": [
         "authz"
       ]
+    },
+    "business_logic": {
+      "proof_kinds": [
+        "logic_tamper",
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": [
+        "business_logic"
+      ]
+    },
+    "cache_poisoning": {
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
     },
     "client_prototype_pollution": {
       "proof_kinds": [
@@ -96,6 +117,14 @@
         "csrf"
       ]
     },
+    "deserialization": {
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "dom_open_redirect": {
       "proof_kinds": [
         "scoped_browser_client"
@@ -110,6 +139,14 @@
       "proof_kinds": [
         "public_directory_index",
         "response_match"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
+    "host_header": {
+      "proof_kinds": [
+        "quoted_replay"
       ],
       "confirmable": true,
       "severity_cap": null,
@@ -134,6 +171,23 @@
         "js_dependency_review"
       ]
     },
+    "llm_injection": {
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
+    "mass_assignment": {
+      "proof_kinds": [
+        "mass_assignment_readback",
+        "state_change"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "missing_hsts": {
       "proof_kinds": [
         "hygiene_recheck"
@@ -151,6 +205,14 @@
       "coverage_classes": [
         "nosql"
       ]
+    },
+    "oauth": {
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
     },
     "open_redirect": {
       "proof_kinds": [
@@ -181,6 +243,14 @@
         "path_traversal"
       ]
     },
+    "pii_exposure": {
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "race_condition": {
       "proof_kinds": [
         "scoped_race_overrun"
@@ -190,6 +260,14 @@
       "coverage_classes": [
         "race_condition"
       ]
+    },
+    "request_smuggling": {
+      "proof_kinds": [
+        "quoted_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
     },
     "request_url_override": {
       "proof_kinds": [
@@ -219,7 +297,8 @@
     },
     "ssrf": {
       "proof_kinds": [
-        "oob_callback"
+        "oob_callback",
+        "quoted_replay"
       ],
       "confirmable": true,
       "severity_cap": null,
@@ -237,6 +316,14 @@
       "coverage_classes": [
         "ssti"
       ]
+    },
+    "upload_execution": {
+      "proof_kinds": [
+        "upload_exec"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
     },
     "xss": {
       "proof_kinds": [
@@ -257,7 +344,8 @@
     },
     "xxe": {
       "proof_kinds": [
-        "oob_callback"
+        "oob_callback",
+        "quoted_replay"
       ],
       "confirmable": true,
       "severity_cap": null,
@@ -268,7 +356,7 @@
   },
   "coverage_to_class": {
     "authz": "authorization",
-    "business_logic": null,
+    "business_logic": "business_logic",
     "client_prototype_pollution": "client_prototype_pollution",
     "client_template_injection": "client_template_injection",
     "command_injection": "command_injection",

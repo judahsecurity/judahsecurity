@@ -757,6 +757,12 @@ class Settings(BaseSettings):
     # attack and control whose responses differ on hunter-declared quotes.
     # Fails closed on any missing piece; severity capped at high.
     AGENT_GENERIC_REPLAY_PROOF: bool = True
+    # v1: business-logic (logic_tamper) and mass-assignment
+    # (mass_assignment_readback) proof through test_logic_tamper and its
+    # scripted verifier (logic_tamper.py). Writes follow the run's write rules;
+    # fails closed; severity capped at high. Off: the tool refuses and both
+    # proof kinds are refused, so these claims stay inconclusive as before.
+    AGENT_LOGIC_TAMPER_PROOF: bool = True
     # Tool results carry a digest of the engagement state instead of the whole
     # brain, and sandbox results stay valid JSON within the output limit with
     # large stdout spilled to evidence (compact_results.py).

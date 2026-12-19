@@ -64,7 +64,14 @@ PROOFS_BY_CLASS = {
     # Classes with no mechanism-specific validator: confirmable only by the
     # generic quoted replay (recorded attack + control, fresh replays, quotes
     # in the attack response only). Severity is capped at high.
-    "business_logic": frozenset({"quoted_replay"}),
+    # v1: business_logic also has logic_tamper (logic_tamper.py): a recorded
+    # control and tampered write, each read back from the same starting
+    # state; the verifier repeats it with a fresh canary and restores.
+    "business_logic": frozenset({"quoted_replay", "logic_tamper"}),
+    # v1: a write with one field the observed request never sends, read back
+    # with the sent value (mass_assignment_readback, logic_tamper.py). A
+    # cross-identity canary write keeps the state_change proof.
+    "mass_assignment": frozenset({"mass_assignment_readback", "state_change"}),
     "request_smuggling": frozenset({"quoted_replay"}),
     "cache_poisoning": frozenset({"quoted_replay"}),
     "host_header": frozenset({"quoted_replay"}),
@@ -122,6 +129,11 @@ _CLAIM_PATTERNS = (
     ("path_traversal", r"\bpath traversal\b|\bdirectory traversal\b|\bLFI\b|local file inclusion"),
     ("csrf", r"\bCSRF\b|cross[ -]?site request forgery"),
     ("account_enumeration", r"\baccount enumeration\b|\buser enumeration\b"),
+    # v1: before authorization, so an unqualified mass-assignment claim takes
+    # its own proof; "mass assignment" stays in the authorization pattern so an
+    # explicit authorization class that mentions it is not a conflict.
+    ("mass_assignment", r"\bmass[ -]assign(?:ment|able|ed)\b|\bBOPLA\b|"
+     r"\bobject property level authori[sz]ation\b"),
     ("authorization", r"\bIDOR\b|\bBOLA\b|\b(?:unauthorized|unauthenticated)\b.{0,50}"
      r"\b(?:mutation|write|update|change|access|action|request|operation)\b|"
      r"\bauthori[sz]ation bypass\b|\bauthentication bypass\b|\bcross[ -]?(?:tenant|user)\b|"
@@ -180,6 +192,11 @@ def proof_kind_allowed(candidate, kind: str) -> tuple[bool, str]:
 
         if not _generic_enabled():
             return False, "Generic quoted-replay proof is disabled; keep this candidate inconclusive"
+    if kind in ("logic_tamper", "mass_assignment_readback"):
+        from app.services.agent.logic_tamper import enabled as _tamper_enabled
+
+        if not _tamper_enabled():
+            return False, "Logic-tamper proof is disabled; keep this candidate inconclusive"
     if kind not in PROOFS_BY_CLASS[claim_class]:
         return False, f"{kind or 'Missing proof'} cannot confirm {claim_class}; use a class-specific validator"
     return True, ""
@@ -327,6 +344,10 @@ def validate_proof(
         return True, ""
     if kind == "upload_exec":
         return _validate_upload_exec(store, candidate, proof, evidence_ids)
+    if kind in ("logic_tamper", "mass_assignment_readback"):
+        from app.services.agent.logic_tamper import proof_valid as _tamper_valid
+
+        return _tamper_valid(store, candidate, proof, evidence_ids)
     if kind == "quoted_replay":
         from app.services.agent.generic_replay_proof import quoted_replay_valid
 
