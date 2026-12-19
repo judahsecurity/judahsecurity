@@ -47,8 +47,12 @@ _CWE_CLASS = {
     "79": ("xss", "xss"),
     "918": ("ssrf", "ssrf"),
     "611": ("xxe", "server_injection"),
-    "502": ("deserialization", "injection"),
-    "601": ("open_redirect", "spa_client"),
+    # v4: deserialization is a server-side sink (deepen, the server_injection
+    # role); a server-side redirect is the open_redirect class, whose cells
+    # go to injection (scoped_response_probe_assigned). A client-side
+    # redirect sink is dom_open_redirect for spa_client (lead_class).
+    "502": ("deserialization", "server_injection"),
+    "601": ("open_redirect", "injection"),
     "352": ("csrf", "auth_logic"),
     "639": ("idor", "api_authz"),
     "284": ("access_control", "api_authz"),
@@ -71,8 +75,8 @@ _KEYWORD_CLASS = (
     (r"path-traversal|traversal|directory", ("path_traversal", "server_injection")),
     (r"ssrf|request-forgery|urlopen", ("ssrf", "ssrf")),
     (r"xxe|xml", ("xxe", "server_injection")),
-    (r"pickle|deserial|yaml\.load|marshal", ("deserialization", "injection")),
-    (r"redirect", ("open_redirect", "spa_client")),
+    (r"pickle|deserial|yaml\.load|marshal", ("deserialization", "server_injection")),
+    (r"redirect", ("open_redirect", "injection")),
     (r"csrf", ("csrf", "auth_logic")),
     (r"jwt|signature", ("jwt", "auth_logic")),
     (r"auth|permission|authoriz|idor|owner", ("access_control", "api_authz")),
@@ -212,15 +216,27 @@ def parse_semgrep(data: Dict[str, Any], source_dir: str) -> List[Dict[str, Any]]
     return leads
 
 
+# A redirect sink in client code (location assignment, window.open, a DOM
+# rule) is the client-side class, which spa_client proves in a browser.
+_CLIENT_REDIRECT = re.compile(
+    r"\bdom\b|dom[-_]|window\.location|location\.(?:href|assign|replace)|window\.open"
+    r"|client[-_]side|\.(?:jsx|tsx|vue|svelte|html?)\b")
+
+
 def lead_class(lead: Dict[str, Any]) -> tuple[str, str]:
+    mapped: tuple[str, str] | None = None
     for cwe in lead.get("cwe_ids") or []:
         if str(cwe) in _CWE_CLASS:
-            return _CWE_CLASS[str(cwe)]
+            mapped = _CWE_CLASS[str(cwe)]
+            break
     blob = f"{lead.get('rule_id', '')} {lead.get('message', '')}".lower()
-    for pattern, mapped in _KEYWORD_CLASS:
-        if re.search(pattern, blob):
-            return mapped
-    return "unclassified", "vuln_triage"
+    if mapped is None:
+        mapped = next((route for pattern, route in _KEYWORD_CLASS if re.search(pattern, blob)),
+                      ("unclassified", "vuln_triage"))
+    if mapped[0] == "open_redirect" and _CLIENT_REDIRECT.search(
+            f"{blob} {lead.get('path', '')} {lead.get('snippet', '')}".lower()):
+        return "dom_open_redirect", "spa_client"
+    return mapped
 
 
 def route_hint(source_dir: str, path: str, line: int, *, window: int = 80) -> str:

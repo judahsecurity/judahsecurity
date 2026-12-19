@@ -12772,8 +12772,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         exchange.update(_shaping_provenance(resp))
         if map_traffic:
+            # v4: an exchange made for a hypothesis, a coverage cell or a
+            # verifier run is the agent's own test traffic. It still maps the
+            # operation, but its identity is not an observer of it: a
+            # specialist replaying A's request as B must not make B an owner
+            # (which gave A a pointless matrix cell with B as baseline, and B
+            # operation-review cells for every parameter).
+            test_traffic = bool(hypothesis_id or coverage_cell_id or run)
             await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
-                                               identity=label, source="http_exchange")
+                                               identity=None if test_traffic else label,
+                                               source="http_exchange")
         if resp.status_code in (400, 422):
             # k2: a real validation error names parameters the operation accepts.
             from app.services.agent.stubbed_harvest import (
@@ -13391,6 +13399,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "phase": out["phase"], "target": out["target"],
             "suggested_specialists": out["suggested_specialists"],
             "hypothesis_planning": out["hypothesis_planning"],
+            # v4: the follow-up planner's status is small and the caller
+            # reads it; the compact view used to drop it with the big fields.
+            "followup_planning": out["followup_planning"],
             "parameter_coverage": out["parameter_coverage"],
             "js_coverage": out["js_coverage"],
             "task_graph_prompt": out["task_graph_prompt"][:2000],
@@ -14296,9 +14307,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             return {"success": False, "error": "no_target",
                     "output": "No in-scope assessment target to hunt."}
 
-        specialists = [s for s in getattr(settings, "AGENT_HUNT_SPECIALISTS",
+        specialists = [s.strip() for s in getattr(settings, "AGENT_HUNT_SPECIALISTS",
                        "sqli,xss,ssrf,injection,server_injection,auth_logic,business_logic,"
-                       "api_authz,spa_client,explorer").split(",") if s.strip()]
+                       "api_authz,spa_client,graphql_api,file_upload,saml_sso,agent_tools,"
+                       "explorer").split(",") if s.strip()]
         from app.services.agent.custom_probe import custom_probe_mode
         if not (custom_probe_mode() == "isolated"
                 and getattr(settings, "AGENT_SANDBOX_SHELL", False)):

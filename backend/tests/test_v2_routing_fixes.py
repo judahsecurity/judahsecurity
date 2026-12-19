@@ -56,14 +56,16 @@ def test_routing_table_after_v2():
     assert specialist_for_class("xxe") == "server_injection"
     assert specialist_for_class("graphql") == "graphql_api"
     assert specialist_for_class("authz") == "api_authz"
-    for klass in ("csrf", "oauth", "saml_sso"):
-        assert specialist_for_class(klass) == "auth_logic"
+    assert specialist_for_class("csrf") == "auth_logic"
+    # v4: OAuth/SAML cells go to the SSO lane (test_v4_routing_cleanup).
+    for klass in ("oauth", "saml_sso"):
+        assert specialist_for_class(klass) == "saml_sso"
     brain = EngagementBrain(target=BASE)
     assert _specialist_for("authorization", "", brain) == "api_authz"
     for klass in ("jwt", "websocket", "auth"):
         assert _specialist_for(klass, "", brain) == "auth_logic"
-    # Unchanged by v2.
-    assert specialist_for_class("cors") == "injection"
+    # v4: cors moved to api_authz (test_v4_routing_cleanup).
+    assert specialist_for_class("cors") == "api_authz"
     assert specialist_for_class("ssti") == "server_injection"
 
 
@@ -104,6 +106,11 @@ EXTRA_CLASS_TOOLS = {
     "websocket": {"compare_requests"},
     "xxe": {"scoped_xml_entity_assigned", "inband_xxe_probe", "transport_variant_probe"},
     "csrf": {"scoped_csrf_assigned"},
+    # v4: evidence-opened oauth/saml_sso lead cells are re-sent and tampered
+    # from the lead's exchange; cors cells use the credentialed-origin probe.
+    "oauth": {"replay_http_request", "list_captured_requests", "mutate_captured_request"},
+    "saml_sso": {"replay_http_request", "list_captured_requests", "test_saml_sso"},
+    "cors": {"scoped_cors_probe_assigned"},
 }
 
 
@@ -544,8 +551,10 @@ class TwinSpecialist(ScriptedSpecialist):
             ran = text.count('"ok"') - text.count("too many attempts")
             status = "in_focus" if ran >= 8 else "tested_clean"
         elif kind == "authz" and cell.get("identity") == OBSERVER:
-            # The observing identity's own request: the matrix only adds this
-            # cell because the specialists' replays as B were observed too.
+            # The observing identity's own request. Before v4 the matrix added
+            # this cell because the specialist's replays as B counted as
+            # observations; v4 excludes test traffic, so it is no longer opened
+            # (test_v4_routing_cleanup asserts that).
             status, reason = "skipped", "actor is the operation's original observer (owner)"
         elif kind == "authz":
             actor = cell.get("identity") or "anonymous"

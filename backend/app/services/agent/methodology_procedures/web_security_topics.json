@@ -74,7 +74,8 @@
       "path_traversal"
     ],
     "methodology_ids": [
-      "file_path_traversal"
+      "file_path_traversal",
+      "server_side_injection"
     ],
     "steps": [
       "Locate an observed file or path parameter and establish the normal file response.",
@@ -106,7 +107,7 @@
       "command_injection"
     ],
     "methodology_ids": [
-      "param_injection"
+      "server_side_injection"
     ],
     "steps": [
       "Identify an input plausibly passed to a server command and capture its normal result.",
@@ -358,7 +359,7 @@
       "nosql"
     ],
     "methodology_ids": [
-      "param_injection"
+      "server_side_injection"
     ],
     "steps": [
       "Find an observed structured filter or search input and capture normal behavior.",
@@ -721,7 +722,7 @@
       "ssti"
     ],
     "methodology_ids": [
-      "param_injection"
+      "server_side_injection"
     ],
     "steps": [
       "Identify an observed input rendered by a server template and establish literal output.",

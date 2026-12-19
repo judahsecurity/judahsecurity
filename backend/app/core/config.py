@@ -807,8 +807,13 @@ class Settings(BaseSettings):
     AGENT_HUNT_TURN_RESERVE_SECONDS: int = 600  # left for the pipeline and the report
     # spa_client covers client-side classes (template injection, DOM sinks,
     # prototype pollution, vulnerable JS libraries) that no other hunt worker can.
+    # v4: plus every attack lane coverage cells route to (graphql_api,
+    # file_upload, saml_sso, agent_tools). The hunt stays bounded by
+    # AGENT_HUNT_WORKERS, AGENT_HUNT_MAX_INTENTS and its rounds and spend;
+    # more names only widen what the planner may assign.
     AGENT_HUNT_SPECIALISTS: str = ("sqli,xss,ssrf,injection,server_injection,"
-                                   "auth_logic,business_logic,api_authz,spa_client,explorer")
+                                   "auth_logic,business_logic,api_authz,spa_client,"
+                                   "graphql_api,file_upload,saml_sso,agent_tools,explorer")
     AGENT_CRAWL_NOVELTY_STOP: bool = False
     AGENT_CRAWL_NOVELTY_PATIENCE: int = 3
     AGENT_CRAWL_NOVELTY_MIN_PAGES: int = 4

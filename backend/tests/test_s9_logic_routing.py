@@ -70,8 +70,10 @@ def test_class_routing_table():
     assert specialist_for_class("race_condition") == "business_logic"
     # Session and token classes stay with auth_logic. v2: object/function-level
     # authz (and the identity matrix) moved to api_authz (test_v2_routing_fixes).
-    for klass in ("csrf", "oauth", "saml_sso"):
-        assert specialist_for_class(klass) == "auth_logic"
+    assert specialist_for_class("csrf") == "auth_logic"
+    # v4: OAuth/SAML go to the SSO lane (test_v4_routing_cleanup).
+    for klass in ("oauth", "saml_sso"):
+        assert specialist_for_class(klass) == "saml_sso"
     assert specialist_for_class("authz") == "api_authz"
     brain = EngagementBrain(target=BASE)
     assert _specialist_for("business_logic", "", brain, check=MASS_ASSIGNMENT_CHECK) == "api_authz"

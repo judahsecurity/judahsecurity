@@ -584,8 +584,102 @@ async def replay_open_cells(manager: Any, limit: Optional[int] = None) -> Dict[s
         brain = _brain(manager)
         if apply_role_mismatch(brain):
             manager._engagement_brain = brain.to_dict()
+    try:
+        fed = feed_operation_verdicts(manager)
+    except Exception:
+        logger.debug("identity matrix verdict feed failed", exc_info=True)
+        fed = []
+    if fed:
+        summary["verdicts"] = fed
     return summary
 
 
-__all__ = ["deny_signature", "enabled", "find_baseline", "leaked_fields", "private_values",
-           "replay_cell", "replay_open_cells", "write_refusal"]
+def _replay_denied(cell: Dict[str, Any]) -> bool:
+    replay = cell.get("matrix_replay") or {}
+    return (cell.get("status") == "tested_clean" and replay.get("outcome") == "denied"
+            and bool(replay.get("actor_evidence_id")))
+
+
+def feed_operation_verdicts(manager: Any) -> List[str]:
+    """Give the operation hypothesis the verdict its replay-closed matrix cells reached.
+
+    The replay closes a matrix cell ``tested_clean`` on a clean deny, but the
+    ``operation-<id>`` hypothesis those cells belong to only learns verdicts
+    from a specialist report, so a negative closed by replay alone stayed "not
+    attempted" (the benchmark scored it ``negative_not_evidenced``). Here the
+    clean replays are folded in as one evidence-backed negative, through the
+    graph's own ``apply_executor_summary`` (weak-negative re-check included),
+    and only when:
+
+    * every matrix cell of the hypothesis is closed (``tested_clean`` or
+      ``skipped`` with its reason), none carries a signal (``in_focus``,
+      ``finding``, a candidate), and at least one was closed by a replay deny;
+    * the graph node is the hypothesis's own, not terminal and not leased;
+    * the replay results were not fed before (``matrix_verdict_fed`` on the
+      cells), so a weak-negative re-check is not undone by feeding the same
+      receipts twice.
+
+    Returns the hypothesis ids that received a verdict.
+    """
+    from app.services.agent.identity_matrix import SOURCE
+    from app.services.agent.penetration_task_graph import (
+        _TERMINAL,
+        ExecutorSummary,
+        apply_executor_summary,
+        sync_graph_from_brain,
+    )
+
+    brain = _brain(manager)
+    by_hypothesis: Dict[str, List[Dict[str, Any]]] = {}
+    for cell in getattr(brain, "coverage_cells", None) or []:
+        if isinstance(cell, dict) and cell.get("source") == SOURCE and cell.get("hypothesis_id"):
+            by_hypothesis.setdefault(_text(cell["hypothesis_id"]), []).append(cell)
+    ready: Dict[str, List[Dict[str, Any]]] = {}
+    for hypothesis_id, cells in by_hypothesis.items():
+        if any(cell.get("status") not in ("tested_clean", "skipped") or cell.get("candidate_id")
+               or cell.get("finding_id") for cell in cells):
+            continue
+        denied = [cell for cell in cells if _replay_denied(cell)]
+        if denied and not all(cell.get("matrix_verdict_fed") for cell in denied):
+            ready[hypothesis_id] = denied
+    if not ready:
+        return []
+    graph = sync_graph_from_brain(brain)
+    fed: List[str] = []
+    for hypothesis_id, denied in ready.items():
+        node = graph.nodes.get(hypothesis_id)
+        if node is None or node.status in _TERMINAL or node.lease_id:
+            continue
+        evidence_ids: List[str] = []
+        lines: List[str] = []
+        for cell in denied:
+            replay = cell["matrix_replay"]
+            evidence_ids += [_text(replay.get("baseline_evidence_id")),
+                             _text(replay.get("actor_evidence_id"))]
+            lines.append(f"{replay.get('baseline_identity') or cell.get('matrix_baseline_identity')} "
+                         f"{replay.get('baseline_status')} vs {cell.get('identity')} "
+                         f"{replay.get('actor_status')} (denied)")
+        evidence_ids = [e for e in dict.fromkeys(evidence_ids) if e]
+        evidence = (f"Identity matrix replay on {denied[0].get('method')} {denied[0].get('path')}: "
+                    + "; ".join(lines))[:2000]
+        apply_executor_summary(graph, brain, ExecutorSummary(
+            specialist=node.specialist, hypothesis_ids=[hypothesis_id], verdict="killed",
+            evidence=evidence, tools_run=["compare_requests"],
+            summary="identity matrix replay: every actor denied",
+            hypothesis_results=[{"hypothesis_id": hypothesis_id, "verdict": "killed",
+                                 "evidence_ids": evidence_ids, "evidence": evidence}],
+            assigned_hypothesis_id=hypothesis_id, stop_reason="done"))
+        # update_hypothesis may rebuild the cell ledger: mark by id.
+        fed_ids = {cell.get("id") for cell in denied}
+        for cell in brain.coverage_cells:
+            if isinstance(cell, dict) and cell.get("id") in fed_ids:
+                cell["matrix_verdict_fed"] = True
+        fed.append(hypothesis_id)
+    if fed:
+        manager._engagement_brain = brain.to_dict()
+    return fed
+
+
+__all__ = ["deny_signature", "enabled", "feed_operation_verdicts", "find_baseline",
+           "leaked_fields", "private_values", "replay_cell", "replay_open_cells",
+           "write_refusal"]

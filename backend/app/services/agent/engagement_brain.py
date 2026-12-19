@@ -279,12 +279,22 @@ _HUNT_CARDS: Dict[str, Dict[str, str]] = {
         "priority": "high",
     },
     "sqli": {
-        "title": "SQLi/SSTI/command injection on mapped params",
-        "assumption": "Query/body params (including login username/password) are unsafely interpolated into queries/templates/shell",
-        "test": "Test assigned observed inputs, including search/filter and captured login fields, with repeated error/boolean/time controls; sqlmap/commix only on anomalous hits",
-        "pass_criteria": "Error/time/boolean differential or template/command impact with a concrete param",
+        "title": "SQL injection on mapped params",
+        "assumption": "Query/body params (including login username/password) are unsafely interpolated into database queries",
+        "test": "Test assigned observed inputs, including search/filter and captured login fields, with repeated error/boolean/time controls; sqlmap only on anomalous hits",
+        "pass_criteria": "Error/time/boolean differential with a concrete param",
         "kill_criteria": "No anomalous responses after disciplined probes and one blocked-probe rewrite",
         "specialist": "sqli",
+        "priority": "high",
+    },
+    # v4: the server-side classes every observed input gets (s7 baseline).
+    "server_injection": {
+        "title": "Server-side injection on observed inputs (SSTI/command/traversal/NoSQL)",
+        "assumption": "An observed query/form/body input reaches a template, shell, file path or NoSQL operator",
+        "test": "scoped_injection_probe_assigned on leased ssti/command_injection/path_traversal/nosql cells: inert control, then computed arithmetic, a known file signature or the operator differential",
+        "pass_criteria": "Computed product or file signature only in the probe response, body differs from control",
+        "kill_criteria": "Control and probes match, or only errors/reflection/status differ",
+        "specialist": "server_injection",
         "priority": "high",
     },
     "ssrf": {

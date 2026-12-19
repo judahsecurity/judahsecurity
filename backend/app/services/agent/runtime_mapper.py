@@ -137,7 +137,8 @@ def normalize_request(
             operation=operation,
             parameters=sorted(parameters | extra),
             content_type=content_type[:100],
-            identities=[identity],
+            # v4: no identity = agent test traffic, not an observation.
+            identities=[identity] if identity else [],
             sources=[source],
             request_content_type=content_type.split(";", 1)[0][:100] if content_type else "",
             fidelity=("truncated_body:" if truncated else "") + fidelity,
