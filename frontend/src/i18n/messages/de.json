@@ -1246,6 +1246,7 @@
   "trustBoundaryMap.provenEvidence": "nachgewiesen · Beleg",
   "trustBoundaryMap.testedNegative": "getestet · negativ",
   "trustBoundaryMap.claimedUnverified": "behauptet · unbestätigt",
+  "trustBoundaryMap.awaitingVerification": "behauptet · wartet auf Prüfung",
   "trustBoundaryMap.testedNoEvidence": "getestet · ohne Beleg",
   "trustBoundaryMap.notAttemptedBudget": "nicht versucht · Budget",
   "common.notAttempted": "nicht versucht",

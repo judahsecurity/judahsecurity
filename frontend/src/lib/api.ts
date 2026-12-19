@@ -1222,7 +1222,7 @@ export interface AgentRunWorkItem {
   priority: string;
   status: string;
   state: 'blocked' | 'exhausted' | 'waiting_dependency' | 'delayed' | 'ready' | 'running' | 'retry'
-    | 'proven' | 'killed' | 'pending';
+    | 'proven' | 'killed' | 'pending' | 'awaiting_verification';
   attempts: number;
   max_attempts: number;
   reruns: number;

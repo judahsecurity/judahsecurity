@@ -897,6 +897,9 @@ def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> 
         "for a canary file retrieved and executed in the browser. Use the exact value aegis-verify-<candidate nonce>. "
         "upload_exec {kind, hunter_artifact_id, artifact_id} for server-side upload execution: run "
         "test_upload_execution yourself (operator grant only) and cite its receipt. "
+        "logic_tamper (business_logic) or mass_assignment_readback (mass_assignment) "
+        "{kind, hunter_artifact_id, artifact_id}: run test_logic_tamper yourself with a new "
+        "tamper value and cite its receipt. "
         "Anonymous writes must be explicitly claimed as unauthenticated; named actors require "
         "a distinct verified owner readback. Cleanup is mandatory. "
         "No body/schema/version alone proves authorization or mass assignment. "
@@ -1007,6 +1010,7 @@ async def run_independent_verifiers(
                 _verify_scoped_csrf_candidate,
                 _verify_scoped_jwt_candidate,
                 _verify_upload_exec_candidate,
+                _verify_logic_tamper_candidate,
             ):
                 replayed = await scoped(tools_manager, cand, run)
                 if replayed is not None:
@@ -1699,6 +1703,15 @@ async def _verify_upload_exec_candidate(
 ) -> Optional[Dict[str, Any]]:
     """Repeat an upload-execution canary with fresh operands (n1)."""
     from app.services.agent.upload_exec import verify_candidate
+
+    return await verify_candidate(tools_manager, cand, run)
+
+
+async def _verify_logic_tamper_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Repeat a business-logic or mass-assignment tamper with a fresh canary (v1)."""
+    from app.services.agent.logic_tamper import verify_candidate
 
     return await verify_candidate(tools_manager, cand, run)
 
@@ -2596,6 +2609,21 @@ def apply_verdict(
     if cand.hypothesis_id and verdict == "confirmed":
         from app.services.agent.engagement_brain import update_hypothesis
         update_hypothesis(brain, cand.hypothesis_id, status="proven", evidence=evidence)
+    # v1: the verifier has ruled, so the hunter's claim no longer awaits it.
+    node = ((brain.task_graph or {}).get("nodes") or {}).get(cand.hypothesis_id) \
+        if cand.hypothesis_id else None
+    if isinstance(node, dict):
+        if verdict == "confirmed":
+            # Proven by the verifier: the node carries the verified evidence
+            # (the ledger then reads proven_with_evidence, not proven_unverified).
+            node["status"] = "proven"
+            node["awaiting_verification"] = False
+            node["evidence_ids"] = list(dict.fromkeys(
+                [*(node.get("evidence_ids") or []), *cand.evidence_ids]))[:50]
+        elif node.get("awaiting_verification"):
+            node["awaiting_verification"] = False
+            node["last_failure"] = (f"Independent verification {verdict}: "
+                                    + (cand.verifier_summary or "")[:400])[:500]
     for cell in brain.authorization_matrix:
         if cell.get('hypothesis_id') != cand.hypothesis_id:
             continue

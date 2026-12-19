@@ -1246,6 +1246,7 @@
   "trustBoundaryMap.provenEvidence": "証明済み · 証拠",
   "trustBoundaryMap.testedNegative": "テスト済み · 陰性",
   "trustBoundaryMap.claimedUnverified": "主張のみ · 未検証",
+  "trustBoundaryMap.awaitingVerification": "主張あり · 検証待ち",
   "trustBoundaryMap.testedNoEvidence": "テスト済み · 証拠なし",
   "trustBoundaryMap.notAttemptedBudget": "未試行 · 予算",
   "common.notAttempted": "未試行",

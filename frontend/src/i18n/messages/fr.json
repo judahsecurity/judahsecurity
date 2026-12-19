@@ -1246,6 +1246,7 @@
   "trustBoundaryMap.provenEvidence": "prouvé · preuve",
   "trustBoundaryMap.testedNegative": "testé · négatif",
   "trustBoundaryMap.claimedUnverified": "revendiqué · non vérifié",
+  "trustBoundaryMap.awaitingVerification": "revendiqué · en attente de vérification",
   "trustBoundaryMap.testedNoEvidence": "testé · sans preuve",
   "trustBoundaryMap.notAttemptedBudget": "non tenté · budget",
   "common.notAttempted": "non tenté",

@@ -68,7 +68,7 @@ COVERAGE_TO_PROOF = {
     "oauth": None,
     "saml_sso": None,
     "llm_ai": None,
-    "business_logic": None,
+    "business_logic": "business_logic",
     "dom_open_redirect": "dom_open_redirect",
     "dom_link_manipulation": None,
     "dom_data_manipulation": None,

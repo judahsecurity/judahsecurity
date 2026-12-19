@@ -65,7 +65,7 @@ COVERAGE_TO_PROOF = {
     "authz": "authorization", "xxe": "xxe", "prototype_pollution": None, "csrf": "csrf",
     "race_condition": "race_condition", "cors": "cors", "graphql": None,
     "file_upload": None, "oauth": None, "saml_sso": None, "llm_ai": None,
-    "business_logic": None, "dom_open_redirect": "dom_open_redirect",
+    "business_logic": "business_logic", "dom_open_redirect": "dom_open_redirect",
     "dom_link_manipulation": None, "dom_data_manipulation": None,
     "request_url_override": None, "client_template_injection": "client_template_injection",
     "client_prototype_pollution": "client_prototype_pollution",

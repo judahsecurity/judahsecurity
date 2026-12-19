@@ -170,6 +170,7 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
     failed = 0
     planner_failures = 0
     specialists: set = set()
+    hypothesis_status: Dict[str, int] = {}
     if run_ids:
         for tool, event, count in (db.query(AgentActionReceipt.tool_name, AgentActionReceipt.event,
                                             func.count(AgentActionReceipt.id))
@@ -191,6 +192,13 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
                         .filter(AgentHypothesisCoverage.run_id.in_(run_ids)).distinct().all()):
             if name:
                 specialists.add(name)
+        # v1: the latest run's hypothesis rows by recorded status, so a proven
+        # claim still waiting for the verifier is counted as such.
+        for status, count in (db.query(AgentHypothesisCoverage.status,
+                                       func.count(AgentHypothesisCoverage.hypothesis_id))
+                              .filter(AgentHypothesisCoverage.run_id == run_ids[-1])
+                              .group_by(AgentHypothesisCoverage.status).all()):
+            hypothesis_status[str(status or "pending")] = int(count)
     usage = _usage(db, organization_id, session_id, conv)
     cost = usage["cost_usd"]
 
@@ -230,6 +238,8 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
         "tool_calls": {"total": sum(tool_counts.values()), "failed": failed,
                        "top": [{"tool": t, "count": c} for t, c in tool_counts.most_common(12)]},
         "specialists": sorted(specialists),
+        "hypotheses": {"by_status": dict(sorted(hypothesis_status.items())),
+                       "awaiting_verification": hypothesis_status.get("awaiting_verification", 0)},
         "planner_failures": planner_failures,
         "cost_per_confirmed_finding_usd": round(cost / confirmed, 4) if confirmed else None,
         "goals": goals,
