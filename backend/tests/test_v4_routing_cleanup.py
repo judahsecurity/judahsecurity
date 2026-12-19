@@ -321,9 +321,12 @@ async def test_specialist_replays_as_b_do_not_make_b_an_observer(monkeypatch):
     assert "B" not in target["identities"] and OBSERVER in target["identities"]
     assert not [c for c in cells if c["identity"] == OBSERVER]
     assert {c["identity"] for c in cells} == {"B", "anonymous"}
-    # Nor does B get operation-review cells for A's operation.
+    # Nor does B get operation-review cells for A's operation. (Since v3 the
+    # twin checks each identity against /whoami before the run; B's own
+    # identity check is B's traffic, so a /whoami cell for B is expected.)
     assert not [c for c in brain.coverage_cells
-                if c.get("source") == "application_operation" and c["identity"] == "B"]
+                if c.get("source") == "application_operation" and c["identity"] == "B"
+                and c.get("path") == target["path"]]
 
 
 def test_http_exchange_marks_tagged_traffic_as_unobserved():
