@@ -318,6 +318,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "replay_http_request",
             "mutate_captured_request",
             "run_custom_probe",
+            # v3: batch vs single-operation limits, and a field refused alone but
+            # returned inside a batch; its receipt is the proof the verifier repeats.
+            "test_graphql_batch",
             "create_scan",
             "query_assets",
             "record_surface_coverage",
@@ -327,6 +330,11 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "submit_finding_candidate",
         ],
         system_prompt_suffix=(
+            "Batching and per-operation authorization go through test_graphql_batch "
+            "(mode=limit: the observed operation with {{canary}} in place of the guessed "
+            "argument, count and style; mode=field_authz: field_query, companion, data_path). "
+            "On proof_confirmed submit its receipt (graphql_batching, or authorization for "
+            "field_authz). "
             "A leased graphql cell: replay the observed operation as the baseline, then "
             "test one thing at a time. Resolver authorization: the same query as another "
             "identity or against another object id (compare_requests). Rate limits on "
@@ -404,6 +412,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "list_captured_requests",
             "mutate_captured_request",
             "run_custom_probe",
+            # v3: victim-cookie handshakes under own / foreign / null Origin plus an
+            # anonymous one; its receipt is the cswsh proof the verifier repeats.
+            "test_websocket_origin",
             "record_surface_coverage",
             "add_engagement_credential",
             "queue_finding_followups",
@@ -429,7 +440,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "Connection: Upgrade, Sec-WebSocket-Version: 13, a Sec-WebSocket-Key) with the "
             "session and the app's own Origin as baseline, and with a foreign Origin as "
             "mutant (compare_requests). 101 for the foreign Origin with the session is "
-            "cross-site WebSocket hijacking; 403 for it closes the cell tested_clean."
+            "cross-site WebSocket hijacking; 403 for it closes the cell tested_clean. "
+            "For proof run test_websocket_origin(url, identity=<victim>) and, on "
+            "proof_confirmed, submit vulnerability_class='cswsh' with its receipt."
         ),
     ),
     SpecialistProfile(
@@ -494,6 +507,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             # v1: control + extra-field write with read-backs and restore; its
             # receipt is the mass_assignment_readback proof.
             "test_logic_tamper",
+            # v3: owner vs actor vs anonymous replay (IDOR/BOLA read) and the
+            # owner-only function attempt with read-back and undo (BFLA).
+            "test_authz_replay",
             "mutate_captured_request",
             "list_captured_requests",
             "plan_intruder_mutations",
@@ -514,6 +530,10 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "parameter names to plan bounded authorization and input checks. "
             "Prove with compare_requests across identities/object IDs. "
             "Status 200 alone is not a finding — show other-user fields. "
+            "For a proof receipt run test_authz_replay: mode=read (owner, actor, the owner's "
+            "GET url, optional actor_own_url) for IDOR/BOLA; mode=function (the owner-only "
+            "write, readback_url/readback_field, and the cleanup request that undoes it) for "
+            "BFLA. On proof_confirmed submit vulnerability_class='authorization' with it. "
             "Leased authz cells (identity matrix, captured references) are yours: "
             "object level (identity B reads or writes A's object) and function level "
             "(a lower-role identity calls an action only a higher role's view links, "
@@ -741,7 +761,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "transport_variant_probe on its evidence id and, if XML is accepted, "
             "inband_xxe_probe on that sample_ref. A quoted allowlisted file line absent "
             "from the no-DTD control is the proof; close the cell with "
-            "record_surface_coverage citing the probe's evidence_id."
+            "record_surface_coverage citing the probe's evidence_id. On proof_confirmed "
+            "submit vulnerability_class='xxe' with its receipt_id (the verifier re-sends it "
+            "with a fresh entity)."
         ),
     ),
     SpecialistProfile(
@@ -1256,6 +1278,11 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "test_upload_execution",
             # v1: repeat a logic tamper with a new value (writes follow the run's rules).
             "test_logic_tamper",
+            # v3: repeat a class receipt with fresh entities, aliases, requests or Origin.
+            "inband_xxe_probe",
+            "test_graphql_batch",
+            "test_authz_replay",
+            "test_websocket_origin",
         ],
         max_iterations=6,
         system_prompt_suffix=(
@@ -1305,6 +1332,7 @@ SENDS_HTTP_TOOLS = frozenset({
     "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
     "mutate_captured_request", "compare_requests", "probe_observed_input_batch",
     "scoped_assessment_probe", "scoped_assessment_probe_assigned", "test_logic_tamper",
+    "test_graphql_batch", "test_authz_replay", "test_websocket_origin", "inband_xxe_probe",
 })
 
 

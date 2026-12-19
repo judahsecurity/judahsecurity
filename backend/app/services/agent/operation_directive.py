@@ -315,7 +315,8 @@ class OperationDirective:
                     "aliases in one document or as a JSON array (a rate limit counted per "
                     "HTTP request lets every copy run). Use a bounded batch with wrong "
                     "values; never brute-force to completion. Close the cell with the "
-                    "exchange evidence_id."
+                    "exchange evidence_id. For proof, test_graphql_batch (mode=limit or "
+                    "field_authz) records the receipt the verifier repeats."
                 )
             elif kind == "websocket":
                 block += (
@@ -324,7 +325,9 @@ class OperationDirective:
                     "session and the application's own Origin, then with a foreign Origin "
                     "(compare_requests), and once without the session. 101 for a foreign "
                     "Origin with the victim's session is cross-site WebSocket hijacking; "
-                    "a 403 closes the cell tested_clean with that evidence_id."
+                    "a 403 closes the cell tested_clean with that evidence_id. For proof, "
+                    "test_websocket_origin records the handshakes and frames as a receipt "
+                    "(submit vulnerability_class=cswsh)."
                 )
             elif kind == "authz":
                 block += (
@@ -333,7 +336,10 @@ class OperationDirective:
                     "higher role's view offers) with compare_requests against the observed "
                     "identity's request. The other identity's data or the action taking "
                     "effect is the signal; a clean 401/403 closes the cell tested_clean "
-                    "with the actor's evidence_id."
+                    "with the actor's evidence_id. For proof between two registered "
+                    "identities, test_authz_replay (mode=read for an object, mode=function "
+                    "with a read-back and the undo request for a function) records the "
+                    "receipt the verifier repeats."
                 )
             elif kind == "business_logic" and work.get("check") == MASS_ASSIGNMENT_CHECK:
                 block += (

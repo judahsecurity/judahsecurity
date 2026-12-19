@@ -900,6 +900,10 @@ def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> 
         "logic_tamper (business_logic) or mass_assignment_readback (mass_assignment) "
         "{kind, hunter_artifact_id, artifact_id}: run test_logic_tamper yourself with a new "
         "tamper value and cite its receipt. "
+        "v3 receipts {kind, hunter_artifact_id, artifact_id}: xxe_inband_file (inband_xxe_probe), "
+        "graphql_batch_limit or graphql_batch_field_authz (test_graphql_batch), object_authz_replay "
+        "or function_authz_replay (test_authz_replay), cswsh_handshake (test_websocket_origin): run "
+        "the same tool yourself (fresh entity, aliases, requests or Origin) and cite its receipt. "
         "Anonymous writes must be explicitly claimed as unauthenticated; named actors require "
         "a distinct verified owner readback. Cleanup is mandatory. "
         "No body/schema/version alone proves authorization or mass assignment. "
@@ -1011,6 +1015,7 @@ async def run_independent_verifiers(
                 _verify_scoped_jwt_candidate,
                 _verify_upload_exec_candidate,
                 _verify_logic_tamper_candidate,
+                _verify_v3_class_candidate,
             ):
                 replayed = await scoped(tools_manager, cand, run)
                 if replayed is not None:
@@ -1714,6 +1719,21 @@ async def _verify_logic_tamper_candidate(
     from app.services.agent.logic_tamper import verify_candidate
 
     return await verify_candidate(tools_manager, cand, run)
+
+
+async def _verify_v3_class_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """v3 scripted verifiers: in-band XXE, GraphQL batching, authorization
+    replay, cross-site WebSocket hijacking. Each returns None unless the
+    candidate cites a confirmed receipt of its own kind."""
+    from app.services.agent import authz_replay_proof, cswsh_proof, graphql_batch_proof, inband_xxe_proof
+
+    for module in (inband_xxe_proof, graphql_batch_proof, authz_replay_proof, cswsh_proof):
+        replayed = await module.verify_candidate(tools_manager, cand, run)
+        if replayed is not None:
+            return replayed
+    return None
 
 
 async def _verify_scoped_race_candidate(
@@ -2780,6 +2800,11 @@ def submit_candidate(
             evidence = description = claimed_request = vulnerability_class = ""
             severity = twin.severity
             specialist = parameter = test_type = ""
+            # v3 fix: the rest of the trace binding too. A duplicate from another
+            # cell used to rebind the twin's operation/identity/hypothesis while
+            # its coverage cell stayed, so a confirmed twin failed the
+            # publication invariant ("Coverage cell operation_id does not match").
+            operation_id = identity = tenant = hypothesis_id = threat_id = proof_run_id = ""
     existing = []
     for raw in getattr(brain, "candidates", None) or []:
         c = raw if isinstance(raw, FindingCandidate) else candidate_from_dict(raw)

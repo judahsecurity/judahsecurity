@@ -999,6 +999,8 @@ class EvidenceStore:
                 "scoped_browser_check_client", "scoped_response_probe",
                 "scoped_race_probe", "scoped_injection_probe", "scoped_csrf_probe",
                 "scoped_jwt_probe", "upload_exec_probe", "logic_tamper_probe",
+                # v3 class verifiers
+                "xxe_inband_probe", "graphql_batch_probe", "authz_replay_probe", "cswsh_probe",
             }:
                 try:
                     if origin(row["target"]) != origin(target):

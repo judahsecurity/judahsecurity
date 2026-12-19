@@ -19,6 +19,9 @@
     "authorization": {
       "proof_kinds": [
         "authorization",
+        "function_authz_replay",
+        "graphql_batch_field_authz",
+        "object_authz_replay",
         "owner_only",
         "state_change",
         "workflow"
@@ -117,6 +120,14 @@
         "csrf"
       ]
     },
+    "cswsh": {
+      "proof_kinds": [
+        "cswsh_handshake"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "deserialization": {
       "proof_kinds": [
         "quoted_replay"
@@ -139,6 +150,14 @@
       "proof_kinds": [
         "public_directory_index",
         "response_match"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
+    "graphql_batching": {
+      "proof_kinds": [
+        "graphql_batch_limit"
       ],
       "confirmable": true,
       "severity_cap": null,
@@ -345,7 +364,8 @@
     "xxe": {
       "proof_kinds": [
         "oob_callback",
-        "quoted_replay"
+        "quoted_replay",
+        "xxe_inband_file"
       ],
       "confirmable": true,
       "severity_cap": null,

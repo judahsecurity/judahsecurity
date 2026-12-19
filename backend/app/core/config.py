@@ -763,6 +763,21 @@ class Settings(BaseSettings):
     # fails closed; severity capped at high. Off: the tool refuses and both
     # proof kinds are refused, so these claims stay inconclusive as before.
     AGENT_LOGIC_TAMPER_PROOF: bool = True
+    # v3 class verifiers (docs/parity/v3-class-verifiers.md): hunter receipt +
+    # scripted verifier pairs, each recomputed from stored exchanges, fail
+    # closed, severity capped at high. Off: the tool refuses (or, for XXE, the
+    # probe records no receipt), the proof kind is refused and the verifier
+    # steps aside.
+    # In-band XXE: a fresh entity re-reads one allowlisted file's signature.
+    AGENT_INBAND_XXE_PROOF: bool = True
+    # GraphQL batching / per-operation authz (test_graphql_batch). Mutations
+    # follow the run's write rules.
+    AGENT_GRAPHQL_BATCH_PROOF: bool = True
+    # IDOR/BOLA read replay and BFLA function attempt (test_authz_replay);
+    # registry identities only, function attempts need write rules + an undo.
+    AGENT_AUTHZ_REPLAY_PROOF: bool = True
+    # Cross-site WebSocket hijacking (test_websocket_origin); read-only.
+    AGENT_CSWSH_PROOF: bool = True
     # Tool results carry a digest of the engagement state instead of the whole
     # brain, and sandbox results stay valid JSON within the output limit with
     # large stdout spilled to evidence (compact_results.py).
