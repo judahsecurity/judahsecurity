@@ -1,6 +1,7 @@
 """Emerging-feed helpers: never let a slow source empty the list UI."""
 
 import asyncio
+from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import pytest
@@ -255,3 +256,58 @@ def test_merge_keeps_vulncheck_when_cisa_is_recent():
     assert merged[0]["kev_sources"] == ["cisa_kev", "vulncheck_kev"]
     cutoff = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
     assert _entry_in_window(merged[0], cutoff, days=30) is True
+
+
+def test_search_matches_full_feed_fields_before_display_limit():
+    from app.api.routes.threat_intel import _matches_intel_query
+
+    row = {
+        "cve_id": "CVE-2026-155112",
+        "vendor_project": "Mitel",
+        "product": "MiCollab",
+        "vulnerability_name": "OS Command Injection",
+        "short_description": "Remote command execution",
+    }
+    assert _matches_intel_query(row, "cve-2026-155112")
+    assert _matches_intel_query(row, "micollab")
+    assert _matches_intel_query(row, "command execution")
+    assert not _matches_intel_query(row, "grafana")
+
+
+def test_response_status_uses_recorded_org_evidence():
+    from app.models.custom_nuclei_template import CustomNucleiTemplate
+    from app.services.threat_intel_timeline import first_party_response_status
+
+    class Query:
+        def __init__(self, rows):
+            self.rows = rows
+        def join(self, *_args):
+            return self
+        def filter(self, *_args):
+            return self
+        def all(self):
+            return self.rows
+
+    class DB:
+        def query(self, *columns):
+            if len(columns) == 1 and columns[0] is CustomNucleiTemplate:
+                return Query([SimpleNamespace(
+                    cve_ids=["CVE-2026-155112"], status="active",
+                    last_run_at=datetime(2026, 12, 18, 15, tzinfo=timezone.utc),
+                )])
+            return Query([SimpleNamespace(
+                cve_id="CVE-2026-155112", asset_id=7, status="open",
+                oracle_enriched_at=datetime(2026, 12, 18, 14, tzinfo=timezone.utc),
+                oracle_opes_score=82.0, last_detected=datetime(2026, 12, 18, 16, tzinfo=timezone.utc),
+                scan_id=12,
+            )])
+
+    result = first_party_response_status(DB(), ["CVE-2026-155112"], 4)["CVE-2026-155112"]
+    assert result["assessment"] == "completed"
+    assert result["detection"] == "active"
+    assert result["scan"] == "run_recorded"
+    assert result["affected_assets"] == 1
+    assert result["findings"] == {"open": 1}
+    assert result["last_scan_at"] == "2026-12-18T16:00:00Z"
+    assert first_party_response_status(DB(), ["CVE-2026-155112"], None) == {}
+
