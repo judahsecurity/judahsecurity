@@ -54,6 +54,36 @@ def test_verdict_for_an_exploitable_reachable_kev_finding():
     )
 
 
+
+def test_attack_path_shows_public_address_for_one_hop_provider_exposure():
+    direct_path = {
+        "assets": ["Internet", "7fd00560-47c6-49cb-9457-ad0d8497bcfe"],
+        "relationships": [{"hop": "exposure", "evidence": "reported", "source_system": "wiz"}],
+    }
+    asset = SimpleNamespace(
+        value="7fd00560-47c6-49cb-9457-ad0d8497bcfe",
+        live_url=None,
+        ip_addresses=["10.0.0.4", "40.114.123.190"],
+        ip_address=None,
+    )
+    view = build_view(_vuln(), graph_path=direct_path, asset=asset)
+    assert view["attack_path"]["external_address"] == "40.114.123.190"
+    assert view["attack_path"]["steps"][0]["to"] == asset.value
+
+    asset.ip_addresses = ["10.0.0.4"]
+    view = build_view(_vuln(), graph_path=direct_path, asset=asset)
+    assert view["attack_path"]["external_address"] is None
+
+    asset.live_url = "https://example.com/login"
+    view = build_view(_vuln(), graph_path=direct_path, asset=asset)
+    assert view["attack_path"]["external_address"] == "https://example.com/login"
+
+
+def test_attack_path_uses_first_public_ip_node_on_multi_hop_path():
+    view = build_view(_vuln(), graph_path=GRAPH_PATH)
+    assert view["attack_path"]["external_address"] == "8.8.4.4"
+
+
 def test_verdict_when_a_required_condition_does_not_hold():
     evals = [_eval("fu-enabled", "express-fileupload is enabled", "unsatisfied", "components.fileupload.enabled")]
     view = build_view(_vuln(evals), graph_path=GRAPH_PATH)
