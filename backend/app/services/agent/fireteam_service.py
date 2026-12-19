@@ -304,6 +304,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "GraphQL / API specialist. Find GraphQL endpoints, probe them "
             "for introspection, verbose errors, CSRF, batching DoS."
         ),
+        # v2: graphql coverage cells route here (vulnerability_catalog), so
+        # the lane holds the captured-request and replay tools a resolver
+        # authorization or batching check needs, besides compare_requests.
         allowed_tools=[
             "get_api_operation_inventory",
             "execute_schemathesis",
@@ -311,13 +314,28 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_kiterunner",
             "execute_curl",
             "compare_requests",
+            "list_captured_requests",
+            "replay_http_request",
+            "mutate_captured_request",
+            "run_custom_probe",
             "create_scan",
             "query_assets",
             "record_surface_coverage",
             "update_hypothesis",
+            "queue_finding_followups",
             "validate_finding",
             "submit_finding_candidate",
         ],
+        system_prompt_suffix=(
+            "A leased graphql cell: replay the observed operation as the baseline, then "
+            "test one thing at a time. Resolver authorization: the same query as another "
+            "identity or against another object id (compare_requests). Rate limits on "
+            "batching: send the observed mutation once, then N copies as aliases in one "
+            "document or as a JSON array; a limit counted per HTTP request instead of per "
+            "operation lets every copy run. Use a wrong value for brute-force style "
+            "operations and stop at a bounded batch (at most 50 operations). Close the "
+            "cell with record_surface_coverage and the exchange evidence_id."
+        ),
     ),
     SpecialistProfile(
         name="takeover",
@@ -362,9 +380,11 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
     SpecialistProfile(
         name="auth_logic",
         role=(
-            "Auth / session / access-control specialist. Probe login, session cookies, "
-            "forced browsing, and horizontal/vertical authz using concrete endpoints "
-            "from the capability map and open engagement hypotheses."
+            "Auth / session specialist. Probe login, session cookies, tokens (JWT, "
+            "OAuth/SAML), CSRF, WebSocket handshakes (auth on upgrade, foreign Origin) "
+            "and forced browsing using concrete endpoints from the capability map and "
+            "open engagement hypotheses. Object- and function-level authorization "
+            "cells belong to api_authz."
         ),
         allowed_tools=[
             "get_api_operation_inventory",
@@ -377,8 +397,10 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "scoped_csrf_assigned",
             "scoped_jwt_probe",
             "scoped_jwt_key_url_probe",
-            "scoped_jwt_key_url_probe",
             "compare_requests",
+            # v2: websocket cells route here; a handshake re-read (with and
+            # without the session) is a plain replay.
+            "replay_http_request",
             "list_captured_requests",
             "mutate_captured_request",
             "run_custom_probe",
@@ -402,7 +424,12 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "hand to api_authz; queue_finding_followups(vuln_type='unauth_settings_write'). "
             "djoser reset_email: unauth 204 vs set_password 401 — hand to auth_logic; "
             "queue_finding_followups(vuln_type='email_change_ato'). One canary; do not "
-            "complete ATO on a real mailbox."
+            "complete ATO on a real mailbox. "
+            "A leased websocket cell: send the upgrade (Upgrade: websocket, "
+            "Connection: Upgrade, Sec-WebSocket-Version: 13, a Sec-WebSocket-Key) with the "
+            "session and the app's own Origin as baseline, and with a foreign Origin as "
+            "mutant (compare_requests). 101 for the foreign Origin with the session is "
+            "cross-site WebSocket hijacking; 403 for it closes the cell tested_clean."
         ),
     ),
     SpecialistProfile(
@@ -447,7 +474,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         name="api_authz",
         role=(
             "API authorization specialist. Test captured first-party APIs for IDOR, "
-            "verb tampering, missing auth, and mass assignment on concrete paths."
+            "function-level authorization (BFLA), verb tampering, missing auth, and "
+            "mass assignment on concrete paths."
         ),
         allowed_tools=[
             "get_api_operation_inventory",
@@ -486,6 +514,12 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "parameter names to plan bounded authorization and input checks. "
             "Prove with compare_requests across identities/object IDs. "
             "Status 200 alone is not a finding — show other-user fields. "
+            "Leased authz cells (identity matrix, captured references) are yours: "
+            "object level (identity B reads or writes A's object) and function level "
+            "(a lower-role identity calls an action only a higher role's view links, "
+            "e.g. a manage/suspend/approve endpoint). Replay as the cell's identity "
+            "with compare_requests against the baseline identity's request; a clean "
+            "401/403 closes the cell tested_clean with the actor's evidence_id. "
             "OpenAPI/DRF (GET /api/schema/ or swagger.json): count request serializers "
             "where id, created, updated, user, owner, schedule, periodic_task are writable "
             "(not readOnly). SUBMIT on that schema even if writes 500 / DB down. "
@@ -667,8 +701,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         name="server_injection",
         role=(
             "Server-side injection specialist for SSTI, OS command injection, path "
-            "traversal, and NoSQL operator injection on observed inputs. Prove with "
-            "computed output or a known-file signature, never with errors or reflection."
+            "traversal, XML external entities and NoSQL operator injection on observed "
+            "inputs. Prove with computed output or a known-file signature, never with "
+            "errors or reflection."
         ),
         allowed_tools=[
             "get_parameter_inventory",
@@ -681,6 +716,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "mutate_captured_request",
             "transport_variant_probe",
             "inband_xxe_probe",
+            # v2: xxe cells route here; the leased-capture XML probe too.
+            "scoped_xml_entity_assigned",
             "generate_injection_payloads",
             "record_surface_coverage",
             "update_hypothesis",
@@ -698,7 +735,13 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "file signatures are the whole proof. NoSQL GET inputs use the operator "
             "differential in the same tool. For blind command injection with OOB "
             "authorized, call run_oob_callback_workflow with cmdi_shell set "
-            "(posix_subshell|posix_separator|windows_separator) and field=<parameter>."
+            "(posix_subshell|posix_separator|windows_separator) and field=<parameter>. "
+            "A leased xxe cell: for a captured XML POST call scoped_xml_entity_assigned "
+            "(technique=parser_control first); for a JSON or form write run "
+            "transport_variant_probe on its evidence id and, if XML is accepted, "
+            "inband_xxe_probe on that sample_ref. A quoted allowlisted file line absent "
+            "from the no-DTD control is the proof; close the cell with "
+            "record_surface_coverage citing the probe's evidence_id."
         ),
     ),
     SpecialistProfile(
@@ -2338,7 +2381,9 @@ async def _run_specialist_body(
                     "list_created_records", "request_delete_approval",
                     "request_network_access") if t not in allowed_tools
     )
-    if profile.name in ("auth_logic", "independent_verifier", "api_logic", "coverage"):
+    # v2: this list named a nonexistent "api_logic" lane; the API authorization lane owns the
+    # identity matrix and needs the authorization proof tools too.
+    if profile.name in ("auth_logic", "independent_verifier", "api_authz", "coverage"):
         allowed_tools.extend(
             t
             for t in (

@@ -19,6 +19,7 @@ resume of the session.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -27,21 +28,33 @@ logger = logging.getLogger(__name__)
 MAX_PENDING = 20
 
 # Finding class -> specialist for the operator card (fallback: explorer).
+# Order matters: the first row with a matching key wins, so the SSO/OAuth row
+# sits before the generic auth row ("oauth" contains "auth"). Each key matches
+# at the start of a word only ("rce" is not "force"/"source", "race" is not
+# "trace", "sso" is not "lesson"); see ``_KEY_PATTERNS``.
 _SPECIALIST_BY_CLASS = (
     (("sqli", "sql injection", "sql_injection"), "sqli"),
     (("xss", "cross-site scripting", "cross site scripting"), "xss"),
     (("ssrf", "server-side request"), "ssrf"),
-    (("idor", "bola", "authorization", "access control", "authz"), "api_authz"),
-    (("auth", "login", "session", "jwt", "password", "credential"), "auth_logic"),
+    (("idor", "bola", "bfla", "authorization", "access control", "authz"), "api_authz"),
+    (("saml", "sso", "oauth", "oidc", "openid"), "saml_sso"),
+    (("auth", "unauth", "login", "session", "jwt", "password", "credential"), "auth_logic"),
     (("graphql",), "graphql_api"),
     (("upload",), "file_upload"),
     (("ssti", "template injection", "command injection", "rce", "deserial", "xxe"), "server_injection"),
     (("host header", "tenant", "host_header"), "host_tenant"),
     (("secret", "api key", "token leak", "js_secrets"), "secrets_hunter"),
-    (("saml", "sso", "oauth"), "saml_sso"),
     (("takeover",), "takeover"),
     (("smuggl", "desync", "cache poison"), "http_protocol"),
     (("business", "race", "price", "workflow"), "business_logic"),
+)
+
+# A key matches where a word starts: after a non-letter (space, "_", "-",
+# "/") or at the start. "unauthenticated" reaches auth_logic through the
+# "unauth" key, not through "auth" inside it.
+_KEY_PATTERNS = tuple(
+    (re.compile("|".join(r"(?<![a-z])" + re.escape(key) for key in keys)), specialist)
+    for keys, specialist in _SPECIALIST_BY_CLASS
 )
 
 
@@ -153,8 +166,8 @@ def mark_applied(organization_id: int, session_id: str, results: Dict[int, Dict[
 
 def _specialist_for(vuln_type: str, title: str) -> str:
     blob = f"{vuln_type} {title}".lower()
-    for keys, specialist in _SPECIALIST_BY_CLASS:
-        if any(k in blob for k in keys):
+    for pattern, specialist in _KEY_PATTERNS:
+        if pattern.search(blob):
             return specialist
     return "explorer"
 

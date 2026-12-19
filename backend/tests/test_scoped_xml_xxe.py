@@ -49,8 +49,8 @@ def _observed_xml_manager():
     brain = EngagementBrain(target=ORIGIN)
     seed_parameter_coverage_cells(brain, collect_parameter_inventory(cmap))
     lease = claim_coverage_cell_leases(
-        brain, ["injection"], allowed_test_types=frozenset({"xxe"}),
-    )["injection"]
+        brain, ["server_injection"], allowed_test_types=frozenset({"xxe"}),
+    )["server_injection"]
     manager._engagement_brain = brain.to_dict()
     return manager, lease, capture_id
 

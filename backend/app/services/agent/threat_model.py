@@ -669,7 +669,8 @@ def bootstrap_from_capability_map(
             asset="admin plane",
             impact="critical",
             likelihood="possible",
-            specialist="auth_logic",
+            # v2: function-level authorization (BFLA) is api_authz work.
+            specialist="api_authz",
             shape="Privilege is enforced in the UI or a client flag, not on the privileged API",
         )
 

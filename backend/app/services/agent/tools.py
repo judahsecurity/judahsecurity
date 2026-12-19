@@ -32,6 +32,50 @@ from app.core.config import settings
 # Max chars for tool output (used for truncation; align with AGENT_TOOL_OUTPUT_MAX_CHARS)
 # Dispatch modes that keep their own narrow lanes and skip model follow-ups.
 _FOLLOWUP_EXCLUDED_MODES = frozenset({"recon", "coverage_followup", "cms_followup"})
+def _align_task_leases_to_cells(brain: Any, graph: Any, task_leases: Dict[str, Any],
+                                coverage_leases: Dict[str, Any]) -> None:
+    """Lease the leased cell's own hypothesis node instead of an unrelated card.
+
+    v2: the task lease is claimed by graph priority before the coverage cell,
+    so a specialist could hold card X while testing a cell of hypothesis Y.
+    Tools refuse evidence for a hypothesis the cell does not belong to, and
+    the graph folds a report only into the leased node, so the cell's
+    evidence could never back a verdict. When Y is a ready, unleased node of
+    the same specialist, the unstarted lease on X is given back and Y is
+    leased instead. Nothing has run yet, so the swap has no side effects.
+    """
+    import time
+    from dataclasses import replace
+
+    from app.services.agent.penetration_task_graph import (
+        NODE_READY, _lease_node, is_delayed, release_unstarted_lease,
+    )
+
+    cells = {c.get("id"): c for c in getattr(brain, "coverage_cells", None) or []
+             if isinstance(c, dict)}
+    for name, coverage in list(coverage_leases.items()):
+        cell = cells.get(getattr(coverage, "coverage_cell_id", ""))
+        wanted = str((cell or {}).get("hypothesis_id") or "")
+        held = task_leases.get(name)
+        if not wanted or (held is not None and held.hypothesis_id == wanted):
+            continue
+        node = graph.nodes.get(wanted)
+        if (node is None or node.specialist != name or node.status != NODE_READY
+                or node.lease_id or node.recovery_required or is_delayed(node)):
+            continue
+        if held is not None:
+            release_unstarted_lease(graph, held.id)
+        lease = _lease_node(node, name, now=time.time(), lease_seconds=3600)
+        task_leases[name] = lease
+        cell["task_lease_id"] = lease.id
+        coverage_leases[name] = replace(coverage, task_lease_id=lease.id,
+                                        hypothesis_id=wanted)
+
+
+# v2: a race cell may be opened by the observed request (s8 surface
+# applicability), a passive traffic lead (s8) or an evidence-cited follow-up
+# proposal; scoped_race_assigned applies the same approvals to all three.
+RACE_CELL_SOURCES = frozenset({"surface_applicability", "passive_lead", "observation_followup"})
 
 
 def _current_agent_name() -> str:
@@ -2602,7 +2646,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
-                or cell.get("source") != "surface_applicability"
+                or cell.get("source") not in RACE_CELL_SOURCES
                 or cell.get("test_type") != "race_condition"
                 or str(cell.get("method") or "POST").upper() not in {"POST", "PUT", "PATCH"}
                 or not allowed_discovery_path(str(cell.get("path") or "/"))):
@@ -2631,6 +2675,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             return {"success": False, "error": "observed_readback_page_missing"}
         action_url = scoped_origin + action_path
         identity = str(cell.get("identity") or "anonymous")
+        if identity == "unspecified":
+            # v2: a passive-lead cell names no identity; the probe runs without
+            # a session rather than guessing whose session to use.
+            identity = "anonymous"
         method = str(cell.get("method") or "POST").upper()
         nonce = secrets.token_hex(8)
         try:
@@ -9790,32 +9838,41 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
     async def transport_variant_probe(self, sample_ref: str,
                                       formats: str = "xml,form,json,multipart",
-                                      identity: Optional[str] = None) -> str:
+                                      identity: Optional[str] = None,
+                                      hypothesis_id: str = "") -> str:
         """Re-send a recorded POST/PUT/PATCH body as XML, form-urlencoded, JSON and
         multipart/form-data (the formats it did not use) and report which the server
-        accepted. An accepted XML POST also gets a body_xml:document xxe cell."""
+        accepted. An accepted XML POST also gets a body_xml:document xxe cell.
+        ``hypothesis_id`` names the hypothesis the exchanges are evidence for."""
         from app.services.agent.transport_variant import run_transport_variants
 
         wanted = [f.strip().lower() for f in str(formats or "").split(",") if f.strip()]
-        result = await run_transport_variants(self, sample_ref, wanted, identity)
+        result = await run_transport_variants(self, sample_ref, wanted, identity,
+                                              hypothesis_id=hypothesis_id)
         return json.dumps(result, default=str)[:_tool_output_max_chars()]
 
     async def inband_xxe_probe(self, sample_ref: str, file_path: str = "/etc/passwd",
-                               identity: Optional[str] = None) -> str:
+                               identity: Optional[str] = None,
+                               hypothesis_id: str = "") -> str:
         """Send a recorded request's body as XML with an external entity reading one
-        allowlisted file, plus a missing-file and a no-DTD control; report quotes."""
+        allowlisted file, plus a missing-file and a no-DTD control; report quotes.
+        ``hypothesis_id`` names the hypothesis the exchanges are evidence for (v2:
+        without it these receipts could never back a graph verdict)."""
         from app.services.agent.transport_variant import run_inband_xxe
 
-        result = await run_inband_xxe(self, sample_ref, file_path, identity)
+        result = await run_inband_xxe(self, sample_ref, file_path, identity,
+                                      hypothesis_id=hypothesis_id)
         return json.dumps(result, default=str)[:_tool_output_max_chars()]
 
     async def inband_ssrf_probe(self, sample_ref: str, parameter: str, internal_url: str,
-                                location: str = "query", identity: Optional[str] = None) -> str:
+                                location: str = "query", identity: Optional[str] = None,
+                                hypothesis_id: str = "") -> str:
         """Plant an in-scope internal URL in one parameter of a recorded request and a
         .invalid control URL, twice each; report text only the internal fetch returns."""
         from app.services.agent.transport_variant import run_inband_ssrf
 
-        result = await run_inband_ssrf(self, sample_ref, location, parameter, internal_url, identity)
+        result = await run_inband_ssrf(self, sample_ref, location, parameter, internal_url, identity,
+                                       hypothesis_id=hypothesis_id)
         return json.dumps(result, default=str)[:_tool_output_max_chars()]
 
     def _sample_from_evidence(self, reference: str) -> Optional[Dict[str, Any]]:
@@ -15782,9 +15839,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 str(cell.get("specialist") or "")
                 for cell in (brain.coverage_cells or [])
                 if isinstance(cell, dict)
-                and cell.get("source") in {
+                and (cell.get("source") in {
                     "parameter_inventory", "surface_applicability", "js_inventory",
-                }
+                } or (mode == "coverage_followup" and cell.get("source") == "passive_lead"))
                 and cell.get("status") in CELL_OPEN
                 and (
                     cell.get("specialist") in {"xss", "sqli", "js_secrets"}
@@ -15971,7 +16028,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             )
         from app.services.agent.coverage_cells import claim_coverage_cell_leases
         from app.services.agent.engagement_brain import denominator_surfaces
-        from app.services.agent.tester_loop import OBSERVED_INPUT_SOURCES
+        from app.services.agent.tester_loop import (
+            COVERAGE_FOLLOWUP_SOURCES,
+            OBSERVED_INPUT_SOURCES,
+        )
 
         # P16: specialists of this session that are still running (an earlier
         # wave's member that outlived its wave). Cells are snapshotted so a
@@ -16009,14 +16069,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 OBSERVED_INPUT_SOURCES if mode == "observed_inputs" else None
             ),
             allowed_sources=(
-                frozenset({"parameter_inventory", "surface_applicability", "js_inventory"})
-                if mode == "coverage_followup" else None
+                COVERAGE_FOLLOWUP_SOURCES if mode == "coverage_followup" else None
             ),
             excluded_test_types=(
                 frozenset({"xss", "sqli"}) if mode == "coverage_followup" else None
             ),
             first_pass_only=mode == "coverage_followup",
         )
+        if mode != "coverage_followup":
+            _align_task_leases_to_cells(brain, graph, task_leases, coverage_leases)
         coverage_leases = {**coverage_leases, **followup_leases}
         directives = directives_from_hypotheses(
             brain=brain,
@@ -16026,16 +16087,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             task_leases=task_leases,
             coverage_leases=coverage_leases,
         )
-        if followup_leases:
+        def _narrow_followup_identities(built: dict) -> None:
+            """A follow-up runs only as the identities it was approved for."""
+            if not followup_leases:
+                return
             from app.services.agent.followup_runtime import required_identities
 
             for name, lease in followup_leases.items():
-                directive = directives.get(name)
+                directive = built.get(name)
                 needed = required_identities(brain, lease)
                 if directive is not None and needed:
-                    # A follow-up runs only as the identities it was approved for.
                     allowed = set(directive.allowed_identities or needed)
                     directive.allowed_identities = [i for i in needed if i in allowed]
+
+        _narrow_followup_identities(directives)
         # s9: a state-changing endpoint cell learns up front whether this run
         # lets it send the write (the gate itself is unchanged).
         from app.services.agent.operation_directive import annotate_write_permission
@@ -16211,6 +16276,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 value = getattr(live, field_name, None)
                 if value:
                     setattr(brain, field_name, value)
+            # v2: a hypothesis a tool opened during the wave (e.g. the XXE
+            # hypothesis transport_variant_probe opens for an accepted XML
+            # variant) was dropped here while its coverage cell was kept.
+            known_ids = {h.id for h in brain.hypotheses}
+            brain.hypotheses.extend(h for h in live.hypotheses if h.id not in known_ids)
             applied_early_ids: set[str] = set()
             for snapshot in early_verdicts.values():
                 candidate = snapshot["candidate"]
@@ -16467,6 +16537,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 task_leases=retry_leases,
                 coverage_leases=coverage_leases,
             )
+            # v2: the retry wave reuses the follow-up coverage leases, so its
+            # directives keep the approved-identity narrowing too (it was
+            # dropped: a rewritten follow-up ran with the run's default identities).
+            _narrow_followup_identities(retry_directive_bases)
             retry_profiles = []
             retry_directives = {}
             for rewrite in rewrites:

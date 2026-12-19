@@ -262,7 +262,12 @@ def _specialist_for(
     # s9: jwt and websocket cells (commander records, proof escalations,
     # harvested channels past the hypothesis cap) used to fall through to
     # app_mapper, which has neither scoped_jwt_probe nor record_surface_coverage.
-    if kind in {"authorization", "auth", "authz", "csrf", "jwt", "websocket"}:
+    # v2: object-level authorization goes to api_authz, as the catalog's
+    # authz. A WebSocket cell is a handshake check (auth on upgrade, foreign
+    # Origin: cross-site WebSocket hijacking), the CSRF family: auth_logic.
+    if kind == "authorization":
+        return "api_authz"
+    if kind in {"auth", "jwt", "websocket"}:
         return "auth_logic"
     if "xss" in kind:
         return "xss"
@@ -552,6 +557,31 @@ def migrate_coverage_cells(
                     source="application_operation",
                 )
                 put(cell)
+            from app.services.agent.stubbed_harvest import is_harvested_unsent
+
+            if operation.get("protocol") == "websocket" and not is_harvested_unsent(operation):
+                # v2: an observed (sent) WebSocket connect gets the same
+                # handshake cell a harvested channel gets (stubbed_harvest):
+                # auth on upgrade and a foreign Origin (CSWSH).
+                ws_cell = _new_cell(
+                    brain,
+                    specialists=specialists,
+                    method=operation.get("method", "GET"),
+                    path=operation.get("path") or operation.get("url") or "/",
+                    host=operation.get("host", ""),
+                    operation_id=operation.get("id", ""),
+                    identity=identity,
+                    parameter="endpoint",
+                    test_type="websocket",
+                    hypothesis_id="operation-" + _text(operation.get("id")),
+                    source="application_operation",
+                    reason="WebSocket connect: check auth on upgrade and that a foreign "
+                           "Origin is refused (cross-site WebSocket hijacking)",
+                )
+                # The observed connect is evidence for this class check; it
+                # goes ahead of the generic operation review of the same op.
+                ws_cell["priority_rank"] = 1
+                put(ws_cell)
         # k2: a write the crawler harvested without sending gets mass-assignment,
         # write-side authorization and stored-XSS cells. The request is a shape,
         # not evidence: the reason says the specialist must send it for real.

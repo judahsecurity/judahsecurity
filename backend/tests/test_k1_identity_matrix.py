@@ -86,7 +86,7 @@ def test_cells_for_anonymous_and_every_registered_identity_on_relevant_operation
     }
     for cell in cells:
         assert cell["test_type"] == "authz"
-        assert cell["specialist"] == "auth_logic"
+        assert cell["specialist"] == "api_authz"  # v2: object/function-level authz
         assert cell["status"] == "untested"
         assert cell["matrix_baseline_identity"] == "alice"
         assert cell["hypothesis_id"].startswith("operation-")
@@ -349,9 +349,9 @@ def test_claim_prefers_write_and_object_matrix_cells_and_hands_over_a_plan():
     brain.coverage_cells.append(cc._new_cell(
         brain, method="GET", path="/api/other", identity="anonymous",
         test_type="authz", source="coverage"))
-    leases = claim_coverage_cell_leases(brain, ["auth_logic"])
+    leases = claim_coverage_cell_leases(brain, ["api_authz"])
     cell = next(c for c in brain.coverage_cells
-                if c["id"] == leases["auth_logic"].coverage_cell_id)
+                if c["id"] == leases["api_authz"].coverage_cell_id)
     assert cell["source"] == identity_matrix.SOURCE
     assert cell["priority_rank"] == 0
     packet = lead_packet_for_cell(cell)
@@ -359,7 +359,7 @@ def test_claim_prefers_write_and_object_matrix_cells_and_hands_over_a_plan():
     assert plan["actor"] == cell["identity"] and plan["baseline_identity"] == "alice"
     assert any("compare_requests" in step for step in plan["steps"])
     assert any("diff_identity" in step for step in plan["steps"])
-    block = OperationDirective(specialist="auth_logic", epithet="Authz", target="https://app.test",
+    block = OperationDirective(specialist="api_authz", epithet="Authz", target="https://app.test",
                                goal="authz", lead_packet=packet,
                                coverage_cell_id=cell["id"]).to_prompt_block()
     assert "Identity matrix cell" in block and "compare_requests" in block
@@ -374,7 +374,7 @@ def test_stall_recovery_dispatches_open_matrix_cells():
     assert top[0]["priority_rank"] == 0
     args = stall_recovery.recovery_args({"current_iteration": 1, "max_iterations": 20}, brain,
                                         waves_done=0, max_waves=2)
-    assert args["specialists"] == ["auth_logic"]
+    assert args["specialists"] == ["api_authz"]
     assert "identity matrix: replay as" in args["mission"]
     assert "compare_requests" in args["mission"]
 
@@ -394,10 +394,10 @@ def test_worker_pool_refill_claim_takes_only_matrix_cells():
         brain, method="GET", path="/api/other/5", identity="anonymous",
         test_type="authz", source="coverage"))
     none = claim_coverage_cell_leases(
-        brain, ["auth_logic"], allowed_sources=frozenset({identity_matrix.SOURCE}))
+        brain, ["api_authz"], allowed_sources=frozenset({identity_matrix.SOURCE}))
     assert none == {}
     brain = _brain("alice", "bob")
     got = claim_coverage_cell_leases(
-        brain, ["auth_logic"], allowed_sources=frozenset({identity_matrix.SOURCE}))
-    leased = next(c for c in brain.coverage_cells if c["id"] == got["auth_logic"].coverage_cell_id)
+        brain, ["api_authz"], allowed_sources=frozenset({identity_matrix.SOURCE}))
+    leased = next(c for c in brain.coverage_cells if c["id"] == got["api_authz"].coverage_cell_id)
     assert leased["source"] == identity_matrix.SOURCE and leased["status"] == "leased"

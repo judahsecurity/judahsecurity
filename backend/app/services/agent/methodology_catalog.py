@@ -1780,7 +1780,9 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             id="xxe_xml_parser",
             title="XML parser external-entity handling",
             hunt="xxe",
-            specialist="ssrf",
+            # v2: XXE cells, scoped_xml_entity_assigned and inband_xxe_probe
+            # are server_injection's (it also holds execute_interactsh).
+            specialist="server_injection",
             priority="high",
             assumption="An observed write endpoint parses caller-supplied XML with external entities enabled",
             test="Use a harmless XML canary with a fresh OAST session; plant once, poll, and compare with an inert control",
@@ -1848,7 +1850,7 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             id="realtime_channel_auth",
             title="WebSocket / SSE channel abuse",
             hunt="realtime",
-            specialist="api_authz",
+            specialist="auth_logic",
             priority="high" if _SOCKETIO_RE.search(combined) else "medium",
             assumption="Realtime channels lack auth on upgrade or accept injected messages",
             test=(

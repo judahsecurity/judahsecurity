@@ -1247,7 +1247,9 @@ _HYPOTHESIS_TEXT = {
               "As identity B, send the harvested write against identity A's object",
               "B changes or deletes A's object",
               "The server refuses B's write or scopes it to B's objects"),
-    "ws": ("Realtime channel authorization on {p}", "api_authz",
+    # v2: the channel's first checks are the handshake's (auth on upgrade,
+    # foreign Origin): auth_logic, like websocket cells and cswsh.
+    "ws": ("Realtime channel authorization on {p}", "auth_logic",
            "The channel checks the caller's identity and Origin for every message",
            "Open the channel without credentials and with a foreign Origin; send the harvested "
            "message shape as identity B against identity A's channel or object",

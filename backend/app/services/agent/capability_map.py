@@ -871,7 +871,10 @@ def select_specialists_for_map(
         "azure_function": "coverage",
         "docker_registry": "coverage",
         "admin_surface": "auth_logic",
-        "realtime": "api_authz",
+        # v2: a realtime channel is a handshake check first (auth on upgrade,
+        # foreign Origin = cross-site WebSocket hijacking): auth_logic, as for
+        # websocket coverage cells and the class-lab cswsh case.
+        "realtime": "auth_logic",
         "baseline_web": "injection",
     }
     for item in cmap.ranked_hunt_queue:

@@ -143,11 +143,11 @@ CATEGORY_LANES = {
     "ssrf": {"ssrf"},
     "csrf": {"auth_logic"},
     "open_redirect": {"auth_logic", "injection"},
-    "cors": {"auth_logic", "api_authz"},
+    "cors": {"auth_logic", "api_authz", "injection"},
     "jwt": {"auth_logic", "api_authz"},
     "idor": {"api_authz"},
     "auth": {"auth_logic"},
-    "file_upload": {"server_injection"},
+    "file_upload": {"file_upload"},
     "info_disclosure": {"js_secrets", "content_api", "app_mapper"},
 }
 

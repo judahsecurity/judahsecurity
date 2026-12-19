@@ -447,12 +447,16 @@ def _resolve(manager: Any, sample_ref: str) -> Optional[Dict[str, Any]]:
     return request if request.get("url") else None
 
 
-async def _send(manager: Any, request: Dict[str, Any], identity: Optional[str]) -> Dict[str, Any]:
+async def _send(manager: Any, request: Dict[str, Any], identity: Optional[str],
+                hypothesis_id: str = "") -> Dict[str, Any]:
     anonymous = identity in (None, "", "anonymous")
+    # v2: the exchange carries the hypothesis it is evidence for, so the
+    # executor can back that hypothesis's verdict with it.
     result = await manager._http_exchange(
         method=request["method"], url=request["url"], headers=request.get("headers"),
         body=request.get("body"), identity=None if anonymous else identity,
-        use_auth_session=not anonymous, follow_redirects=False, map_traffic=False)
+        use_auth_session=not anonymous, follow_redirects=False, map_traffic=False,
+        hypothesis_id=str(hypothesis_id or ""))
     response = result.get("response") or {}
     return {"evidence_id": str(result.get("evidence_id") or ""),
             "status": response.get("status"), "body": str(result.get("_body_text") or "")}
@@ -463,7 +467,8 @@ def _request_text(request: Dict[str, Any]) -> str:
 
 
 async def run_transport_variants(manager: Any, sample_ref: str, formats: List[str],
-                                 identity: Optional[str] = None) -> Dict[str, Any]:
+                                 identity: Optional[str] = None,
+                                 hypothesis_id: str = "") -> Dict[str, Any]:
     request = _resolve(manager, sample_ref)
     if request is None:
         return {"ok": False, "error": "sample_ref not found: use list_captured_requests or an evidence_id"}
@@ -472,12 +477,13 @@ async def run_transport_variants(manager: Any, sample_ref: str, formats: List[st
         return {"ok": False, "error": ("Needs a recorded POST/PUT/PATCH with a JSON object, "
                                        "simple XML or form body")}
     try:
-        baseline = await _send(manager, request, identity)
+        baseline = await _send(manager, request, identity, hypothesis_id)
         rows = []
         xml_sent: Optional[Dict[str, Any]] = None
         for variant in variants:
-            sent = await _send(manager, variant, identity)
-            garbage = await _send(manager, garbage_request(request, variant["format"]), identity)
+            sent = await _send(manager, variant, identity, hypothesis_id)
+            garbage = await _send(manager, garbage_request(request, variant["format"]), identity,
+                                  hypothesis_id)
             ok = accepted(baseline, sent, garbage)
             rows.append({"format": variant["format"], "status": sent["status"],
                          "evidence_id": sent["evidence_id"],
@@ -555,6 +561,10 @@ def seed_xml_document_cell(manager: Any, variant: Dict[str, Any],
     manager._scoped_browser_exchanges = private_store
     parts = urlsplit(url)
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
+    # v2: an accepted XML variant is evidence for the XXE class. Open one
+    # server_injection hypothesis for the path (the lane the cell routes to),
+    # before the cell, so the cell links to it and the work is a graph node.
+    hypothesis_id = _seed_xxe_hypothesis(brain, url, parts.path or "/")
     seed_parameter_coverage_cells(brain, [{
         "testable": True, "method": "POST", "path": parts.path or "/",
         "host": (parts.hostname or "").lower() + (f":{parts.port}" if parts.port else ""),
@@ -570,9 +580,42 @@ def seed_xml_document_cell(manager: Any, variant: Dict[str, Any],
     if not cell.get("capture_id"):
         cell["capture_id"] = artifact_id
     cell.setdefault("synthetic_source", "transport_variant")
+    if cell.get("status") in {"untested", "inconclusive"} and not cell.get("lease_id"):
+        # Observed acceptance of XML is evidence, not a name match: rank it
+        # with the other evidence-opened cells.
+        cell["priority_rank"] = 0
+        if hypothesis_id and not cell.get("hypothesis_id"):
+            cell["hypothesis_id"] = hypothesis_id
     manager._engagement_brain = brain.to_dict()
     return {"coverage_cell_id": cell["id"], "capture_id": cell["capture_id"],
             "status": cell.get("status")}
+
+
+def _seed_xxe_hypothesis(brain: Any, url: str, path: str) -> str:
+    """One open ``server_injection`` XXE hypothesis per XML-accepting path."""
+    from app.services.agent.engagement_brain import Hypothesis, _hyp_id
+    from app.services.agent.vulnerability_catalog import specialist_for_class
+
+    hid = _hyp_id(str(getattr(brain, "target", "") or ""), "xml_variant", "xxe", path)
+    if any(getattr(h, "id", "") == hid for h in getattr(brain, "hypotheses", None) or []):
+        return hid
+    brain.hypotheses.append(Hypothesis(
+        id=hid,
+        title=f"XML external entities on POST {path}",
+        assumption="The endpoint accepted the same request re-encoded as XML; its parser "
+                   "may resolve external entities",
+        test="inband_xxe_probe on the recorded request (allowlisted file, missing-file and "
+             "no-DTD controls), or scoped_xml_entity_assigned on the leased capture",
+        pass_criteria="A line of the allowlisted file appears only in the entity response",
+        kill_criteria="DTDs refused, or no file content beyond the controls",
+        specialist=specialist_for_class("xxe"),
+        priority="high",
+        target=url,
+        source="runtime",
+        parameter="body_xml:document",
+        cwe_ids=["CWE-611"],
+    ))
+    return hid
 
 
 def _submit_hint(cls: str, attack_id: str, control_id: str, quotes: List[str]) -> str:
@@ -585,7 +628,8 @@ def _submit_hint(cls: str, attack_id: str, control_id: str, quotes: List[str]) -
 
 
 async def run_inband_xxe(manager: Any, sample_ref: str, file_path: str,
-                         identity: Optional[str] = None) -> Dict[str, Any]:
+                         identity: Optional[str] = None,
+                         hypothesis_id: str = "") -> Dict[str, Any]:
     request = _resolve(manager, sample_ref)
     if request is None:
         return {"ok": False, "error": "sample_ref not found"}
@@ -599,9 +643,9 @@ async def run_inband_xxe(manager: Any, sample_ref: str, file_path: str,
     headers["Content-Type"] = "application/xml"
     base = {"method": str(request["method"]).upper(), "url": request["url"], "headers": headers}
     try:
-        attack = await _send(manager, {**base, "body": docs["attack"]}, identity)
-        missing = await _send(manager, {**base, "body": docs["missing"]}, identity)
-        plain = await _send(manager, {**base, "body": docs["plain"]}, identity)
+        attack = await _send(manager, {**base, "body": docs["attack"]}, identity, hypothesis_id)
+        missing = await _send(manager, {**base, "body": docs["missing"]}, identity, hypothesis_id)
+        plain = await _send(manager, {**base, "body": docs["plain"]}, identity, hypothesis_id)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)[:300]}
     quotes = distinct_quotes(attack["body"], [missing["body"], plain["body"]], docs["attack"])
@@ -613,11 +657,16 @@ async def run_inband_xxe(manager: Any, sample_ref: str, file_path: str,
                          "plain": plain["status"]},
             "reflected_quotes": quotes,
             "error_oracle": error_oracle(attack["body"], missing["body"]),
+            # One row per exchange, in the shape the executor reads receipts from.
+            "receipts": [{"role": role, "evidence_id": row["evidence_id"]}
+                         for role, row in (("attack", attack), ("missing_file", missing),
+                                           ("no_dtd", plain))],
             "next": _submit_hint("xxe", attack["evidence_id"], plain["evidence_id"], quotes)}
 
 
 async def run_inband_ssrf(manager: Any, sample_ref: str, location: str, parameter: str,
-                          internal_url: str, identity: Optional[str] = None) -> Dict[str, Any]:
+                          internal_url: str, identity: Optional[str] = None,
+                          hypothesis_id: str = "") -> Dict[str, Any]:
     why = ssrf_target_refusal(internal_url, manager)
     if why:
         return {"ok": False, "error": "internal_url refused", "reason": why}
@@ -633,8 +682,9 @@ async def run_inband_ssrf(manager: Any, sample_ref: str, location: str, paramete
         return {"ok": False, "error": "The request already plants a refused URL",
                 "reason": embedded_refusal(attack_req, manager)}
     try:
-        attacks = [await _send(manager, attack_req, identity) for _ in range(2)]
-        controls = [await _send(manager, control_req, identity) for _ in range(2)]
+        attacks = [await _send(manager, attack_req, identity, hypothesis_id) for _ in range(2)]
+        controls = [await _send(manager, control_req, identity, hypothesis_id)
+                    for _ in range(2)]
     except ValueError as exc:
         return {"ok": False, "error": str(exc)[:300]}
     first = distinct_quotes(attacks[0]["body"], [c["body"] for c in controls],
