@@ -444,6 +444,9 @@ class Settings(BaseSettings):
     # (missing binary, TLS interception, proxy refusal) instead of hunting for
     # a workaround (fireteam_service.environment_failure).
     AGENT_STOP_ON_ENVIRONMENT_FAILURE: bool = True
+    # Down-rank hosts whose last N specialist runs produced nothing new
+    # (penetration_task_graph.stagnant_hosts); 0 = off.
+    AGENT_HOST_STAGNATION_RUNS: int = 8
     # Cap standalone enumeration/timing/CORS findings at low unless they name
     # what they chain into (finding_gate.cap_standalone_oracle_severity).
     AGENT_ORACLE_SEVERITY_CAP: bool = True

@@ -67,6 +67,8 @@ class TaskNode:
     recovery_required: bool = False
     # Set once a weak negative has been sent back for its one re-check.
     rechecked: bool = False
+    # host[:port] of the card's target, for per-host stagnation.
+    host: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -101,9 +103,16 @@ class ExecutorSummary:
 @dataclass
 class PenetrationTaskGraph:
     nodes: Dict[str, TaskNode] = field(default_factory=dict)
+    # host -> finished specialist runs on it, oldest first: 1 when the run
+    # produced a positive result (proof, candidate, spawn, lead or positive
+    # fact), 0 otherwise. Kills are not gain. Last _HOST_RUNS_KEPT per host.
+    host_runs: Dict[str, List[int]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"nodes": {k: n.to_dict() for k, n in self.nodes.items()}}
+        out: Dict[str, Any] = {"nodes": {k: n.to_dict() for k, n in self.nodes.items()}}
+        if self.host_runs:
+            out["host_runs"] = {h: list(v) for h, v in self.host_runs.items()}
+        return out
 
     def snapshot(self) -> Dict[str, List[Dict[str, Any]]]:
         buckets: Dict[str, List[Dict[str, Any]]] = {
@@ -175,7 +184,57 @@ def graph_from_dict(data: Optional[Dict[str, Any]]) -> PenetrationTaskGraph:
         filtered = {k: v for k, v in raw.items() if k in known}
         filtered.setdefault("id", str(nid))
         nodes[str(nid)] = TaskNode(**filtered)
-    return PenetrationTaskGraph(nodes=nodes)
+    runs = data.get("host_runs") if isinstance(data.get("host_runs"), dict) else {}
+    host_runs = {
+        str(h): [1 if x else 0 for x in v][-_HOST_RUNS_KEPT:]
+        for h, v in runs.items() if isinstance(v, list)
+    }
+    return PenetrationTaskGraph(nodes=nodes, host_runs=host_runs)
+
+
+_HOST_RUNS_KEPT = 40
+
+
+def node_host(target: str) -> str:
+    text = str(target or "").strip().lower()
+    if "://" in text:
+        from urllib.parse import urlsplit
+
+        try:
+            return (urlsplit(text).netloc or "").lower()
+        except ValueError:
+            return ""
+    return text.split("/", 1)[0]
+
+
+def stagnation_runs() -> int:
+    from app.core.config import settings
+
+    try:
+        return max(0, int(getattr(settings, "AGENT_HOST_STAGNATION_RUNS", 8) or 0))
+    except (TypeError, ValueError):
+        return 8
+
+
+def stagnant_hosts(graph: PenetrationTaskGraph, runs: Optional[int] = None) -> Dict[str, int]:
+    """host -> trailing zero-gain streak, for hosts at or past the threshold.
+
+    After ARTEX's host zero-gain budget: a host whose last N finished
+    specialist runs produced nothing positive is down-ranked (0 = off).
+    """
+    limit = stagnation_runs() if runs is None else runs
+    if limit <= 0:
+        return {}
+    out = {}
+    for host, flags in graph.host_runs.items():
+        streak = 0
+        for flag in reversed(flags):
+            if flag:
+                break
+            streak += 1
+        if streak >= limit:
+            out[host] = streak
+    return out
 
 
 def _hyp_status_to_node(status: str) -> str:
@@ -208,6 +267,7 @@ def sync_graph_from_brain(brain: Any) -> PenetrationTaskGraph:
                 investigation_depth=int(getattr(h, "investigation_depth", 0) or 0),
                 evidence=(h.evidence or "")[:500],
                 source=getattr(h, "source", "") or "methodology",
+                host=node_host(getattr(h, "target", "") or ""),
             )
             existing.nodes[h.id] = node
         else:
@@ -225,6 +285,7 @@ def sync_graph_from_brain(brain: Any) -> PenetrationTaskGraph:
             if h.evidence:
                 node.evidence = (h.evidence or "")[:500]
             node.source = getattr(h, "source", "") or node.source
+            node.host = node_host(getattr(h, "target", "") or "") or node.host
 
         if h.status in ("proven", "killed"):
             node.status = _hyp_status_to_node(h.status)
@@ -472,6 +533,10 @@ def claim_next(
       route, so a wave tries different mechanisms before piling onto one. A
       node that follows up a finding is exempt: once a route has evidence,
       going deep on it is the point.
+    * Host stagnation: a node on a host whose last
+      ``AGENT_HOST_STAGNATION_RUNS`` (8) finished runs produced nothing
+      positive goes behind nodes on other hosts, whatever its priority
+      (follow-through nodes exempt).
     * ``endgame`` (little time or spend left): only follow-through nodes are
       leased (a finding's follow-ups, chain and finding-spawned cards, deeper
       investigation); broad exploration waits, and with none ready this
@@ -512,8 +577,16 @@ def claim_next(
             return 0
         return 1 if _route_key(node) in running_routes else 0
 
+    stagnant = stagnant_hosts(graph)
+
+    def stale(node: TaskNode) -> int:
+        # A host whose recent runs produced nothing waits behind fresh hosts;
+        # follow-through work on it is exempt.
+        return 1 if node.host in stagnant and not is_follow_through(node) else 0
+
     candidates.sort(key=lambda node: (
         0 if (not endgame and not coverage_running and _is_coverage(node)) else 1,
+        stale(node),
         pri.get(node.priority, 9),
         crowded(node),
         node.attempts,
@@ -722,6 +795,7 @@ def apply_executor_summary(
     # A lane-level summary cannot prove or kill multiple unrelated tests.
     rows = {r.get("hypothesis_id"): r for r in summary.hypothesis_results
             if isinstance(r, dict) and r.get("hypothesis_id")}
+    ran_hosts: List[str] = []
     for node in graph.nodes.values():
         if node.specialist != summary.specialist or node.status in _TERMINAL:
             continue
@@ -730,6 +804,8 @@ def apply_executor_summary(
         if summary.lease_id:
             if node.lease_id != summary.lease_id or node.status != NODE_RUNNING:
                 continue
+        if node.host and node.host not in ran_hosts and (node.status == NODE_RUNNING or rows.get(node.id)):
+            ran_hosts.append(node.host)
         result = rows.get(node.id)
         if not result:
             if node.status == NODE_RUNNING:
@@ -786,9 +862,25 @@ def apply_executor_summary(
             evidence_ids=node.evidence_ids,
         )
 
+    if ran_hosts:
+        gain = 1 if summary_has_gain(summary) else 0
+        for host in ran_hosts:
+            flags = graph.host_runs.setdefault(host, [])
+            flags.append(gain)
+            del flags[:-_HOST_RUNS_KEPT]
     _recompute_readiness(graph)
     brain.task_graph = graph.to_dict()
     return list(summary.spawn or [])
+
+
+def summary_has_gain(summary: ExecutorSummary) -> bool:
+    """A positive result: proof claim, spawn, lead, key finding or positive fact."""
+    if summary.verdict == "proven" or summary.spawn or summary.leads or summary.key_findings:
+        return True
+    if any(r.get("verdict") == "proven" for r in summary.hypothesis_results if isinstance(r, dict)):
+        return True
+    return any(isinstance(f, dict) and not f.get("negative") and f.get("confidence") == "observed"
+               for f in summary.facts)
 
 
 def wave_changes(
@@ -866,6 +958,11 @@ def format_graph_for_scheduler(
         f"blocked={len(snap['blocked'])} retry={len(snap['retry'])} "
         f"proven={len(snap['proven'])} killed={len(snap['killed'])}",
     ]
+    stale = stagnant_hosts(graph)
+    if stale:
+        lines.append("  stagnant hosts (last runs found nothing new; pivot to another surface, "
+                     "chain from a capability, or close): " + ", ".join(
+                         f"{h} ({n} runs)" for h, n in sorted(stale.items())[:5]))
     for label in ("ready", "retry", "blocked", "running"):
         rows = snap.get(label) or []
         if not rows:
