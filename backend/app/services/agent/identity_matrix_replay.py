@@ -2,7 +2,7 @@
 
 k1 materializes one ``authz`` cell per actor (anonymous plus every registered
 identity) on each authorization-relevant operation and hands the plan to the
-``auth_logic`` specialist. When the baseline request for that operation was
+``api_authz`` specialist (v2; ``auth_logic`` before). When the baseline request for that operation was
 already recorded in this run, the first step of that plan is mechanical:
 send the same request as the baseline identity and as the actor and compare.
 This module does that step before a fireteam wave, through the same
@@ -533,7 +533,7 @@ def _submit_candidate(manager: Any, cell: Dict[str, Any], request: Dict[str, Any
                      "run_authorization_proof with an operator-approved plan."),
         severity="medium", target=request["url"],
         evidence=f"baseline evidence {base_id}, actor evidence {actor_id}",
-        hypothesis_id=_text(cell.get("hypothesis_id")), specialist="auth_logic",
+        hypothesis_id=_text(cell.get("hypothesis_id")), specialist="api_authz",
         operation_id=_text(cell.get("operation_id")), identity=actor,
         tenant=_text(cell.get("tenant")), parameter=_text(cell.get("parameter")),
         test_type="authz", coverage_cell_id=cell_id, evidence_ids=[base_id, actor_id],

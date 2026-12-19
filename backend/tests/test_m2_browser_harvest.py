@@ -229,7 +229,7 @@ def test_frames_seed_realtime_coverage():
     brain.application_operations = merge_operations([], rec.operations())
     ingest_operations(brain, [])
     ws_hyp = [h for h in brain.hypotheses if h.id.startswith("harvest-ws-")]
-    assert len(ws_hyp) == 1 and ws_hyp[0].specialist == "api_authz"
+    assert len(ws_hyp) == 1 and ws_hyp[0].specialist == "auth_logic"  # v2: handshake checks
     seed_harvest_hypotheses(brain)  # idempotent
     assert len([h for h in brain.hypotheses if h.id.startswith("harvest-ws-")]) == 1
     cells = migrate_coverage_cells(brain)

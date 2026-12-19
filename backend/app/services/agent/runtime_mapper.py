@@ -64,6 +64,11 @@ def normalize_request(
     operations = []
     if url.scheme in ("ws", "wss") or headers.get("upgrade", "").lower() == "websocket":
         operations = [("websocket", "connect", set(), "handshake_only")]
+        # v2: the browser's ws:// connect and an http:// Upgrade request to the
+        # same path are one channel: key both on the ws scheme so they merge
+        # instead of opening a second handshake cell.
+        ws_scheme = {"http": "ws", "https": "wss"}.get(url.scheme, url.scheme)
+        endpoint = urlunsplit((ws_scheme, authority, path, "", ""))
     elif "grpc-web" in content_type:
         operations = [
             ("grpc-web", path.rsplit("/", 1)[-1], set(), "method_only_no_descriptors")
@@ -289,7 +294,11 @@ def ingest_operations(
                 test="Generate identity matrix; establish controlled objects and explicit access expectations",
                 pass_criteria="Independent reproduction with a content or persisted-state proof",
                 kill_criteria="Controlled test refutes this specific operation and identity hypothesis",
-                specialist="auth_logic",
+                # v2: object- and function-level authorization of an observed
+                # operation (and its identity-matrix cells) is api_authz work;
+                # auth_logic keeps login, session, token and CSRF checks, and a
+                # WebSocket connect (auth on upgrade, foreign Origin) with them.
+                specialist="auth_logic" if op.get("protocol") == "websocket" else "api_authz",
                 target=op["url"],
                 source="runtime",
                 operation_id=op["id"],

@@ -125,8 +125,8 @@ async def test_synthetic_cell_runs_through_the_leased_xml_lane(monkeypatch):
     out = json.loads(await manager.transport_variant_probe(eid, "xml"))
     cell_id = out["xml_document_cell"]["coverage_cell_id"]
     brain = engagement_brain_from_dict(manager._engagement_brain)
-    lease = claim_coverage_cell_leases(brain, ["injection"],
-                                       allowed_test_types=frozenset({"xxe"}))["injection"]
+    lease = claim_coverage_cell_leases(brain, ["server_injection"],
+                                       allowed_test_types=frozenset({"xxe"}))["server_injection"]
     assert lease.coverage_cell_id == cell_id
     manager._engagement_brain = brain.to_dict()
     # Without approved replay of the path the lane refuses, as for any capture.

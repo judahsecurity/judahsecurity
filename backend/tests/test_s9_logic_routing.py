@@ -68,9 +68,11 @@ def _cells(*samples):
 def test_class_routing_table():
     assert specialist_for_class("business_logic") == "business_logic"
     assert specialist_for_class("race_condition") == "business_logic"
-    # Auth and session classes stay with auth_logic; the identity matrix is unchanged.
-    for klass in ("authz", "csrf", "oauth", "saml_sso"):
+    # Session and token classes stay with auth_logic. v2: object/function-level
+    # authz (and the identity matrix) moved to api_authz (test_v2_routing_fixes).
+    for klass in ("csrf", "oauth", "saml_sso"):
         assert specialist_for_class(klass) == "auth_logic"
+    assert specialist_for_class("authz") == "api_authz"
     brain = EngagementBrain(target=BASE)
     assert _specialist_for("business_logic", "", brain, check=MASS_ASSIGNMENT_CHECK) == "api_authz"
     # Fell through to app_mapper (no scoped_jwt_probe, no record_surface_coverage).
@@ -245,6 +247,9 @@ CLASS_TOOLS = {
     "client_prototype_pollution": "scoped_client_probe_assigned",
     "file_upload": "test_upload_execution", "jwt": "scoped_jwt_probe",
     "saml_sso": "test_saml_sso", "business_logic": "compare_requests",
+    # v2: the lanes these classes now route to (test_v2_routing_fixes covers the
+    # class-lab cases and second tools).
+    "authz": "compare_requests", "graphql": "compare_requests", "websocket": "compare_requests",
 }
 
 

@@ -218,12 +218,6 @@ class OperationDirective:
                     "a separate read of the rendered comment, and fresh browser execution proof. "
                     "If the write is not approved or the comment form cannot be used, mark blocked."
                 )
-            elif kind == "command_injection":
-                block += (
-                    " Command injection needs a benign output marker or repeatable timing "
-                    "differential against controls. Do not use file reads or outbound callbacks "
-                    "as the first proof. A changed status alone is not evidence of execution."
-                )
             elif kind == "xxe":
                 block += (
                     " XML parser testing requires an observed XML request and approved replay of "
@@ -232,7 +226,10 @@ class OperationDirective:
                     "technique=parser_control first. If the run separately authorizes "
                     "out-of-band callbacks, choose technique=external_callback next; "
                     "it constructs the XML from the private capture and uses a fresh callback. "
-                    "Only callback_observed=true is a candidate signal. Without a captured "
+                    "Only callback_observed=true is a candidate signal. For an in-band "
+                    "check, inband_xxe_probe on the request's evidence id reads one "
+                    "allowlisted file next to a no-DTD control; a quoted file line only "
+                    "the entity request returns is the proof. Without a captured "
                     "XML request, approved replay path, and callback authorization, leave "
                     "the proof inconclusive."
                 )
@@ -274,6 +271,16 @@ class OperationDirective:
                     f"positive receipt with vulnerability_class={kind} and its evidence_id "
                     f"for independent replay ({proof_kind})."
                 )
+                if kind == "command_injection":
+                    # v2: this text sat in an earlier ``elif kind ==
+                    # "command_injection"`` branch, which kept command-injection
+                    # cells from ever reaching the scoped probe guidance above.
+                    block += (
+                        " Command injection needs a benign output marker or repeatable timing "
+                        "differential against controls. Do not use file reads or outbound "
+                        "callbacks as the first proof. A changed status alone is not evidence "
+                        "of execution."
+                    )
             elif kind == "csrf":
                 block += (
                     " This needs an authenticated identity, an operator-approved "
@@ -299,6 +306,34 @@ class OperationDirective:
                     "not proof. Submit a positive candidate with vulnerability_class=race_condition "
                     "and its evidence_id for independent replay. Without the approvals and a "
                     "readback, leave the proof inconclusive."
+                )
+            elif kind == "graphql":
+                block += (
+                    " GraphQL check: replay the observed operation as the baseline. Then, "
+                    "one at a time: the same operation as another identity or for another "
+                    "object id (resolver authorization), and the operation repeated as "
+                    "aliases in one document or as a JSON array (a rate limit counted per "
+                    "HTTP request lets every copy run). Use a bounded batch with wrong "
+                    "values; never brute-force to completion. Close the cell with the "
+                    "exchange evidence_id."
+                )
+            elif kind == "websocket":
+                block += (
+                    " WebSocket check: send the upgrade (Upgrade: websocket, Connection: "
+                    "Upgrade, Sec-WebSocket-Version: 13, Sec-WebSocket-Key) with the "
+                    "session and the application's own Origin, then with a foreign Origin "
+                    "(compare_requests), and once without the session. 101 for a foreign "
+                    "Origin with the victim's session is cross-site WebSocket hijacking; "
+                    "a 403 closes the cell tested_clean with that evidence_id."
+                )
+            elif kind == "authz":
+                block += (
+                    " Authorization check: replay this request as a different identity "
+                    "(another user's object, or a lower role calling a function only a "
+                    "higher role's view offers) with compare_requests against the observed "
+                    "identity's request. The other identity's data or the action taking "
+                    "effect is the signal; a clean 401/403 closes the cell tested_clean "
+                    "with the actor's evidence_id."
                 )
             elif kind == "business_logic" and work.get("check") == MASS_ASSIGNMENT_CHECK:
                 block += (
@@ -457,17 +492,17 @@ def directives_from_hypotheses(
         prior_xss = coverage_cell.get("xss_trace") or {}
         prior_xss = prior_xss if isinstance(prior_xss, dict) else {}
         next_xss = str(prior_xss.get("next_tests") or "")[:200]
-        if coverage_cell.get("source") in {"parameter_inventory", "surface_applicability"}:
+        # v2: a passive-lead endpoint cell (s8) is an endpoint cell too: it
+        # gets the same class guidance and write annotation.
+        endpoint_cell = coverage_cell.get("source") in {"surface_applicability", "passive_lead"}
+        if coverage_cell.get("source") == "parameter_inventory" or endpoint_cell:
             location, _, parameter_name = str(coverage_cell.get("parameter") or "").partition(":")
-            if parameter_name or coverage_cell.get("source") == "surface_applicability":
+            if parameter_name or endpoint_cell:
                 parameter_work = {
                     "method": str(coverage_cell.get("method") or "GET"),
                     "host": str(coverage_cell.get("host") or ""),
                     "path": str(coverage_cell.get("path") or "/"),
-                    "location": (
-                        "endpoint" if coverage_cell.get("source") == "surface_applicability"
-                        else location
-                    ),
+                    "location": "endpoint" if endpoint_cell else location,
                     "name": parameter_name,
                     "identity": str(coverage_cell.get("identity") or "anonymous"),
                     "capture_id": str(coverage_cell.get("capture_id") or ""),

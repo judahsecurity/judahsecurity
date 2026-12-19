@@ -668,7 +668,7 @@ _HUNT_CARDS: Dict[str, Dict[str, str]] = {
         "test": "Connect without/with weak auth; attempt cross-user subscription and message injection",
         "pass_criteria": "Unauth channel data or cross-user message impact",
         "kill_criteria": "Upgrade requires auth; messages scoped to identity",
-        "specialist": "api_authz",
+        "specialist": "auth_logic",
         "priority": "medium",
     },
     "baseline_web": {

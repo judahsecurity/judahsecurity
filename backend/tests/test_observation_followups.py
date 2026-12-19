@@ -131,7 +131,7 @@ async def test_captured_order_request_creates_each_followup_once():
     assert lease and lease.coverage_cell_id == sqli["id"]
     assert claim_followup(brain, "sqli", policy, now=T0 + 11) is None
     assert claim_coverage_cell_leases(brain, ["sqli"], now=T0 + 11) == {}
-    authz_lease = claim_followup(brain, "auth_logic", policy, now=T0 + 12)
+    authz_lease = claim_followup(brain, "api_authz", policy, now=T0 + 12)
     assert authz_lease.coverage_cell_id == authz["id"]
     assert lead_packet_for_cell(authz)["followup"]["required_identities"] == ["user-a", "user-b"]
 
@@ -162,7 +162,7 @@ async def test_authz_waits_for_an_approved_second_identity():
     assert summary["held"] == 1 and summary["accepted"] == 1
     assert any(p["reason"] == "authz_requires_second_identity" for p in brain.followup_proposals)
     assert not _cells(brain, "authz")
-    assert claim_followup(brain, "auth_logic", _policy("user-a")) is None
+    assert claim_followup(brain, "api_authz", _policy("user-a")) is None
 
     approved = _policy("user-a", "user-b")
     assert release_held_proposals(brain, approved, now=T0 + 60) == 1
@@ -172,8 +172,8 @@ async def test_authz_waits_for_an_approved_second_identity():
     assert release_held_proposals(brain, approved) == 0
 
     # Withdrawing approval after acceptance blocks the claim.
-    assert claim_followup(brain, "auth_logic", _policy("user-a")) is None
-    assert claim_followup(brain, "auth_logic", approved).coverage_cell_id == authz["id"]
+    assert claim_followup(brain, "api_authz", _policy("user-a")) is None
+    assert claim_followup(brain, "api_authz", approved).coverage_cell_id == authz["id"]
 
 
 @pytest.mark.asyncio
@@ -219,11 +219,11 @@ async def test_dependent_followup_waits_for_its_prerequisite_verdict():
     _capture(brain)
     policy = _policy("user-a", "user-b")
     assert (await FollowupPlanner(lambda: llm).drain(brain, policy))["accepted"] == 2
-    assert claim_followup(brain, "auth_logic", policy) is None
+    assert claim_followup(brain, "api_authz", policy) is None
     lease = claim_followup(brain, "sqli", policy)
-    assert claim_followup(brain, "auth_logic", policy) is None
+    assert claim_followup(brain, "api_authz", policy) is None
     complete_followup(brain, lease, run_id="run-1", verdict="killed", evidence_ids=["probe-1"])
-    assert claim_followup(brain, "auth_logic", policy) is not None
+    assert claim_followup(brain, "api_authz", policy) is not None
 
 
 @pytest.mark.asyncio
@@ -362,9 +362,11 @@ async def test_live_sync_and_dispatch_claim_each_followup_once(monkeypatch):
     assert llm.calls == 1
 
     seen = {}
+    waves = []
 
     async def fake_fireteam(*, mission, directives, **_kwargs):
         seen.update(directives)
+        waves.append({name: list(d.allowed_identities) for name, d in directives.items()})
         reports = []
         for name, directive in directives.items():
             reports.append(SpecialistReport(
@@ -381,15 +383,18 @@ async def test_live_sync_and_dispatch_claim_each_followup_once(monkeypatch):
 
     monkeypatch.setattr("app.services.agent.fireteam_service.run_fireteam", fake_fireteam)
     result = json.loads(await manager.fireteam_dispatch(
-        mission="Follow up on observed order request", specialists=["sqli", "auth_logic"],
+        mission="Follow up on observed order request", specialists=["sqli", "api_authz"],
     ))
-    assert set(result["followup_leases"]) == {"sqli", "auth_logic"}
-    assert seen["auth_logic"].allowed_identities == ["user-a", "user-b"]
-    assert seen["auth_logic"].lead_packet["followup"]["required_identities"] == ["user-a", "user-b"]
+    assert set(result["followup_leases"]) == {"sqli", "api_authz"}
+    assert seen["api_authz"].allowed_identities == ["user-a", "user-b"]
+    assert seen["api_authz"].lead_packet["followup"]["required_identities"] == ["user-a", "user-b"]
+    # v2: the rewrite (retry) wave keeps each follow-up's approved identities.
+    assert len(waves) == 2
+    assert all(w == {"sqli": ["user-a"], "api_authz": ["user-a", "user-b"]} for w in waves)
 
     brain = engagement_brain_from_dict(manager._engagement_brain)
     results = [e for e in brain.observation_events if e["kind"] == "worker_result"]
-    assert sorted(e["evidence_ids"][0] for e in results) == ["probe-auth_logic", "probe-sqli"]
+    assert sorted(e["evidence_ids"][0] for e in results) == ["probe-api_authz", "probe-sqli"]
     report = chain_report(brain)
     assert len(report) == 2
     assert all(row["claim_to_first_request_ms"] is not None for row in report)

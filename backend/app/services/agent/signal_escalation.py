@@ -154,6 +154,11 @@ def queue_signal_escalation(
         return None
     proof = dict(proof or {})
     strategy, specialist, requirements = _strategy(verdict, signals, proof)
+    if specialist == "auth_logic" and _text(test_type).lower() in {"authz", "authorization"}:
+        # v2: an authorization cell's escalation stays with the lane that owns
+        # authz cells (api_authz); the generic fallback would move the cell
+        # (and an identity-matrix differential) to auth_logic.
+        specialist = "api_authz"
     eid = escalation_id(
         verdict=verdict,
         target=target,

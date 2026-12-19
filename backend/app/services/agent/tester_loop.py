@@ -52,6 +52,13 @@ OBSERVED_INPUT_SOURCES = frozenset({
     "browser_request", "page_url", "browser_link", "api_endpoint",
     "application_operation",
 })
+# Cells the coverage follow-up lane gives one bounded first pass. v2: s8
+# passive-lead endpoint cells are included; they are capped at
+# coverage_cells.MAX_EVIDENCE_ENDPOINT_CELLS and run through the same
+# per-wave (four specialists) and per-run (32 waves) bounds as the rest.
+COVERAGE_FOLLOWUP_SOURCES = frozenset({
+    "parameter_inventory", "surface_applicability", "js_inventory", "passive_lead",
+})
 
 
 def _steps(trace: Optional[Iterable[Any]]) -> List[Dict[str, Any]]:
@@ -677,7 +684,7 @@ def _unprobed_class_cells(
         row
         for row in ((state.get("engagement_brain") or {}).get("coverage_cells") or [])
         if isinstance(row, dict)
-        and row.get("source") in {"parameter_inventory", "surface_applicability", "js_inventory"}
+        and row.get("source") in COVERAGE_FOLLOWUP_SOURCES
         and row.get("test_type") not in {"xss", "sqli", "js_secret_review"}
         and row.get("status") in {*CELL_OPEN, "leased", "blocked"}
         and row.get("specialist") not in {"", None, "sqli", "js_secrets"}
@@ -698,7 +705,7 @@ def _coverage_followup_wave(
     all_cells = [
         row for row in ((state.get("engagement_brain") or {}).get("coverage_cells") or [])
         if isinstance(row, dict)
-        and row.get("source") in {"parameter_inventory", "surface_applicability", "js_inventory"}
+        and row.get("source") in COVERAGE_FOLLOWUP_SOURCES
         and row.get("test_type") not in {"xss", "sqli", "js_secret_review"}
     ]
     unattempted = [row for row in _unprobed_class_cells(state, target)

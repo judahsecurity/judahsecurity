@@ -104,7 +104,8 @@ def generate_matrix(
                             test="Execute controlled setup → attack → owner verify workflow for this matrix cell",
                             pass_criteria="Unauthorized content disclosure or persisted canary mutation; independent verifier receipt",
                             kill_criteria="Controlled proof refutes this exact cell; status alone is insufficient",
-                            specialist="auth_logic",
+                            # v2: object/function-level authorization -> api_authz.
+                            specialist="api_authz",
                             target=op["url"],
                             source="authorization",
                             identity=name,
