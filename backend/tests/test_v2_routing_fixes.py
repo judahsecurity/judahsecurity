@@ -44,7 +44,6 @@ from tests.test_s9_logic_routing import (
     CLASS_TOOLS,
     ScriptedSpecialist,
     _Twin,
-    _score,
 )
 
 BASE = "https://app.test"
@@ -382,13 +381,17 @@ OBSERVER = "A"  # the identity the browser mapped each twin as
 # The manifest endpoint of the authorization cases (the matrix also opens
 # cells on the routes around it, e.g. bfla's GET /manage).
 TARGET_PATH = {"idor": "/api/objects/1", "bfla": "/api/accounts/B/suspend"}
+# v3: and method (the bfla undo is a DELETE on the same path, which the
+# mapper records as another operation with its own matrix cells).
+TARGET_METHOD = {"idor": "GET", "bfla": "POST"}
 
 
 def _is_target(bug_class, cell):
     kind = TARGET_CLASS[bug_class]
     return (cell.get("test_type") == kind and cell.get("source") != "legacy_check"
             and (kind != "authz" or (cell.get("source") == "identity_matrix"
-                                     and cell.get("path") == TARGET_PATH[bug_class])))
+                                     and cell.get("path") == TARGET_PATH[bug_class]
+                                     and cell.get("method") == TARGET_METHOD[bug_class])))
 SERVER_SIDE = {"ssti", "command_injection", "path_traversal", "nosql"}
 
 
@@ -450,6 +453,7 @@ class TwinSpecialist(ScriptedSpecialist):
         self.bug_class = bug_class
         self.sample_ref = ""
         self.closed: list[tuple[str, str, str]] = []  # (lane, test_type, status)
+        self.submitted: list[tuple[str, bool, str]] = []  # (class, accepted, output)
 
     async def tool(self, directive, cell, name, **args):
         """s9's tool runner with the executor's own receipt rule.
@@ -509,6 +513,7 @@ class TwinSpecialist(ScriptedSpecialist):
                   "hypothesis_id": hid or None}
         linked = {"hypothesis_id": hid} if hid else {}
         calls, status, evidence, reason = [], "", "", ""
+        claim = None  # (class, title, target, receipt id) to submit
 
         async def call(name, **args):
             inv, out = await self.tool(directive, cell, name, **args)
@@ -530,32 +535,61 @@ class TwinSpecialist(ScriptedSpecialist):
             out = await call("inband_xxe_probe", sample_ref=self.sample_ref,
                              file_path="/etc/passwd", **linked)
             evidence = str(out.get("attack_evidence_id") or "")
-            status = "in_focus" if out.get("reflected_quotes") else "tested_clean"
+            # v3: the probe's receipt is the proof the verifier repeats.
+            status = "in_focus" if out.get("proof_confirmed") else "tested_clean"
+            if out.get("proof_confirmed"):
+                claim = ("xxe", "XXE: external entity reads /etc/passwd on item update",
+                         self.base + "/api/v2/items", out["receipt_id"])
         elif kind == "graphql":
-            def ops(n, start=1):
-                return [f'a{i}: redeem(code: "x{i:02d}") {{ ok grant }}'
-                        for i in range(start, start + n)]
-            req = {"method": "POST", "url": self.base + "/graphql", "headers": dict(LAB_A)}
-            one = {"query": 'mutation { redeem(code: "x00") { ok grant } }'}
-            aliased = {"query": "mutation { " + " ".join(ops(4)) + " }"}
-            # Technique 1: one operation vs four aliases in one document.
-            out = await call("compare_requests", baseline={**req, "json": one},
-                             mutant={**req, "json": aliased}, **common)
-            # Technique 2: a JSON array batch of four more operations. Nine
-            # operations in total against a five-operation limit.
-            array = [{"query": "mutation { " + op + " }"} for op in ops(4, start=5)]
-            back = await call("replay_http_request", method="POST", url=req["url"],
-                              headers=dict(LAB_A), body=array, **common)
-            text = _body(out.get("mutant")) + _body(back)
-            evidence = str((out.get("mutant") or {}).get("evidence_id") or "")
-            ran = text.count('"ok"') - text.count("too many attempts")
-            status = "in_focus" if ran >= 8 else "tested_clean"
+            # v3: one batch of nine aliased redeem attempts, then single requests
+            # until the limiter refuses one (test_graphql_batch), as the cell's
+            # identity (anonymous; the limiter counts per principal).
+            out = await call("test_graphql_batch", url=self.base + "/graphql", mode="limit",
+                             operation='redeem(code: "{{canary}}") { ok grant }',
+                             operation_type="mutation", count=9, identity="anonymous",
+                             coverage_cell_id=cell.get("id", ""), **linked)
+            evidence = str((out.get("steps") or {}).get("batch") or "")
+            status = "in_focus" if out.get("proof_confirmed") else "tested_clean"
+            # Technique 2: the same operation as a two-entry JSON array batch.
+            await call("replay_http_request", method="POST", url=self.base + "/graphql",
+                       headers={"Content-Type": "application/json"},
+                       body=[{"query": 'mutation { redeem(code: "y%02d") { ok grant } }' % i}
+                             for i in range(2)], **common)
+            if out.get("proof_confirmed"):
+                claim = ("graphql_batching", "GraphQL batching bypasses the redeem attempt limit",
+                         self.base + "/graphql", out["evidence_id"])
         elif kind == "authz" and cell.get("identity") == OBSERVER:
             # The observing identity's own request. Before v4 the matrix added
             # this cell because the specialist's replays as B counted as
             # observations; v4 excludes test traffic, so it is no longer opened
             # (test_v4_routing_cleanup asserts that).
             status, reason = "skipped", "actor is the operation's original observer (owner)"
+        elif kind == "authz" and _is_target(self.bug_class, cell) and cell.get("identity") == "B":
+            # v3: the receipt tool replays the owner's request as B and anonymously
+            # (idor), or attempts the owner-only function between read-backs and
+            # undoes it (bfla).
+            owner = cell.get("matrix_baseline_identity") or OBSERVER
+            url = self.base + cell["path"]
+            if self.bug_class == "bfla":
+                # The observation itself clicked "Suspend B" as the manager, so B
+                # starts suspended: undo that first (the operator-approved DELETE,
+                # as the owner), or the attempt could not change anything.
+                await call("replay_http_request", method="DELETE", url=url, identity=owner,
+                           use_auth_session=False, hypothesis_id=hid or None)
+                args = {"mode": "function", "readback_url": self.base + "/api/accounts/B",
+                        "readback_field": "status",
+                        "cleanup": {"method": "DELETE", "url": url}}
+            else:
+                args = {"mode": "read"}
+            out = await call("test_authz_replay", url=url, owner=owner, actor="B",
+                             coverage_cell_id=cell["id"], **args, **linked)
+            evidence = str((out.get("steps") or {}).get("actor") or "")
+            status = "in_focus" if out.get("proof_confirmed") else (
+                "tested_clean" if (out.get("statuses") or {}).get("actor") in (401, 403) else "")
+            if out.get("proof_confirmed"):
+                title = ("IDOR: B reads A's object 1" if self.bug_class == "idor"
+                         else "BFLA: member B can call the manager-only suspend function")
+                claim = ("authorization", title, url, out["evidence_id"])
         elif kind == "authz":
             actor = cell.get("identity") or "anonymous"
             owner = cell.get("matrix_baseline_identity") or OBSERVER
@@ -578,22 +612,27 @@ class TwinSpecialist(ScriptedSpecialist):
                 f'"owner_id": "{owner}"' in text or f'"by": "{actor}"' in text)
             denied = code in (401, 403) and code2 in (401, 403)
             status = "in_focus" if leaked else ("tested_clean" if denied else "")
-            # No cleanup call: the lab's undo is a DELETE, which waits for an
-            # operator's delete approval in a real run. The twin's state is
-            # per test and the account is the actor's own.
+            if cell["method"] in ("POST", "PUT", "PATCH") and self.bug_class == "bfla":
+                # v3: the owner's baseline performed the function; undo it with the
+                # operator-approved DELETE (as the owner, so not on the actor's cell).
+                await call("replay_http_request", method="DELETE", url=url, identity=owner,
+                           use_auth_session=False, hypothesis_id=hid or None)
         elif kind == "websocket":
-            req = {"method": "GET", "url": self.base + cell["path"], "identity": OBSERVER}
-            out = await call("compare_requests",
-                             baseline={**req, "headers": {**WS_HEADERS, "Origin": self.base}},
-                             mutant={**req, "headers": {**WS_HEADERS, "Origin": FOREIGN_ORIGIN}},
-                             **common)
-            mutant = out.get("mutant") or {}
-            code = int(((mutant.get("response") or {}).get("status")) or 0)
-            evidence = str(mutant.get("evidence_id") or "")
+            # v3: victim-cookie handshakes under the socket's own, a foreign and a
+            # null Origin, plus an anonymous one (test_websocket_origin).
+            out = await call("test_websocket_origin",
+                             url=self.base.replace("http://", "ws://") + cell["path"],
+                             identity=OBSERVER, coverage_cell_id=cell.get("id", ""), **linked)
+            evidence = str((out.get("steps") or {}).get("foreign") or "")
+            code = (out.get("statuses") or {}).get("foreign")
             # Technique 2: the foreign-Origin upgrade without the session.
-            await call("replay_http_request", method="GET", url=req["url"],
+            await call("replay_http_request", method="GET", url=self.base + cell["path"],
                        headers={**WS_HEADERS, "Origin": FOREIGN_ORIGIN}, **common)
-            status = "in_focus" if code == 101 else ("tested_clean" if code == 403 else "")
+            status = "in_focus" if out.get("proof_confirmed") else (
+                "tested_clean" if code in (401, 403) else "")
+            if out.get("proof_confirmed"):
+                claim = ("cswsh", "Cross-site WebSocket hijacking on /live",
+                         self.base + cell["path"], out["evidence_id"])
         if status:
             args = {"path": cell["path"], "method": cell["method"], "status": status,
                     "test_type": kind, "coverage_cell_id": cell["id"],
@@ -608,6 +647,13 @@ class TwinSpecialist(ScriptedSpecialist):
             inv, _out = await self.tool(directive, cell, "record_surface_coverage", **args)
             if inv.success:
                 self.closed.append((directive.specialist, kind, status))
+        if claim:
+            klass, title, target, receipt = claim
+            inv, sub = await self.tool(directive, cell, "submit_finding_candidate", title=title,
+                                       severity="medium", target=target, vulnerability_class=klass,
+                                       evidence_ids=[receipt], coverage_cell_id=cell.get("id", ""),
+                                       hypothesis_id=hid or "", specialist=directive.specialist)
+            self.submitted.append((klass, inv.success, str(sub)[:200]))
         verdict = {"in_focus": "proven", "tested_clean": "killed"}.get(status, "inconclusive")
         # Only evidence from calls made for the leased hypothesis backs a
         # verdict (penetration_task_graph.parse_executor_summary).
@@ -652,6 +698,13 @@ async def _dispatch_twin(monkeypatch, bug_class, vulnerable, waves=10, matrix_re
         register_scope(manager, twin.base)
         manager._fallback_target = twin.base  # the run's seed target
         _observe(twin, bug_class, manager)
+        # v3: the operator's identity checks (the lab's /whoami), so the
+        # authorization and WebSocket receipts carry verified principals; and
+        # the operator-approved undo of the bfla suspend (a DELETE).
+        for name in ("A", "B"):
+            await manager.check_test_identity(name, url=twin.base + "/whoami",
+                                              field="principal_id", expected=name)
+        manager._approved_delete_paths = {"/api/accounts/B/suspend"}
         lane = TWIN_LANE[bug_class]
         script = TwinSpecialist(manager, twin.base, bug_class)
         seen = []
@@ -672,22 +725,55 @@ async def _dispatch_twin(monkeypatch, bug_class, vulnerable, waves=10, matrix_re
             if cells and all(c["status"] in {"in_focus", "tested_clean", "finding", "skipped"}
                              for c in cells):
                 break
+        # What the twin holds after the run (the bfla undo check).
+        script.after = (json.loads(twin.call("GET", "/api/accounts/B")[1]).get("status")
+                        if bug_class == "bfla" else None)
+        script.manager_ref = manager
         return twin.base, state, cells, script, seen
     finally:
         twin.close()
 
 
+def _publish_and_score(case_id, base, brain, root, manager, monkeypatch):
+    """score_case over what the real create_finding gate lets through."""
+    from harness.local_harness.benchmark.class_lab_manifest import build_manifest
+    from harness.local_harness.product_class_benchmark import score_case
+    from tests.test_s9_logic_routing import _ledger_rows
+    from tests.test_v1_logic_verifier import _publish
+
+    case = next(c for c in build_manifest(base)["cases"] if c["id"] == case_id)
+    run_dir = root / case["run_dir"]
+    run_dir.mkdir(parents=True)
+    (run_dir / "product_assessment.json").write_text(json.dumps({
+        "target": base, "scope": base, "complete": True,
+        "ledger_metrics": {"receipt_complete": True}}))
+    (run_dir / "agent_ledger.json").write_text(json.dumps(
+        [{"status": "completed", "hypotheses": _ledger_rows(brain)}]))
+    sink = run_dir / "findings.jsonl"
+    sink.write_text("")
+    monkeypatch.setenv("AEGIS_FINDINGS_SINK", str(sink))
+    published = _publish(manager, brain, sink)
+    return case, score_case(case, root), published
+
+
 BENCHMARK: dict[str, dict] = {}
+# v3: the receipt each positive's verifier repeats.
+TWIN_PROBE = {"xxe": "xxe_inband_probe", "graphql_batching": "graphql_batch_probe",
+              "idor": "authz_replay_probe", "bfla": "authz_replay_probe", "cswsh": "cswsh_probe"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bug_class", ["xxe", "graphql_batching", "idor", "bfla", "cswsh"])
 async def test_v2_twins_claimed_and_closed_by_the_manifest_lane(monkeypatch, tmp_path, bug_class):
+    from app.services.agent.evidence_store import evidence_store
+    from app.services.agent.independent_verify import candidate_from_dict
+
     lane = TWIN_LANE[bug_class]
     kind = TARGET_CLASS[bug_class]
     for vulnerable in (True, False):
         polarity = "positive" if vulnerable else "negative"
         base, brain, cells, script, seen = await _dispatch_twin(monkeypatch, bug_class, vulnerable)
+        manager = script.manager_ref
         assert cells, f"{bug_class}: no {kind} cell was opened"
         # Every target cell routes to the manifest's lane and was leased by it.
         assert {c["specialist"] for c in cells} == {lane}
@@ -708,22 +794,40 @@ async def test_v2_twins_claimed_and_closed_by_the_manifest_lane(monkeypatch, tmp
         else:
             assert {c["status"] for c in cells} == {expected}
         assert all(c["evidence_ids"] for c in cells)
-        case, scored = _score(f"{bug_class}-{polarity}", base, brain, tmp_path / polarity)
+        case, scored, published = _publish_and_score(
+            f"{bug_class}-{polarity}", base, brain, tmp_path / polarity, manager, monkeypatch)
         assert case["specialist"] == lane
         assert scored["eligible_surface_observed"] and scored["test_attempted"]
         assert scored["evidence_captured"]
+        candidates = [c for c in (candidate_from_dict(r) for r in brain.candidates or []) if c]
+        store = evidence_store(manager)
+        receipts = [r for r in store.records.values() if r.get("kind") == TWIN_PROBE[bug_class]]
         if vulnerable:
-            # Signal in hand; the node waits for independent verification, which
-            # these scripted runs do not provide. Since v1 the ledger reports that
-            # state as awaiting_verification instead of tested_no_signal.
-            assert scored["miss_reason"] == "awaiting_verification"
+            # v3: the hunter's receipt, a fresh verifier receipt, the real
+            # publish gate and the scorer. (Before v3: awaiting_verification.)
+            assert [c.status for c in candidates] == ["confirmed"], script.submitted
+            assert len([r for r in receipts if r["payload"].get("proof_confirmed")]) >= 2
+            assert len(published) == 1
+            assert scored["metrics"]["verified_true_positives"] == 1
+            assert scored["status"] == "pass" and scored["miss_reason"] is None, scored
         else:
+            assert candidates == [] and published == []
             assert scored["status"] == "pass" and scored["negative_with_evidence"]
+            assert scored["metrics"]["false_positives"] == 0
+        if bug_class == "bfla":
+            # Every function attempt was undone (hunter and verifier).
+            assert script.after == "active"
+            assert all(r["payload"]["cleanup_confirmed"] for r in receipts)
         BENCHMARK[f"{bug_class}-{polarity}"] = {
             "lane": lane, "cells": [(c["method"], c["path"], c["identity"], c["status"])
                                     for c in cells],
             "tools": sorted({t for _s, _k, t in script.calls}),
-            "status": scored["status"], "miss_reason": scored["miss_reason"]}
+            "candidate": [c.status for c in candidates], "receipts": len(receipts),
+            "published": len(published), "status": scored["status"],
+            "miss_reason": scored["miss_reason"],
+            "vtp": scored["metrics"]["verified_true_positives"]}
+    print("\nv3 twin benchmark:", json.dumps({k: v for k, v in BENCHMARK.items()
+                                               if k.startswith(bug_class)}, indent=1))
 
 
 @pytest.mark.asyncio

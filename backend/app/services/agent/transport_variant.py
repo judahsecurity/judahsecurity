@@ -283,8 +283,14 @@ def accepted(baseline: Dict[str, Any], variant: Dict[str, Any],
 
 # -- in-band XXE ----------------------------------------------------------------
 
-def xxe_documents(request: Dict[str, Any], file_path: str) -> Optional[Dict[str, str]]:
-    """attack / missing / plain XML bodies, or None when this request cannot carry one."""
+def xxe_documents(request: Dict[str, Any], file_path: str,
+                  entity: str = "prowl") -> Optional[Dict[str, str]]:
+    """attack / missing / plain XML bodies, or None when this request cannot carry one.
+
+    ``entity`` names the external entity (v3: a fresh name per probe, so a
+    verifier's re-send is distinguishable from the hunter's)."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,40}", entity or ""):
+        return None
     system = XXE_FILES.get(str(file_path or "").strip().lower())
     data = parse_body(request)
     if not system or not data:
@@ -301,12 +307,13 @@ def xxe_documents(request: Dict[str, Any], file_path: str) -> Optional[Dict[str,
         xml = to_xml(body)
         if system_id is None:
             return xml.replace(marker, "prowlplain")
-        dtd = f'<!DOCTYPE root [<!ENTITY prowl SYSTEM "{system_id}">]>'
+        dtd = f'<!DOCTYPE root [<!ENTITY {entity} SYSTEM "{system_id}">]>'
         xml = xml.replace("?>", "?>" + dtd, 1)
-        return xml.replace(marker, "&prowl;")
+        return xml.replace(marker, f"&{entity};")
 
     return {"attack": document(system), "missing": document(missing),
-            "plain": document(None), "field": str(leaf), "system_id": system}
+            "plain": document(None), "field": str(leaf), "system_id": system,
+            "entity": entity, "plain_marker": "prowlplain"}
 
 
 # -- in-band SSRF ---------------------------------------------------------------
@@ -635,7 +642,9 @@ async def run_inband_xxe(manager: Any, sample_ref: str, file_path: str,
         return {"ok": False, "error": "sample_ref not found"}
     if str(file_path or "").strip().lower() not in XXE_FILES:
         return {"ok": False, "error": f"file_path must be one of {sorted(XXE_FILES)}"}
-    docs = xxe_documents(request, file_path)
+    # v3: a fresh entity name per probe (the receipt records it; the verifier
+    # must declare a different one).
+    docs = xxe_documents(request, file_path, entity="prowl" + secrets.token_hex(3))
     if docs is None:
         return {"ok": False, "error": "This request body cannot be mapped to an XML document"}
     headers = {k: v for k, v in (request.get("headers") or {}).items()
@@ -649,6 +658,22 @@ async def run_inband_xxe(manager: Any, sample_ref: str, file_path: str,
     except ValueError as exc:
         return {"ok": False, "error": str(exc)[:300]}
     quotes = distinct_quotes(attack["body"], [missing["body"], plain["body"]], docs["attack"])
+    # v3: the attack and the no-DTD control as an xxe_inband_probe receipt
+    # (inband_xxe_proof.py); a confirmed receipt is the hunter half of the
+    # xxe_inband_file proof the scripted verifier repeats with a fresh entity.
+    receipt: Dict[str, Any] = {}
+    from app.services.agent.inband_xxe_proof import enabled as _receipt_on, record_receipt
+
+    if _receipt_on():
+        receipt = record_receipt(
+            manager, request=base, file_path=file_path, entity=docs["entity"], attack=attack,
+            control=plain, missing=missing, identity=identity,
+            plain_marker=docs["plain_marker"], hypothesis_id=hypothesis_id)
+    hint = _submit_hint("xxe", attack["evidence_id"], plain["evidence_id"], quotes)
+    if receipt.get("proof_confirmed"):
+        hint = (f"File read confirmed by its signature. Submit vulnerability_class=xxe, "
+                f"target={request['url']!r}, evidence_ids=[{receipt['receipt_id']!r}]; the "
+                "verifier re-sends it with a fresh entity and a fresh no-DTD control.")
     return {"ok": True, "file": file_path, "field": docs["field"],
             "attack_evidence_id": attack["evidence_id"],
             "missing_file_evidence_id": missing["evidence_id"],
@@ -661,7 +686,10 @@ async def run_inband_xxe(manager: Any, sample_ref: str, file_path: str,
             "receipts": [{"role": role, "evidence_id": row["evidence_id"]}
                          for role, row in (("attack", attack), ("missing_file", missing),
                                            ("no_dtd", plain))],
-            "next": _submit_hint("xxe", attack["evidence_id"], plain["evidence_id"], quotes)}
+            **({"receipt_id": receipt["receipt_id"],
+                "proof_confirmed": bool(receipt.get("proof_confirmed")),
+                "proof_reason": receipt.get("reason") or ""} if receipt.get("receipt_id") else {}),
+            "next": hint}
 
 
 async def run_inband_ssrf(manager: Any, sample_ref: str, location: str, parameter: str,

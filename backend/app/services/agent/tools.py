@@ -1068,6 +1068,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "list_created_records": self.list_created_records,
             "test_upload_execution": self.test_upload_execution,
             "test_logic_tamper": self.test_logic_tamper,
+            "test_graphql_batch": self.test_graphql_batch,
+            "test_authz_replay": self.test_authz_replay,
+            "test_websocket_origin": self.test_websocket_origin,
             "lease_status": self.lease_status,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -2095,6 +2098,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         proof; see logic_tamper.py. Writes follow the run's write rules.
         """
         from app.services.agent.logic_tamper import run_tool
+
+        return await run_tool(self, **kwargs)
+
+    async def test_graphql_batch(self, **kwargs: Any) -> Dict[str, Any]:
+        """GraphQL batching (mode=limit) or per-operation authorization
+        (mode=field_authz) proof on one endpoint; see graphql_batch_proof.py.
+        Mutations follow the run's write rules."""
+        from app.services.agent.graphql_batch_proof import run_tool
+
+        return await run_tool(self, **kwargs)
+
+    async def test_authz_replay(self, **kwargs: Any) -> Dict[str, Any]:
+        """Cross-identity replay: IDOR/BOLA read (mode=read) or an owner-only
+        function attempt with read-back and undo (mode=function); registry
+        identities only. See authz_replay_proof.py."""
+        from app.services.agent.authz_replay_proof import run_tool
+
+        return await run_tool(self, **kwargs)
+
+    async def test_websocket_origin(self, **kwargs: Any) -> Dict[str, Any]:
+        """Cross-site WebSocket hijacking check: handshakes with the victim's
+        cookies under the socket's own, a foreign and a null Origin, plus an
+        anonymous one; read-only. See cswsh_proof.py."""
+        from app.services.agent.cswsh_proof import run_tool
 
         return await run_tool(self, **kwargs)
 
@@ -14751,7 +14778,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         account_enumeration, or one of the quoted-replay classes above.
         A confirmed test_logic_tamper receipt is submitted as business_logic
         (mode=workflow) or mass_assignment (mode=mass_assignment); the verifier
-        repeats it with a fresh canary.
+        repeats it with a fresh canary. v3 receipts: inband_xxe_probe (xxe),
+        test_graphql_batch (graphql_batching, or authorization for
+        mode=field_authz), test_authz_replay (authorization) and
+        test_websocket_origin (cswsh); cite the receipt's evidence_id.
         Unsupported classes remain inconclusive. Hunters must not create_finding.
         """
         from app.services.agent.engagement_brain import engagement_brain_from_dict

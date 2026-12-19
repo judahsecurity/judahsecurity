@@ -31,12 +31,21 @@ PROOFS_BY_CLASS = {
     "request_url_override": frozenset({"hygiene_recheck"}),
     "sql_injection": frozenset({"receipt_differential", "numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
     "xss": frozenset({"receipt_differential", "browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
-    "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow"}),
+    # v3: object_authz_replay / function_authz_replay (authz_replay_proof.py),
+    # a read-only cross-identity replay (BOLA) or a bounded owner-only
+    # function attempt with read-back and undo (BFLA), each repeated by the
+    # scripted verifier; graphql_batch_field_authz (graphql_batch_proof.py), a
+    # field refused alone but returned inside a batch.
+    "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow",
+                                "object_authz_replay", "function_authz_replay",
+                                "graphql_batch_field_authz"}),
     # quoted_replay (generic_replay_proof.py, AGENT_GENERIC_REPLAY_PROOF): the
     # in-band variant, a fresh replay whose response quotes internal content
     # or a file that a control request does not get.
     "ssrf": frozenset({"oob_callback", "quoted_replay"}),
-    "xxe": frozenset({"oob_callback", "quoted_replay"}),
+    # v3: xxe_inband_file (inband_xxe_proof.py), an allowlisted file's
+    # signature read through a declared entity, re-sent with a fresh entity.
+    "xxe": frozenset({"oob_callback", "quoted_replay", "xxe_inband_file"}),
     "crlf": frozenset({"scoped_response_crlf"}),
     "open_redirect": frozenset({"scoped_response_redirect"}),
     "cors": frozenset({"scoped_cors_credentialed"}),
@@ -85,6 +94,22 @@ PROOFS_BY_CLASS = {
     # upload_exec_allowed grant computes a result absent from its bytes, and a
     # .txt control of the same source comes back as source (upload_exec.py).
     "upload_execution": frozenset({"upload_exec"}),
+    # v3: one request ran more operations than the limiter lets single
+    # requests run (graphql_batch_proof.py).
+    "graphql_batching": frozenset({"graphql_batch_limit"}),
+    # v3: a foreign-Origin WebSocket upgrade with the victim's cookies
+    # delivered the victim's frames (cswsh_proof.py).
+    "cswsh": frozenset({"cswsh_handshake"}),
+}
+
+# v3 proof kinds -> the module whose proof_valid checks them, and its flag.
+V3_PROOF_MODULES = {
+    "xxe_inband_file": "inband_xxe_proof",
+    "graphql_batch_limit": "graphql_batch_proof",
+    "graphql_batch_field_authz": "graphql_batch_proof",
+    "object_authz_replay": "authz_replay_proof",
+    "function_authz_replay": "authz_replay_proof",
+    "cswsh_handshake": "cswsh_proof",
 }
 
 
@@ -127,6 +152,8 @@ _CLAIM_PATTERNS = (
      r"|(?:\bRCE\b|remote code execution|server[- ]side (?:code )?execution).{0,80}\bupload"),
     ("command_injection", r"\b(?:OS|shell|command) injection\b|\bRCE\b|remote code execution"),
     ("path_traversal", r"\bpath traversal\b|\bdirectory traversal\b|\bLFI\b|local file inclusion"),
+    # v3: before csrf; "cross-site WebSocket hijacking" is its own proof.
+    ("cswsh", r"\bCSWSH\b|cross[ -]?site web ?socket hijack(?:ing)?|\bweb ?socket hijack(?:ing)?\b"),
     ("csrf", r"\bCSRF\b|cross[ -]?site request forgery"),
     ("account_enumeration", r"\baccount enumeration\b|\buser enumeration\b"),
     # v1: before authorization, so an unqualified mass-assignment claim takes
@@ -137,7 +164,13 @@ _CLAIM_PATTERNS = (
     ("authorization", r"\bIDOR\b|\bBOLA\b|\b(?:unauthorized|unauthenticated)\b.{0,50}"
      r"\b(?:mutation|write|update|change|access|action|request|operation)\b|"
      r"\bauthori[sz]ation bypass\b|\bauthentication bypass\b|\bcross[ -]?(?:tenant|user)\b|"
-     r"\bmass assignment\b|\baccount takeover\b|\bprivilege escalation\b"),
+     r"\bmass assignment\b|\baccount takeover\b|\bprivilege escalation\b|"
+     # v3: function-level authorization (BFLA).
+     r"\bBFLA\b|\bfunction[ -]level authori[sz]ation\b"),
+    # v3: after authorization, so "per-operation authorization in a batch"
+    # stays an authorization claim.
+    ("graphql_batching", r"\bGraphQL\b.{0,40}\bbatch(?:ing|ed)?\b|\bbatch(?:ed|ing)? "
+     r"(?:GraphQL|quer(?:y|ies)|operations?)\b|\balias(?:-based)? (?:brute|batching)\b"),
     ("known_cve", r"\bCVE-\d{4}-\d{4,}\b|\bknown CVE\b"),
     ("exposure", r"\bexpos(?:ed|ure)\b|\bdisclos(?:ed|ure)\b|\bdirectory index\b|"
      r"\bdirectory listing\b|\bpublicly accessible\b"),
@@ -197,6 +230,12 @@ def proof_kind_allowed(candidate, kind: str) -> tuple[bool, str]:
 
         if not _tamper_enabled():
             return False, "Logic-tamper proof is disabled; keep this candidate inconclusive"
+    if kind in V3_PROOF_MODULES:
+        import importlib
+
+        module = importlib.import_module(f"app.services.agent.{V3_PROOF_MODULES[kind]}")
+        if not module.enabled():
+            return False, f"{kind} proof is disabled; keep this candidate inconclusive"
     if kind not in PROOFS_BY_CLASS[claim_class]:
         return False, f"{kind or 'Missing proof'} cannot confirm {claim_class}; use a class-specific validator"
     return True, ""
@@ -344,6 +383,11 @@ def validate_proof(
         return True, ""
     if kind == "upload_exec":
         return _validate_upload_exec(store, candidate, proof, evidence_ids)
+    if kind in V3_PROOF_MODULES:
+        import importlib
+
+        module = importlib.import_module(f"app.services.agent.{V3_PROOF_MODULES[kind]}")
+        return module.proof_valid(store, candidate, proof, evidence_ids)
     if kind in ("logic_tamper", "mass_assignment_readback"):
         from app.services.agent.logic_tamper import proof_valid as _tamper_valid
 

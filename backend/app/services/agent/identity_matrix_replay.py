@@ -167,6 +167,11 @@ def leaked_fields(baseline_body: str, actor_body: str, request_text: str) -> Lis
     for key, value in private_values(baseline_body):
         if value in sent:
             continue  # an echo of what the request carried is not a leak
+        if "[redacted]" in value:
+            # v3 fix: stored bodies are redacted (token, secret, password, api_key
+            # keys), so two principals' own secrets both read "[redacted]" and
+            # matched as a "leak" of the baseline's value.
+            continue
         if value in (actor_body or "") or json.dumps(value)[1:-1] in (actor_body or ""):
             names.append(key)
     return list(dict.fromkeys(names))
