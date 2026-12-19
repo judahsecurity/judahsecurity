@@ -283,6 +283,26 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Leads from recorded traffic, zero requests (passive_signals.py); leads only, never findings.
 # AGENT_PASSIVE_SIGNALS=true
 
+# ARTEX phase 7 (docs/PROWL_ARTEX_ALIGNMENT.md); all on by default.
+# Commander: refuse scanner calls a kickoff recon stream already covers;
+# log (shadow) or refuse (enforce) its own exploit probes once cards are open.
+# AGENT_COMMANDER_RECON_DEDUP=true
+# AGENT_COMMANDER_PROBE_GATE=shadow
+# Wait on in-flight work instead of re-planning an idle round; open each round
+# with what changed since the last one.
+# AGENT_QUIET_WAIT=true
+# AGENT_QUIET_WAITS_MAX=20
+# AGENT_ROUND_DELTA=true
+# Below this share of spend or turn time, dispatch only follow-through work (0 = off).
+# AGENT_ENDGAME_FRACTION=0.25
+# Specialists: one writer per host; stop on the first environmental failure.
+# AGENT_HOST_WRITE_LEASE=true
+# AGENT_STOP_ON_ENVIRONMENT_FAILURE=true
+# File standalone enumeration/timing/CORS findings at low unless chains_into is given.
+# AGENT_ORACLE_SEVERITY_CAP=true
+# Down-rank hosts whose last N specialist runs found nothing positive (0 = off).
+# AGENT_HOST_STAGNATION_RUNS=8
+
 # Planner decisions through native tool calling (a forced submit_decision call
 # checked against the decision schema) instead of JSON parsed out of text.
 # Models that cannot bind tools keep answering in text.

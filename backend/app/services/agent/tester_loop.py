@@ -62,18 +62,67 @@ def _steps(trace: Optional[Iterable[Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+# "An empty sweep is a scanner failure until its output proves otherwise"
+# (ARTEX external-surface methodology). A scanner step reported as successful
+# whose output shows it never really ran does not count as coverage.
+_SCANNER_TOOLS = frozenset({
+    "execute_nmap", "execute_naabu", "execute_masscan", "execute_ffuf",
+    "execute_feroxbuster", "execute_gobuster", "execute_dirsearch", "execute_nuclei",
+    "execute_katana", "execute_nikto", "execute_httpx", "execute_wpscan",
+    "recon_worker:ferox_dirs", "recon_worker:katana_urls", "recon_worker:nuclei_recon",
+})
+_SCANNER_FAILURE = re.compile(
+    r"requires root privileges|QUITTING!|You requested a scan type which requires root|"
+    r"flag provided but not defined|unknown (?:flag|option|shorthand flag)|"
+    r"Could not run nuclei|no templates (?:were )?(?:found|loaded|provided)|"
+    r"(?:^|\n)panic: |Traceback \(most recent call last\)|Encountered error\(s\)|"
+    r"error: unrecognized arguments|invalid (?:option|argument)",
+    re.I,
+)
+
+
+def scanner_run_failed(step: Dict[str, Any]) -> bool:
+    """True when a scanner step's output shows the scanner did not really run."""
+    name = str(step.get("tool_name") or "")
+    if name not in _SCANNER_TOOLS:
+        return False
+    head = str(step.get("tool_output") or "")[:4000]
+    return bool(_SCANNER_FAILURE.search(head))
+
+
+# Kickoff recon streams that do a commander scanner's job.
+_RECON_STREAM_ALIASES = {
+    "httpx_tech": "execute_httpx",
+    "waf_probe": "execute_wafw00f",
+    "whatweb": "execute_whatweb",
+    "subdomain_enum": "execute_subfinder",
+}
+
+
 def normalized_tools_run(trace: Optional[Iterable[Any]]) -> Set[str]:
     """Tool names plus aliases (recon_worker:ferox_dirs ≡ execute_feroxbuster)."""
     names: Set[str] = set()
     for step in _steps(trace):
+        name = str(step.get("tool_name") or "").strip()
+        # A call the commander gate refused because a kickoff stream already
+        # covers it counts as run: the stream does that scanner's job.
+        if (name and step.get("success") is False
+                and str(step.get("error_message") or "") == "commander_gate:kickoff_duplicate"):
+            names.add(name)
+            continue
         # A timed-out crawl or scanner is an attempt, not coverage. Counting it
         # as completed lets the agent skip the browser fallback and testing.
         if step.get("success") is False:
             continue
-        name = str(step.get("tool_name") or "").strip()
         if not name:
             continue
+        if scanner_run_failed(step):
+            continue
         names.add(name)
+        if name.startswith("recon_worker:"):
+            alias = _RECON_STREAM_ALIASES.get(name.split(":", 1)[1])
+            if alias:
+                names.add(alias)
         args = step.get("tool_args") or {}
         pack = ""
         kinds: Sequence[Any] = []

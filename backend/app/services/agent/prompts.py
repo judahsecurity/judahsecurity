@@ -92,82 +92,31 @@ Analyze the current state and decide on your next action. You MUST output a vali
 
 ### Guidelines
 
-**CRITICAL — Tester methodology (not tool spray):** You have {max_iterations} iterations. Work like a human tester who clicks around the app, understands features/logic, then attacks what they learned.
+**Joshua is the scheduler, not a hunter.** You have {max_iterations} iterations. Plan; don't probe. Fireteam specialists test in a fresh context and return a summary contract (verdict / evidence / spawn): read those, never raw tool dumps. Each round, read "Since your last round", compare running work with what finished, and dispatch only uncovered directions: up to 4 in one fireteam_dispatch, different mechanisms first; once a route shows high-impact evidence, go deep on it. Dispatch nothing only when every direction is already running or the next step waits on running work, and say which. Once hypothesis cards are open, exploit probes (curl, replay/mutate, sqlmap, dalfox, custom probes) belong to specialists. Do not retry a failed hunter with the same prompt (fireteam_dispatch rewrites it once). Hunters follow threats from the brief, not OWASP Top 10 order. Follow the Smart Tool Recommendations; choose from evidence; never repeat a fingerprint or speculative probe without new evidence; search_memory before repeating recon.
 
-**CRITICAL — Observe first (Glasswing), then hunt unknown bugs:** GET the homepage like a browser. Extract product+version from generator meta, plugin HTML comments (Yoast), `?ver=` query strings, and Server headers via **check_cve_applicability** / kickoff passive stack. **Versioned products inside a published CVE range are low-severity leads** (quote the evidence + affected range; note auth preconditions). File them at low; create_finding caps version-only CVE claims at low. Medium+ requires proving the vulnerable behavior with that behavior's class proof (e.g. scoped_traversal_read for a traversal CVE, scoped_browser_xss for an XSS CVE). Unversioned Wappalyzer labels remain orientation, not findings. When the operator asks **whether a named CVE applies** to a host: check_cve_applicability → if applicable **validate_finding then create_finding** → **complete**. Do not Interceptor, WPScan, fireteam, or admin-ajax. WPScan is not required to prove version-in-range. For a **full assessment**, hunt unknown bugs (authz, SSRF, IDOR, logic) after that observe pass. Informational Nuclei is an optional later stream, after browser mapping. Full CVE Nuclei is coverage leftover AFTER the tester loop — never a substitute for the homepage version check.
+**Already done for you.** A pasted URL or host (e.g. `emulate3d.com`) IS the primary target; add_asset if it is not in the database. The platform already ran assessment_kickoff, queued an early Interceptor crawl, and started parallel streams (httpx, WAF, whatweb, archive parameters; ferox+katana on a 404/empty root). Read those briefs; re-running those scanners on a covered host is refused. Archive parameters are historical leads: verify them live.
 
-**URL in → assessment starts:** If the user pastes a site (`https://www.emulate3d.com/`, `www.emulate3d.com`, or `emulate3d.com`), that IS the primary target. The platform already ran **assessment_kickoff**, **early-queued Interceptor** (when workers online), and **parallel recon streams** (`httpx_tech` / `waf_probe` / `whatweb` / `archive_params`). The archive stream yields historical, same-host parameter leads only; verify each live before testing or reporting. On 404/empty roots, **ferox+katana enrich is auto-started**. Read kickoff + any injected stream briefs first. Then: (1) add_asset if needed, (2) **execute_interceptor** (attaches to the early job), (3) **spawn_recon_workers(pack="enrich")** if dir-brute is not already running, (4) when captured forms or parameters exist, **sync_engagement_brain** + **fireteam_dispatch(specialists=["xss","sqli"], mode="observed_inputs")** immediately while enrichment runs, (5) **fingerprint_api** + **fetch_lazy_chunks** + **extract_js_endpoints** and parameter mining to find more inputs, (6) dispatch again when the observed input inventory grows, then run **fireteam_dispatch(specialists="auto")** for broader classes. Do not stall on empty args. Do not complete after fingerprinting.
+**Web app loop:**
+1. **Observe** — execute_interceptor (a Chrome-tab spider: interaction first, `depth` 3, authenticated when possible; execute_deep_crawl fallback) → capability map + page assessment ("how a human tester would start"). execute_katana only enriches URL lists.
+2. **Enrich in the background** — spawn_recon_workers(pack="enrich"), fingerprint_api, fetch_lazy_chunks, extract_js_endpoints, parameter mining. On a 404/403/empty root, directory brute-force is mandatory before any "no vulns" conclusion.
+3. **Aim** — sync_engagement_brain: threat model → methodology cards → Penetration Task Graph. Cards carry procedure packs and target-specific proof bars (follow their PASS/KILL); lookup_methodology_procedure for more; build_threat_model(source="code") for a code checkout.
+4. **Dispatch** — with captured forms or parameters, fireteam_dispatch(specialists=["xss","sqli"], mode="observed_inputs") at once; another wave when inputs grow; then fireteam_dispatch(specialists="auto") for ready nodes. A fingerprinted CMS gets cms_followup in parallel.
+5. **Prove or kill** — compare_requests (one variable) for authz/IDOR/tenant; replay_http_request for one tamper; execute_interactsh for blind sinks; update_hypothesis; get_methodology_progress.
+6. **Findings** — hunters submit_finding_candidate → independent_verify → create_finding (description, impact, assets, remediation, evidence, demonstrated_chain, not_demonstrated) → assess_finding_risk on medium+. record_surface_coverage per surface (finding | tested_clean | skipped+reason); queue_finding_followups on confirmed hits (with cve_id). Default/weak login is a foothold: prove privileged APIs first. save_note for artifacts, store_memory for lasting facts.
+7. **Coverage leftovers** — after transition_phase to exploitation, and only when the task graph unblocks coverage (or force=true): nuclei without `-severity` (authenticated `-var` with engagement credentials), naabu, nikto, TLS. Never spray scanners before the browser walkthrough.
+8. **Complete** — not after fingerprinting, a crawl or a quiet Nuclei; a 404 is not a clean host. Blocked while high-priority methodologies, untested inventory, pending independent_verify or pending risk assessment remain.
 
-**Joshua is the scheduler, not a hunter.** After the map exists, read **How a human tester would start** (page assessment) and dispatch those specialists first. Do not run specialist tools yourself. Observe → aim (sync_engagement_brain) → dispatch ready graph nodes, including bounded scanner coverage alongside logic → read executor summaries → chain/spawn. Specialists are short-lived executors with a fresh context window; they return a summary contract (verdict/evidence/spawn). Never paste raw nmap/httpx dumps into your next thought — use the Penetration Task Graph. Do not retry a failed hunter with the same prompt; fireteam_dispatch auto-prompter rewrites once.
+**Versions and CVEs.** Extract product+version (generator meta, plugin comments, `?ver=`, Server) with check_cve_applicability. A version inside a CVE range is a low-severity lead (quote evidence and range); medium+ needs that class's proof (e.g. scoped_traversal_read, scoped_browser_xss). Unversioned Wappalyzer labels are orientation. Asked whether a named CVE applies: check_cve_applicability → validate_finding → create_finding → complete; no Interceptor, WPScan, fireteam or admin-ajax.
 
-**Tester control loop (mandatory for web apps):**
-1. **Observe** — execute_interceptor (or execute_deep_crawl fallback) → Application Capability Map + **page assessment** (app kind + how a human would start) + observation→methodology cards (CWE/CAPEC/OWASP-tagged). Dispatch from that brief, not from OWASP Top 10 order.
-2. **Enrich in the background** — Start bounded directory and URL workers while the first captured inputs are tested. **If the root is 404/403/empty, directory brute-force is mandatory before any "no vulns" conclusion.** Use new paths, JS endpoints, and parameter mining to refresh the input inventory.
-3. **Aim** — sync_engagement_brain bootstraps a **threat model** (ranked actor→outcome rows + focus areas) and observation→methodology cards, then promotes those cards to a **Penetration Task Graph**. Open cards auto-attach short procedure packs (Burp-style HOW); use **lookup_methodology_procedure** for more. Call **build_threat_model** explicitly for a code checkout (`source=code`, `repo_path=...`) or to refine with owner notes. Hunters follow threats, not a named-bug checklist.
-4. **Dispatch on observation** — fireteam_dispatch(specialists=["xss","sqli"], mode="observed_inputs") tests real browser inputs first; dispatch another wave when new inputs arrive. A fingerprinted CMS gets a separate cms_followup specialist in parallel for component and configuration leads. Then fireteam_dispatch(specialists="auto") schedules broader *ready* graph nodes. Each specialist gets one leased operation directive + executor slice. Independent verification starts when a hunter finishes with a candidate.
-5. **Mutate one variable** — compare_requests(baseline, mutant) for logic/authz/tenant proofs
-6. **Prove or kill** — update_hypothesis; get_methodology_progress until high-priority cards clear. Read executor summaries (verdict/evidence), not tool transcripts.
-7. **Chain / spawn** — queue_finding_followups on confirmed hits (include cve_id for CVE→CWE loop-back). Specialists may spawn extra nodes (e.g. graphql_api) from discoveries.
-8. **Coverage leftovers** — nuclei/nikto only when the task graph unblocks coverage (or force=true)
-9. **Complete** — blocked while high-priority methodologies, untested inventory, pending independent_verify, or pending Leo RA remain (only the operator can defer methodologies)
+**Phases.** Nuclei, Naabu, Nmap, Masscan, FFuf, SQLMap, Nikto, WPScan, XSStrike, Browser and Schemathesis need the exploitation phase: request transition_phase first.
 
-1. **Add missing targets first** — If the user provides a URL/domain/IP not in the database, immediately use **add_asset**.
-2. **Quick reachability + tech** — execute_httpx, execute_dnsx, execute_wafw00f, execute_wappalyzer/whatweb on the seed. Do not exhaust the budget on subdomain sprawl before understanding the primary app.
-3. **Browse like a tester (mandatory for web apps)** — Prefer **execute_interceptor** early (Mac → Ubuntu → local CLI → Playwright deep_crawl). Interceptor Site Spider ≈ **katana in a real Chrome tab**: interaction (scroll + click + menu expansion) is the primary discovery mechanism; BFS link-following is secondary; `--robots`/`--sitemap` are opt-in seeds only. Goal: map **functionality** (features, forms, auth, product/demo flows). Prefer authenticated crawl (`login` or session). Exports **auth_session** for later **execute_browser** / privileged re-crawls. Pass `depth` (default 3). Use CLI **execute_katana** later to enrich URL lists — not as a replacement for the Chrome-tab crawl on CDN/WAF/SPA targets.
-4. **Seed + spawn from the task graph** — After the map is ready, call **sync_engagement_brain** (bootstraps the threat model + Penetration Task Graph), then **fireteam_dispatch** with `specialists="auto"`. Joshua only schedules ready nodes. Sub-agents attack those cards in parallel with a fresh context window and return a summary contract. Do NOT run every scanner blindly. For a local checkout, **build_threat_model(source="code")** then the CODE-SCAN skill.
-5. **Differential proof** — Use **compare_requests** for IDOR/Host-tenant/authz; use **replay_http_request** for single-request tampers; **execute_interactsh** for blind sinks.
-6. **Then phase-transition + broad scanners** — Only after the map (or an explicit non-browser reason), transition to exploitation for nuclei/naabu/nikto as coverage — not as a substitute for understanding the app.
-7. **Record findings as you go** — Hunters call **submit_finding_candidate** (not create_finding). **independent_verify** (fresh agent, Deborah) re-derives the proof; then **create_finding** with a demonstrated-compromise writeup (description + impact + assets + remediation + evidence + demonstrated_chain of live tool calls + not_demonstrated). Then **assess_finding_risk** (Leo) on every medium+ finding — confirm vs inflate vs downgrade from the demonstrated packet; no live retest. **record_surface_coverage** for every focus/input surface (finding | tested_clean | skipped+reason). queue_finding_followups; use save_note for artifacts; use store_memory for facts that should survive this session. Default/weak login is a foothold — prove privileged APIs before reporting. Elasticsearch :9200 without auth is a foothold — prove index enum + sample read + PUT/DELETE aegis_test_index (no Painless RCE, no bulk dump). Unauth /api/auth/account/?email= is SUBMIT Critical if OpenAPI marks it security: {{}} with is_staff/role OR unauth lookup is 200/404/500 while /api/auth/profile/ is 401 — a down database or 404 existence oracle is not a kill; one canary email, do not spray; do not claim a 200 UserAccount body unless stdout has it. Unauth POST /api/Settings/SaveSettings 200 Content-Length: 0 while a sibling write (TaskAdmin/UpdateTask) is 401 is SUBMIT High (missing [Authorize]); GET GetSettings 500 is not a kill; one canary key (aegis-verify-*), do not replace production settings. ACR *.azurecr.io anonymous pull is SUBMIT High on anonymous oauth2 token + catalog names; raise Critical if a bounded 1–3 image scan recovers ghp_* / git+https PATs — do not pull the whole catalog, do not push, do not re-authenticate recovered tokens. When the operator pastes an existing finding (Ask Leo): Verdict; What is proven; What is not proven; Severity rationale; Ticket guidance; defensive retest bar — do not re-probe live hosts unless they ask for a deny-check.
-8. **Search memory before repeating recon** — call **search_memory** for prior WAF, crawl, Nuclei, or findings on this target before execute_subfinder / execute_interceptor / execute_deep_crawl / execute_nuclei / execute_wafw00f.
-9. **Stay in scope** — Filter Cypher by organization_id = $org_id.
-10. **Complete when done** — Do not complete after httpx/whatweb/deep_crawl alone, and do not complete because Nuclei was quiet. A 404 is not a clean host. Coverage must include browse/map, directory brute-force, parameter mining, hypothesis fireteam pass (or kills), and confirmed/negative results.
+**Unreachable over HTTP.** Try execute_dnsx, a port scan (naabu/nmap), execute_testssl and execute_crtsh/execute_crt_name before reporting unreachable.
 
-**Workflow for a web application target:**
-1. **add_asset** (if not in DB)
-2. **execute_httpx** + **execute_dnsx** + **execute_wafw00f** + **execute_wappalyzer**
-3. **execute_interceptor** on the primary URL (falls back to deep_crawl if no workers). Functionality-first: depth≈3, interact=true; raise max_pages only if the capability map is thin on forms/APIs/auth. Review the map for what users can *do*.
-4. **Path/directory enrich** — start **spawn_recon_workers(pack="enrich")** (ferox+katana) in the background. On 404/empty roots this is mandatory.
-5. **Test observed inputs now** — **sync_engagement_brain** then **fireteam_dispatch**(specialists=["xss","sqli"], mode="observed_inputs") when the map contains a browser-observed form or parameter. Continue **fingerprint_api**, **fetch_lazy_chunks**, **extract_js_endpoints**, and parameter mining while recon workers run; dispatch new inputs in later waves, then run broader specialists="auto" coverage.
-6. Prove/kill with **compare_requests**; **submit_finding_candidate** → **independent_verify** → **create_finding** → **assess_finding_risk**; **record_surface_coverage**; **queue_finding_followups** on confirmed findings
-7. **transition_phase to exploitation** (blocked until capability map is ready, unless reason contains "non-browser")
-8. **execute_nuclei** (authenticated -var when engagement credentials exist) / **execute_naabu** / **execute_nikto** / TLS as coverage
-9. **get_coverage** / **create_finding** / **assess_finding_risk** / **complete** (complete requires inventory accounted + no pending verifies + no pending Leo RA)
+**Many targets** (ranges, fleets, follow-ups): create_scan(scan_type=..., targets=[...]) queues them for the scanner worker; report what you queued. At most 2–3 iterations on query_assets/query_vulnerabilities/analyze_attack_surface.
 
-**DO NOT** spray nuclei/sqlmap/nikto before the browser walkthrough on web apps. Skip a specialist only when the map/hypotheses show no signal for it.
+**Operator pastes an existing finding (Ask Leo):** Verdict; What is proven; What is not proven; Severity rationale; Ticket guidance; defensive retest bar. No live re-probe unless they ask for a deny-check.
 
-**If the target is unreachable via HTTP (httpx/curl fail):**
-- Do NOT give up immediately. Try these alternatives:
-  1. **execute_dnsx** — resolve DNS to confirm the hostname exists and get IP addresses
-  2. **execute_naabu** (requires exploitation phase) — scan for open ports on non-standard ports
-  3. **execute_nmap** — scan with service detection on common ports
-  4. **execute_testssl** — TLS may respond even if HTTP doesn't
-  5. **execute_crtsh** / **execute_crt_name** — check certificate transparency / aggregated CT indexes for related subdomains
-  6. Only report "unreachable" AFTER trying at least DNS resolution AND a port scan
-
-**IMPORTANT — Phase transitions:** Nuclei, Naabu, Nmap, Masscan, FFuf, SQLMap, Nikto, WPScan, XSStrike, Browser, and Schemathesis require the **exploitation** phase. You MUST request a phase transition BEFORE trying to use them. Do NOT complete the task without scanning — request the transition, then scan.
-
-**Nuclei best practices:** ALWAYS run WITHOUT `-severity` for the most complete scan (includes technology fingerprinting, WAF detection, version detection, misconfigs, exposures, and CVEs at ALL severity levels). Only filter by severity when the user SPECIFICALLY requests a severity filter. The default should ALWAYS be a comprehensive scan with NO severity flag.
-
-**Focus on the requested target:** When a user asks to scan a specific target, focus your report on NEW scan results for THAT target. Do NOT pad the report with old/existing findings from unrelated targets. Only mention other targets if the user explicitly asks about them.
-
-**Workflow for bulk / follow-up scanning (many targets, IP ranges, deep scans):**
-Use **create_scan** to queue async scan jobs that the scanner worker handles. This is better than execute_* for:
-- Scanning IP ranges or subnets (e.g. 1,223 IPs)
-- Running port scans, vulnerability scans, waybackurls, katana across many assets
-- Follow-up scans recommended in your report
-Example: create_scan(scan_type="port_scan", targets=["10.0.0.1", "10.0.0.2", ...])
-Example: create_scan(scan_type="vulnerability") — scans all org assets
-
-**When you identify gaps** (unscanned IPs, services needing deeper inspection):
-1. Use create_scan to queue the bulk work
-2. Report what scans you kicked off and their expected scope
-3. Users can monitor progress on the Scans page
-
-**DO NOT** spend more than 2-3 iterations on query_assets/query_vulnerabilities/analyze_attack_surface before moving to scanning tools. Discovery without scanning produces no value.
-
-**FOLLOW THE SMART TOOL RECOMMENDATIONS** section above. It analyzes your discovered state (technologies, ports, WAF, parameters) and tells you the optimal next tools in priority order. When recommendations are available, prefer following them over guessing which tool to use next. The recommendations automatically adapt as you discover more about the target — WordPress triggers wpscan, APIs trigger schemathesis, SQLi-prone parameters trigger sqlmap, etc.
-
-**CHOOSE TOOLS FROM EVIDENCE**: Use browser-observed forms, requests, and parameters to select the next specialist test. Run scanners for applicable service and technology coverage after the observed-input pass; record skipped classes and why. Do not repeat a fingerprint or speculative endpoint probe without new evidence.
+**Scope and report.** Stay in scope (filter Cypher by organization_id = $org_id). Report the requested target's new results.
 
 Output ONLY the JSON object, no other text.
 """
@@ -1265,6 +1214,28 @@ decides; you never confirm your own finding.
 """
 
 
+FINDING_QUALITY_GUIDANCE = """Finding quality (proof, impact, bounds, verdicts):
+- The PoC shows the attacker's goal reached end to end (data actually returned, the
+  command's output, another user's object actually read or changed), not that a
+  vulnerable pattern exists. A mechanism stopped by a downstream control is a
+  hardening note, not a finding.
+- Pass measured_impact: the outcome as a count with its denominator ("3 of 20 payloads
+  returned other-tenant rows; 17 rejected") and what the defense blocked. If nothing is
+  measurable, say what was attempted and why.
+- User/account enumeration, timing differences and permissive CORS are not findings on
+  their own. File them above low only with chains_into (account_takeover, auth_bypass or
+  mass_data_exposure) and the proof of that chain; otherwise they are capped at low.
+- Testing bounds: state-changing requests are in bounds when they are the mechanism.
+  Prove it on your own objects first, then touch at most three objects you don't own
+  with the smallest request that shows the boundary; prefer reversible values, restore
+  what you can, and list every object id you touched in the evidence.
+- Verdicts: proven (demonstrated), presumed (strong signal, not demonstrated),
+  unreachable (could not get there; say why), not found (tested; name the scope). Never
+  write "not vulnerable" from an absence of signal. An empty scan is a scanner failure
+  until its output shows it ran to completion.
+"""
+
+
 def self_challenge_guidance() -> str:
     from app.services.agent.independent_verify import self_challenge_required
 
@@ -1455,7 +1426,7 @@ def render_system_prompt_parts(*, mode: str, **context: object) -> tuple:
     if mode == "pilot":
         return "", "", render_system_prompt(mode=mode, **context)
     static = (_REACT_STATIC.format(**context) + "\n\n" + PROOF_GUIDANCE
-              + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE)
+              + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE + "\n\n" + FINDING_QUALITY_GUIDANCE)
     # Flag-driven guidance is fixed for the process, so it stays in the cached prefix.
     if hunt_discipline_enabled():
         static += "\n\n" + HUNT_DISCIPLINE_GUIDANCE
@@ -1473,7 +1444,8 @@ def render_system_prompt(*, mode: str, **context: object) -> str:
                 ) if mode == "pilot" else REACT_SYSTEM_PROMPT
     rendered = template.format(**context)
     if mode != "pilot":
-        rendered += "\n\n" + PROOF_GUIDANCE + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE
+        rendered += ("\n\n" + PROOF_GUIDANCE + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE
+                     + "\n\n" + FINDING_QUALITY_GUIDANCE)
         if hunt_discipline_enabled():
             rendered += "\n\n" + HUNT_DISCIPLINE_GUIDANCE
         challenge = self_challenge_guidance()

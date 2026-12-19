@@ -67,6 +67,8 @@ class TaskNode:
     recovery_required: bool = False
     # Set once a weak negative has been sent back for its one re-check.
     rechecked: bool = False
+    # host[:port] of the card's target, for per-host stagnation.
+    host: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -92,6 +94,7 @@ class ExecutorSummary:
     stop_reason: str = ""  # done | exhausted | blocked
     progress: str = ""     # where an exhausted run stopped + next step
     leads: List[Dict[str, Any]] = field(default_factory=list)
+    facts: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -100,9 +103,16 @@ class ExecutorSummary:
 @dataclass
 class PenetrationTaskGraph:
     nodes: Dict[str, TaskNode] = field(default_factory=dict)
+    # host -> finished specialist runs on it, oldest first: 1 when the run
+    # produced a positive result (proof, candidate, spawn, lead or positive
+    # fact), 0 otherwise. Kills are not gain. Last _HOST_RUNS_KEPT per host.
+    host_runs: Dict[str, List[int]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"nodes": {k: n.to_dict() for k, n in self.nodes.items()}}
+        out: Dict[str, Any] = {"nodes": {k: n.to_dict() for k, n in self.nodes.items()}}
+        if self.host_runs:
+            out["host_runs"] = {h: list(v) for h, v in self.host_runs.items()}
+        return out
 
     def snapshot(self) -> Dict[str, List[Dict[str, Any]]]:
         buckets: Dict[str, List[Dict[str, Any]]] = {
@@ -174,7 +184,57 @@ def graph_from_dict(data: Optional[Dict[str, Any]]) -> PenetrationTaskGraph:
         filtered = {k: v for k, v in raw.items() if k in known}
         filtered.setdefault("id", str(nid))
         nodes[str(nid)] = TaskNode(**filtered)
-    return PenetrationTaskGraph(nodes=nodes)
+    runs = data.get("host_runs") if isinstance(data.get("host_runs"), dict) else {}
+    host_runs = {
+        str(h): [1 if x else 0 for x in v][-_HOST_RUNS_KEPT:]
+        for h, v in runs.items() if isinstance(v, list)
+    }
+    return PenetrationTaskGraph(nodes=nodes, host_runs=host_runs)
+
+
+_HOST_RUNS_KEPT = 40
+
+
+def node_host(target: str) -> str:
+    text = str(target or "").strip().lower()
+    if "://" in text:
+        from urllib.parse import urlsplit
+
+        try:
+            return (urlsplit(text).netloc or "").lower()
+        except ValueError:
+            return ""
+    return text.split("/", 1)[0]
+
+
+def stagnation_runs() -> int:
+    from app.core.config import settings
+
+    try:
+        return max(0, int(getattr(settings, "AGENT_HOST_STAGNATION_RUNS", 8) or 0))
+    except (TypeError, ValueError):
+        return 8
+
+
+def stagnant_hosts(graph: PenetrationTaskGraph, runs: Optional[int] = None) -> Dict[str, int]:
+    """host -> trailing zero-gain streak, for hosts at or past the threshold.
+
+    After ARTEX's host zero-gain budget: a host whose last N finished
+    specialist runs produced nothing positive is down-ranked (0 = off).
+    """
+    limit = stagnation_runs() if runs is None else runs
+    if limit <= 0:
+        return {}
+    out = {}
+    for host, flags in graph.host_runs.items():
+        streak = 0
+        for flag in reversed(flags):
+            if flag:
+                break
+            streak += 1
+        if streak >= limit:
+            out[host] = streak
+    return out
 
 
 def _hyp_status_to_node(status: str) -> str:
@@ -207,6 +267,7 @@ def sync_graph_from_brain(brain: Any) -> PenetrationTaskGraph:
                 investigation_depth=int(getattr(h, "investigation_depth", 0) or 0),
                 evidence=(h.evidence or "")[:500],
                 source=getattr(h, "source", "") or "methodology",
+                host=node_host(getattr(h, "target", "") or ""),
             )
             existing.nodes[h.id] = node
         else:
@@ -224,6 +285,7 @@ def sync_graph_from_brain(brain: Any) -> PenetrationTaskGraph:
             if h.evidence:
                 node.evidence = (h.evidence or "")[:500]
             node.source = getattr(h, "source", "") or node.source
+            node.host = node_host(getattr(h, "target", "") or "") or node.host
 
         if h.status in ("proven", "killed"):
             node.status = _hyp_status_to_node(h.status)
@@ -320,17 +382,28 @@ def ready_wave(
     *,
     max_specialists: int = 6,
     include_app_mapper: bool = False,
+    endgame: bool = False,
 ) -> List[str]:
-    """Specialist names whose ready nodes can run in this swarm wave."""
+    """Specialist names whose ready nodes can run in this swarm wave.
+
+    With ``endgame`` only follow-through nodes count (see ``claim_next``), and
+    neither the app mapper nor the coverage slot is added.
+    """
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     ready_nodes = [
         n
         for n in graph.nodes.values()
         if n.status == NODE_READY and n.specialist not in _JUDGE_ROLES
+        and (not endgame or is_follow_through(n))
     ]
     ready_nodes.sort(key=lambda n: (pri.get(n.priority, 9), n.attempts, n.title))
 
     selected: List[str] = []
+    if endgame:
+        for n in ready_nodes:
+            if n.specialist and n.specialist not in selected:
+                selected.append(n.specialist)
+        return selected[:max_specialists]
     if include_app_mapper and "app_mapper" not in selected:
         selected.append("app_mapper")
     # Reserve one wave slot for mapped scanner coverage. Otherwise a large
@@ -355,8 +428,12 @@ def claim_task_leases(
     *,
     lease_seconds: int = 3600,
     now: Optional[float] = None,
+    endgame: bool = False,
 ) -> Dict[str, TaskLease]:
-    """Lease one ready hypothesis per specialist for the next executor wave."""
+    """Lease one ready hypothesis per specialist for the next executor wave.
+
+    With ``endgame`` only follow-through nodes are leased.
+    """
     current = time.time() if now is None else float(now)
     wanted = list(dict.fromkeys(str(name) for name in specialists if name))
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -369,6 +446,7 @@ def claim_task_leases(
             and node.status == NODE_READY
             and not node.recovery_required
             and not node.lease_id
+            and (not endgame or is_follow_through(node))
         ]
         candidates.sort(
             key=lambda node: (
@@ -415,12 +493,27 @@ def _is_coverage(node: TaskNode) -> bool:
             or node.methodology_id in _COVERAGE_METHOD_IDS)
 
 
+def _route_key(node: TaskNode) -> str:
+    """The attack route a node belongs to: its finding, else its methodology."""
+    return node.parent_finding or node.methodology_id or ""
+
+
+def is_follow_through(node: TaskNode) -> bool:
+    """Work that drives an evidenced route, rather than opening a new one."""
+    return bool(
+        node.parent_finding
+        or node.source in ("chain", "finding")
+        or node.investigation_depth > 0
+    )
+
+
 def claim_next(
     graph: PenetrationTaskGraph,
     *,
     busy_specialists: Iterable[str] = (),
     lease_seconds: int = 3600,
     now: Optional[float] = None,
+    endgame: bool = False,
 ) -> Optional[TaskLease]:
     """Lease the single best ready node for a free worker, or ``None``.
 
@@ -434,7 +527,20 @@ def claim_next(
     * Coverage keeps a reserved slot, as in ``ready_wave``: while no coverage
       node is running, a ready coverage node goes first, so a large
       high-priority logic backlog cannot starve it.
-    * Otherwise: priority, then fewest attempts, then title and id.
+    * Otherwise: priority, then route diversity, then fewest attempts, then
+      title and id. Route diversity (after ARTEX's planner rule): a node on the
+      same methodology route as a running node waits behind one on a different
+      route, so a wave tries different mechanisms before piling onto one. A
+      node that follows up a finding is exempt: once a route has evidence,
+      going deep on it is the point.
+    * Host stagnation: a node on a host whose last
+      ``AGENT_HOST_STAGNATION_RUNS`` (8) finished runs produced nothing
+      positive goes behind nodes on other hosts, whatever its priority
+      (follow-through nodes exempt).
+    * ``endgame`` (little time or spend left): only follow-through nodes are
+      leased (a finding's follow-ups, chain and finding-spawned cards, deeper
+      investigation); broad exploration waits, and with none ready this
+      returns ``None``.
 
     This function does not await, so under asyncio a check-and-lease cannot be
     interleaved with another worker's claim. Callers on threads must hold a lock.
@@ -454,16 +560,35 @@ def claim_next(
         and not node.recovery_required
         and not node.lease_id
     ]
+    if endgame:
+        candidates = [node for node in candidates if is_follow_through(node)]
     if not candidates:
         return None
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    coverage_running = any(
-        _is_coverage(node) for node in graph.nodes.values()
+    running = [
+        node for node in graph.nodes.values()
         if node.status == NODE_RUNNING and node.lease_id
-    )
+    ]
+    coverage_running = any(_is_coverage(node) for node in running)
+    running_routes = {_route_key(node) for node in running} - {""}
+
+    def crowded(node: TaskNode) -> int:
+        if node.parent_finding:
+            return 0
+        return 1 if _route_key(node) in running_routes else 0
+
+    stagnant = stagnant_hosts(graph)
+
+    def stale(node: TaskNode) -> int:
+        # A host whose recent runs produced nothing waits behind fresh hosts;
+        # follow-through work on it is exempt.
+        return 1 if node.host in stagnant and not is_follow_through(node) else 0
+
     candidates.sort(key=lambda node: (
-        0 if (not coverage_running and _is_coverage(node)) else 1,
+        0 if (not endgame and not coverage_running and _is_coverage(node)) else 1,
+        stale(node),
         pri.get(node.priority, 9),
+        crowded(node),
         node.attempts,
         node.title,
         node.id,
@@ -608,6 +733,7 @@ def parse_executor_summary(report: Any) -> ExecutorSummary:
         stop_reason=str(getattr(report, "stop_reason", "") or ""),
         progress=str(getattr(report, "progress", "") or "")[:800],
         leads=[dict(x) for x in (getattr(report, "leads", None) or []) if isinstance(x, dict)][:5],
+        facts=[dict(x) for x in (getattr(report, "facts", None) or []) if isinstance(x, dict)][:8],
     )
 
 
@@ -669,6 +795,7 @@ def apply_executor_summary(
     # A lane-level summary cannot prove or kill multiple unrelated tests.
     rows = {r.get("hypothesis_id"): r for r in summary.hypothesis_results
             if isinstance(r, dict) and r.get("hypothesis_id")}
+    ran_hosts: List[str] = []
     for node in graph.nodes.values():
         if node.specialist != summary.specialist or node.status in _TERMINAL:
             continue
@@ -677,10 +804,18 @@ def apply_executor_summary(
         if summary.lease_id:
             if node.lease_id != summary.lease_id or node.status != NODE_RUNNING:
                 continue
+        if node.host and node.host not in ran_hosts and (node.status == NODE_RUNNING or rows.get(node.id)):
+            ran_hosts.append(node.host)
         result = rows.get(node.id)
         if not result:
             if node.status == NODE_RUNNING:
-                if summary.rewrite_hint == "execution_timeout":
+                if summary.rewrite_hint.startswith("environment:"):
+                    # A retry would hit the same missing tool, key or proxy:
+                    # hold the node until the operator fixes it.
+                    node.status = NODE_BLOCKED
+                    node.blocked_reason = summary.rewrite_hint[:300]
+                    node.last_failure = summary.summary[:500]
+                elif summary.rewrite_hint == "execution_timeout":
                     node.status = NODE_BLOCKED
                     node.recovery_required = True
                     node.blocked_reason = (
@@ -727,9 +862,25 @@ def apply_executor_summary(
             evidence_ids=node.evidence_ids,
         )
 
+    if ran_hosts:
+        gain = 1 if summary_has_gain(summary) else 0
+        for host in ran_hosts:
+            flags = graph.host_runs.setdefault(host, [])
+            flags.append(gain)
+            del flags[:-_HOST_RUNS_KEPT]
     _recompute_readiness(graph)
     brain.task_graph = graph.to_dict()
     return list(summary.spawn or [])
+
+
+def summary_has_gain(summary: ExecutorSummary) -> bool:
+    """A positive result: proof claim, spawn, lead, key finding or positive fact."""
+    if summary.verdict == "proven" or summary.spawn or summary.leads or summary.key_findings:
+        return True
+    if any(r.get("verdict") == "proven" for r in summary.hypothesis_results if isinstance(r, dict)):
+        return True
+    return any(isinstance(f, dict) and not f.get("negative") and f.get("confidence") == "observed"
+               for f in summary.facts)
 
 
 def wave_changes(
@@ -759,6 +910,14 @@ def wave_changes(
             row["progress"] = s.progress[:300]
         elif s.summary:
             row["result"] = s.summary[:200]
+        if s.facts:
+            row["facts"] = [
+                f"[{f.get('confidence', 'inferred')}/{f.get('source', 'inference')}] "
+                f"{str(f.get('summary', ''))[:160]}"
+                for f in s.facts[:3]
+            ]
+        if s.rewrite_hint.startswith("environment:"):
+            row["environment"] = s.rewrite_hint[:200]
         if s.leads:
             row["leads"] = [
                 f"{lead.get('method', 'GET')} {lead.get('url', '')[:160]} — {lead.get('why', '')[:120]}"
@@ -799,6 +958,11 @@ def format_graph_for_scheduler(
         f"blocked={len(snap['blocked'])} retry={len(snap['retry'])} "
         f"proven={len(snap['proven'])} killed={len(snap['killed'])}",
     ]
+    stale = stagnant_hosts(graph)
+    if stale:
+        lines.append("  stagnant hosts (last runs found nothing new; pivot to another surface, "
+                     "chain from a capability, or close): " + ", ".join(
+                         f"{h} ({n} runs)" for h, n in sorted(stale.items())[:5]))
     for label in ("ready", "retry", "blocked", "running"):
         rows = snap.get(label) or []
         if not rows:

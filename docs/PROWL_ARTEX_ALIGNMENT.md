@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off in
+Status: phases 1–6 are merged; phase 7 (assessment discipline) is shipped: 7a, 7d and 7e here, 7b and most of 7c by judahsecurity/judahsecurity#270. Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
 planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
 early attack wave, provider rotation, `balanced` egress profile and the
@@ -681,6 +681,200 @@ A footer says how many hypotheses are shown. The local `brain_overview(scope=
 host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
 budget) returns more on demand. Standard mode still opens with a bare
 "Begin.". Bounded pilots don't get `brain_overview`.
+
+### Phase 7: assessment discipline (how ARTEX runs a test) — shipped
+
+Phases 1–6 copied the *loop machinery*. Reviewed against ARTEX `main` at
+`9c5069c` (2026-12-17, v0.7.2+), what remains is how its planner and workers
+*reason* during a test: what the planner may do itself, how negatives are
+scoped, and which leads come from code instead of the model. Sources are the
+prompt bodies in `agent/planner.go` (`plannerDefaultTmpl`) and
+`agent/worker.go` (`workerDefaultTmpl`), plus the modules named below. Ideas
+only (AGPL-3.0).
+
+Already matched, so not repeated here: per-node `stop_reason`
+(`done | exhausted | blocked`) with `progress` carried into the retry
+(`penetration_task_graph.py`), worker projection instead of trace reading
+(Phase 6), the completion gate instead of ARTEX's discovery checklist
+(Phase 5), and the XBEN/class-lab benchmarks (`harness/local_harness/benchmark/`).
+
+#### 7a. The commander plans; it does not probe (highest efficiency gain)
+
+| ARTEX | Prowl today | Change |
+|---|---|---|
+| Planner may make at most 3 read-only probes, and only while the graph has no facts. After that every probe is written as an intent. | `REACT_SYSTEM_PROMPT` step 2 tells Joshua to run `execute_httpx`, `execute_dnsx`, `execute_wafw00f` and `execute_wappalyzer` itself, one tool per iteration, although `assessment_kickoff` already runs `httpx_tech`, `waf_probe` and `whatweb` in parallel. | Gate the commander's own recon tools in `tool_selector.py`: refuse a tool+host that a kickoff stream already produced, and refuse direct probes once the brain has hypotheses (dispatch them instead). Remove step 2 and the duplicate "Workflow for a web application target" list from the prompt. |
+| One wake dispatches 0–4 intents in **one** `add_intent` batch. Zero is allowed with a stated reason: "already covered" or "waiting on running work". | One decision is one tool call. Every iteration is a full commander call, even when nothing changed. | Let a decision carry a batch: `fireteam_dispatch` already takes a list. Have the prompt require a reason for a zero-dispatch round and skip the model call when the brain signature has not changed since the last round (Joshua's equivalent of ARTEX quiet mode, which today exists only for scheduled autonomy). |
+| Fixed 9 KB planner body, then a "this round's trigger" block in the user turn: which intent finished, which finding arrived. The system prompt stays the same across rounds so the cache keeps hitting. | `REACT_SYSTEM_PROMPT` is 18 KB, plus 8 KB of `APPLICATION_ASSESSMENT_GUIDANCE`. It holds target-specific rules (`/api/auth/account/?email=`, `SaveSettings`, `*.azurecr.io`, Elasticsearch :9200) that apply to a handful of targets. | Move the target-specific rules into methodology cards or skill packs that attach only when their surface is observed (as ARTEX's `toolrag.go` and `skills/` do). Put "what changed since the last round" first in the user turn. Target: planner system prompt under 8 KB. |
+| Route diversity: keep 2–3 routes with different mechanisms open, then go deep on the first route that shows evidence. | Dispatch follows card priority, so several cards for one surface can fill a wave. | In `claim_next`, give a small penalty to a node that shares host+class with a node already running, so one wave covers different mechanisms. |
+| Below 25 % of the time budget, dispatch verification and exploitation only. | The layered budget stops the pool when the next worker can't be afforded, but nothing changes what gets dispatched as the deadline approaches. | Add the endgame rule to `claim_next`: under 25 % of the run's time or spend, lease only nodes that hold a candidate or a proven parent. |
+
+**7a shipped** — `commander_probe_gate.py`, checked in Joshua's
+tool node after the loop guard; forced pipeline steps and pilot runs skip it.
+
+| Check | Flag (default) | Behavior |
+|---|---|---|
+| Kickoff duplicates | `AGENT_COMMANDER_RECON_DEDUP` (on) | `execute_httpx`, `execute_wafw00f`, `execute_whatweb`, `execute_wappalyzer` and `execute_subfinder` are refused when every host they name is covered by a queued, running or completed kickoff stream of the matching kind (`recon_workers.stream_for_host`). Hosts compare by hostname plus any non-default port. A failed stream, another host or port, or a list-file input runs as before. The refusal is recorded as a `skipped` action and counts as that scanner having run (`tester_loop.normalized_tools_run`), as does a drained `recon_worker:httpx_tech` / `waf_probe` / `whatweb` / `subdomain_enum` step, so the tool selector stops recommending it. |
+| Commander exploit probes | `AGENT_COMMANDER_PROBE_GATE` (`shadow`; `off`, `enforce`) | With open hypothesis cards, `execute_curl`, `replay_http_request`, `mutate_captured_request`, `mutate_list`, `run_custom_probe`, sqlmap, dalfox, xsstrike, commix, ffuf, `bypass_403` and `test_credential_spray` from the commander are logged (`[commander_probe_gate shadow]`) or, in `enforce`, refused with a pointer to `fireteam_dispatch`. `compare_requests` stays with the commander. Move to `enforce` after the shadow logs show the refused calls were specialist work. |
+
+Rounds and dispatch:
+
+| Piece | Flag (default) | Behavior |
+|---|---|---|
+| Quiet mode | `AGENT_QUIET_WAIT` (on), `AGENT_QUIET_WAITS_MAX` (20) | A planning round that starts no tool while work is in flight becomes a forced wait on that work instead of another planning call: `wait_tool_execution` on a backgrounded execution that is running or unread, else `wait_recon_workers(collect=False)` on pending recon streams. Up to 60 s, never past the turn's last 30 s, not in pilot mode. The wait's result is the next round's change. (`orchestrator._quiet_wait_args`, in `_guarded_think_node`.) |
+| Round delta | `AGENT_ROUND_DELTA` (on) | Each planning call's user turn opens with "Since your last round": new tool results, new hypothesis cards, card status changes, new confirmed findings and new candidates, or "Nothing changed" with the dispatch rule. Built from data by `round_delta.py`; the marks are kept in state (`planner_round_marks`). The system prompt is unchanged between rounds, so the cached prefix still hits. |
+| Route diversity | always | `claim_next` sorts, within one priority, a node on the same route (its finding, else its methodology) as a running node behind one on a different route. Nodes that follow up a finding are exempt, so an evidenced route still goes deep. |
+| Endgame | `AGENT_ENDGAME_FRACTION` (0.25; 0 = off) | Below that share of the run's spend (the wave's run budget, else the commander's parent budget) or of the turn's wall clock, `claim_next`, `ready_wave` and `claim_task_leases` lease only follow-through nodes: a finding's follow-ups, `chain`/`finding` cards and deeper investigation. An auto attack dispatch with none ready returns `selection_source: "endgame"` and tells the commander to verify, record coverage and report. With the default $20 price limit this starts below $5 left. |
+
+Prompt: `REACT_SYSTEM_PROMPT` is 7.9 KB (was 18.1 KB). The guidelines were
+rewritten without dropping a rule: the scheduler rule (up to 4 uncovered
+directions per wave, different mechanisms first, a stated reason for
+dispatching nothing, exploit probes to specialists), what the kickoff already
+ran, one 8-step web loop instead of three overlapping lists, and short
+sections for CVE questions, phases, unreachable hosts, bulk scans and Ask
+Leo. The target-specific proof bars (Elasticsearch, unauth account lookup,
+settings write, container registry) come only from their methodology cards
+and hunt notes. `PROOF_GUIDANCE` and `APPLICATION_ASSESSMENT_GUIDANCE` are
+unchanged.
+
+Not done: ARTEX also skips a planning round outright when nothing changed and
+no work is in flight. Here that case already ends through the idle-turn limit
+(`AGENT_MAX_IDLE_PLANNING_TURNS`) or the hunt-engine handoff, so it was left
+as is.
+
+#### 7b. Scoped negatives and closed hypotheses — done by #270
+
+judahsecurity/judahsecurity#270 shipped this independently (see
+`docs/PROWL_ARTEX_GAPS.md`, phases 1 and 2): a kill writes an advisory
+`inconclusive` record scoped to the hypothesis's identity, tenant,
+parameter and evidence method instead of `tested_clean`;
+`Hypothesis.untested_dimensions` feeds a Blindspots list; `add_hypothesis`
+refuses a restated killed hypothesis by fingerprint; reopening needs
+`reopen_reason` and evidence ids the kill did not cite. The weak-negative
+re-check already existed (`AGENT_RECHECK_WEAK_NEGATIVES`). Nothing from 7b
+is added here.
+
+#### 7c. Leads from code, capabilities and stagnation
+
+- **Traffic leads** — done by #270 (`passive_signals.py`, gaps phase 5): each
+  lead becomes an open hypothesis card, so the commander sees it in the
+  round delta below as a new card.
+- **Chains from verified proof** — done by #270 (`capability_primitives.py`,
+  gaps phase 3): a confirmed candidate's class grants a primitive, with
+  ARTEX's single-step escalations.
+- **Host stagnation** — shipped here. The task graph keeps, per host,
+  whether each finished specialist run produced a positive result (proof
+  claim, spawn, lead, key finding or observed positive fact; kills are not
+  gain), last 40 runs (`PenetrationTaskGraph.host_runs`). A host whose last
+  `AGENT_HOST_STAGNATION_RUNS` (8; 0 = off) runs all produced nothing goes
+  behind other hosts in `claim_next`, whatever its priority (follow-through
+  cards exempt), and the scheduler view lists it under "stagnant hosts".
+
+#### 7d. Worker write-back
+
+| ARTEX | Prowl today | Change |
+|---|---|---|
+| Each fact declares a source: `target_response`, `tool_output`, `third_party_intel`, `operator_input` or `inference`. A `target_response` fact can never prove a goal, because the target can plant it. | `content_shield` frames target text, but a specialist's `evidence` string is not tagged by source. | Add `source` and `confidence` (`observed` or `inferred`) to `hypothesis_results`. `independent_verify` should not treat `target_response` text alone as proof. |
+| One consolidated fact per intent, delta only, with a verbatim evidence line. | `facts` exists only in the wrap-up contract. Normal summaries are a 1–3 paragraph narrative. | Make `facts` part of the normal `done` contract and drop the narrative `summary` to one sentence. This also shortens what the commander has to read. |
+| Operator handoff: after the first environmental failure (missing binary, TLS interception, filtered path), stop and ask for one copy-pasteable command. No flag cycling. | `loop_guard` stops repeats after three. | Classify environmental errors in the specialist loop and stop as `blocked` after the first one, with an `ask_user` hint, instead of letting the specialist try other tools. |
+| Per-host mutation leases (`lease_status`, `wait_for_lease`) so two workers never mutate one stateful host at once. | With `AGENT_WORKER_POOL` on, two specialists can run state-changing probes against one host in the same wave. `write_ledger` records writes but does not serialize them. | Add a per-host write lease in the pool. Read-only nodes still run in parallel. |
+
+**7d shipped.**
+
+- **Facts in every result.** The specialist `done` contract now asks for a
+  one-sentence `summary` and `facts`: usually one per run, delta only, each
+  with a verbatim `evidence` line, `evidence_ids`, `source` (`tool_output`,
+  `target_response`, `third_party_intel`, `operator_input`, `inference`)
+  and `confidence`. `normalize_facts` keeps `observed` only when the fact
+  cites an evidence id that one of the run's own tool calls returned or
+  named, downgrades the rest to `inferred`, and maps unknown sources to
+  `inference`. The commander's debrief shows the facts, tagged
+  `[confidence/source]` (and "target-supplied text" for `target_response`),
+  with the narrative cut to one line; `wave_changes` carries the first 3.
+  The hunt engine's `negative` and `detail` fields pass through.
+- **Environmental failures** (`AGENT_STOP_ON_ENVIRONMENT_FAILURE`, on). A
+  failed call whose *error* (never the target's response body) shows a
+  missing tool, TLS interception, a proxy refusal, a missing key or no
+  available worker stops the specialist at once as `blocked` with
+  `environment_block` set. Its node goes to `blocked` instead of `retry`,
+  the auto-prompter does not rewrite it, and `fireteam_dispatch` returns
+  `environment_blocks` with a `next_action` to ask the operator for the fix.
+- **Per-host write leases** (`host_write_lease.py`,
+  `AGENT_HOST_WRITE_LEASE`, on). Inside a specialist run, the first
+  state-changing request to a host (a non-GET/HEAD/OPTIONS `method` in the
+  call's arguments, or a recorded exchange) takes that host's lease for the
+  run. Another specialist's call that declares a state-changing method for
+  that host is refused before it is sent (`host_write_lease`), without
+  waiting, so nothing can deadlock. Leases are per agent run, released when
+  the specialist run ends, and expire after 30 minutes. The commander and
+  read-only calls are not affected.
+
+Not done from the 7d table: `source` and `confidence` on
+`hypothesis_results` (they are on facts only), and `independent_verify`
+does not yet read fact sources; it already replays the proof rather than
+trusting text. A write the call's arguments don't declare is only seen after
+it is sent, so it takes a free lease but can't be refused.
+
+#### 7e. Finding quality
+
+ARTEX's worker gates that Prowl lacks:
+
+- **Measured impact** with a denominator ("3 of 20 payloads returned
+  other-tenant rows"). Add an optional `measured_impact` to `create_finding`
+  next to `demonstrated_chain`.
+- **Proof basis**: `executed-live`, `executed-lab` or `static-unexecuted`.
+  Store it on the finding and cap severity for `static-unexecuted` the same
+  way version-only CVE leads are capped.
+- **Priority discipline**: user enumeration, timing oracles and permissive
+  CORS are not standalone findings unless they chain into takeover, auth
+  bypass or mass data exposure. Add this to `SELF_CHALLENGE_GUIDANCE`.
+- **Testing bounds**: prove on your own objects first, then at most three
+  non-owned objects, and record every touched id. `write_ledger` already
+  records writes; add the "at most three" check to the authz proof.
+- **Verdict vocabulary** from `docs/external-surface-methodology.md`:
+  PROVEN, PRESUMED, UNREACHABLE, NOT FOUND. Never "not vulnerable" from
+  absence of signal. "An empty sweep is a scanner failure until its output
+  proves otherwise": check the scanner's completion trailer before a
+  negative counts toward the completion gate.
+
+**7e shipped.**
+
+- **Proof basis** was already there as `verification_level`:
+  `exploit_verified` (set only by the independent verifier) and
+  `source_verified` (static, capped at medium). No second field was added.
+- **Measured impact.** `create_finding(measured_impact=...)` stores
+  `metadata_.measured_impact = {text, measured}`, where `measured` says
+  whether the text carries a count ("3 of 20", "412 records"). It is never
+  refused.
+- **Oracle cap** (`AGENT_ORACLE_SEVERITY_CAP`, on). A finding whose title
+  claims user/account enumeration, a timing oracle or permissive CORS is
+  filed at low unless `chains_into` names `account_takeover`, `auth_bypass`
+  or `mass_data_exposure`. The cap is applied after the publish gate, so the
+  finding is still verified at the severity it claimed; the cap and its
+  reason go to `metadata_.severity_cap`, and `not_demonstrated` says why.
+- **Scanner failures.** A scanner step reported as successful whose output
+  shows it never ran (root required, unknown flag, no templates, a panic or
+  traceback) does not count in `normalized_tools_run`, so it cannot satisfy
+  the completion gate (`tester_loop.scanner_run_failed`).
+- **Guidance.** `FINDING_QUALITY_GUIDANCE` goes to the commander (after the
+  cached template, not inside it) and to every specialist: end-to-end PoC,
+  measured impact, the oracle rule, testing bounds (own objects first, then
+  at most three you don't own, list every touched id) and the four verdicts
+  (proven, presumed, unreachable, not found; never "not vulnerable" from an
+  absence of signal).
+
+Not done: the "at most three non-owned objects" bound is guidance, not
+enforced in the authz proof tools, and coverage statuses keep their
+existing names rather than the four verdicts.
+
+#### Measurement
+
+Nothing in phase 7 has been measured on a target yet (the same holds for
+#270's gaps plan, whose phase 0 baseline is not run). Every piece has its own
+flag. Use `harness/local_harness/benchmark` (class lab, Gin & Juice
+scorecard, which now prices runs and counts gate refusals, XBEN import) with
+the flags on and off. Compare commander model calls, total tokens, time to
+the first verified finding, findings recalled, and gate refusals. Keep a
+piece only if recall holds and cost goes down.
 
 ### Later: Go, only where it measurably helps
 

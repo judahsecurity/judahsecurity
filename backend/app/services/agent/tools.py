@@ -5964,6 +5964,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
           Complete is blocked while RA is pending.
         Default/weak login alone is not a finding until privileged impact is proven.
         If demonstrated_chain is omitted, the last live execute_* calls against this target are attached.
+        - measured_impact: the attacker outcome as a count with its denominator
+          ("3 of 20 payloads returned other-tenant rows; 17 rejected"), plus what
+          the defense blocked. Stored with measured=true/false; never refused.
+        - chains_into: for user/account enumeration, timing oracles and permissive
+          CORS, the outcome the oracle leads to (account_takeover | auth_bypass |
+          mass_data_exposure, or {"outcome", "evidence"}). Without it such a
+          finding is capped at low.
         - verification_level: pass "source_verified" for a static/source-only (SAST) finding
           with a reachable-exploit argument but no runtime reproduction. Such findings are
           capped at medium severity until a runtime proof upgrades them. A finding confirmed
@@ -6018,6 +6025,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             )
             if not valid_claim:
                 return mismatch
+
+        # A low-impact oracle (enumeration, timing, permissive CORS) is a
+        # finding at medium+ only when it names what it chains into (ARTEX 7e).
+        # Applied after the publish gate, so the oracle is still verified at
+        # the severity it claimed and only filed lower.
+        from app.services.agent.finding_gate import (
+            CHAIN_OUTCOMES,
+            cap_standalone_oracle_severity,
+            normalize_measured_impact,
+        )
+
+        oracle_requested = (severity or "info").strip().lower()
+        severity, oracle_capped, oracle_class = cap_standalone_oracle_severity(
+            title, severity, kwargs.get("chains_into"))
+        if oracle_capped and not not_demonstrated:
+            not_demonstrated = (f"Standalone {oracle_class.replace('_', ' ')}: no chain into "
+                                f"{', '.join(CHAIN_OUTCOMES)} shown; severity capped at low.")
+        measured_impact = normalize_measured_impact(kwargs.get("measured_impact"))
 
         # Label how the finding was verified, and bound an un-exploited source
         # finding so a SAST lead cannot be filed as high/critical without a
@@ -6257,7 +6282,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                                             "published": severity,
                                             "reason": "source_verified findings are "
                                             "capped at medium without a runtime proof"}
-                           if severity_capped else None,
+                           if severity_capped else
+                           {"requested": oracle_requested, "published": severity,
+                            "reason": f"standalone {oracle_class} without chains_into"}
+                           if oracle_capped else None,
+                           "measured_impact": measured_impact,
+                           "chains_into": kwargs.get("chains_into") or None,
                            "trace": trace_metadata,
                            "fingerprint": fingerprint or None,
                            "regression_of": regression_of,
@@ -14556,7 +14586,29 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 logger.debug("task graph checkpoint skipped", exc_info=True)
 
         selection_source = "explicit"
-        if auto:
+        endgame = ""
+        if auto and mode == "attack":
+            from app.services.agent.layered_budget import endgame_reason
+
+            endgame = endgame_reason()
+        if endgame:
+            # Little time or spend left (ARTEX planner rule): only follow-through
+            # work on evidenced routes is dispatched; no new exploration.
+            wave = ready_wave(graph, max_specialists=6, endgame=True)
+            if not wave:
+                return json.dumps({
+                    "selection_source": "endgame",
+                    "endgame": endgame,
+                    "dispatched": [],
+                    "next_action": (
+                        "Endgame: no follow-through work is ready, so no new exploration "
+                        "is dispatched. Verify pending candidates, record coverage and "
+                        "write the report."
+                    ),
+                })
+            chosen = wave
+            selection_source = "task_graph_endgame"
+        elif auto:
             open_hyps = [h for h in brain.hypotheses if h.status in ("open", "in_progress")]
             wave = ready_wave(
                 graph,
@@ -14729,7 +14781,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         # methodology card of the same specialist. Claiming that card would
         # let a class probe close unrelated hypothesis work.
         task_leases = (
-            {} if mode == "coverage_followup" else claim_task_leases(graph, chosen)
+            {} if mode == "coverage_followup"
+            else claim_task_leases(graph, chosen, endgame=bool(endgame))
         )
         represented_specialists = {
             node.specialist for node in graph.nodes.values() if node.specialist
@@ -15053,9 +15106,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 _checkpoint_task_graph()
 
             async def _refill_slot():
+                from app.services.agent.layered_budget import endgame_reason
+
                 while True:
-                    lease = claim_next(graph, busy_specialists=used_specialists)
+                    endgame = endgame_reason()
+                    lease = claim_next(graph, busy_specialists=used_specialists,
+                                       endgame=bool(endgame))
                     if lease is None:
+                        if endgame:
+                            logger.info("worker pool: endgame (%s); no follow-through node ready",
+                                        endgame)
                         return None
                     name = lease.specialist
                     used_specialists.add(name)
@@ -15338,6 +15398,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 logger.warning("Fireteam verification deferred after %.0fs", verification_window)
             brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
             _checkpoint_task_graph()
+        environment_blocks = [
+            {"specialist": r.specialist, **r.environment_block}
+            for r in result.reports if getattr(r, "environment_block", None)
+        ]
         out = {
             # What this wave changed, first and compact, so the planner reacts
             # to it even when the large fields below are dropped for size.
@@ -15404,6 +15468,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "total_tool_calls": result.total_tool_calls,
             "duration_seconds": result.duration_seconds,
             "merged_summary": result.merged_summary,
+            "environment_blocks": environment_blocks,
             "candidates_lifted": [c.to_dict() for c in lifted],
             "verify_wave": verify_reports,
             "pending_candidates": [
@@ -15437,6 +15502,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 for r in result.reports
             ],
         }
+        if environment_blocks:
+            out["next_action"] = (
+                "Specialists stopped on environmental failures (environment_blocks). Ask the "
+                "operator (ask_user) for the one fix each needs, e.g. install the tool or add "
+                "the key, instead of re-dispatching them."
+            )
         output_limit = _tool_output_max_chars()
         serialized = json.dumps(out, indent=2)
         if len(serialized) <= output_limit:
@@ -15462,6 +15533,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "js_coverage": out["js_coverage"],
             "task_graph_prompt": out["task_graph_prompt"][:2000],
             "merged_summary": out["merged_summary"][:2000],
+            "environment_blocks": environment_blocks,
+            **({"next_action": out["next_action"]} if out.get("next_action") else {}),
             "retry_deferred": retry_deferred,
             "verification_deferred": verification_deferred,
             "omitted_large_fields": omitted,

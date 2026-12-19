@@ -758,6 +758,33 @@ def has_pending(session_id: str) -> bool:
     )
 
 
+def stream_for_host(
+    session_id: str,
+    host: str,
+    kind: str,
+    *,
+    key: Any = None,
+) -> Optional[Dict[str, str]]:
+    """A queued, running or completed stream of ``kind`` for ``host``, if any.
+
+    ``key`` normalises both sides (the commander gate passes its host key);
+    by default hosts compare as lower-case netlocs. Failed streams don't count:
+    re-running their scanner is a legitimate retry. Synchronous, like
+    ``has_pending``.
+    """
+    sid = (session_id or "").strip() or "default"
+    norm = key or (lambda value: _host_from_url(_normalize_url(value)).lower())
+    want = norm(host)
+    if not want:
+        return None
+    for rec in (_registry.get(sid) or {}).values():
+        if rec.kind != kind or rec.status not in ("queued", "running", "completed"):
+            continue
+        if norm(rec.url) == want:
+            return {"worker_id": rec.id, "kind": rec.kind, "status": rec.status, "url": rec.url}
+    return None
+
+
 async def list_workers(session_id: str) -> List[Dict[str, Any]]:
     sid = (session_id or "").strip() or "default"
     async with _reg_lock:

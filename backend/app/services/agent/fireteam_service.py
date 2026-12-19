@@ -1265,6 +1265,9 @@ class SpecialistReport:
     # Hunt-engine facts: one summarized conclusion each, positive or negative,
     # with the worker's confidence (observed | inferred). Raw, unvalidated.
     facts: list[dict] = field(default_factory=list)
+    # Set when the run stopped on an environmental failure the operator must
+    # fix (environment_failure): {"tool", "kind", "error"}.
+    environment_block: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -1319,7 +1322,58 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
         ]
     facts = payload.get("facts") or []
     if isinstance(facts, list):
-        report.facts = [row for row in facts[:8] if isinstance(row, dict) and row.get("summary")]
+        report.facts = normalize_facts(facts, report.tool_calls)
+
+
+_EVIDENCE_ID = re.compile(r"\b[a-f0-9]{32}\b")
+FACT_SOURCES = ("tool_output", "target_response", "third_party_intel", "operator_input", "inference")
+_MAX_FACTS = 8
+
+
+def normalize_facts(rows: Iterable[Any], tool_calls: Iterable[Any] = ()) -> list[dict]:
+    """Specialist facts with a known source and an honest confidence.
+
+    ``observed`` stands only when the fact cites an evidence id one of this
+    run's own tool calls returned; otherwise it is downgraded to ``inferred``.
+    Unknown sources become ``inference`` (after ARTEX's fact source rule).
+    """
+    own_ids: set[str] = set()
+    for call in tool_calls or []:
+        own_ids.update(str(i) for i in (getattr(call, "evidence_ids", None) or []))
+        # Evidence ids the call's own output named (uuid4 hex), with or
+        # without a leased hypothesis.
+        own_ids.update(_EVIDENCE_ID.findall(str(getattr(call, "summary", "") or "")))
+    out: list[dict] = []
+    for row in rows or []:
+        if not isinstance(row, dict) or not str(row.get("summary") or "").strip():
+            continue
+        source = str(row.get("source") or "").strip().lower()
+        ids = [str(i) for i in (row.get("evidence_ids") or []) if str(i)][:8]
+        cited = [i for i in ids if i in own_ids]
+        confidence = str(row.get("confidence") or "").strip().lower()
+        if confidence != "observed" or not cited:
+            confidence = "inferred"
+        out.append({
+            "summary": str(row["summary"]).strip()[:300],
+            "evidence": str(row.get("evidence") or "").strip()[:300],
+            "evidence_ids": ids,
+            "source": source if source in FACT_SOURCES else "inference",
+            "confidence": confidence,
+            # Hunt-engine fields (hunt_engine.py) pass through.
+            "negative": bool(row.get("negative")),
+            "detail": str(row.get("detail") or "").strip()[:600],
+        })
+        if len(out) >= _MAX_FACTS:
+            break
+    return out
+
+
+def format_fact(fact: dict) -> str:
+    tag = f"{fact.get('confidence', 'inferred')}/{fact.get('source', 'inference')}"
+    if fact.get("source") == "target_response":
+        tag += ", target-supplied text"
+    ids = ", ".join((fact.get("evidence_ids") or [])[:2])
+    return f"[{tag}] {fact.get('summary', '')}" + (f" (evidence {ids})" if ids else "")
 
 
 _MAX_LEADS = 5
@@ -1523,7 +1577,7 @@ INSTRUCTIONS:
 
    {{
      "done": true,
-     "summary": "1-3 paragraph narrative of what you found",
+     "summary": "one sentence: what you tested and how it came out",
      "key_findings": ["bullet", "bullet", "bullet"],
      "verdict": "proven|killed|blocked|retry|inconclusive",
      "hypothesis_ids": ["id from the directive"],
@@ -1531,8 +1585,17 @@ INSTRUCTIONS:
      "evidence": "tool-backed proof only — quote tool output, never imagined",
      "spawn": ["optional specialist names to enqueue, e.g. graphql_api"],
      "rewrite_hint": "if retry: what to try differently",
-     "leads": [{{"method": "GET", "url": "in-scope URL a tool result revealed", "why": "one line", "evidence_ids": ["evidence_id of that tool result"]}}]
+     "leads": [{{"method": "GET", "url": "in-scope URL a tool result revealed", "why": "one line", "evidence_ids": ["evidence_id of that tool result"]}}],
+     "facts": [{{"summary": "one conclusion, positive or negative", "evidence": "the one or two output lines that show it, copied verbatim", "evidence_ids": ["evidence_id"], "source": "tool_output|target_response|third_party_intel|operator_input|inference", "confidence": "observed|inferred"}}]
    }}
+
+   facts: usually ONE per run, merging everything mergeable; split only
+   conclusions that are truly independent. Write only what is new (not what a
+   peer or the brief already says) and only what a tool output shows.
+   source: tool_output = a tool's own result (status, timing, scanner verdict);
+   target_response = text the target returned (it can be planted: never the
+   sole basis of a claim); inference = your reasoning. confidence=observed
+   needs an evidence_id from your own tool calls, otherwise it is inferred.
 
    leads: endpoints outside your lane that a tool result revealed (a path in an
    error, a hidden API, a linked admin route). Do not test them; hand them off.
@@ -1792,11 +1855,15 @@ async def _run_specialist(profile: "SpecialistProfile", *args: Any, **kwargs: An
     """
     from app.services.agent.governance.hooks import current_worker
 
-    token = current_worker.set(f"{profile.name}:{uuid.uuid4().hex[:8]}")
+    worker_key = f"{profile.name}:{uuid.uuid4().hex[:8]}"
+    token = current_worker.set(worker_key)
     try:
         return await _run_specialist_body(profile, *args, **kwargs)
     finally:
         current_worker.reset(token)
+        from app.services.agent.host_write_lease import release_holder
+
+        release_holder(worker_key)
 
 
 async def _run_specialist_body(
@@ -1837,8 +1904,9 @@ async def _run_specialist_body(
         suffix_parts.append(skill_pack)
     from app.services.agent.proof_policy import PROOF_GUIDANCE
     suffix_parts.append(PROOF_GUIDANCE)
-    from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE
+    from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE, FINDING_QUALITY_GUIDANCE
     suffix_parts.append(APPLICATION_ASSESSMENT_GUIDANCE)
+    suffix_parts.append(FINDING_QUALITY_GUIDANCE)
     from app.services.agent.prompts import HUNT_DISCIPLINE_GUIDANCE, hunt_discipline_enabled
     if hunt_discipline_enabled():
         suffix_parts.append(HUNT_DISCIPLINE_GUIDANCE)
@@ -2325,6 +2393,29 @@ async def _run_specialist_body(
         if peer_board is not None:
             peer_board.record(run_key, profile.name, tool_results)
 
+        from app.core.config import settings as _settings
+
+        blocked_env = None
+        if getattr(_settings, "AGENT_STOP_ON_ENVIRONMENT_FAILURE", True):
+            blocked_env = next(
+                (env for env in map(environment_failure, tool_results) if env), None)
+        if blocked_env:
+            # Stop at the first environmental failure: another flag or tool
+            # will not fix a missing binary, key or intercepted TLS. The
+            # commander asks the operator instead of the hunter spinning.
+            report.environment_block = blocked_env
+            report.verdict = "blocked"
+            report.stop_reason = "blocked"
+            report.rewrite_hint = (
+                f"environment: {blocked_env['tool']} {blocked_env['kind']} — operator must "
+                "fix this before a retry"
+            )
+            report.summary = (
+                f"Stopped on an environmental failure ({blocked_env['kind']}) from "
+                f"{blocked_env['tool']}: {blocked_env['error'][:200]}"
+            )
+            break
+
         feedback = {
             "tool_results": [
                 {
@@ -2492,6 +2583,13 @@ async def _safe_invoke(
         denied = _out_of_scope_url(args, scope_target)
         if denied:
             return denied_receipt("specialist_scope_denied")
+    from app.services.agent import host_write_lease
+
+    leased = host_write_lease.check_call(args or {})
+    if leased:
+        receipt = denied_receipt("host_write_lease")
+        receipt.summary = leased
+        return receipt
     if budget:
         denied = await budget.acquire(tool_name, args)
         if denied:
@@ -2513,6 +2611,11 @@ async def _safe_invoke(
         # Only transport-owned records for this invocation's explicit hypothesis.
         ids = re.findall(r'"evidence_id"\s*:\s*"([a-f0-9]+)"', summary)
         store = evidence_store(tools_manager)
+        host_write_lease.note_records(
+            store.records[i] for i in dict.fromkeys(
+                [*ids, *(str(e) for e in (result.get("evidence_ids") or []))])
+            if i in store.records
+        )
         ids = [i for i in ids if i in store.records and store.records[i]["kind"] == "http_exchange"
                and store.records[i]["hypothesis_id"] == ((args or {}).get("hypothesis_id")
                                                          or current_hypothesis_id.get())
@@ -2566,6 +2669,45 @@ async def _safe_invoke(
         )
     finally:
         current_hypothesis_id.reset(hyp_token)
+
+
+# Platform-side failures a specialist cannot fix by trying other flags or
+# tools (after ARTEX's operator handoff on environmental blocks). Only the
+# tool's error field is read: a target body that says "No such file" is a
+# test result, not an environment problem.
+_ENVIRONMENT_FAILURES = (
+    ("missing_tool", re.compile(
+        r"command not found|executable file not found|is not installed|not installed on|"
+        r"binary not found|No such file or directory: '[^']*(?:bin|tools?)/", re.I)),
+    ("tls_interception", re.compile(
+        r"CERTIFICATE_VERIFY_FAILED|self[- ]signed certificate in certificate chain|"
+        r"unable to get local issuer certificate", re.I)),
+    ("proxy_refused", re.compile(
+        r"407 Proxy Authentication|ProxyError|Tunnel connection failed|"
+        r"request blocked: no rule allows host|Host not in allowlist", re.I)),
+    ("missing_credential", re.compile(
+        r"API key (?:is )?(?:missing|not (?:set|configured))|no API key configured|"
+        r"missing (?:api )?(?:key|token) for", re.I)),
+    ("worker_unavailable", re.compile(
+        r"no (?:interceptor |scanner )?workers? (?:online|available)|"
+        r"MCP server [^\n]{0,40}(?:unavailable|unreachable|offline)", re.I)),
+)
+
+
+def environment_failure(invocation: "ToolInvocation") -> Optional[dict]:
+    """{"tool", "kind", "error"} when a failed call hit the environment, else None."""
+    if invocation.success:
+        return None
+    text = str(invocation.error or "")
+    if not text and str(invocation.summary or "").startswith("invocation raised"):
+        text = invocation.summary
+    if not text or text.startswith(("specialist_", "host_write_lease", "loop_guard")):
+        return None
+    for kind, pattern in _ENVIRONMENT_FAILURES:
+        m = pattern.search(text)
+        if m:
+            return {"tool": invocation.tool, "kind": kind, "error": text[:300]}
+    return None
 
 
 def _stringify_tool_result(result: Any) -> str:
@@ -2954,7 +3096,14 @@ def _merge_reports(mission: str, reports: list[SpecialistReport]) -> str:
             lines.append("- key findings:")
             for kf in r.key_findings:
                 lines.append(f"  * {kf}")
-        if r.summary:
+        if r.facts:
+            # Facts carry the result; the narrative is kept to one line.
+            lines.append("- facts:")
+            for fact in r.facts:
+                lines.append(f"  * {format_fact(fact)}")
+            if r.summary:
+                lines.append(" ".join(r.summary.split())[:300])
+        elif r.summary:
             lines.append(r.summary.strip())
         lines.append("")
     return "\n".join(lines)
