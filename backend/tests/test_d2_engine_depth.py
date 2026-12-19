@@ -614,7 +614,12 @@ def test_background_digest_rebases_on_the_current_trace(monkeypatch):
         assert dc.start_background(7, "bg-s", trace, open_hypothesis_ids=set(), llm=LLM())
         assert not dc.start_background(7, "bg-s", trace, open_hypothesis_ids=set(), llm=LLM())
         assert dc.take_background(7, "bg-s", trace)[0] == "pending"
-        await asyncio.sleep(0.05)
+        # Wait for the task (bounded) instead of a fixed 50 ms: a first import
+        # inside the digest under a loaded worker made the fixed sleep flaky.
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if not dc.background_pending(7, "bg-s"):
+                break
         grown = trace + _steps(2, 100)          # the planner kept working meanwhile
         status, ready = dc.take_background(7, "bg-s", grown)
         assert status == "ready"
@@ -624,7 +629,10 @@ def test_background_digest_rebases_on_the_current_trace(monkeypatch):
         assert entry["count"] == 12
         # A trace that lost a digested step (compacted another way) is stale.
         assert dc.start_background(7, "bg-s", trace, open_hypothesis_ids=set(), llm=LLM())
-        await asyncio.sleep(0.05)
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if not dc.background_pending(7, "bg-s"):
+                break
         assert dc.take_background(7, "bg-s", trace[5:])[0] == "stale"
 
     asyncio.run(main())
