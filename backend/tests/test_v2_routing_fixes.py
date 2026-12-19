@@ -705,8 +705,9 @@ async def test_v2_twins_claimed_and_closed_by_the_manifest_lane(monkeypatch, tmp
         assert scored["evidence_captured"]
         if vulnerable:
             # Signal in hand; the node waits for independent verification, which
-            # these scripted runs do not provide (as in s9).
-            assert scored["miss_reason"] == "tested_no_signal"
+            # these scripted runs do not provide. Since v1 the ledger reports that
+            # state as awaiting_verification instead of tested_no_signal.
+            assert scored["miss_reason"] == "awaiting_verification"
         else:
             assert scored["status"] == "pass" and scored["negative_with_evidence"]
         BENCHMARK[f"{bug_class}-{polarity}"] = {
