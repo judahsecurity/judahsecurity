@@ -494,6 +494,12 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             # v1: control + extra-field write with read-backs and restore; its
             # receipt is the mass_assignment_readback proof.
             "test_logic_tamper",
+            # v4: cors cells route here (the cors_credentials hunt, both CORS
+            # methodology cards and passive cors leads already did).
+            "scoped_cors_probe_assigned",
+            # v4: the identity-matrix plan compares the baseline and actor
+            # exchanges offline; reads the session evidence store, sends nothing.
+            "diff_identity",
             "mutate_captured_request",
             "list_captured_requests",
             "plan_intruder_mutations",
@@ -558,6 +564,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "token, userinfo, /auth/admin/realms/<realm>/users — header proof is enough; "
             "do not dump users; webOrigins explicit or '+', never '*'. "
             "queue_finding_followups(vuln_type='cors_credentials'). "
+            "A leased cors cell: scoped_cors_probe_assigned on that cell and lease "
+            "(no-Origin control vs a never-seen nonce origin); submit "
+            "vulnerability_class='cors' only from its positive receipt. "
             "Keycloak admin-cli: if CORS is proven, queue_finding_followups("
             "vuln_type='keycloak_password_grant') — do not spray passwords."
         ),
@@ -664,7 +673,6 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "generate_injection_payloads",
             "scoped_xml_entity_assigned",
             "scoped_response_probe_assigned",
-            "scoped_cors_probe_assigned",
             "scoped_injection_probe_assigned",
             "compare_requests",
             "mutate_list",
@@ -701,9 +709,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         name="server_injection",
         role=(
             "Server-side injection specialist for SSTI, OS command injection, path "
-            "traversal, XML external entities and NoSQL operator injection on observed "
-            "inputs. Prove with computed output or a known-file signature, never with "
-            "errors or reflection."
+            "traversal, XML external entities, NoSQL operator injection and insecure "
+            "deserialization on observed inputs. Prove with computed output or a "
+            "known-file signature, never with errors or reflection."
         ),
         allowed_tools=[
             "get_parameter_inventory",
@@ -741,7 +749,12 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "transport_variant_probe on its evidence id and, if XML is accepted, "
             "inband_xxe_probe on that sample_ref. A quoted allowlisted file line absent "
             "from the no-DTD control is the proof; close the cell with "
-            "record_surface_coverage citing the probe's evidence_id."
+            "record_surface_coverage citing the probe's evidence_id. "
+            "Deserialization (a source lead on pickle/yaml.load/marshal/ObjectInputStream): "
+            "send one benign serialized value of the type the sink reads and a control; "
+            "a proven claim is a quoted, attack-only response string, so submit "
+            "vulnerability_class='deserialization' with proof_quotes and "
+            "control_evidence_id. Never send a gadget chain that runs a command."
         ),
     ),
     SpecialistProfile(
@@ -982,18 +995,41 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "SSO / SAML / OAuth specialist. Probe authorize/callback/SAML endpoints "
             "for open redirects, signature issues, and OIDC misconfig."
         ),
+        # v4: oauth and saml_sso cells (passive token-response, grant-redirect
+        # and SAML-message leads, recon ideas) route here, so the lane holds
+        # what closes an evidence-opened cell: the operation and capture
+        # inventories, a plain replay of the lead's exchange and one-field
+        # mutations of it.
         allowed_tools=[
             "test_saml_sso",
             "execute_jwt",
             "execute_curl",
             "execute_browser",
+            "get_api_operation_inventory",
+            "list_captured_requests",
             "compare_requests",
+            "replay_http_request",
+            "mutate_captured_request",
             "record_surface_coverage",
             "update_hypothesis",
+            "queue_finding_followups",
+            "log_engagement_approach",
             "validate_finding",
             "submit_finding_candidate",
+            "save_note",
         ],
-        max_iterations=6,
+        max_iterations=8,
+        system_prompt_suffix=(
+            "A leased oauth or saml_sso cell names the exchange a passive lead came "
+            "from (lead_evidence_id). Re-send it with replay_http_request, then change "
+            "one thing with mutate_captured_request or compare_requests: redirect_uri "
+            "to an off-site .invalid host, a dropped state or PKCE verifier, a "
+            "reused code, an unsigned or re-signed assertion (test_saml_sso). Proof is "
+            "the server accepting the tampered value (a code or token issued to the "
+            "foreign redirect, a session from the altered assertion), never an error "
+            "page. Close the cell with record_surface_coverage citing the exchange "
+            "evidence_id; a strict allowlist or a rejected signature closes it tested_clean."
+        ),
     ),
     SpecialistProfile(
         name="spa_client",

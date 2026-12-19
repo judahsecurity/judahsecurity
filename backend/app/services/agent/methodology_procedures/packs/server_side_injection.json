@@ -1,0 +1,33 @@
+{
+  "id": "server_side_injection",
+  "title": "Server-side injection on observed inputs",
+  "summary": "Test every observed query, form and body input for SSTI, OS command injection, path traversal and NoSQL operators with computed-output or known-file proofs.",
+  "steps": [
+    "Take the leased ssti, command_injection, path_traversal or nosql cell; the input was chosen by what was observed (value shape, passive lead, route), not by its name.",
+    "Call scoped_injection_probe_assigned on that exact cell and lease. It sends a nonce-bound inert control first, then fixed recipes.",
+    "SSTI and command injection: the proof is the product of fresh random factors, present only in the probe response.",
+    "Path traversal: the proof is a world-readable file signature absent from the control. NoSQL: the operator differential against the control.",
+    "Errors, reflection and status changes are leads, not proof. Never run destructive commands, write files or read secrets.",
+    "Submit a candidate only from a positive receipt, with the exact vulnerability_class and evidence_id; close clean cells with record_surface_coverage."
+  ],
+  "tools": [
+    "scoped_injection_probe_assigned",
+    "get_parameter_inventory",
+    "compare_requests",
+    "record_surface_coverage",
+    "submit_finding_candidate"
+  ],
+  "pass_signals": [
+    "Computed product or file signature only in the probe response"
+  ],
+  "kill_signals": [
+    "Control and probe responses match",
+    "Only errors, reflection or status codes differ"
+  ],
+  "references": [
+    "CWE-1336",
+    "CWE-78",
+    "CWE-22",
+    "CWE-943"
+  ]
+}

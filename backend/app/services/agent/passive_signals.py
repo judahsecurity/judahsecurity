@@ -868,7 +868,8 @@ _CLASS_SPECIALIST = {
     "cors": "api_authz", "jwt": "auth_logic", "js_secret_review": "js_secrets",
     "surface_review": "web_recon", "authz": "api_authz",
     "business_logic": "business_logic", "race_condition": "business_logic",
-    "oauth": "auth_logic", "saml_sso": "auth_logic", "llm_ai": "agent_tools",
+    # v4: oauth/saml_sso leads go where their cells go (the SSO lane).
+    "oauth": "saml_sso", "saml_sso": "saml_sso", "llm_ai": "agent_tools",
 }
 
 

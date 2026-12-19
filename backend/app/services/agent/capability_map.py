@@ -767,12 +767,13 @@ ATTACK_SPECIALIST_NAMES = [
     "auth_logic",
     "api_authz",
     "host_tenant",
-        "business_logic",
-        "injection",
-        "xss",
-        "sqli",
-        "ssrf",
-        "graphql_api",
+    "business_logic",
+    "injection",
+    "server_injection",
+    "xss",
+    "sqli",
+    "ssrf",
+    "graphql_api",
     "js_secrets",
     "file_upload",
     "saml_sso",
@@ -828,6 +829,7 @@ def select_specialists_for_map(
             "sqli": "sqli",
             "login_injection": "sqli",
             "ssrf": "ssrf",
+            "server_injection": "server_injection",
         }
         if cmap:
             for item in cmap.ranked_hunt_queue or []:
@@ -876,6 +878,11 @@ def select_specialists_for_map(
         # websocket coverage cells and the class-lab cswsh case.
         "realtime": "auth_logic",
         "baseline_web": "injection",
+        # v4: server-side injection (s7 baseline), xxe and file-path cards,
+        # and the CORS card, go to the lanes their cells route to.
+        "server_injection": "server_injection",
+        "xxe": "server_injection",
+        "cors_credentials": "api_authz",
     }
     for item in cmap.ranked_hunt_queue:
         name = hunt_to_specialist.get(item.get("hunt", ""))

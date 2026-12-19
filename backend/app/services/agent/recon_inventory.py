@@ -42,7 +42,7 @@ _CLASS_ROUTES: Dict[str, tuple[str, str]] = {
     "path_traversal": ("path_traversal", "server_injection"),
     "open_redirect": ("open_redirect", "injection"),
     "crlf": ("crlf", "injection"),
-    "cors": ("cors", "injection"),
+    "cors": ("cors", "api_authz"),
     "nosql": ("nosql", "server_injection"),
     "graphql": ("graphql", "graphql_api"),
     "authz": ("authz", "api_authz"),
@@ -65,7 +65,7 @@ _CLASS_ROUTES: Dict[str, tuple[str, str]] = {
     "prompt_injection": ("llm_ai", "agent_tools"),
     "llm_ai": ("llm_ai", "agent_tools"),
     "saml_sso": ("saml_sso", "saml_sso"),
-    "oauth": ("oauth", "auth_logic"),
+    "oauth": ("oauth", "saml_sso"),
 }
 _PRIORITIES = ("critical", "high", "medium", "low")
 

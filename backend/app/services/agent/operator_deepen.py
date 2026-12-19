@@ -37,6 +37,8 @@ _SPECIALIST_BY_CLASS = (
     (("xss", "cross-site scripting", "cross site scripting"), "xss"),
     (("ssrf", "server-side request"), "ssrf"),
     (("idor", "bola", "bfla", "authorization", "access control", "authz"), "api_authz"),
+    # v4: credentialed CORS goes where cors cells and the probe tool are.
+    (("cors", "cross-origin"), "api_authz"),
     (("saml", "sso", "oauth", "oidc", "openid"), "saml_sso"),
     (("auth", "unauth", "login", "session", "jwt", "password", "credential"), "auth_logic"),
     (("graphql",), "graphql_api"),

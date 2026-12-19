@@ -719,6 +719,26 @@ def migrate_coverage_cells(
     return brain.coverage_cells
 
 
+def _lane_hypothesis(brain: Any, specialist: str, parameter: str = "") -> Any:
+    """The open hypothesis of ``specialist`` a new cell links to.
+
+    v4: a hypothesis opened for this exact input (``Hypothesis.parameter``,
+    e.g. the XML-variant XXE hypothesis on ``body_xml:document``) comes first;
+    otherwise the lane's first open hypothesis, as before. Without this, a lane
+    card seeded earlier (server_side_injection) captured the XXE cell and the
+    XXE hypothesis could never be backed by its own cell's evidence.
+    """
+    open_rows = [h for h in getattr(brain, "hypotheses", []) or []
+                 if getattr(h, "specialist", "") == specialist
+                 and getattr(h, "status", "") in ("open", "in_progress")]
+    if parameter:
+        exact = next((h for h in open_rows
+                      if _text(getattr(h, "parameter", "")) == parameter), None)
+        if exact is not None:
+            return exact
+    return open_rows[0] if open_rows else None
+
+
 def seed_parameter_coverage_cells(
     brain: Any, inventory: Iterable[dict[str, Any]], leads: Iterable[Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -742,11 +762,8 @@ def seed_parameter_coverage_cells(
             continue
         for test_type in parameter_test_classes(raw):
             specialist = _specialist_for(test_type, "", brain)
-            hypothesis = next((
-                h for h in getattr(brain, "hypotheses", []) or []
-                if getattr(h, "specialist", "") == specialist
-                and getattr(h, "status", "") in ("open", "in_progress")
-            ), None)
+            hypothesis = _lane_hypothesis(
+                brain, specialist, f"{raw.get('location', 'query')}:{raw.get('name', '')}")
             cell = _new_cell(
                 brain,
                 method=raw.get("method", "GET"), path=raw.get("path", "/"),
@@ -860,11 +877,7 @@ def _seed_endpoint_cells(brain: Any, inventory: list[dict[str, Any]],
         for test_type, why in sorted(found.items()):
             check = business_check if test_type == "business_logic" else ""
             specialist = _specialist_for(test_type, "", brain, check=check)
-            hypothesis = next((
-                h for h in getattr(brain, "hypotheses", []) or []
-                if getattr(h, "specialist", "") == specialist
-                and getattr(h, "status", "") in ("open", "in_progress")
-            ), None)
+            hypothesis = _lane_hypothesis(brain, specialist, "endpoint")
             cell = _new_cell(
                 brain,
                 method=anchor.get("method", "GET"), path=anchor.get("path", "/"),

@@ -7,19 +7,23 @@ from urllib.parse import urlsplit
 
 def routes_from_observation(result: dict) -> list[dict]:
     """Recommend bounded follow-ups; these are leads, never findings."""
+    # v4: these are fireteam lanes the model can dispatch. They were
+    # wordpress_/api_/auth_assessment, names no specialist profile has; the
+    # WordPress hunt maps to injection (capability_map), APIs to api_authz and
+    # login pages to auth_logic.
     routes: list[dict] = []
     detection = result.get("technology_detection") or {}
     if (detection.get("engine") == "wappalyzer-offline" and detection.get("status") == "ok"):
         matches = detection.get("matches") or []
         if any(row.get("name") == "WordPress" and row.get("confidence", 0) >= 90
                for row in matches if isinstance(row, dict)):
-            routes.append({"specialist": "wordpress_assessment", "reason": "observed_wordpress_signature",
+            routes.append({"specialist": "injection", "reason": "observed_wordpress_signature",
                            "status": "recommended"})
     requests = result.get("requests") or []
     if any(row.get("method") == "GET" and row.get("resource_type") in ("fetch", "xhr")
            and isinstance(row.get("path"), str) and (row["path"].startswith("/api/") or
            row["path"].startswith("/graphql")) for row in requests if isinstance(row, dict)):
-        routes.append({"specialist": "api_assessment", "reason": "observed_api_request",
+        routes.append({"specialist": "api_authz", "reason": "observed_api_request",
                        "status": "recommended"})
     pages = result.get("pages") or []
     paths = [urlsplit(row.get("url", "")).path.lower() for row in pages if isinstance(row, dict)]
@@ -27,7 +31,7 @@ def routes_from_observation(result: dict) -> list[dict]:
         if isinstance(value, str):
             paths.append(urlsplit(value).path.lower())
     if any(any(marker in path for marker in ("/login", "/signin", "/account", "/auth/")) for path in paths):
-        routes.append({"specialist": "auth_assessment", "reason": "observed_auth_page",
+        routes.append({"specialist": "auth_logic", "reason": "observed_auth_page",
                        "status": "recommended"})
     return routes
 

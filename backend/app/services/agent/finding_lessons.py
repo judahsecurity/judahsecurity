@@ -120,6 +120,9 @@ _CATEGORY_WORDS = (
     ("xss", ("xss", "cross-site scripting", "cross site scripting")),
     ("sqli", ("sql injection", "sqli", "sql error")),
     ("ssti", ("template injection", "ssti")),
+    # v4: before command_injection, so "deserialization leading to RCE" is a
+    # deserialization lesson; both are server_injection's.
+    ("deserialization", ("deserializ", "deserialis")),
     ("command_injection", ("command injection", "os command", "rce", "remote code")),
     ("path_traversal", ("path traversal", "directory traversal", "lfi", "file inclusion")),
     ("xxe", ("xxe", "xml external")),
@@ -137,13 +140,16 @@ CATEGORY_LANES = {
     "xss": {"xss", "injection", "spa_client"},
     "sqli": {"sqli", "injection"},
     "ssti": {"server_injection"},
+    "deserialization": {"server_injection"},
     "command_injection": {"server_injection"},
     "path_traversal": {"server_injection"},
     "xxe": {"server_injection"},
     "ssrf": {"ssrf"},
     "csrf": {"auth_logic"},
     "open_redirect": {"auth_logic", "injection"},
-    "cors": {"auth_logic", "api_authz", "injection"},
+    # v4: cors cells and the probe tool are api_authz's; auth_logic keeps
+    # the lesson for Keycloak/IdP origin settings it meets on login flows.
+    "cors": {"auth_logic", "api_authz"},
     "jwt": {"auth_logic", "api_authz"},
     "idor": {"api_authz"},
     "auth": {"auth_logic"},

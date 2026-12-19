@@ -110,9 +110,10 @@ async def test_cors_probe_targets_endpoint_and_records_evidence(monkeypatch):
         "name": "endpoint", "location": "query", "source": "browser_traffic",
         "identity": "anonymous", "testable": True,
     }])
+    # v4: cors cells (and scoped_cors_probe_assigned) are api_authz's.
     lease = claim_coverage_cell_leases(
-        brain, ["injection"], allowed_test_types=frozenset({"cors"}),
-    )["injection"]
+        brain, ["api_authz"], allowed_test_types=frozenset({"cors"}),
+    )["api_authz"]
     manager = _manager(brain)
     calls = []
 

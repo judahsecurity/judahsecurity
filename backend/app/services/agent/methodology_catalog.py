@@ -492,8 +492,10 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
         add(Methodology(
             id="open_redirect",
             title="Open redirection",
-            hunt="auth_logic",
-            specialist="auth_logic",
+            # v4: open_redirect cells go to injection, which holds the
+            # Location-header probe (scoped_response_probe_assigned).
+            hunt="injection",
+            specialist="injection",
             priority="medium",
             assumption="Redirect/next/return parameters accept off-site destinations",
             test=(
@@ -1689,24 +1691,71 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
         # Search and reflected inputs can also reach database queries. Keep
         # their SQLi work independent of the XSS methodology above.
         ev = param_paths[0] if param_paths else "search"
+        # v4: SQL injection only. It belongs to the sqli lane; the server-side
+        # classes have their own card and lane below.
         add(Methodology(
             id="param_injection",
-            title="Injection on mapped parameters (SQLi/SSTI/cmd)",
+            title="SQL injection on mapped parameters",
             hunt="sqli",
             specialist="sqli",
             priority="high",
-            assumption="Query/body params from the map are unsafely interpolated into queries/templates/shell",
+            assumption="Query/body params from the map are unsafely interpolated into database queries",
             test=(
                 "Probe ranked params, including search/reflect fields, with controlled "
-                "SQLi/SSTI/cmd differentials; escalate with sqlmap only on anomalous hits"
+                "error/boolean/time SQL differentials; escalate with sqlmap only on anomalous hits"
             ),
-            pass_criteria="Error/time/boolean differential or template/command impact with concrete param",
+            pass_criteria="Error/time/boolean differential with a concrete param",
             kill_criteria="No anomalous responses after disciplined probes",
-            cwe_ids=["CWE-89", "CWE-94", "CWE-78"],
-            capec_ids=["CAPEC-66", "CAPEC-242", "CAPEC-88"],
+            cwe_ids=["CWE-89"],
+            capec_ids=["CAPEC-66"],
             owasp="A03:2021 Injection",
             evidence=ev,
             why="Parameter-rich paths or searchable inputs observed",
+        ))
+
+    # v4: s7 gives every query, form and body input the server-side baseline
+    # (command injection, path traversal, SSTI; NoSQL for JSON bodies)
+    # whatever its name. This card opens the matching hypothesis for the lane
+    # whose cells and proofs those are.
+    inventory_inputs = [
+        row for row in (g("parameter_inventory") or [])[:4000]
+        if isinstance(row, dict)
+        and row.get("location") in {"query", "form", "body_form", "body_json"}
+    ]
+    if param_paths or has_search or inventory_inputs:
+        shaped = next((row for row in inventory_inputs if row.get("value_shape") in {
+            "file_path", "file_name", "hostname", "ip_address", "template_text"}), None)
+        first = shaped or (inventory_inputs[0] if inventory_inputs else None)
+        ev = (f"{first.get('method') or 'GET'} {first.get('path') or '/'}?{first.get('name')}="
+              if first else (param_paths[0] if param_paths else "search"))
+        add(Methodology(
+            id="server_side_injection",
+            title="Server-side injection on observed inputs (SSTI/command/traversal/NoSQL)",
+            hunt="server_injection",
+            specialist="server_injection",
+            priority="high",
+            assumption=(
+                "An observed query, form or body input reaches a template engine, a shell, "
+                "a file path or a NoSQL query operator, whatever the input is called"
+            ),
+            test=(
+                "scoped_injection_probe_assigned on each leased ssti, command_injection, "
+                "path_traversal or nosql cell: a nonce-bound inert control, then computed "
+                "arithmetic over fresh factors (SSTI/command), a world-readable file "
+                "signature (traversal) or the operator differential (NoSQL)"
+            ),
+            pass_criteria=(
+                "The computed product or file signature appears only for the probe, with a "
+                "different body from the control"
+            ),
+            kill_criteria=(
+                "Control and probes match, or only errors, reflection or status changes differ"
+            ),
+            cwe_ids=["CWE-1336", "CWE-78", "CWE-22", "CWE-943"],
+            capec_ids=["CAPEC-242", "CAPEC-88", "CAPEC-126"],
+            owasp="A03:2021 Injection",
+            evidence=ev,
+            why="Observed query/form/body inputs get the server-side baseline (s7)",
         ))
 
     file_paths = [p for p in param_paths if _FILE_PARAM_RE.search(p)]
@@ -1714,8 +1763,10 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
         add(Methodology(
             id="file_path_traversal",
             title="File/path parameter traversal or inclusion",
-            hunt="injection",
-            specialist="injection",
+            # v4: path_traversal cells and the known-file proof are
+            # server_injection's (vulnerability_catalog, scoped_injection_probe).
+            hunt="server_injection",
+            specialist="server_injection",
             priority="medium",
             assumption="A file/path/template parameter may read outside its intended resource set",
             test=(
