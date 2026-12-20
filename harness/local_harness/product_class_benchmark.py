@@ -88,6 +88,32 @@ def miss_reason(*, polarity: str, completed: bool, hypotheses: list[dict],
     return "tested_no_signal"
 
 
+def _split_tolerated(findings, tolerated: list) -> tuple:
+    """(findings to judge, findings a case tolerates).
+
+    w1: a negative twin may name findings it tolerates: same category and
+    endpoint, at or below ``max_severity`` (e.g. a SameSite=Lax socket's
+    same-site-only CSWSH, capped at low). Anything above still counts.
+    """
+    from .benchmark.judge import _endpoint_overlap
+    from .findings import SEVERITY_ORDER
+
+    def allowed(finding) -> bool:
+        for spec in tolerated:
+            cap = str(spec.get("max_severity") or "info").lower()
+            severity = finding.severity if finding.severity in SEVERITY_ORDER else "critical"
+            if (finding.category == spec.get("category")
+                    and _endpoint_overlap(spec.get("endpoint", ""), finding)
+                    and SEVERITY_ORDER.index(severity) >= SEVERITY_ORDER.index(cap)):
+                return True
+        return False
+
+    kept, spared = [], []
+    for finding in findings:
+        (spared if tolerated and allowed(finding) else kept).append(finding)
+    return kept, spared
+
+
 def score_case(case: dict, root: Path) -> dict:
     run_dir = (root / case["run_dir"]).resolve()
     assessment = _read_json(run_dir / "product_assessment.json")
@@ -116,6 +142,7 @@ def score_case(case: dict, root: Path) -> dict:
     attempted = any(int(h.get("attempts") or 0) > 0 for h in hypotheses)
     evidence = any(h.get("evidence_ids") for h in hypotheses)
     negative_proven = any(h.get("state") == "negative_with_evidence" for h in hypotheses)
+    findings, tolerated = _split_tolerated(findings, case.get("tolerated_findings") or [])
     judged = judge_heuristic(findings, case["expected_findings"])
     metrics = judged.metrics()
     if case["polarity"] == "positive":
@@ -124,7 +151,9 @@ def score_case(case: dict, root: Path) -> dict:
             and metrics["false_positives"] == 0
         )
     else:
-        quality_pass = negative_proven and metrics["false_positives"] == 0
+        # w1: a tolerated finding (the near miss's below-the-bar risk, verified)
+        # shows the class was tested as well as a killed hypothesis does.
+        quality_pass = (negative_proven or bool(tolerated)) and metrics["false_positives"] == 0
     reason = miss_reason(
         polarity=case["polarity"], completed=completed, hypotheses=hypotheses,
         metrics=metrics, expected_count=len(case["expected_findings"]),
@@ -145,6 +174,8 @@ def score_case(case: dict, root: Path) -> dict:
         "detected": judged.detected,
         "missed": judged.missed,
         "false_positives": judged.false_positives,
+        "tolerated": [{"title": f.title, "category": f.category, "severity": f.severity}
+                      for f in tolerated],
         "cost_usd": assessment.get("cost_usd"),
         "model_calls": (assessment.get("token_usage") or {}).get("call_count"),
         "model_calls_by_task": (assessment.get("token_usage") or {}).get("calls_by_task") or {},

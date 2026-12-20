@@ -35,7 +35,7 @@ import logging
 import re
 import secrets
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from app.services.agent import class_proof_common as common
 
@@ -105,6 +105,13 @@ def normalize_params(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str
     style = common.text(raw.get("style")).strip().lower() or "alias"
     if style not in ("alias", "array"):
         return None, "style must be 'alias' or 'array'"
+    # w1: GET transport (?query=...) where the server takes it. Queries only
+    # (a GET must not change state) and aliases only (one document per URL).
+    transport = common.text(raw.get("transport")).strip().lower() or "post"
+    if transport not in ("post", "get"):
+        return None, "transport must be 'post' or 'get'"
+    if transport == "get" and style != "alias":
+        return None, "GET transport batches with aliases (one document in the query string)"
     identity = common.text(raw.get("identity")).strip() or "anonymous"
     headers = {}
     for key, value in list((raw.get("headers") or {}).items())[:12] if isinstance(
@@ -113,7 +120,7 @@ def normalize_params(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str
         if name and name.lower() not in _SKIP_HEADERS and len(name) <= 64:
             headers[name] = common.text(value)[:300]
     params: Dict[str, Any] = {"mode": mode, "url": url, "style": style, "identity": identity,
-                              "headers": headers}
+                              "headers": headers, "transport": transport}
     if mode == MODE_LIMIT:
         operation = _selection(raw.get("operation"))
         if not operation or operation.count("{{canary}}") > 1:
@@ -122,6 +129,8 @@ def normalize_params(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str
         op_type = common.text(raw.get("operation_type")).strip().lower() or "query"
         if op_type not in ("query", "mutation"):
             return None, "operation_type must be query or mutation"
+        if transport == "get" and op_type != "query":
+            return None, "GET transport is for queries only"
         try:
             count = int(raw.get("count") or 8)
             max_singles = int(raw.get("max_singles") or count)
@@ -202,6 +211,9 @@ def _limited(value: Any) -> bool:
 
 
 def _documents(request: Dict[str, Any]) -> Optional[List[str]]:
+    if common.text(request.get("method")).upper() == "GET":
+        docs = parse_qs(urlsplit(common.text(request.get("url"))).query).get("query") or []
+        return docs[:1] if len(docs) == 1 and docs[0] else None
     data = common.json_value(request.get("body"))
     items = data if isinstance(data, list) else [data]
     docs = [item.get("query") for item in items if isinstance(item, dict)]
@@ -301,16 +313,28 @@ def receipt_check(store: Any, payload: Any) -> Tuple[bool, str]:
     identities = {common.text(r.get("identity")) for r in flat}
     if len(identities) != 1 or identities & {"", "legacy"}:
         return False, "One explicit identity must send the whole sequence"
+    transport = common.text(payload.get("transport")) or "post"
+    if transport not in ("post", "get") or (transport == "get" and style != "alias"):
+        return False, "Unknown transport"
     for item in flat:
         req, _ = common.exchange(item)
-        if common.text(req.get("method")).upper() != "POST" or not common.same_target(
-                common.text(req.get("url")), url):
+        req_url = common.text(req.get("url"))
+        if transport == "get":
+            parts = urlsplit(req_url)
+            # The endpoint, with nothing in the query string but the document.
+            if (common.text(req.get("method")).upper() != "GET" or common.text(req.get("body"))
+                    or not common.same_target(parts._replace(query="").geturl(), url)
+                    or set(parse_qs(parts.query)) != {"query"}):
+                return False, "Every request must be a GET of the receipt's endpoint with ?query="
+        elif common.text(req.get("method")).upper() != "POST" or not common.same_target(req_url, url):
             return False, "Every request must be a POST to the receipt's endpoint"
         docs = _documents(req)
         if docs is None:
             return False, "Every request must carry GraphQL documents"
         if mode == MODE_FIELD and any(_MUTATION.match(d) for d in docs):
             return False, "Per-operation authorization is proven with read-only queries only"
+        if transport == "get" and any(_MUTATION.match(d) for d in docs):
+            return False, "GET transport carries queries only"
     batch_req, batch_resp = common.exchange(rows["batch"])
     sent, ran, limited, aliases = batch_results(batch_req, batch_resp, field, style)
     quotes = [common.norm(q) for q in payload.get("quotes") or [] if isinstance(q, str)]
@@ -418,7 +442,7 @@ def proof_valid(store: Any, candidate: Any, proof: Dict[str, Any],
         return False, f"{proof.get('kind')} proves only a {MODES[mode][0]} claim"
     good, why, first, second = common.pair(
         store, candidate, proof, evidence_ids, PROBE_KIND, receipt_check, receipt_ids,
-        ("url", "mode", "field", "style", "operation_type", "data_path"),
+        ("url", "mode", "field", "style", "operation_type", "data_path", "transport"),
         # A spent limiter does not reset on demand: the verifier may use
         # another registered principal in limit mode (checked when it runs).
         same_identity=(mode != MODE_LIMIT))
@@ -462,10 +486,20 @@ async def run_sequence(manager: Any, params: Dict[str, Any], *, identity: str,
     named = identity not in ("", "anonymous")
     bodies: Dict[str, str] = {}
 
+    transport = params.get("transport") or "post"
+
     async def send(doc: Any) -> Tuple[str, Dict[str, Any], str]:
-        headers = {**params.get("headers", {}), "Content-Type": "application/json"}
+        if transport == "get":
+            from urllib.parse import urlencode
+
+            headers = dict(params.get("headers", {}))
+            sep = "&" if urlsplit(params["url"]).query else "?"
+            method, target, body = "GET", params["url"] + sep + urlencode({"query": doc["query"]}), None
+        else:
+            headers = {**params.get("headers", {}), "Content-Type": "application/json"}
+            method, target, body = "POST", params["url"], json.dumps(doc)
         result = await manager._http_exchange(
-            method="POST", url=params["url"], headers=headers, body=json.dumps(doc),
+            method=method, url=target, headers=headers, body=body,
             identity=identity if named else None, use_auth_session=False,
             follow_redirects=False, map_traffic=False, hypothesis_id=hypothesis_id)
         return (str(result.get("evidence_id") or ""), result.get("response") or {},
@@ -476,6 +510,7 @@ async def run_sequence(manager: Any, params: Dict[str, Any], *, identity: str,
         "url": params["url"], "style": params["style"], "field": params["field"],
         "operation_type": params["operation_type"], "data_path": params.get("data_path", ""),
         "salt": salt, "identity": identity, "steps": {}, "statuses": {},
+        "transport": transport,
     }
     quotes: List[str] = []
     if params["mode"] == MODE_LIMIT:

@@ -10,8 +10,8 @@ what those analyzers need:
 * keyed hashes (``hmac`` with the session's fingerprint key, 10 hex) of
   session-like credential values: cookies, the Authorization header, API key
   headers, a JWT ``sub`` claim and the account name sent to a login form;
-* Set-Cookie names and flags (Secure, HttpOnly, SameSite) with a keyed hash
-  of each value;
+* Set-Cookie names and flags (Secure, HttpOnly, SameSite, Partitioned) with a
+  keyed hash of each value;
 * JWT header facts (alg, kid/jku/x5u present, unsigned, a signature that
   verifies with a short list of well-known placeholder secrets, no expiry);
 * the kinds (never the values) of secret-shaped strings in the response body.
@@ -172,7 +172,8 @@ def set_cookie_facts(raw: str, namespace: str) -> Optional[Dict[str, Any]]:
         return None
     name = name.strip()[:64]
     value = value.strip().strip('"')
-    flags = {a.strip().split("=", 1)[0].lower(): (a.split("=", 1)[1].strip() if "=" in a else "")
+    # Browsers trim whitespace around an attribute name ("SameSite = None").
+    flags = {a.split("=", 1)[0].strip().lower(): (a.split("=", 1)[1].strip() if "=" in a else "")
              for a in attrs[:20]}
     cleared = (not value or flags.get("max-age") in ("0", "-1")
                or bool(re.search(r"19[0-9]{2}|1970", flags.get("expires", ""))))
@@ -182,6 +183,9 @@ def set_cookie_facts(raw: str, namespace: str) -> Optional[Dict[str, Any]]:
         "secure": "secure" in flags,
         "httponly": "httponly" in flags,
         "samesite": flags.get("samesite", "")[:10].lower(),
+        # w1: CHIPS. A partitioned cookie is keyed to the top-level site that
+        # set it, so a cross-site page never gets it sent (cswsh_samesite.py).
+        **({"partitioned": True} if "partitioned" in flags else {}),
         "cleared": cleared,
         **({"h": keyed(f"{name}={value}", namespace, "cookie")} if value else {}),
     }
@@ -258,6 +262,9 @@ def compute(payload: Any, namespace: str = "") -> Dict[str, Any]:
                 _add_jwt(token, "request_auth")
         elif name == "cookie":
             for cname, cvalue in _cookie_pairs(value):
+                # Hashed as set_cookie_facts hashes it (quotes stripped), or a
+                # quoted session cookie never matched its own Set-Cookie (w1).
+                cvalue = cvalue.strip('"')
                 if session_cookie(cname, cvalue):
                     creds.append("c:" + keyed(f"{cname}={cvalue}", namespace, "cookie"))
                 if _JWT_TEXT.fullmatch(cvalue):

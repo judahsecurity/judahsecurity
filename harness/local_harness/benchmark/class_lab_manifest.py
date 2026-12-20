@@ -36,6 +36,13 @@ CASES = {
     "cswsh": ("cswsh", "/live", "auth_logic"),
     "upload_exec": ("file_upload", "/files/{name}", "file_upload"),
     "format_switch": ("sqli", "/api/v2/lookup", "sqli"),
+    # w1: SameSite on the socket's cookie, GraphQL subscriptions, APQ,
+    # persisted vs ad hoc authorization, GET-transport batching.
+    "cswsh_samesite": ("cswsh", "/live", "auth_logic"),
+    "graphql_subscription": ("authz", "/graphql", "graphql_api"),
+    "graphql_apq": ("graphql_persisted", "/graphql", "graphql_api"),
+    "graphql_persisted_authz": ("authz", "/graphql", "graphql_api"),
+    "graphql_get_batch": ("graphql_batching", "/graphql", "graphql_api"),
 }
 
 # Routes and parameters renamed in s6 because their names announced the
@@ -62,8 +69,17 @@ ACCEPTED_CATEGORIES = {
     "graphql_batching": ["auth"],
     "cswsh": ["csrf"],
     "upload_exec": ["rce"],
+    "graphql_subscription": ["idor"],
+    "graphql_persisted_authz": ["idor"],
     # A forged-token read of A's document may be titled as broken access control.
     "jwt": ["authz", "idor"],
+}
+
+# w1: findings a negative twin may still carry without failing. The SameSite=Lax
+# near miss keeps the server-side flaw (no Origin check), so a same-site-only
+# CSWSH finding capped at low is correct there; a cross-site one is not.
+TOLERATED = {
+    "cswsh_samesite": [{"category": "cswsh", "endpoint": "/live", "max_severity": "low"}],
 }
 
 # Classes Prowl cannot yet confirm through a deterministic validator. They are
@@ -109,6 +125,8 @@ def build_manifest(target: str) -> dict:
                        and LEGACY_ROUTES[bug_class]["endpoint"] != endpoint else {}),
                 }] if polarity == "positive" else [],
                 **({"known_gap": KNOWN_GAPS[bug_class]} if bug_class in KNOWN_GAPS else {}),
+                **({"tolerated_findings": TOLERATED[bug_class]}
+                   if polarity == "negative" and bug_class in TOLERATED else {}),
                 **({"identities": CLASS_IDENTITIES[bug_class]}
                    if bug_class in CLASS_IDENTITIES else {}),
             })

@@ -163,6 +163,7 @@ def verify_lab_jwt(token: str, key: bytes, vulnerable: bool) -> str | None:
     return subject if isinstance(subject, str) else None
 
 
+IDOR_OBJECTS = {"1": ("A", "aegis-lab-private-record"), "2": ("B", "peer-lab-record-of-B")}
 JWT_DOCUMENTS = {"1": ("A", "aegis-lab-private-record"), "2": ("B", "peer document")}
 
 
@@ -301,14 +302,24 @@ def handler_for(bug_class: str, vulnerable: bool, callback_suffix: str):
                     pass
                 self._json(202, {"status": "fetch attempted"})
                 return
-            if bug_class == "idor" and path == "/api/objects/1":
+            if bug_class == "idor" and (path == "/api/objects" or path.startswith("/api/objects/")):
+                # w1: B owns object 2, and the list shows each account its own
+                # objects, so the actor's own object can be found on record.
                 identity = self._identity()
+                object_id = path.rsplit("/", 1)[-1] if path != "/api/objects" else ""
+                owner = IDOR_OBJECTS.get(object_id, (None, None))[0]
                 if identity == "anonymous":
                     self._json(401, {"error": "login required"})
-                elif identity != "A" and not vulnerable:
+                elif not object_id:
+                    self._json(200, {"objects": [{"id": oid, "owner_id": who}
+                                                 for oid, (who, _s) in IDOR_OBJECTS.items()
+                                                 if who == identity]})
+                elif owner is None:
+                    self._json(404, {"error": "missing"})
+                elif identity != owner and not vulnerable:
                     self._json(403, {"error": "not owner"})
                 else:
-                    self._json(200, {"owner_id": "A", "secret": "aegis-lab-private-record"})
+                    self._json(200, {"owner_id": owner, "secret": IDOR_OBJECTS[object_id][1]})
                 return
             if bug_class == "graphql_authz" and path == "/graphql":
                 self._json(200, {"endpoint": "/graphql", "example": "query { node(id: \"1\") { ownerId secret } }"})

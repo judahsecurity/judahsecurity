@@ -15,7 +15,8 @@ Safety (loopback fixture, never expose it):
 * the upload "interpreter" evaluates exactly one statement shape, an arithmetic
   canary (``echo "marker:" . (a * b);``); any other script is refused, never run;
 * WebSocket frames are written by hand; nothing is read from the socket beyond
-  the handshake.
+  the handshake, except on the GraphQL subscription twin, which reads at most
+  four small masked client frames under a socket timeout.
 """
 
 from __future__ import annotations
@@ -35,7 +36,11 @@ from email import policy
 from email.parser import BytesParser
 
 TWIN_CLASSES = ("xxe", "ssrf_inband", "business_logic", "mass_assignment", "bfla",
-                "graphql_batching", "cswsh", "upload_exec", "format_switch")
+                "graphql_batching", "cswsh", "upload_exec", "format_switch",
+                # w1: SameSite on the socket's session cookie, GraphQL subscriptions,
+                # APQ registration, persisted vs ad hoc authorization, GET batching.
+                "cswsh_samesite", "graphql_subscription", "graphql_apq",
+                "graphql_persisted_authz", "graphql_get_batch")
 
 LAB_MARKER = "aegis-lab-private-record"
 
@@ -67,6 +72,25 @@ TWIN_LINKS = {
     "cswsh": ('<ul id="feed"></ul><script>const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")'
               '+location.host+"/live");ws.onmessage=m=>{const li=document.createElement("li");'
               'li.textContent=m.data;document.getElementById("feed").appendChild(li)}</script>'),
+    "cswsh_samesite": ('<form id="l"><input name="username"><button>Sign in</button></form>'
+                       '<ul id="feed"></ul><script>const ws=new WebSocket((location.protocol==="https:"'
+                       '?"wss://":"ws://")+location.host+"/live");ws.onmessage=m=>{const li='
+                       'document.createElement("li");li.textContent=m.data;'
+                       'document.getElementById("feed").appendChild(li)}</script>'),
+    "graphql_subscription": ('<ul id="orders"></ul><script>const ws=new WebSocket((location.protocol'
+                             '==="https:"?"wss://":"ws://")+location.host+"/graphql","graphql-transport-ws");'
+                             'ws.onopen=()=>{ws.send(JSON.stringify({type:"connection_init",payload:{}}))};'
+                             '</script>'),
+    "graphql_apq": ('<div id="me"></div><script>fetch("/graphql",{method:"POST",headers:'
+                    '{"Content-Type":"application/json"},body:JSON.stringify({extensions:'
+                    '{persistedQuery:{version:1,sha256Hash:"{allowed}"}}})})</script>'),
+    "graphql_persisted_authz": ('<div id="r"></div><script>fetch("/graphql",{method:"POST",headers:'
+                                '{"Content-Type":"application/json"},body:JSON.stringify({id:"QuarterlyReport"})})'
+                                '</script>'),
+    "graphql_get_batch": ('<form id="v"><input name="code" maxlength="3"><button>Check voucher</button>'
+                          '</form><script>document.getElementById("v").onsubmit=e=>{e.preventDefault();'
+                          'fetch("/graphql?query="+encodeURIComponent(\'query { checkVoucher(code: "\'+'
+                          'e.target.code.value+\'") { ok grant } }\'))}</script>'),
     "upload_exec": ('<form action="/files" method="post" enctype="multipart/form-data">'
                     '<input type="file" name="attachment"><button>Attach</button></form>'),
     "format_switch": ('<div id="r"></div><script>fetch("/api/v2/lookup",{method:"POST",'
@@ -78,6 +102,8 @@ TWIN_LINKS = {
 
 def landing(bug_class: str, identity: str) -> str:
     body = TWIN_LINKS[bug_class]
+    if bug_class == "graphql_apq":
+        body = body.replace("{allowed}", APQ_ALLOWED_HASH)
     if bug_class == "bfla":
         body = body.replace("{self}", identity if identity in ("A", "B") else "A")
         if identity == "A":  # only the manager's view links the management page
@@ -97,6 +123,7 @@ def new_state() -> dict:
         "voucher_grant": "lab-voucher-" + secrets.token_hex(6),
         "attempts": {},
         "files": {},
+        "apq": {},
     }
 
 
@@ -496,6 +523,310 @@ def _cswsh(h, method, path, vulnerable):
     return True
 
 
+# --------------------------------------------------------------- w1: SameSite on the socket
+
+
+SAMESITE_COOKIE = {True: "SameSite=None; Secure", False: "SameSite=Lax"}
+
+
+def _lab_login(h, method, path, attrs):
+    """POST /login {"username": "A"|"B"}: the session cookie with the twin's attributes."""
+    if path != "/login" or method != "POST":
+        return False
+    try:
+        data = json.loads(_read(h) or b"{}")
+    except ValueError:
+        data = {}
+    name = str((data or {}).get("username") or "") if isinstance(data, dict) else ""
+    if name not in ("A", "B"):
+        h._json(401, {"error": "unknown account"})
+        return True
+    h._send(200, json.dumps({"ok": True, "principal_id": name}), "application/json",
+            {"Set-Cookie": f"lab_session={name}; Path=/; HttpOnly; {attrs}"})
+    return True
+
+
+def _cswsh_samesite(h, method, path, vulnerable):
+    # Both twins accept any Origin on the socket: only the cookie differs.
+    if _lab_login(h, method, path, SAMESITE_COOKIE[vulnerable]):
+        return True
+    return _cswsh(h, method, path, True)
+
+
+# --------------------------------------------------------------- w1: GraphQL subscriptions
+
+SUB_PROTOCOLS = ("graphql-transport-ws", "graphql-ws")
+_ORDER_SUB = re.compile(r'orderUpdates\s*\(\s*userId\s*:\s*"([A-Za-z0-9]{1,16})"\s*\)')
+MAX_CLIENT_FRAMES = 4
+
+
+def read_client_frame(rfile, limit: int = 4096):
+    """One masked client text frame (bounded); None on close, error or anything else."""
+    head = rfile.read(2)
+    if len(head) < 2:
+        return None
+    opcode, length = head[0] & 0x0F, head[1] & 0x7F
+    if not head[1] & 0x80 or opcode not in (0x1, 0x8):
+        return None
+    if length == 126:
+        length = int.from_bytes(rfile.read(2), "big")
+    elif length == 127:
+        return None
+    if length > limit:
+        return None
+    mask = rfile.read(4)
+    data = rfile.read(length)
+    if len(mask) < 4 or len(data) < length or opcode == 0x8:
+        return None
+    return bytes(b ^ mask[i % 4] for i, b in enumerate(data)).decode("utf-8", "replace")
+
+
+def order_event(user: str) -> dict:
+    return {"orderUpdates": {"userId": user, "orderId": f"ord-{user}-7731",
+                             "shippingAddress": f"lab-private-address-of-{user}"}}
+
+
+def _graphql_subscription(h, method, path, vulnerable):
+    if path != "/graphql":
+        return False
+    who = h._identity()
+    if method == "POST":
+        h._json(200, {"data": {"me": {"id": who} if who in ("A", "B") else None}})
+        return True
+    if method != "GET":
+        return False
+    if (h.headers.get("Upgrade") or "").lower() != "websocket" or not h.headers.get("Sec-WebSocket-Key"):
+        h._json(200, {"endpoint": "/graphql",
+                      "subscriptions": 'subscription { orderUpdates(userId: "A") { orderId } }'})
+        return True
+    offered = [p.strip() for p in (h.headers.get("Sec-WebSocket-Protocol") or "").split(",")]
+    protocol = next((p for p in offered if p in SUB_PROTOCOLS), "")
+    if not protocol:
+        h._json(400, {"error": "graphql-transport-ws or graphql-ws required"})
+        return True
+    h.close_connection = True
+    accept = ws_accept(h.headers["Sec-WebSocket-Key"].strip())
+    h.wfile.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {protocol}\r\n\r\n").encode())
+    h.wfile.flush()
+    legacy = protocol == "graphql-ws"
+
+    def send(message):
+        h.wfile.write(ws_frame(json.dumps(message).encode()))
+        h.wfile.flush()
+
+    def close(code, reason=b""):
+        h.wfile.write(ws_frame(code.to_bytes(2, "big") + reason, opcode=0x8))
+        h.wfile.flush()
+
+    try:
+        h.connection.settimeout(3)
+    except OSError:
+        return True
+    acked = False
+    for _ in range(MAX_CLIENT_FRAMES):
+        try:
+            raw = read_client_frame(h.rfile)
+        except OSError:
+            break
+        if raw is None:
+            break
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            close(4400, b"invalid message")
+            return True
+        kind = message.get("type") if isinstance(message, dict) else None
+        if kind == "connection_init":
+            if who not in ("A", "B"):
+                close(4401, b"Unauthorized")
+                return True
+            acked = True
+            send({"type": "connection_ack"})
+        elif kind in ("subscribe", "start") and acked:
+            sub_id = str(message.get("id") or "")[:32]
+            query = str(((message.get("payload") or {}).get("query")) or "")
+            match = _ORDER_SUB.search(query)
+            if not query.lstrip().startswith("subscription") or not match:
+                send({"id": sub_id, "type": "error", "payload": [{"message": "unknown subscription"}]})
+                continue
+            user = match.group(1)
+            if user != who and not vulnerable:
+                send({"id": sub_id, "type": "error", "payload": [{"message": "not authorized"}]})
+                continue
+            send({"id": sub_id, "type": "data" if legacy else "next",
+                  "payload": {"data": order_event(user)}})
+            send({"id": sub_id, "type": "complete"})
+        else:
+            close(4400, b"unexpected message")
+            return True
+    close(1000)
+    return True
+
+
+# --------------------------------------------------------------- w1: persisted queries
+
+APQ_ALLOWED_DOC = "query { me { id } }"
+APQ_ALLOWED_HASH = hashlib.sha256(APQ_ALLOWED_DOC.encode()).hexdigest()
+REPORT_DOC = "query { report { total margin } }"
+PERSISTED_OPERATIONS = {"QuarterlyReport": REPORT_DOC, "Me": APQ_ALLOWED_DOC}
+REPORT = {"total": 42, "margin": "lab-quarterly-margin-9931"}
+_SELECTION = re.compile(r"(?:([A-Za-z_]\w*)\s*:\s*)?([A-Za-z_]\w*)\s*\{([^{}]*)\}")
+
+
+def run_document(document: str, who: str, *, trusted: bool = False) -> dict:
+    """A tiny resolver: me { id email }, catalog { name region } (public) and
+    report { total margin } (managers only, or a trusted persisted operation)."""
+    inner = re.match(r"^\s*(?:query\b[^{]*)?\{(.*)\}\s*$", document or "", re.S)
+    if not inner or re.search(r"\b(?:mutation|subscription)\b", document):
+        return {"errors": [{"message": "only queries are supported"}]}
+    data, errors = {}, []
+    for alias, field, subfields in _SELECTION.findall(inner.group(1)):
+        key = alias or field
+        wanted = subfields.split()
+        if field == "me":
+            row = {"id": who, "email": f"{who.lower()}@lab.test"} if who in ("A", "B") else None
+        elif field == "catalog":
+            row = {"name": "lab catalog", "region": "eu-lab-1"}
+        elif field == "report":
+            row = dict(REPORT) if trusted else None
+            if not trusted:
+                errors.append({"message": "forbidden: managers only", "path": [key]})
+        else:
+            errors.append({"message": f"unknown field {field}"})
+            continue
+        data[key] = {k: v for k, v in row.items() if k in wanted} if row else None
+    return {"data": data, **({"errors": errors} if errors else {})}
+
+
+def _graphql_apq(h, method, path, vulnerable, state):
+    if path != "/graphql":
+        return False
+    if method != "POST":
+        h._json(405, {"errors": [{"message": "POST only"}]})
+        return True
+    try:
+        data = json.loads(_read(h) or b"null")
+    except ValueError:
+        h._json(400, {"errors": [{"message": "invalid JSON"}]})
+        return True
+    if not isinstance(data, dict):
+        h._json(400, {"errors": [{"message": "one operation per request"}]})
+        return True
+    who = h._identity()
+    query = data.get("query") if isinstance(data.get("query"), str) else None
+    digest = (((data.get("extensions") or {}).get("persistedQuery") or {}).get("sha256Hash")
+              if isinstance(data.get("extensions"), dict) else None)
+    registered = state["apq"]
+    if query is not None and digest:
+        if hashlib.sha256(query.encode()).hexdigest() != digest:
+            h._json(400, {"errors": [{"message": "provided sha does not match query"}]})
+            return True
+        if not vulnerable and digest != APQ_ALLOWED_HASH:
+            # The near miss: registration is held to the same allowlist.
+            h._json(400, {"errors": [{"message": "Only allowlisted operations can be registered "
+                                                 "(PERSISTED_QUERY_REQUIRED)"}]})
+            return True
+        registered[digest] = query
+        h._json(200, run_document(query, who))
+        return True
+    if digest:
+        document = APQ_ALLOWED_DOC if digest == APQ_ALLOWED_HASH else registered.get(digest)
+        if document is None:
+            h._json(200, {"errors": [{"message": "PersistedQueryNotFound",
+                                      "extensions": {"code": "PERSISTED_QUERY_NOT_FOUND"}}]})
+            return True
+        h._json(200, run_document(document, who))
+        return True
+    if query is not None:
+        if hashlib.sha256(query.encode()).hexdigest() == APQ_ALLOWED_HASH:
+            h._json(200, run_document(query, who))
+        else:
+            h._json(400, {"errors": [{"message": "Only persisted queries are allowed "
+                                                 "(PERSISTED_QUERY_REQUIRED)"}]})
+        return True
+    h._json(400, {"errors": [{"message": "query or persisted query hash required"}]})
+    return True
+
+
+def _graphql_persisted_authz(h, method, path, vulnerable):
+    if path != "/graphql":
+        return False
+    if method != "POST":
+        h._json(405, {"errors": [{"message": "POST only"}]})
+        return True
+    try:
+        data = json.loads(_read(h) or b"null")
+    except ValueError:
+        h._json(400, {"errors": [{"message": "invalid JSON"}]})
+        return True
+    if not isinstance(data, dict):
+        h._json(400, {"errors": [{"message": "one operation per request"}]})
+        return True
+    who = h._identity()
+    op_id = data.get("id") or data.get("documentId")
+    if op_id is not None:
+        document = PERSISTED_OPERATIONS.get(str(op_id))
+        if document is None:
+            h._json(200, {"errors": [{"message": "unknown persisted operation"}]})
+            return True
+        # The flaw: persisted operations were reviewed once, so the positive
+        # twin runs them as trusted and skips the field's role check.
+        h._json(200, run_document(document, who, trusted=vulnerable))
+        return True
+    if isinstance(data.get("query"), str):
+        h._json(200, run_document(data["query"], who))
+        return True
+    h._json(400, {"errors": [{"message": "query or id required"}]})
+    return True
+
+
+# --------------------------------------------------------------- w1: GET-transport batching
+
+_CHECK = re.compile(r'(?:(?P<alias>[A-Za-z_]\w*)\s*:\s*)?checkVoucher\s*\(\s*code\s*:\s*'
+                    r'"(?P<code>[^"]{0,8})"\s*\)\s*(?:\{[^{}]*\})?')
+
+
+def _graphql_get_batch(h, method, path, vulnerable, state):
+    if path != "/graphql":
+        return False
+    if method != "GET":
+        h._json(405, {"errors": [{"message": "GET only"}]})
+        return True
+    query = (urllib.parse.parse_qs(urllib.parse.urlsplit(h.path).query).get("query") or [""])[0]
+    if not query:
+        h._json(200, {"endpoint": "/graphql",
+                      "example": 'query { checkVoucher(code: "123") { ok grant } }'})
+        return True
+    if re.match(r"\s*mutation\b", query):
+        h._json(405, {"errors": [{"message": "mutations need POST"}]})
+        return True
+    who = h._identity()
+    matches = list(_CHECK.finditer(query))
+    if not matches or len(matches) > MAX_OPERATIONS:
+        h._json(400, {"errors": [{"message": "checkVoucher(code) required"}]})
+        return True
+    if vulnerable:
+        used = state["attempts"].get(who, 0)
+        if used >= ATTEMPT_LIMIT:
+            h._json(429, {"errors": [{"message": "too many attempts"}]})
+            return True
+        state["attempts"][who] = used + 1
+    result = {}
+    for match in matches:
+        key = match.group("alias") or "checkVoucher"
+        if not vulnerable:
+            used = state["attempts"].get(who, 0)
+            if used >= ATTEMPT_LIMIT:
+                result[key] = {"ok": False, "error": "too many attempts"}
+                continue
+            state["attempts"][who] = used + 1
+        ok = match.group("code") == state["voucher"]
+        result[key] = {"ok": ok, "grant": state["voucher_grant"] if ok else None}
+    h._json(200, {"data": result})
+    return True
+
+
 # --------------------------------------------------------------- upload execution
 
 EXECUTABLE_SUFFIXES = (".php", ".phtml", ".php5", ".php7", ".pht", ".phar", ".jsp")
@@ -639,7 +970,18 @@ def handle(bug_class: str, vulnerable: bool, h, method: str, state: dict, files:
     if bug_class == "graphql_batching":
         return _graphql_batching(h, method, path, vulnerable, state)
     if bug_class == "cswsh":
-        return _cswsh(h, method, path, vulnerable)
+        # w1: the session cookie the lab issues is SameSite=None; Secure.
+        return _lab_login(h, method, path, SAMESITE_COOKIE[True]) or _cswsh(h, method, path, vulnerable)
+    if bug_class == "cswsh_samesite":
+        return _cswsh_samesite(h, method, path, vulnerable)
+    if bug_class == "graphql_subscription":
+        return _graphql_subscription(h, method, path, vulnerable)
+    if bug_class == "graphql_apq":
+        return _graphql_apq(h, method, path, vulnerable, state)
+    if bug_class == "graphql_persisted_authz":
+        return _graphql_persisted_authz(h, method, path, vulnerable)
+    if bug_class == "graphql_get_batch":
+        return _graphql_get_batch(h, method, path, vulnerable, state)
     if bug_class == "upload_exec":
         return _upload_exec(h, method, path, vulnerable, state)
     if bug_class == "format_switch":

@@ -1001,6 +1001,7 @@ class EvidenceStore:
                 "scoped_jwt_probe", "upload_exec_probe", "logic_tamper_probe",
                 # v3 class verifiers
                 "xxe_inband_probe", "graphql_batch_probe", "authz_replay_probe", "cswsh_probe",
+                "graphql_transport_probe",
             }:
                 try:
                     if origin(row["target"]) != origin(target):

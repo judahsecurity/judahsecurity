@@ -89,7 +89,7 @@ def test_upload_and_csrf_negatives_reject_active_or_forged_content():
 
 def test_manifest_has_positive_and_negative_cases_for_each_class():
     cases = build_manifest("http://127.0.0.1:8765")["cases"]
-    assert len(cases) == 48
+    assert len(cases) == 58  # w1: five more twin classes
     by_id = {case["id"]: case for case in cases}
     assert by_id["ssti-positive"]["specialist"] == "server_injection"
     assert by_id["command_injection-positive"]["expected_findings"][0]["category"] == "rce"

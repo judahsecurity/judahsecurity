@@ -78,6 +78,9 @@ CASE_CLASS = {
     "csrf": "csrf", "jwt": "jwt", "cswsh": "websocket",
     "ssti": "ssti", "command_injection": "command_injection", "path_traversal": "path_traversal",
     "xxe": "xxe", "business_logic": "business_logic",
+    # w1 twins: the socket's cell (websocket) and the GraphQL endpoint's cell.
+    "cswsh_samesite": "websocket", "graphql_subscription": "graphql", "graphql_apq": "graphql",
+    "graphql_persisted_authz": "graphql", "graphql_get_batch": "graphql",
 }
 
 
@@ -378,6 +381,10 @@ TARGET_CLASS = {"xxe": "xxe", "graphql_batching": "graphql", "idor": "authz", "b
 TWIN_LANE = {"xxe": "server_injection", "graphql_batching": "graphql_api", "idor": "api_authz",
              "bfla": "api_authz", "cswsh": "auth_logic"}
 OBSERVER = "A"  # the identity the browser mapped each twin as
+# w1: lane plans for more twin classes (test_w1_verifier_gaps registers them):
+# bug_class -> async plan(specialist, cell, call, linked, common) returning
+# (status, evidence_id, reason, claim).
+EXTRA_PLANS: dict = {}
 # The manifest endpoint of the authorization cases (the matrix also opens
 # cells on the routes around it, e.g. bfla's GET /manage).
 TARGET_PATH = {"idor": "/api/objects/1", "bfla": "/api/accounts/B/suspend"}
@@ -520,7 +527,11 @@ class TwinSpecialist(ScriptedSpecialist):
             calls.append(inv)
             return out
 
-        if kind in SERVER_SIDE and self.bug_class == "xxe":
+        plan = EXTRA_PLANS.get(self.bug_class)
+        self._directive = directive
+        if plan is not None and kind == TARGET_CLASS[self.bug_class]:
+            status, evidence, reason, claim = await plan(self, cell, call, linked, common)
+        elif kind in SERVER_SIDE and self.bug_class == "xxe":
             # Screen the write: does the endpoint take the same body as XML?
             await self._baseline_sample(directive, cell, common)
             await call("transport_variant_probe", sample_ref=self.sample_ref, formats="xml")
@@ -666,9 +677,13 @@ class TwinSpecialist(ScriptedSpecialist):
                         and c.get("hypothesis_id") == task
                         and not (kind == "authz" and c.get("identity") == OBSERVER)]
             signal = any(c["status"] == "in_focus" for c in siblings)
+            # w1: and only once no sibling is still untested (a killed
+            # hypothesis leases no more cells, so an untested sibling of the
+            # same endpoint would stay open).
+            pending = any(c["status"] == "untested" and c["id"] != cell.get("id") for c in siblings)
             # A signal on any cell of the hypothesis is what it reports; a clean
             # cell kills it only while no sibling carries a signal.
-            if signal or status == "tested_clean":
+            if signal or (status == "tested_clean" and not pending):
                 results = [{"hypothesis_id": task, "verdict": "proven" if signal else "killed",
                             "evidence_ids": list(dict.fromkeys(ids)),
                             "evidence": f"{kind} {status} on {cell['method']} {cell['path']}"}]
@@ -704,6 +719,11 @@ async def _dispatch_twin(monkeypatch, bug_class, vulnerable, waves=10, matrix_re
         for name in ("A", "B"):
             await manager.check_test_identity(name, url=twin.base + "/whoami",
                                               field="principal_id", expected=name)
+            if bug_class in ("cswsh", "cswsh_samesite"):
+                # w1: the operator's login is on record: the Set-Cookie that
+                # created the session carries its SameSite attributes.
+                await manager._http_exchange("POST", twin.base + "/login", body={"username": name},
+                                             use_auth_session=False)
         manager._approved_delete_paths = {"/api/accounts/B/suspend"}
         lane = TWIN_LANE[bug_class]
         script = TwinSpecialist(manager, twin.base, bug_class)

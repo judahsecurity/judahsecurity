@@ -249,7 +249,8 @@ def inconclusive(tools_manager: Any, cand: Any, why: str, *, calls: int = 1,
 
 
 def confirm(tools_manager: Any, cand: Any, run: Any, store: Any, *, proof_kind: str, basis: str,
-            hunter_id: str, artifact_id: str, evidence: str) -> Tuple[bool, str]:
+            hunter_id: str, artifact_id: str, evidence: str, cap: str = SEVERITY_CAP,
+            rationale: str = "") -> Tuple[bool, str]:
     """Validate the pair and record a confirmed verdict; (confirmed, why not)."""
     from app.services.agent.independent_verify import apply_verdict
     from app.services.agent.proof_policy import validate_proof
@@ -263,9 +264,10 @@ def confirm(tools_manager: Any, cand: Any, run: Any, store: Any, *, proof_kind: 
         return False, why or fresh_why or f"{proof_kind} proof policy rejected the replay"
     verified = apply_verdict(
         tools_manager, candidate_id=cand.id, verdict="confirmed", evidence=evidence,
-        evidence_ids=[artifact_id], proof=proof, severity=capped(getattr(cand, "severity", "")),
-        severity_rationale=(f"Proof basis {basis}: the replay shows the mechanism, not the full "
-                            f"business impact; capped at {SEVERITY_CAP} until an analyst raises it."))
+        evidence_ids=[artifact_id], proof=proof, severity=capped(getattr(cand, "severity", ""), cap),
+        severity_rationale=rationale or (
+            f"Proof basis {basis}: the replay shows the mechanism, not the full business impact; "
+            f"capped at {cap} until an analyst raises it."))
     if verified is None or verified.status != "confirmed":
         return False, "The verdict was not recorded"
     return True, ""

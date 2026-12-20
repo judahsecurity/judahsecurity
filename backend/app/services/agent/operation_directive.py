@@ -316,7 +316,10 @@ class OperationDirective:
                     "HTTP request lets every copy run). Use a bounded batch with wrong "
                     "values; never brute-force to completion. Close the cell with the "
                     "exchange evidence_id. For proof, test_graphql_batch (mode=limit or "
-                    "field_authz) records the receipt the verifier repeats."
+                    "field_authz; transport=get where GET is accepted) records the receipt "
+                    "the verifier repeats. Subscriptions (another user's events), APQ "
+                    "registration past a persisted-only allowlist, and persisted vs ad hoc "
+                    "authorization go through test_graphql_transport."
                 )
             elif kind == "websocket":
                 block += (
@@ -327,7 +330,8 @@ class OperationDirective:
                     "Origin with the victim's session is cross-site WebSocket hijacking; "
                     "a 403 closes the cell tested_clean with that evidence_id. For proof, "
                     "test_websocket_origin records the handshakes and frames as a receipt "
-                    "(submit vulnerability_class=cswsh)."
+                    "(submit vulnerability_class=cswsh); its exposure field says whether the "
+                    "session cookie's SameSite lets another site do it."
                 )
             elif kind == "authz":
                 block += (

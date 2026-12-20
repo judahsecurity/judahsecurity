@@ -321,6 +321,8 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             # v3: batch vs single-operation limits, and a field refused alone but
             # returned inside a batch; its receipt is the proof the verifier repeats.
             "test_graphql_batch",
+            # w1: subscriptions, APQ registration, persisted vs ad hoc authz.
+            "test_graphql_transport",
             "create_scan",
             "query_assets",
             "record_surface_coverage",
@@ -334,7 +336,12 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "(mode=limit: the observed operation with {{canary}} in place of the guessed "
             "argument, count and style; mode=field_authz: field_query, companion, data_path). "
             "On proof_confirmed submit its receipt (graphql_batching, or authorization for "
-            "field_authz). "
+            "field_authz). transport=get sends the batch as GET ?query= where the server takes "
+            "it (queries only). Subscriptions, persisted queries and APQ go through "
+            "test_graphql_transport (mode=subscription: the owner's subscription document, "
+            "owner, actor; mode=apq: one read-only selection; mode=persisted_authz: query, "
+            "persisted_id_field, persisted_id, data_path); submit authorization "
+            "(subscription, persisted_authz) or graphql_persisted_query (apq) with its receipt. "
             "A leased graphql cell: replay the observed operation as the baseline, then "
             "test one thing at a time. Resolver authorization: the same query as another "
             "identity or against another object id (compare_requests). Rate limits on "
@@ -1319,6 +1326,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "test_graphql_batch",
             "test_authz_replay",
             "test_websocket_origin",
+            "test_graphql_transport",
         ],
         max_iterations=6,
         system_prompt_suffix=(
@@ -1369,6 +1377,7 @@ SENDS_HTTP_TOOLS = frozenset({
     "mutate_captured_request", "compare_requests", "probe_observed_input_batch",
     "scoped_assessment_probe", "scoped_assessment_probe_assigned", "test_logic_tamper",
     "test_graphql_batch", "test_authz_replay", "test_websocket_origin", "inband_xxe_probe",
+    "test_graphql_transport",
 })
 
 

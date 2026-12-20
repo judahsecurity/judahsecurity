@@ -773,11 +773,26 @@ class Settings(BaseSettings):
     # GraphQL batching / per-operation authz (test_graphql_batch). Mutations
     # follow the run's write rules.
     AGENT_GRAPHQL_BATCH_PROOF: bool = True
+    # w1: GraphQL subscriptions over WebSocket, APQ registration bypass and
+    # persisted vs ad hoc authorization (test_graphql_transport). Read-only
+    # (subscriptions and queries; mutations refused), bounded, fails closed.
+    AGENT_GRAPHQL_TRANSPORT_PROOF: bool = True
     # IDOR/BOLA read replay and BFLA function attempt (test_authz_replay);
     # registry identities only, function attempts need write rules + an undo.
     AGENT_AUTHZ_REPLAY_PROOF: bool = True
+    # w1: read mode finds the actor's own object on record when the hunter
+    # names none (the actor's own traffic on the same route, its identity
+    # check response, a list it read); at most 3 observed candidates, never
+    # enumerated. Off: only a named actor_own_url is used, as in v3.
+    AGENT_AUTHZ_OWN_OBJECT_DISCOVERY: bool = True
     # Cross-site WebSocket hijacking (test_websocket_origin); read-only.
     AGENT_CSWSH_PROOF: bool = True
+    # w1 (docs/parity/w1-verifier-gaps.md): test_websocket_origin(browser_check=true)
+    # also opens the socket from a Chromium page on another loopback site and
+    # records whether the session cookie went with it. Per-call opt-in,
+    # read-only; off: the receipt says so and the SameSite verdict comes from
+    # the recorded cookie attributes alone.
+    AGENT_CSWSH_BROWSER_CHECK: bool = True
     # Tool results carry a digest of the engagement state instead of the whole
     # brain, and sandbox results stay valid JSON within the output limit with
     # large stdout spilled to evidence (compact_results.py).

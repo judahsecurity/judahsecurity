@@ -21,6 +21,8 @@
         "authorization",
         "function_authz_replay",
         "graphql_batch_field_authz",
+        "graphql_persisted_authz",
+        "graphql_subscription_authz",
         "object_authz_replay",
         "owner_only",
         "state_change",
@@ -158,6 +160,14 @@
     "graphql_batching": {
       "proof_kinds": [
         "graphql_batch_limit"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
+    "graphql_persisted_query": {
+      "proof_kinds": [
+        "graphql_apq_bypass"
       ],
       "confirmable": true,
       "severity_cap": null,

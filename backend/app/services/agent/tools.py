@@ -1071,6 +1071,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "test_graphql_batch": self.test_graphql_batch,
             "test_authz_replay": self.test_authz_replay,
             "test_websocket_origin": self.test_websocket_origin,
+            "test_graphql_transport": self.test_graphql_transport,
             "lease_status": self.lease_status,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -2122,6 +2123,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         cookies under the socket's own, a foreign and a null Origin, plus an
         anonymous one; read-only. See cswsh_proof.py."""
         from app.services.agent.cswsh_proof import run_tool
+
+        return await run_tool(self, **kwargs)
+
+    async def test_graphql_transport(self, **kwargs: Any) -> Dict[str, Any]:
+        """GraphQL subscription authorization over WebSocket (mode=subscription),
+        APQ registration bypassing a persisted-only allowlist (mode=apq), and
+        persisted vs ad hoc authorization (mode=persisted_authz); read-only.
+        See graphql_transport_proof.py."""
+        from app.services.agent.graphql_transport_proof import run_tool
 
         return await run_tool(self, **kwargs)
 
@@ -12760,8 +12770,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 _proxy_retry=True,
             )
         if identity not in (None, "anonymous"):
-            session["cookies"] = [dict(name=c.name, value=c.value, domain=c.domain, path=c.path,
-                                       secure=c.secure, expires=c.expires) for c in client.cookies.jar]
+            from app.services.agent.assessment_sessions import cookie_entry as _cookie_entry
+
+            session["cookies"] = [_cookie_entry(c) for c in client.cookies.jar]
         body_text = resp.text or ""
         from app.services.agent.hygiene_checks import cookie_flags as _cookie_flags
 
@@ -14782,6 +14793,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         test_graphql_batch (graphql_batching, or authorization for
         mode=field_authz), test_authz_replay (authorization) and
         test_websocket_origin (cswsh); cite the receipt's evidence_id.
+        w1: test_graphql_transport (authorization for mode=subscription or
+        persisted_authz, graphql_persisted_query for mode=apq).
         Unsupported classes remain inconclusive. Hunters must not create_finding.
         """
         from app.services.agent.engagement_brain import engagement_brain_from_dict
