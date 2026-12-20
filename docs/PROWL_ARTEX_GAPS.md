@@ -21,7 +21,7 @@ places where Prowl still accepts the model's word.
 | 5 Passive traffic signals | done | c986656 |
 | 6 Goal anchor + planning recovery | done | 60f0a44 |
 | 7 Price runs, count gate refusals | done | d7118b4 |
-| Re-check 2026-12-20 | 10 items open, see "Still open after Phase 7" | — |
+| Re-check 2026-12-20 | built, unmeasured; see "Still open after Phase 7" | 10d983a–16513b7 |
 
 Phases 1, 3 and 5 add work per run; Phase 2 removes repeats. Their net effect on requests,
 cost and verified findings is unknown until Phase 0 runs.
@@ -392,6 +392,25 @@ because Phase 0 hasn't run.
     (`agent/negation_audit.go`). Prowl's report and debrief text is not checked this way.
 
 Suggested order, after Phase 0: 2 → 3 → 4 (cheap; they cut waste) → 6 → 5 → 7–10.
+
+### What was built (2026-12-20)
+
+None of this has been measured on a target: the Phase 0 baseline still has not run (it needs
+model API keys and a lab target). Each change has unit tests, and the backend and harness
+suites pass.
+
+| # | Built | Commit | Not done |
+|---|---|---|---|
+| 1 | The snapshot carries the request-ceiling counter. The export and scorecard show requests used and refused, and requests per confirmed candidate or proven issue. `brain.tool_gaps` counts calls to tools a profile lacks, and the refusal names them to the model. | c995b74 | Requests are counted only when a run has a ceiling (`AGENT_MAX_TARGET_REQUESTS` or the operator policy). No `/outcome` HTTP endpoint; the export script plays that role. |
+| 2 | `AGENT_WORKER_POOL`, `AGENT_EARLY_ATTACK_WAVE` and `AGENT_PROVIDER_ROTATION` default to true; `AGENT_EGRESS_PROFILE` defaults to `balanced`. Tests pin `passthrough` in `backend/tests/conftest.py`. | 10d983a | — |
+| 3 | The specialist system prompt is three blocks (shared, role, task). The shared block is identical for every specialist in a run, about 3.4k tokens. | 10d983a | Cache-read ratio per role is not measured. On Haiku 4.5 the shared block alone is under the 4096-token minimum, so the shared+role prefix is what caches there. |
+| 4 | `hunt_engine` refuses a task that restates an in-flight one on the same input under another specialist. State-changing tasks on one host never overlap: the second waits in the queue. Counted as `host_lease_waits`. | 10d983a | Mutating tasks are recognised by keywords in the title and objective. |
+| 5 | `blind_diff.py` finds boolean, timing and quote-induced-5xx differentials across recorded exchanges and queues them as passive leads (`differential_leads_queued`). | f27e7b2 | Bodies are compared by length and status only. |
+| 6 | The existing `test_race_condition` sent N fresh clients with `gather`, so connection and TLS setup spread the burst; the "last byte sync" comment was wrong. `last_byte_sync.py` now opens every connection first, holds each request one byte short, and releases the last bytes together. Requests still draw from the ceiling, and writes are recorded. | 4905626 | No HTTP/2 single-packet mode. Behind an assessment proxy the old path is used, and the output says so. `scoped_race_probe` is unchanged. |
+| 7 | `environment_block.py`: missing binaries (seeded from the MCP server), and an unreachable probe runner, assessment proxy or browser service, are recorded once per engagement. The tool is hidden from later specialists and refused before it runs. A turn that failed only for environmental reasons stops the specialist as `blocked`, with the operator fix as its hint. | e1c9319 | Paused or blocked workers still restart from scratch (no transcript resume). |
+| 8 | The hunt planner can `steer` a running task with a note. The worker reads it before its next model call (`planner_steers`). | 16513b7 | Fireteam waves outside the hunt engine have no steering channel. |
+| 9 | nmap, naabu and masscan get a packet-rate cap (profile rate × 25), and hydra a task cap, unless the agent set one. Scoped `execute_browser` sessions launch through the run's forward proxy. | b508022 | `execute_deep_crawl` and unscoped browser sessions stay direct; testssl and sslyze are not capped. |
+| 10 | `negation_audit.py` keeps an overbroad negative hunt fact ("no SQLi anywhere") as `inferred` with a local-only note, so the planner may re-check it (`negations_scoped`). | a163517 | Report and debrief prose is not audited yet; only hunt facts are. |
 
 ## Not planned
 
