@@ -7479,6 +7479,56 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                         return True, reason
         return False, reason
 
+    def _retest_control_problem(self, controls, originals, bindings, retest_ids=()) -> str:
+        """Why the cited baseline refs are not a usable negative control ("" when one is).
+
+        A control is this run's HTTP exchange, not the proof request itself,
+        answered without a server error, whose response does not carry any
+        bound proof indicator, or (no indicator bound) does not look like the
+        reproduced response (x2, audit G9)."""
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.finding_retest import SIMILAR, _similarity
+
+        if not controls:
+            return "no evidence_refs with role baseline were cited"
+        indicators = [str(b.get("indicator") or "") for b in bindings
+                      if b.get("role") == "proof" and b.get("indicator")]
+
+        def response_of(evidence_id):
+            record = evidence_store(self).records.get(evidence_id) or {}
+            payload = record.get("payload") if isinstance(record, dict) else None
+            response = (payload or {}).get("response") if isinstance(payload, dict) else None
+            if record.get("kind") != "http_exchange" or not isinstance(response, dict):
+                return None
+            return response
+
+        def body_of(response):
+            return str(response.get("body") or response.get("body_preview") or "")
+
+        proof_bodies = [body_of(r) for r in (response_of(i) for i in retest_ids) if r]
+        reasons = []
+        for ref in controls:
+            response = response_of(ref["evidence_id"])
+            if response is None:
+                reasons.append(f"{ref['evidence_id']} is not an HTTP exchange from this run")
+                continue
+            if self._matches_original(ref["evidence_id"], originals)[0]:
+                reasons.append(f"{ref['evidence_id']} is the proof request itself")
+                continue
+            status = response.get("status")
+            if not isinstance(status, int) or status >= 500:
+                reasons.append(f"{ref['evidence_id']} got status {status}")
+                continue
+            body = body_of(response)
+            if any(ind in body for ind in indicators):
+                reasons.append(f"{ref['evidence_id']} shows the proof indicator too")
+                continue
+            if not indicators and any(_similarity(body, proof) >= SIMILAR for proof in proof_bodies):
+                reasons.append(f"{ref['evidence_id']} looks the same as the reproduced response")
+                continue
+            return ""
+        return "; ".join(reasons)[:400]
+
     async def record_finding_retest(self, finding_id: Any = None, verdict: str = "",
                                     summary: str = "", evidence_refs: Any = None,
                                     challenge: Any = None, **kwargs: Any) -> str:
@@ -7489,10 +7539,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         - fixed is accepted only when this run's latest replay_finding_proof
           for the finding returned fixed (original request no longer triggers,
           baseline control still works); its evidence is attached for you.
-        - reproduced is accepted when the latest replay returned reproduced, or
-          when evidence_refs cite a request from this run that is the original
-          proof request (same method, URL, query and body). A different payload
-          or endpoint is a new finding: create_finding(variant_of=<id>).
+        - reproduced is accepted when the latest replay returned reproduced
+          (its baseline control ran and did not show the signal), or when
+          evidence_refs cite a request from this run that is the original
+          proof request (same method, URL, query and body) AND a negative
+          control (role baseline: a normal request from this run whose
+          response does not show the proof signal). A different payload or
+          endpoint is a new finding: create_finding(variant_of=<id>).
         - inconclusive needs only the summary, stating what blocked the check
           (also the only verdict for a finding with no recorded proof).
         evidence_refs (optional): [{evidence_id, role, note}], roles retest,
@@ -7582,6 +7635,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                     f"({why}). A retest replays the recorded proof; if a different payload or "
                                     f"endpoint works, file it with create_finding(variant_of={fid}) and record "
                                     "this retest as inconclusive.")
+                    problem = self._retest_control_problem(
+                        [ref for ref in refs if ref["role"] == "baseline"], originals, bindings,
+                        [ref["evidence_id"] for ref in cited])
+                    if problem:
+                        db.rollback()
+                        return ("Error: reproduced from the original request needs a negative "
+                                f"control: {problem}. Send a normal request (the bound baseline or "
+                                "the same endpoint without the proof condition) in this run and cite "
+                                "it with role baseline; its response must not show the proof signal. "
+                                "Or use replay_finding_proof, which runs the control for you.")
                     basis = "original_request"
             if basis == "replay":
                 known = {ref["evidence_id"] for ref in refs}
