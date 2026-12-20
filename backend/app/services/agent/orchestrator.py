@@ -4145,7 +4145,9 @@ class AgentOrchestrator:
         try:
             from app.services.agent.engagement_brain import engagement_brain_from_dict
             from app.services.agent.evidence_store import evidence_store
-            from app.services.agent.passive_signals import queue_passive_leads
+            from app.services.agent.passive_signals import (
+                queue_differential_leads, queue_passive_leads,
+            )
 
             store = evidence_store(self.tool_manager)
             scanned = getattr(self, "_passive_scanned", None)
@@ -4155,6 +4157,11 @@ class AgentOrchestrator:
             fresh = (records[rid] for rid in list(records) if rid not in scanned)
             parsed = engagement_brain_from_dict(brain)
             added = queue_passive_leads(parsed, fresh, scanned)
+            # Pairs of exchanges (true/false, delay/plain) can complete at any
+            # time, so the differential pass reads every record, not only new ones.
+            if len(records) != getattr(self, "_differential_seen", -1):
+                self._differential_seen = len(records)
+                added += queue_differential_leads(parsed, list(records.values()))
         except Exception:
             logger.exception("passive traffic signals failed")
             return None

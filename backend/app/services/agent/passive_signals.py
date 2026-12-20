@@ -73,6 +73,10 @@ _ROUTES = {
     "secret_in_response": ("exposed secret", "js_secrets", "medium"),
     "error_disclosure": ("error disclosure", "injection", "low"),
     "reflected_parameter": ("XSS", "xss", "low"),
+    # Cross-record signals from blind_diff.differential_leads.
+    "boolean_differential": ("SQL injection", "sqli", "medium"),
+    "timing_differential": ("blind injection", "sqli", "medium"),
+    "quote_error_differential": ("SQL injection", "sqli", "low"),
 }
 
 
@@ -225,6 +229,9 @@ def _lead_hypothesis(lead: Mapping[str, Any], target: str):
         "secret_in_response": f"Response from {where} exposes a {lead['detail'].split(' in ')[0]}",
         "error_disclosure": f"Error disclosure ({lead['detail']}) on {where}",
         "reflected_parameter": f"Reflected parameter {param} on {where} may allow XSS",
+        "boolean_differential": f"Boolean differential on {param} at {where} suggests injection",
+        "timing_differential": f"Delay payload on {param} at {where} slowed the response",
+        "quote_error_differential": f"A quote in {param} at {where} causes a server error",
     }
     return Hypothesis(
         id=hid,
@@ -279,4 +286,31 @@ def queue_passive_leads(brain: Any, records: Iterable[Mapping[str, Any]],
     return added
 
 
-__all__ = ["raw_markers", "record_signals", "queue_passive_leads"]
+def queue_differential_leads(brain: Any, records: Iterable[Mapping[str, Any]]) -> List[Any]:
+    """Cross-record blind differential leads (blind_diff) as open hypotheses.
+
+    Reads all records each pass (a pair can complete at any time); the
+    hypothesis id makes a repeat a no-op.
+    """
+    from app.services.agent.blind_diff import differential_leads
+    from app.services.agent.engagement_brain import add_hypothesis, count_gate_event
+
+    existing = {h.id for h in brain.hypotheses}
+    added: List[Any] = []
+    try:
+        leads = differential_leads(records)
+    except Exception:
+        logger.debug("blind differential pass failed", exc_info=True)
+        return added
+    for lead in leads:
+        hyp = _lead_hypothesis(lead, brain.target)
+        if hyp.id in existing:
+            continue
+        existing.add(hyp.id)
+        if add_hypothesis(brain, hyp):
+            added.append(hyp)
+    count_gate_event(brain, "differential_leads_queued", len(added))
+    return added
+
+
+__all__ = ["raw_markers", "record_signals", "queue_passive_leads", "queue_differential_leads"]
