@@ -22,7 +22,7 @@ places where Prowl still accepts the model's word.
 | 6 Goal anchor + planning recovery | done | 60f0a44 |
 | 7 Price runs, count gate refusals | done | d7118b4 |
 | 8 Context and cache telemetry | open | — |
-| 9 Workers reuse each other's work | open | — |
+| 9 Code-owned worker debrief | open | — |
 | 10 Steer running work, wake on findings | open | — |
 | 11 Route-level and direction-level stagnation | open | — |
 | 12 Direction-level intent dedup | open | — |
@@ -354,34 +354,28 @@ OpenTelemetry GenAI span per call when an OTLP endpoint is set.
 **Tests.** Unit tests for the size breakdown on a synthetic prompt, and that the export
 carries the per-role summary.
 
-## Phase 9: workers reuse each other's work — open
+## Phase 9: code-owned worker debrief — open
 
-**Problem.** A specialist sees its directive-scoped slice of the brain
-(`worker_projection.py`) and nothing of what its peers saw but didn't record.
-`tool_singleflight.py` shares only calls that are in flight at the same time. ARTEX gives
-workers three things Prowl lacks:
-- **Trace search.** `search_all_worker_traces`, `list_worker_traces` and
-  `get_worker_trace` (`agent/tools.go`): keyword search over other intents' steps,
-  returning short summaries, then full detail for at most 5 steps per call.
-- **Task brief.** `agent/task_brief.go`: active goals, live intents and who holds them,
-  leases, open hypotheses, and the latest 5 facts and findings. Its stated purpose is to
-  remove turns spent reading peer traces.
-- **Code-owned debrief.** `agent/debrief.go`: every run ends with `FALSIFIED_CLAIMS`,
-  `OBSERVED_DELTAS` and `ADJACENT_PIVOTS`, each citing exchange ids. The planner sees it,
-  and a falsified claim blocks re-dispatch only when its exchange ids check out.
+**Already present.** Specialists, hunt workers included (they run through
+`fireteam_service._run_specialist`), can already read what their peers saw:
+- `search_peer_traces` (`PeerTraceBoard` in `fireteam_service.py`) searches other
+  specialists' tool results in the session. Limits: 4 searches per run, outside the tool
+  budget; the board keeps 400 entries; summaries are 1500 characters; 6 hits per search.
+- The specialist's opening includes the newest peer results (`board.recent`).
+- `worker_projection.py` gives each specialist a directive-scoped brain slice.
 
-**Change.**
-1. A read-only `search_peer_traces` tool for specialists and hunt workers over the run's
-   trace and the hunt engine's worker transcripts. Short summaries first, then detail for
-   named steps.
-2. Add a compact peer section to the projection: which lanes are live, on what, and the
-   newest facts.
-3. Extend `ExecutorSummary` with falsified claims and observed deltas that must cite
-   evidence ids in the evidence store. Feed them to the next planning round, and treat a
-   falsified claim with valid ids like a scoped kill (Phase 1).
+This matches ARTEX's `search_all_worker_traces` and most of `task_brief`.
 
-**Risk.** Trace search adds tokens. Measure with Phase 8 that it removes more repeated work
-than it costs.
+**Problem.** What a specialist ruled out reaches the planner only as prose in its
+`ExecutorSummary`. ARTEX ends every worker run with a code-owned debrief
+(`agent/debrief.go`): `FALSIFIED_CLAIMS`, `OBSERVED_DELTAS` and `ADJACENT_PIVOTS`, each
+citing exchange ids. The planner sees it, and a falsified claim blocks re-dispatch only when
+its exchange ids check out.
+
+**Change.** Extend `ExecutorSummary` with falsified claims and observed deltas that must cite
+ids present in the evidence store; drop entries whose ids don't resolve. Feed them to the
+next hunt-planner round and the commander. Treat a falsified claim with valid ids like a
+scoped kill (Phase 1), and count refusals with `count_gate_event`.
 
 ## Phase 10: steer running work, wake on findings — open
 
@@ -443,9 +437,15 @@ point the refusal at `steer`. Count refusals with `count_gate_event`
 
 ## Phase 13: shared worker cache prefix — open
 
-**Problem.** `prompt_cache.py` caches the first two blocks of the planner prompt. Each
-specialist's system prompt has its lane's skill pack inline (`specialist_skills.py`), so
-sibling specialists can't share a cached prefix.
+**Already present.** `prompt_cache.py` caches the first two blocks of the planner prompt,
+and `conversation_breakpoints` gives specialists, hunt workers and the verifier a rolling
+breakpoint: the system prompt plus the newest message, so each turn reads the earlier
+conversation from cache. That covers most of a long worker's cost, on Anthropic models.
+
+**Problem.** What's left is sharing across lanes and providers. Each specialist's system
+prompt is one block with its lane's skill pack inline (`specialist_skills.py`), so
+specialists in different lanes can't share a cached prefix, and nothing sets a cache key
+for providers other than Anthropic.
 ARTEX does two things:
 - It splits worker system prompts at a fixed boundary (`agent/worker.go`, `agent/deferred.go`,
   `ARTEX_CACHE_PREFIX`). Everything shared goes first; the intent, skill index and deferred
@@ -495,9 +495,22 @@ JSON in Go and writes assets and facts directly. The model never reads the raw o
   snapshot without disturbing its loop or cache (`sidequestion/`).
 - **Tool RAG.** BM25 over tool descriptions, top 12 plus core tools (`agent/toolrag.go`).
   Off by default in ARTEX; Prowl's index-mode tool docs already cover most of it.
-- **One planner.** Not an ARTEX feature as such, but ARTEX has one planner where Prowl has
-  three that overlap (commander, task graph and fireteam, hunt engine). Merging them may
-  save more than any single phase. It needs its own design.
+- **One planner: already built, switched off.** ARTEX has one planner where Prowl has three
+  that overlap (commander, task graph and fireteam, hunt engine). `AGENT_LEAN_RUN`
+  (`core/config.py`, used in `orchestrator.py` and `tester_loop.py`) is Prowl's version of
+  ARTEX's shape: code drives recon, then the hunt engine, then verification and the report,
+  and the planner model runs only for operator steers. It is off "until benchmarked".
+  Phase 0 should score it next to the default path; it may save more than any phase here.
+- **Hunt planner sees a truncated list with no count.** `hunt_engine._facts_view` sends
+  the newest 40 facts (`MAX_FACTS_IN_PROMPT`) with no total or "N omitted", and the older
+  facts drop out without a digest (cold-graph digests reach autonomy runs only). ARTEX caps
+  every `graph_overview` list but always sends the totals (`done_intents_total`,
+  `frontier_open`), so the model doesn't read a cut list as complete, and folds cold nodes
+  into digests it can expand.
+- **Specialists aren't told what they have left.** ARTEX gives each worker a run-limits line
+  (wall-clock, turns and tokens remaining) so it writes back before the cutoff. Prowl
+  specialists get a wrap-up phase after the cutoff, but no remaining-turns or remaining-spend
+  line while they work.
 
 ## Not planned
 
@@ -521,7 +534,7 @@ JSON in Go and writes assets and facts directly. The model never reads the raw o
 | 5 Passive signals + identity diff | M–L | 0 |
 | 6 Prompt items | S | — |
 | 8 Context and cache telemetry | S–M | — |
-| 9 Workers reuse each other's work | M | 0, 8 |
+| 9 Code-owned worker debrief | S–M | 0 |
 | 10 Steer and wake on findings | M | 0 |
 | 11 Route and direction stagnation | M | 0, 1 |
 | 12 Direction-level intent dedup | S | 0, 7 |
