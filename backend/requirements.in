@@ -28,6 +28,8 @@ regex>=2024.11.6
 
 # HTTP client for scanning
 httpx==0.25.2
+# HTTP/2 framing for the single-packet race sender (app/services/agent/race_sync.py).
+h2==4.1.0
 # openai>=1.x vendors httpx_aiohttp and needs aiohttp.SocketTimeoutError (aiohttp>=3.10).
 # Avoid 3.14.0/3.14.1 (keepalive pool poisoning); 3.14.2+ is fine.
 aiohttp==3.14.5

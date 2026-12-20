@@ -107,6 +107,8 @@ def test_race_overrun_needs_sequential_enforcement_and_concurrent_overrun():
                     "readback_count": 1, "single_use_enforced": True},
         "probe": {"canary": burst, "successes": 4, "readback_count": 4, "overrun": True},
         "cleanup_confirmed": True, "proof_confirmed": True,
+        # x1: both bursts released synchronized.
+        "sync": {"synchronized": True, "mode": "last_byte_h1"},
     }
     hunter = record("hunter", "scoped_race_probe", payload("aegis-race-burst-aaaa"), 1)
     verifier = record("verifier", "scoped_race_probe", payload("aegis-race-burst-bbbb"), 2)

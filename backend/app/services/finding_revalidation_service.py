@@ -26,7 +26,6 @@ import asyncio
 import ipaddress
 import logging
 import re
-import socket
 import subprocess
 import xml.etree.ElementTree as ET
 from typing import Any, Optional
@@ -47,12 +46,24 @@ _URL_RE = re.compile(r"https?://[^\s\]\)\"'<>]+", re.IGNORECASE)
 _HTTPISH_PORTS = {80, 443, 5984, 8080, 8443, 8888, 9200, 9300, 5601, 3000, 5000, 8000, 9443}
 
 
-def _tcp_open(host: str, port: int, timeout: float = 3.0) -> bool:
-    try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
-            return True
-    except OSError:
+def _tcp_open(host: str, port: int, timeout: float = 3.0, *, scope: Any = None) -> bool:
+    """Blocking TCP reachability check on a pinned address (x1).
+
+    The scope check is name-level; the name is resolved once here and every
+    address judged by the organization's scope pinner (never-list, loopback,
+    private addresses the scope does not cover) before the connect, as the
+    HTTP probes already were. Without a scope nothing is connected."""
+    if scope is None:
         return False
+    from app.services.pinned_transport import connect_pinned
+    from app.services.target_scope import scope_pinner
+
+    try:
+        sock = connect_pinned(scope_pinner(scope, label="revalidation"), host, int(port), timeout)
+    except OSError:  # EgressRefused is an OSError too
+        return False
+    sock.close()
+    return True
 
 
 _PROBE_REDIRECTS = 5
@@ -288,7 +299,7 @@ async def _probe_endpoints(endpoints: list[dict[str, Any]], timeout: float = 3.0
         host, port = ep["host"], ep["port"]
         if _scope_refusal(scope, f"{host}:{port}"):
             continue  # _split_by_scope already reported it
-        open_ = await asyncio.to_thread(_tcp_open, host, port, timeout)
+        open_ = await asyncio.to_thread(_tcp_open, host, port, timeout, scope=scope)
         row: dict[str, Any] = {**ep, "reachable": open_, "tcp_open": open_}
         if open_ and port in _HTTPISH_PORTS:
             scheme = "https" if port in (443, 8443, 9443) else "http"

@@ -150,6 +150,10 @@ h11==0.16.0
     #   httpcore
     #   httpcore2
     #   uvicorn
+h2==4.1.0
+    # via -r requirements.in
+hpack==4.0.0
+    # via h2
 httpcore==1.0.9
     # via httpx
 httpcore2==2.17.0
@@ -168,6 +172,8 @@ httpx2==2.17.0
     #   anthropic
     #   langsmith
     #   openai
+hyperframe==6.0.1
+    # via h2
 idna==3.20
     # via
     #   anyio

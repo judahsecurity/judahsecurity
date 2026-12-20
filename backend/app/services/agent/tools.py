@@ -1013,6 +1013,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "test_request_smuggling": self.test_request_smuggling,
             "test_cache_poisoning": self.test_cache_poisoning,
             "test_race_condition": self.test_race_condition,
+            "send_raw_http": self.send_raw_http,
             "test_saml_sso": self.test_saml_sso,
             "test_credential_spray": self.test_credential_spray,
             # Tester-process control plane
@@ -2718,11 +2719,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         try:
             self._scoped_origin(action_url)
             self._scoped_claim_race()
+            from app.services.agent.race_sync import exchange_recorder
+
             proof = await probe_race(
                 action_url, readback_url, cleanup_url_template, method=method,
                 field=str(field or ""), allowed_origin=scoped_origin,
                 state=self._scoped_state(identity, action_url), nonce=nonce,
                 concurrency=int(concurrency or 10),
+                on_exchange=exchange_recorder(self, identity=identity,
+                                              coverage_cell_id=coverage_cell_id),
             )
         except (ValueError, OSError) as exc:
             return {"success": False, "error": type(exc).__name__,
@@ -2747,7 +2752,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 "coverage_lease_id": coverage_lease_id, "evidence_id": artifact_id,
                 "proof_confirmed": proof["proof_confirmed"],
                 "probe_result": {k: proof[k] for k in
-                                 ("control", "probe", "cleanup_confirmed", "requests_sent")},
+                                 ("control", "probe", "cleanup_confirmed", "requests_sent",
+                                  "sync")},
                 "funnel": parameter_test_funnel(brain)}
 
     async def scoped_injection_probe_assigned(
@@ -11732,148 +11738,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         url: str,
         technique: str = "all",
         timeout: int = 20,
+        differential: str = "on_signal",
+        hypothesis_id: str = "",
+        coverage_cell_id: str = "",
     ) -> str:
-        """Probe for HTTP/1.1 request smuggling via timing-based CL.TE and TE.CL
-        detection, plus TE.TE obfuscation variants.
+        """Detect HTTP/1.1 request smuggling (CL.TE, TE.CL, TE.TE) with recorded raw probes.
 
-        Uses raw TCP/TLS sockets to send precisely crafted requests that bypass
-        HTTP client normalization. Timing differences of >5 s indicate a
-        vulnerable desync condition.
+        Every probe goes over the pinned, scope-checked raw connection
+        (``raw_wire``): assessment pinning, RoE exclusions, the assessment
+        proxy, the request ceiling and write rules apply and every exchange is
+        recorded. Timing probes first; after a timing signal, a differential
+        with a pipelined witness on the same connection (detection only).
 
         Args:
-            url: Target base URL (scheme://host[:port]).
+            url: Target base URL (scheme://host[:port][/path]).
             technique: cl_te | te_cl | te_te | all (default).
-            timeout: Socket timeout in seconds for the timing probe.
+            timeout: Seconds a timing probe waits for an answer (2-30).
+            differential: on_signal (default) or never.
         """
-        import asyncio as _asyncio
-        import ssl as _ssl
-        import time as _time
-        from urllib.parse import urlparse as _urlparse
+        from app.services.agent.smuggling_probe import run_tool as _smuggling
 
-        url = url.strip()
-        if not url.startswith(("http://", "https://")):
-            url = f"https://{url}"
-
-        parsed = _urlparse(url)
-        host = parsed.hostname or ""
-        use_tls = parsed.scheme == "https"
-        port = parsed.port or (443 if use_tls else 80)
-        path = parsed.path or "/"
-        if parsed.query:
-            path += "?" + parsed.query
-
-        active = {"cl_te", "te_cl", "te_te"} if technique == "all" else {technique}
-        findings: List[Dict[str, Any]] = []
-
-        async def raw_send(payload: bytes, label: str) -> Dict[str, Any]:
-            start = _time.monotonic()
-            try:
-                if use_tls:
-                    ctx = _ssl.create_default_context()
-                    ctx.check_hostname = False
-                    ctx.verify_mode = _ssl.CERT_NONE
-                    reader, writer = await _asyncio.wait_for(
-                        _asyncio.open_connection(host, port, ssl=ctx), timeout=timeout
-                    )
-                else:
-                    reader, writer = await _asyncio.wait_for(
-                        _asyncio.open_connection(host, port), timeout=timeout
-                    )
-                writer.write(payload)
-                await writer.drain()
-                try:
-                    data = await _asyncio.wait_for(reader.read(4096), timeout=timeout)
-                    elapsed = _time.monotonic() - start
-                    status_line = data.decode("utf-8", errors="replace").splitlines()[0] if data else ""
-                    writer.close()
-                    return {"label": label, "elapsed_s": round(elapsed, 2), "status_line": status_line, "timed_out": False}
-                except _asyncio.TimeoutError:
-                    elapsed = _time.monotonic() - start
-                    writer.close()
-                    return {"label": label, "elapsed_s": round(elapsed, 2), "status_line": "TIMEOUT", "timed_out": True}
-            except Exception as ex:
-                return {"label": label, "elapsed_s": round(_time.monotonic() - start, 2), "status_line": f"ERROR: {ex}", "timed_out": False}
-
-        if "cl_te" in active:
-            # CL.TE timing probe: CL says 4 bytes but body has incomplete chunked body.
-            # A TE-speaking backend will wait for the continuation → detectable timeout.
-            body = b"1\r\nZ\r\nQ"
-            req = (
-                f"POST {path} HTTP/1.1\r\n"
-                f"Host: {host}\r\n"
-                f"Content-Type: application/x-www-form-urlencoded\r\n"
-                f"Content-Length: 4\r\n"
-                f"Transfer-Encoding: chunked\r\n"
-                f"Connection: keep-alive\r\n\r\n"
-            ).encode() + body
-            r = await raw_send(req, "CL.TE timing probe")
-            r["technique"] = "CL.TE"
-            r["vulnerable"] = r["timed_out"]
-            r["note"] = ("Timeout indicates backend uses Transfer-Encoding — CL.TE desync likely."
-                         if r["timed_out"] else "No timeout detected for CL.TE.")
-            findings.append(r)
-
-        if "te_cl" in active:
-            # TE.CL timing probe: sends a 0-chunk then extra data; CL-speaking backend waits.
-            body = b"0\r\n\r\nX"
-            req = (
-                f"POST {path} HTTP/1.1\r\n"
-                f"Host: {host}\r\n"
-                f"Content-Type: application/x-www-form-urlencoded\r\n"
-                f"Content-Length: 6\r\n"
-                f"Transfer-Encoding: chunked\r\n"
-                f"Connection: keep-alive\r\n\r\n"
-            ).encode() + body
-            r = await raw_send(req, "TE.CL timing probe")
-            r["technique"] = "TE.CL"
-            r["vulnerable"] = r["timed_out"]
-            r["note"] = ("Timeout indicates backend uses Content-Length — TE.CL desync likely."
-                         if r["timed_out"] else "No timeout detected for TE.CL.")
-            findings.append(r)
-
-        if "te_te" in active:
-            # TE.TE: two Transfer-Encoding headers, one obfuscated; only one side de-obfuscates.
-            obfuscations = [
-                b"Transfer-Encoding: xchunked\r\n",
-                b"Transfer-Encoding : chunked\r\n",
-                b"Transfer-Encoding: chunked\r\nTransfer-encoding: x\r\n",
-                b"Transfer-Encoding:\tchunked\r\n",
-                b'Transfer-Encoding: "chunked"\r\n',
-            ]
-            for obf in obfuscations:
-                body = b"0\r\n\r\n"
-                req = (
-                    f"POST {path} HTTP/1.1\r\n"
-                    f"Host: {host}\r\n"
-                    f"Content-Type: application/x-www-form-urlencoded\r\n"
-                    f"Content-Length: 5\r\n"
-                ).encode() + b"Transfer-Encoding: chunked\r\n" + obf + b"\r\n" + body
-                label = f"TE.TE — {obf.decode('utf-8', errors='replace').strip()}"
-                r = await raw_send(req, label)
-                r["technique"] = "TE.TE"
-                r["vulnerable"] = r["timed_out"]
-                r["note"] = ("Timeout with TE.TE obfuscation — one side misparses the TE header."
-                             if r["timed_out"] else "No timeout for this TE.TE variant.")
-                findings.append(r)
-
-        vulnerable = [f for f in findings if f.get("vulnerable")]
-        return json.dumps({
-            "url": url,
-            "host": host,
-            "techniques_tested": list(active),
-            "probe_count": len(findings),
-            "vulnerable_probes": len(vulnerable),
-            "verdict": "LIKELY VULNERABLE" if vulnerable else "Not detected",
-            "findings": findings,
-            "next_steps": (
-                ["Confirm with a differential attack (poison a victim's next request).",
-                 "Use Burp Suite's HTTP Request Smuggler extension for deep confirmation.",
-                 "Test with execute_curl for response differential if timing is inconclusive."]
-                if vulnerable else
-                ["No timing-based desync detected. Target may use HTTP/2 or sanitize headers.",
-                 "Try HTTP/2 downgrade smuggling (H2.CL / H2.TE) if the site supports HTTP/2."]
-            ),
-        }, indent=2)[:_tool_output_max_chars()]
+        result = await _smuggling(self, url=url, technique=technique, timeout=timeout,
+                                  differential=differential, hypothesis_id=hypothesis_id,
+                                  coverage_cell_id=coverage_cell_id)
+        return json.dumps(result, indent=2, default=str)[:_tool_output_max_chars()]
 
     async def test_cache_poisoning(
         self,
@@ -12004,107 +11892,48 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         self,
         url: str,
         method: str = "POST",
-        concurrency: int = 15,
-        body: Optional[Dict[str, Any]] = None,
+        concurrency: int = 10,
+        body: Optional[Any] = None,
         auth_headers: Optional[Dict[str, str]] = None,
         expected_unique_field: Optional[str] = None,
-        timeout: int = 30,
+        timeout: int = 20,
+        mode: str = "auto",
+        requests: Optional[List[Dict[str, Any]]] = None,
+        reads: Optional[Dict[str, Any]] = None,
+        identity: str = "",
+        cleanup: Optional[Dict[str, Any]] = None,
+        hypothesis_id: str = "",
+        coverage_cell_id: str = "",
     ) -> str:
-        """Fire N concurrent requests to detect race conditions (TOCTOU flaws).
+        """Synchronized race burst (TOCTOU): N requests released together.
 
-        Useful for testing: coupon/voucher single-use enforcement, balance
-        deductions, inventory limits, rate limit bypasses, and idempotency.
-
-        Args:
-            url: Target endpoint URL.
-            method: HTTP method (GET/POST/PUT/PATCH, default POST).
-            concurrency: Number of simultaneous requests (default 15, max 50).
-            body: JSON body dict to send with each request.
-            auth_headers: Authentication headers (Bearer token, Cookie, etc.).
-            expected_unique_field: JSON response field to check for uniqueness
-                                   across responses (e.g. "transaction_id").
-            timeout: Total timeout in seconds.
+        mode last_byte_h1 pre-connects N pinned connections, sends all but the
+        last byte of each and releases the final bytes together;
+        h2_single_packet sends N HTTP/2 streams and flushes every final DATA
+        frame in one write (auto: h2 when TLS negotiates it, else last-byte).
+        concurrency 2-30 (default 10); ``requests`` gives distinct slots and
+        ``reads`` adds reads on the same barrier (e.g. 3 redeems + 1 balance
+        read). Writes follow the run's write rules; ``cleanup`` is sent after
+        the burst and the run ledger records the burst and its cleanup. Every
+        exchange is recorded and a race_sync_probe receipt names them.
         """
-        import asyncio as _asyncio
-        import time as _time
+        from app.services.agent.race_sync import run_tool as _race
 
-        url = url.strip()
-        if not url.startswith(("http://", "https://")):
-            url = f"https://{url}"
+        result = await _race(self, url=url, method=method, concurrency=concurrency, body=body,
+                             auth_headers=auth_headers,
+                             expected_unique_field=expected_unique_field, timeout=timeout,
+                             mode=mode, requests=requests, reads=reads, identity=identity,
+                             cleanup=cleanup, hypothesis_id=hypothesis_id,
+                             coverage_cell_id=coverage_cell_id)
+        return json.dumps(result, indent=2, default=str)[:_tool_output_max_chars()]
 
-        concurrency = max(2, min(50, int(concurrency or 15)))
-        method = (method or "POST").upper()
-        headers = {"Content-Type": "application/json", "User-Agent": _agent_user_agent()}
-        if auth_headers:
-            headers.update(auth_headers)
+    async def send_raw_http(self, **kwargs: Any) -> Dict[str, Any]:
+        """Exact HTTP/1.x bytes on one pinned connection (1-4 pipelined
+        requests), responses read in order, every exchange recorded; see
+        raw_wire.py. Write rules apply to write methods and ambiguous framing."""
+        from app.services.agent.raw_wire import run_tool as _raw
 
-        responses: List[Dict[str, Any]] = []
-        start = _time.monotonic()
-
-        async def one_request(idx: int) -> Dict[str, Any]:
-            try:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True,
-                                             **self._target_client_options(governed=False)) as client:
-                    req_start = _time.monotonic()
-                    if method in ("POST", "PUT", "PATCH"):
-                        resp = await client.request(method, url, json=body, headers=headers)
-                    else:
-                        resp = await client.get(url, headers=headers)
-                    elapsed = round(_time.monotonic() - req_start, 3)
-                    try:
-                        resp_body = resp.json()
-                    except Exception:
-                        resp_body = resp.text[:500]
-                    return {
-                        "idx": idx, "status": resp.status_code,
-                        "elapsed_s": elapsed, "body": resp_body,
-                        "unique_field": (resp_body.get(expected_unique_field) if isinstance(resp_body, dict) and expected_unique_field else None),
-                    }
-            except Exception as ex:
-                return {"idx": idx, "status": "error", "elapsed_s": 0.0, "body": str(ex), "unique_field": None}
-
-        # Fire all requests concurrently (Last Byte Sync — all requests start as close together as possible)
-        responses = list(await _asyncio.gather(*[one_request(i) for i in range(concurrency)]))
-        total_elapsed = round(_time.monotonic() - start, 2)
-
-        status_counter: Dict[str, int] = {}
-        for r in responses:
-            k = str(r["status"])
-            status_counter[k] = status_counter.get(k, 0) + 1
-
-        success_responses = [r for r in responses if isinstance(r["status"], int) and r["status"] < 300]
-
-        unique_field_values = [r["unique_field"] for r in responses if r.get("unique_field") is not None]
-        duplicate_field_values = len(unique_field_values) != len(set(str(v) for v in unique_field_values))
-
-        race_indicators = []
-        if len(success_responses) > 1:
-            race_indicators.append(f"{len(success_responses)}/{concurrency} requests succeeded (expected ≤1 for single-use resources).")
-        if duplicate_field_values and unique_field_values:
-            race_indicators.append(f"Duplicate values in '{expected_unique_field}' field — uniqueness constraint may be broken.")
-        if len(set(str(r["status"]) for r in responses)) > 2:
-            race_indicators.append("Inconsistent status codes across concurrent requests — non-deterministic state detected.")
-
-        return json.dumps({
-            "url": url,
-            "method": method,
-            "concurrency": concurrency,
-            "total_elapsed_s": total_elapsed,
-            "status_distribution": status_counter,
-            "success_count": len(success_responses),
-            "race_indicators": race_indicators,
-            "verdict": "RACE CONDITION INDICATORS FOUND" if race_indicators else "No race condition indicators detected",
-            "responses": responses,
-            "next_steps": (
-                ["Run with higher concurrency (30-50) to increase pressure.",
-                 "Try with last-byte-sync: pre-connect, send all but last byte, then flush simultaneously.",
-                 "Focus on state-changing endpoints: balance, coupon, invite, vote, order."]
-                if not race_indicators else
-                ["Confirm with a controlled experiment showing state inconsistency.",
-                 "Document the duplicated field values or multiple successes as evidence.",
-                 "Recommend atomic DB operations or distributed locks as remediation."]
-            ),
-        }, indent=2)[:_tool_output_max_chars()]
+        return await _raw(self, **kwargs)
 
     async def test_saml_sso(
         self,
@@ -15454,7 +15283,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
                 evidence = evidence_store(self).records.get(evidence_id)
                 kind = evidence.get("kind") if evidence else ""
-                if kind not in (
+                # x1 (ARTEX 95c5cea7 idea): a race cannot be ruled out by
+                # requests that did not leave together.
+                from app.services.agent import race_sync as _race_sync
+
+                race_cell = test_type == "race_condition" and _race_sync.require_sync_receipt()
+                if race_cell:
+                    race_why = _race_sync.clean_receipt_error(evidence, path=path)
+                    if race_why:
+                        raise ValueError(f"race_condition tested_clean refused: {race_why}")
+                elif kind not in (
                     "http_exchange", "browser_xss", "scoped_http_get",
                     "scoped_browser_check_xss", "scoped_string_sqli",
                 ):
@@ -15465,7 +15303,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 if (identity and identity != "unspecified"
                         and evidence.get("identity") != identity):
                     raise ValueError("coverage identity does not match the cited evidence")
-                if kind.startswith("scoped_"):
+                if kind.startswith("scoped_") and not race_cell:
                     from urllib.parse import urlsplit
 
                     target_parts = urlsplit(evidence["target"])
