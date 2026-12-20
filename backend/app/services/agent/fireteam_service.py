@@ -1591,6 +1591,10 @@ def _tool_contract(tools_manager: Any, tool_name: str) -> str:
 # re-probing. It is answered from memory here, never sent to the target, and is
 # scoped to the session's tools manager so it cannot cross tenants.
 PEER_SEARCH_TOOL = "search_peer_traces"
+# Remaining-limits line on every specialist tool result: warn when this close.
+_LIMITS_WARN_TURNS = 2
+_LIMITS_WARN_SECONDS = 60
+_LIMITS_WARN_SPEND_FRACTION = 0.15
 _PEER_SEARCH_MAX = 4
 _PEER_BOARD_MAX = 400
 _PEER_SUMMARY_CHARS = 1500
@@ -2117,6 +2121,29 @@ async def _run_specialist_body(
             report.summary = ("Stopped: the run's remaining spend is held for the wrap-up "
                               "report; remaining checks are open.")
 
+    def _limits() -> dict:
+        """What this specialist has left, shown with every tool result.
+
+        A specialist that can see its remaining turns, tool calls, time and
+        spend records what it has evidenced before the cutoff instead of
+        relying on the wrap-up phase after it.
+        """
+        left: dict = {"turns_left": max(0, max_iter - iteration)}
+        if max_tool_calls:
+            left["tool_calls_left"] = max(0, max_tool_calls - len(report.tool_calls))
+        if soft_deadline:
+            left["seconds_left"] = max(0, int(soft_deadline - time.monotonic()))
+        if track_spend and spend_cap:
+            left["spend_left_usd"] = round(max(0.0, spend_cap - report.reported_spend_usd), 4)
+        if (left["turns_left"] <= _LIMITS_WARN_TURNS
+                or left.get("tool_calls_left", _LIMITS_WARN_TURNS + 1) <= _LIMITS_WARN_TURNS
+                or left.get("seconds_left", _LIMITS_WARN_SECONDS + 1) <= _LIMITS_WARN_SECONDS
+                or (track_spend and spend_cap
+                    and left["spend_left_usd"] <= spend_cap * _LIMITS_WARN_SPEND_FRACTION)):
+            left["note"] = ("Nearly out of budget: record what you have evidenced and "
+                            "finish with done=true before the cutoff.")
+        return left
+
     while iteration < max_iter:
         stop = _spend_stop() if track_spend else ""
         if stop:
@@ -2223,6 +2250,7 @@ async def _run_specialist_body(
                 messages.append(HumanMessage(content=json.dumps({
                     **({"peer_results": peer_results} if peer_results else {}),
                     **({"local_results": local_results} if local_results else {}),
+                    "limits": _limits(),
                 })))
                 continue
             messages.append(HumanMessage(
@@ -2290,6 +2318,7 @@ async def _run_specialist_body(
                 "tool_results": loop_refusals,
                 **({"peer_results": peer_results} if peer_results else {}),
                 **({"local_results": local_results} if local_results else {}),
+                "limits": _limits(),
             })))
             continue
         looped_turns = 0
@@ -2343,6 +2372,7 @@ async def _run_specialist_body(
             feedback["peer_results"] = peer_results
         if local_results:
             feedback["local_results"] = local_results
+        feedback["limits"] = _limits()
         messages.append(HumanMessage(content=json.dumps(feedback)))
     else:
         # The loop condition ended the run: the turn budget ran out.

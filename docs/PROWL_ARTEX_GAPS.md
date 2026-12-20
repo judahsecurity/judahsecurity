@@ -501,16 +501,21 @@ JSON in Go and writes assets and facts directly. The model never reads the raw o
   ARTEX's shape: code drives recon, then the hunt engine, then verification and the report,
   and the planner model runs only for operator steers. It is off "until benchmarked".
   Phase 0 should score it next to the default path; it may save more than any phase here.
-- **Hunt planner sees a truncated list with no count.** `hunt_engine._facts_view` sends
-  the newest 40 facts (`MAX_FACTS_IN_PROMPT`) with no total or "N omitted", and the older
-  facts drop out without a digest (cold-graph digests reach autonomy runs only). ARTEX caps
-  every `graph_overview` list but always sends the totals (`done_intents_total`,
-  `frontier_open`), so the model doesn't read a cut list as complete, and folds cold nodes
-  into digests it can expand.
-- **Specialists aren't told what they have left.** ARTEX gives each worker a run-limits line
-  (wall-clock, turns and tokens remaining) so it writes back before the cutoff. Prowl
-  specialists get a wrap-up phase after the cutoff, but no remaining-turns or remaining-spend
-  line while they work.
+- **Hunt planner sees a truncated list with no count — done.** `hunt_engine._facts_view`
+  used to send the newest 40 facts (`MAX_FACTS_IN_PROMPT`) with no total, and older facts
+  dropped out. ARTEX always sends totals with its capped lists. Now the view starts with the
+  total and how many were left out, and folds the older facts per target with no model
+  call: positive and negative counts plus their ids, so they can still be cited as lineage.
+  At most `MAX_OMITTED_FACT_GROUPS` (12) targets and `MAX_OMITTED_IDS_PER_GROUP` (10) ids
+  per target. Tests: `tests/test_hunt_engine.py` (`test_facts_view_*`).
+- **Specialists are told what they have left — done.** ARTEX gives each worker a run-limits
+  line so it writes back before the cutoff. Every specialist tool-result message, loop-guard
+  refusals and peer-only replies included, now carries `limits`: turns left, tool calls
+  left, seconds to the soft deadline and spend left, where each applies. With 2 turns or
+  calls, 60 s, or 15% of spend left, it adds a note to record what has been evidenced and
+  finish. The wrap-up phase still runs after a cutoff. Test:
+  `tests/test_autonomy_specialist_limits.py`
+  (`test_specialist_sees_remaining_limits_and_a_warning_near_the_end`).
 
 ## Not planned
 

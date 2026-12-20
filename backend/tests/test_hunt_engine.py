@@ -433,3 +433,47 @@ def test_only_one_recovery_round_per_idle_streak():
     assert summary["stop_reason"] == "idle"
     assert 'did not set "done"' not in plan.calls["prompts"][0]
     assert summary["recoveries"] == 1 and summary["rejected_total"] == 0
+
+
+def test_facts_view_says_how_many_facts_exist_when_capped():
+    from app.services.agent.hunt_engine import MAX_FACTS_IN_PROMPT
+
+    engine = _engine(_plan_sequence(), _worker([]))
+    engine.add_fact(summary="only fact", source="task", target=SCOPE + "/a")
+    assert engine._facts_view().startswith("1 facts, all shown")
+
+    extra = 7
+    for i in range(MAX_FACTS_IN_PROMPT + extra - 1):
+        target = SCOPE + ("/old" if i < extra - 1 else "/new")
+        engine.add_fact(summary=f"fact {i}", source="task", target=target,
+                        negative=(i % 2 == 0))
+    view = engine._facts_view()
+    total = MAX_FACTS_IN_PROMPT + extra
+    assert view.startswith(f"{total} facts; the newest {MAX_FACTS_IN_PROMPT} are shown in full, "
+                           f"{extra} older ones are summarized")
+    oldest = engine.facts[:extra]
+    # Every omitted fact id is still citable, grouped by target with counts.
+    assert all(f.id in view for f in oldest)
+    assert f"- {SCOPE}/old: " in view
+    assert "only fact" not in view.split("Newest facts:")[1]
+    newest = json.loads(view.split("Newest facts:\n", 1)[1])
+    assert len(newest) == MAX_FACTS_IN_PROMPT
+
+
+def test_facts_view_bounds_the_omitted_digest():
+    from app.services.agent.hunt_engine import (
+        MAX_FACTS_IN_PROMPT, MAX_OMITTED_FACT_GROUPS, MAX_OMITTED_IDS_PER_GROUP,
+    )
+
+    engine = _engine(_plan_sequence(), _worker([]))
+    for i in range(MAX_OMITTED_IDS_PER_GROUP + 3):
+        engine.add_fact(summary=f"same target {i}", source="task", target=SCOPE + "/busy")
+    for i in range(MAX_OMITTED_FACT_GROUPS + 2):
+        engine.add_fact(summary=f"spread {i}", source="task", target=f"{SCOPE}/t{i}")
+    for i in range(MAX_FACTS_IN_PROMPT):
+        engine.add_fact(summary=f"recent {i}", source="task", target=SCOPE + "/recent")
+    digest = engine._facts_view().split("Newest facts:")[0]
+    assert f"/busy: {MAX_OMITTED_IDS_PER_GROUP + 3} positive, 0 negative" in digest
+    assert ", +3 more]" in digest
+    assert "more targets with" in digest
+    assert digest.count("\n- ") == MAX_OMITTED_FACT_GROUPS + 1

@@ -148,3 +148,53 @@ async def test_specialist_stops_at_tool_call_budget(monkeypatch):
     assert calls == ["safe_tool", "safe_tool"]
     assert report.verdict == "inconclusive"
     assert "tool calls" in report.summary
+
+
+@pytest.mark.asyncio
+async def test_specialist_sees_remaining_limits_and_a_warning_near_the_end(monkeypatch):
+    from app.services.agent import fireteam_service, orchestrator
+
+    seen = []
+
+    async def fake_llm(_llm, messages, **_kwargs):
+        seen.append(messages[-1].content)
+        return SimpleNamespace(content=json.dumps({
+            "tool_calls": [{"tool": "safe_tool", "args": {}}],
+        }))
+
+    async def fake_invoke(_manager, name, args, **_kwargs):
+        # A different result each call, so the loop guard does not step in.
+        return fireteam_service.ToolInvocation(tool=name, args=args, success=True,
+                                               summary=f"ok {len(seen)}")
+
+    class Manager:
+        _credential_testing_allowed = False
+        _oob_callbacks_allowed = False
+
+        def get_tool(self, name):
+            def tool():
+                pass
+            return tool
+
+    monkeypatch.setattr(orchestrator, "_ledger_llm_call", fake_llm)
+    monkeypatch.setattr(fireteam_service, "_safe_invoke", fake_invoke)
+    await _run_specialist(
+        SpecialistProfile(name="bounded", role="Safe test", allowed_tools=["safe_tool"],
+                          max_iterations=5, max_tools_per_iteration=1),
+        "Assess one target", ["https://app.example.test"], llm=None,
+        tools_manager=Manager(),
+        directive=OperationDirective(
+            specialist="bounded", epithet="Bounded", target="https://app.example.test",
+            goal="Check", max_tool_calls=5, max_seconds=600,
+        ),
+    )
+    # Tool feedback only: the opening and any wrap-up prompt are plain text.
+    feedback = [json.loads(c) for c in seen[1:] if c.startswith("{")]
+    limits = [f["limits"] for f in feedback]
+    # The tool-call cap (5) ends the run; turns may be scaled above it.
+    assert [lim["tool_calls_left"] for lim in limits] == [4, 3, 2, 1]
+    turns = [lim["turns_left"] for lim in limits]
+    assert turns == list(range(turns[0], turns[0] - len(turns), -1))
+    assert all(0 < lim["seconds_left"] <= 600 for lim in limits)
+    assert "note" not in limits[0] and "note" not in limits[1]
+    assert all("finish with done=true" in lim["note"] for lim in limits[2:])

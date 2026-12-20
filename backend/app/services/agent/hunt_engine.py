@@ -51,6 +51,8 @@ PLANNER_TIMEOUT_SECONDS = 90
 WORKER_TIMEOUT_SECONDS = 600
 
 MAX_FACTS_IN_PROMPT = 40
+MAX_OMITTED_FACT_GROUPS = 12   # targets listed in the digest of facts past the cap
+MAX_OMITTED_IDS_PER_GROUP = 10
 MAX_TODO_ITEMS = 12
 MAX_MEMORY_FACTS = 40
 MAX_MEMORY_ROUTES = 40
@@ -783,10 +785,42 @@ class HuntEngine:
                 intent.yields.append(fact.id)
 
     def _facts_view(self) -> str:
+        """The newest facts in full, and a count-bearing digest of the rest.
+
+        The list is capped, so it always says how many facts exist and how
+        many it left out. Older facts are folded per target (ids plus
+        positive/negative counts, no model call) so the planner neither reads
+        the cut list as complete nor loses the ids it may cite as lineage.
+        """
         if not self.facts:
             return "(none yet)"
-        rows = [f.brief() for f in self.facts][-MAX_FACTS_IN_PROMPT:]
-        return json.dumps(rows, indent=1, default=str)
+        total = len(self.facts)
+        shown = self.facts[-MAX_FACTS_IN_PROMPT:]
+        body = json.dumps([f.brief() for f in shown], indent=1, default=str)
+        omitted = self.facts[:-MAX_FACTS_IN_PROMPT] if total > MAX_FACTS_IN_PROMPT else []
+        if not omitted:
+            return f"{total} facts, all shown:\n{body}"
+        groups: Dict[str, Dict[str, Any]] = {}
+        for fact in omitted:
+            key = fact.target or "(no target)"
+            g = groups.setdefault(key, {"ids": [], "positive": 0, "negative": 0})
+            g["ids"].append(fact.id)
+            g["negative" if fact.negative else "positive"] += 1
+        ranked = sorted(groups.items(), key=lambda kv: -len(kv[1]["ids"]))
+        lines = [f"{total} facts; the newest {len(shown)} are shown in full, "
+                 f"{len(omitted)} older ones are summarized here (they still count):"]
+        for target, g in ranked[:MAX_OMITTED_FACT_GROUPS]:
+            ids = g["ids"]
+            id_text = ", ".join(ids[:MAX_OMITTED_IDS_PER_GROUP])
+            if len(ids) > MAX_OMITTED_IDS_PER_GROUP:
+                id_text += f", +{len(ids) - MAX_OMITTED_IDS_PER_GROUP} more"
+            lines.append(f"- {target[:160]}: {g['positive']} positive, "
+                         f"{g['negative']} negative [{id_text}]")
+        if len(ranked) > MAX_OMITTED_FACT_GROUPS:
+            rest = ranked[MAX_OMITTED_FACT_GROUPS:]
+            lines.append(f"- {len(rest)} more targets with "
+                         f"{sum(len(g['ids']) for _, g in rest)} facts")
+        return "\n".join(lines) + "\n\nNewest facts:\n" + body
 
     def _todo_view(self) -> str:
         if not self.todo:
