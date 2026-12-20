@@ -517,6 +517,8 @@ _CLASS_ALIASES = {
     "mass_assignment": "mass_assignment",
     "business_logic": "business_logic", "price_manipulation": "business_logic",
     "graphql_batching": "graphql_batching", "rate_limit": "rate_limit",
+    "graphql_persisted_query": "graphql_persisted", "graphql_persisted": "graphql_persisted",
+    "apq_bypass": "graphql_persisted",
     "rate_limit_bypass": "rate_limit", "brute_force": "rate_limit",
     "open_redirect": "open_redirect", "dom_open_redirect": "open_redirect",
     "info_disclosure": "info_disclosure", "exposure": "info_disclosure",

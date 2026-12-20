@@ -902,7 +902,9 @@ def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> 
         "tamper value and cite its receipt. "
         "v3 receipts {kind, hunter_artifact_id, artifact_id}: xxe_inband_file (inband_xxe_probe), "
         "graphql_batch_limit or graphql_batch_field_authz (test_graphql_batch), object_authz_replay "
-        "or function_authz_replay (test_authz_replay), cswsh_handshake (test_websocket_origin): run "
+        "or function_authz_replay (test_authz_replay), cswsh_handshake (test_websocket_origin), "
+        "graphql_subscription_authz, graphql_apq_bypass or graphql_persisted_authz "
+        "(test_graphql_transport): run "
         "the same tool yourself (fresh entity, aliases, requests or Origin) and cite its receipt. "
         "Anonymous writes must be explicitly claimed as unauthenticated; named actors require "
         "a distinct verified owner readback. Cleanup is mandatory. "
@@ -1727,9 +1729,16 @@ async def _verify_v3_class_candidate(
     """v3 scripted verifiers: in-band XXE, GraphQL batching, authorization
     replay, cross-site WebSocket hijacking. Each returns None unless the
     candidate cites a confirmed receipt of its own kind."""
-    from app.services.agent import authz_replay_proof, cswsh_proof, graphql_batch_proof, inband_xxe_proof
+    from app.services.agent import (
+        authz_replay_proof,
+        cswsh_proof,
+        graphql_batch_proof,
+        graphql_transport_proof,
+        inband_xxe_proof,
+    )
 
-    for module in (inband_xxe_proof, graphql_batch_proof, authz_replay_proof, cswsh_proof):
+    for module in (inband_xxe_proof, graphql_batch_proof, authz_replay_proof, cswsh_proof,
+                   graphql_transport_proof):
         replayed = await module.verify_candidate(tools_manager, cand, run)
         if replayed is not None:
             return replayed

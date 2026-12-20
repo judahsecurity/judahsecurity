@@ -51,7 +51,9 @@ PROOF_BASIS = "cross_origin_websocket_frames"
 VULN_CLASS = "cswsh"
 TEST_TYPE = "websocket"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-STEPS = ("same_origin", "foreign", "null", "anonymous")
+# w1: cross_site (only the cookies a cross-site page sends) and the optional
+# Chromium pages (cswsh_samesite.py) decide who can carry the hijack out.
+STEPS = ("same_origin", "foreign", "null", "anonymous", "cross_site", "browser", "browser_same_site")
 REQUIRED = ("same_origin", "foreign", "anonymous")
 MAX_FRAMES = 16
 MAX_BYTES = 65536
@@ -83,12 +85,20 @@ def foreign_origin() -> str:
 # -- frames ------------------------------------------------------------------------
 
 def parse_frames(data: bytes) -> Tuple[List[Dict[str, Any]], bool]:
-    """Server frames (unmasked) in ``data``: ([{opcode, payload}], closed)."""
+    """Server messages (unmasked frames) in ``data``: ([{opcode, payload}], closed).
+
+    A fragmented message (FIN clear, then continuation frames) is reassembled
+    into one entry; control frames between fragments (ping, pong) are skipped.
+    w1: continuation frames used to come out as separate text entries, so a
+    JSON event split across frames never parsed.
+    """
     frames: List[Dict[str, Any]] = []
     i = 0
     closed = False
+    partial: Optional[Tuple[int, bytes]] = None  # (opcode, bytes so far)
     while i + 2 <= len(data) and len(frames) < MAX_FRAMES:
         b0, b1 = data[i], data[i + 1]
+        fin = bool(b0 & 0x80)
         opcode = b0 & 0x0F
         masked = bool(b1 & 0x80)
         length = b1 & 0x7F
@@ -119,12 +129,22 @@ def parse_frames(data: bytes) -> Tuple[List[Dict[str, Any]], bool]:
             frames.append({"direction": "received", "opcode": 8, "size": len(payload),
                            "close_code": int.from_bytes(payload[:2], "big") if len(payload) >= 2 else None})
             break
-        if opcode in (0x1, 0x0):
-            frames.append({"direction": "received", "opcode": 1, "size": len(payload),
-                           "payload": payload.decode("utf-8", "replace")[:4096]})
-        elif opcode == 0x2:
-            frames.append({"direction": "received", "opcode": 2, "size": len(payload),
-                           "payload_b64": base64.b64encode(payload[:4096]).decode()})
+        if opcode in (0x1, 0x2):
+            partial = (opcode, payload)
+        elif opcode == 0x0 and partial is not None:
+            partial = (partial[0], (partial[1] + payload)[:MAX_BYTES])
+        else:
+            continue  # ping, pong, or a stray continuation
+        if not fin:
+            continue
+        kind, message = partial
+        partial = None
+        if kind == 0x1:
+            frames.append({"direction": "received", "opcode": 1, "size": len(message),
+                           "payload": message.decode("utf-8", "replace")[:4096]})
+        else:
+            frames.append({"direction": "received", "opcode": 2, "size": len(message),
+                           "payload_b64": base64.b64encode(message[:4096]).decode()})
     return frames, closed
 
 
@@ -139,12 +159,41 @@ def client_text_frame(text: str) -> bytes:
     return head + mask + bytes(b ^ mask[k % 4] for k, b in enumerate(payload))
 
 
+async def _read_some(stream: Any, want_frames: int, window: float = 0.6) -> bytes:
+    """Bytes from the stream until ``want_frames`` frames are complete or ``window`` ends."""
+    data = b""
+    deadline = time.monotonic() + window
+    while time.monotonic() < deadline and len(data) < MAX_BYTES:
+        try:
+            chunk = await asyncio.wait_for(stream.read(4096),
+                                           timeout=max(0.05, deadline - time.monotonic()))
+        except (asyncio.TimeoutError, Exception):
+            break
+        if not chunk:
+            break
+        data += chunk
+        if len(parse_frames(data)[0]) >= want_frames:
+            break
+    return data
+
+
 # -- one handshake ------------------------------------------------------------------
 
 async def handshake(manager: Any, url: str, *, identity: Optional[str], origin: Optional[str],
                     subscribe: str = "", hypothesis_id: str = "",
-                    coverage_cell_id: str = "") -> Dict[str, Any]:
-    """One WebSocket handshake through the assessment client; recorded as an exchange."""
+                    coverage_cell_id: str = "", cookies: Optional[List[Dict[str, Any]]] = None,
+                    messages: Optional[List[str]] = None, subprotocol: str = "",
+                    with_headers: bool = False, tool: str = TOOL_NAME,
+                    origin_tag: str = "cswsh_probe", test_type: str = "") -> Dict[str, Any]:
+    """One WebSocket handshake through the assessment client; recorded as an exchange.
+
+    ``cookies`` narrows the victim's registry cookies to the ones given (the
+    cross-site jar). ``messages`` are sent in order, each after the frames the
+    previous one prompted (a GraphQL subscription's connection_init and
+    subscribe); ``subscribe`` is the one-message form. ``with_headers`` adds the
+    identity's registered headers: only for authorization checks, never for
+    the cross-site proof (a cross-site page cannot set them).
+    """
     import httpx
 
     from app.services.agent.assessment_proxy import assessment_httpx_options, pin_assessment_options
@@ -170,11 +219,27 @@ async def handshake(manager: Any, url: str, *, identity: Optional[str], origin: 
                "Sec-WebSocket-Key": key}
     if origin is not None:
         headers["Origin"] = origin
+    if subprotocol:
+        headers["Sec-WebSocket-Protocol"] = subprotocol
+    if named and with_headers:
+        for key, value in (session.get("headers") or {}).items():
+            if str(key).lower() not in {k.lower() for k in headers} | {"host", "cookie"}:
+                headers[str(key)] = str(value)
     run = verification_run.get()
     if run:
         headers["X-Aegis-Verify"] = run.nonce
     # Cookies only: what a cross-site page makes the browser attach.
-    jar = cookie_jar(target, session.get("cookies", []) if named else [], None)
+    sent_cookies = (list(cookies) if cookies is not None else list(session.get("cookies", []))) \
+        if named else []
+    jar = cookie_jar(target, sent_cookies, None)
+    store = evidence_store(manager)
+    from app.services.agent.cswsh_samesite import registry_row
+
+    # Hash, name and flags of each cookie the identity holds (never a value):
+    # the SameSite verdict reads them when no Set-Cookie for it is on record.
+    cookie_attrs = [r for r in (registry_row(c, store.namespace) for c in sent_cookies
+                                if isinstance(c, dict)) if r][:12]
+    to_send = [m for m in ([subscribe] if subscribe else []) + list(messages or []) if m]
     frames: List[Dict[str, Any]] = []
     sent_frames: List[Dict[str, Any]] = []
     status, response_headers, request_headers, error = 0, {}, dict(headers), ""
@@ -192,11 +257,14 @@ async def handshake(manager: Any, url: str, *, identity: Optional[str], origin: 
                 response_headers = dict(response.headers)
                 stream = response.extensions.get("network_stream")
                 if status == 101 and stream is not None:
-                    if subscribe:
-                        await stream.write(client_text_frame(subscribe))
-                        sent_frames.append({"direction": "sent", "opcode": 1,
-                                            "size": len(subscribe), "payload": subscribe[:4096]})
                     data = b""
+                    for index, message in enumerate(to_send):
+                        await stream.write(client_text_frame(message[:4096]))
+                        sent_frames.append({"direction": "sent", "opcode": 1,
+                                            "size": len(message), "payload": message[:4096]})
+                        if index < len(to_send) - 1:
+                            # Wait for the answer (e.g. connection_ack) before the next one.
+                            data += await _read_some(stream, 1)
                     deadline = time.monotonic() + READ_WINDOW_S
                     while time.monotonic() < deadline and len(data) < MAX_BYTES:
                         try:
@@ -230,11 +298,15 @@ async def handshake(manager: Any, url: str, *, identity: Optional[str], origin: 
                      "elapsed_s": round(time.monotonic() - started, 3)},
         "source": "websocket",
         "websocket": {"url": url, "frames": [*sent_frames, *frames], "error": error,
-                      "tool": TOOL_NAME, "origin": "cswsh_probe"},
+                      "tool": tool, "origin": origin_tag,
+                      **({"subprotocol": subprotocol,
+                          "accepted_subprotocol": response_headers.get("sec-websocket-protocol", "")}
+                         if subprotocol else {}),
+                      **({"session_flags": cookie_attrs} if cookie_attrs else {})},
     }
-    evidence_id = evidence_store(manager).record(
+    evidence_id = store.record(
         "http_exchange", exchange, target=target, identity=label, hypothesis_id=hypothesis_id,
-        coverage_cell_id=coverage_cell_id, test_type=TEST_TYPE, success=status == 101)
+        coverage_cell_id=coverage_cell_id, test_type=test_type or TEST_TYPE, success=status == 101)
     return {"evidence_id": evidence_id, "status": status, "frames": frames, "error": error}
 
 
@@ -286,6 +358,8 @@ def receipt_check(store: Any, payload: Any) -> Tuple[bool, str]:
     if not victim or victim in ("anonymous", "legacy"):
         return False, "The victim must be a registered identity"
     for name, item in rows.items():
+        if name.startswith("browser"):
+            continue  # Chromium's own handshakes: read by cswsh_samesite.exposure only
         req, _ = common.exchange(item)
         if (common.text(req.get("method")).upper() != "GET"
                 or not common.same_target(common.text(req.get("url")), http_url(url))
@@ -338,9 +412,13 @@ def receipt_check(store: Any, payload: Any) -> Tuple[bool, str]:
 
 
 def _finalize(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.agent.cswsh_samesite import exposure
+
     good, why = receipt_check(store, payload)
     payload["proof_confirmed"] = good
     payload["reason"] = why
+    # Informational copy; the verifier re-derives it from the exchanges.
+    payload["samesite"] = exposure(store, payload) if good else {}
     return payload
 
 
@@ -363,7 +441,11 @@ def proof_valid(store: Any, candidate: Any, proof: Dict[str, Any],
 # -- tool and verifier ------------------------------------------------------------------
 
 async def run_sequence(manager: Any, *, url: str, victim: str, subscribe: str = "",
-                       hypothesis_id: str = "", coverage_cell_id: str = "") -> Dict[str, Any]:
+                       hypothesis_id: str = "", coverage_cell_id: str = "",
+                       browser_check: bool = False) -> Dict[str, Any]:
+    from app.services.agent import cswsh_samesite
+    from app.services.agent.assessment_sessions import identity_registry
+
     failed = await common.verify_identities(manager, [victim], http_url(url))
     if failed:
         raise ValueError(failed)
@@ -383,13 +465,40 @@ async def run_sequence(manager: Any, *, url: str, victim: str, subscribe: str = 
     from app.services.agent.evidence_store import evidence_store
 
     store = evidence_store(manager)
+    # w1: the foreign-Origin handshake again with only the cookies a
+    # cross-site page makes the browser attach (SameSite=None; Secure, not
+    # Partitioned, by the Set-Cookie on record or the registry's flags).
+    session = identity_registry(manager).resolve(victim, http_url(url))
+    attrs = cswsh_samesite.registry_attrs(store, session.get("cookies") or [], store.namespace)
+    jar = [row["cookie"] for row in attrs if cswsh_samesite.cross_site_sendable(row)]
+    cross_site_jar = "sent" if jar else "empty"
+    if jar:
+        out = await handshake(manager, url, identity=victim, origin=origin, subscribe=subscribe,
+                              hypothesis_id=hypothesis_id, coverage_cell_id=coverage_cell_id,
+                              cookies=jar)
+        steps["cross_site"] = out["evidence_id"]
+        statuses["cross_site"] = out["status"]
+    browser = ""
+    if browser_check:
+        if not cswsh_samesite.browser_check_enabled():
+            browser = "off (AGENT_CSWSH_BROWSER_CHECK)"
+        else:
+            try:
+                for step, evidence_id in (await cswsh_samesite.run_browser_check(
+                        manager, url, victim)).items():
+                    steps[step] = evidence_id
+                    statuses[step] = common.status(common.exchange(common.row(store, evidence_id))[1])
+                browser = "ran"
+            except Exception as exc:  # Playwright or Chromium missing, page failure
+                browser = f"failed: {type(exc).__name__}: {str(exc)[:160]}"
     principal = common.text((common.exchange(common.row(store, steps["foreign"]))[0]).get("principal_id"))
     quotes = principal_quotes(_frames_text(common.row(store, steps["foreign"]) or {}), principal) \
         if principal else []
     return {"url": url, "victim": victim, "foreign_origin": origin, "steps": steps,
             "statuses": statuses, "quotes": quotes,
             "frames": {k: len(v) for k, v in frames_by_step.items()},
-            "null_origin_accepted": statuses.get("null") == 101}
+            "null_origin_accepted": statuses.get("null") == 101,
+            "cross_site_jar": cross_site_jar, "browser_check": browser}
 
 
 async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -401,6 +510,7 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
     url = common.text(kwargs.get("url")).strip()
     victim = common.text(kwargs.get("identity") or kwargs.get("victim")).strip()
     subscribe = common.text(kwargs.get("subscribe"))[:512]
+    browser_check = str(kwargs.get("browser_check") or "").strip().lower() in ("1", "true", "yes")
     if urlsplit(url).scheme not in ("ws", "wss", "http", "https") or not urlsplit(url).netloc:
         return {"success": False, "error": "invalid_arguments",
                 "output": "url must be the observed ws(s):// or http(s):// socket URL"}
@@ -411,7 +521,8 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
     try:
         payload = await run_sequence(manager, url=url, victim=victim, subscribe=subscribe,
                                      hypothesis_id=hypothesis_id,
-                                     coverage_cell_id=common.text(kwargs.get("coverage_cell_id")))
+                                     coverage_cell_id=common.text(kwargs.get("coverage_cell_id")),
+                                     browser_check=browser_check)
     except (ValueError, OSError) as exc:
         return {"success": False, "error": "cswsh_refused", "output": str(exc)[:300]}
     store = evidence_store(manager)
@@ -422,11 +533,19 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
                                coverage_cell_id=common.text(kwargs.get("coverage_cell_id")),
                                test_type=TEST_TYPE, success=bool(payload["proof_confirmed"]))
     manager._cswsh_params = {**(getattr(manager, "_cswsh_params", None) or {}),
-                             artifact_id: {"url": url, "victim": victim, "subscribe": subscribe}}
+                             artifact_id: {"url": url, "victim": victim, "subscribe": subscribe,
+                                           "browser_check": browser_check}}
     lines = [f"WebSocket Origin check -> evidence {artifact_id}",
              f"statuses: {json.dumps(payload['statuses'])}",
              f"proof_confirmed: {payload['proof_confirmed']}"
              + (f" ({payload['reason']})" if payload["reason"] else "")]
+    samesite = payload.get("samesite") or {}
+    if samesite:
+        from app.services.agent.cswsh_samesite import describe
+
+        lines.append(describe(samesite))
+    if payload.get("browser_check"):
+        lines.append(f"browser check: {payload['browser_check']}")
     if payload["proof_confirmed"]:
         lines.append(f"Submit with submit_finding_candidate(vulnerability_class='cswsh', "
                      f"target='{target}', evidence_ids=['{artifact_id}']). The verifier repeats the "
@@ -434,7 +553,8 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
     return {"success": True, "evidence_id": artifact_id, "proof_confirmed": payload["proof_confirmed"],
             "reason": payload["reason"], "statuses": payload["statuses"], "steps": payload["steps"],
             "exchanges": [{"step": s, "evidence_id": e} for s, e in payload["steps"].items() if e],
-            "quotes": payload["quotes"], "output": "\n".join(lines)}
+            "quotes": payload["quotes"], "exposure": samesite.get("exposure", ""),
+            "severity_cap": samesite.get("cap", ""), "output": "\n".join(lines)}
 
 
 async def verify_candidate(tools_manager: Any, cand: Any, run: Any) -> Optional[Dict[str, Any]]:
@@ -458,7 +578,8 @@ async def verify_candidate(tools_manager: Any, cand: Any, run: Any) -> Optional[
     try:
         fresh = await run_sequence(tools_manager, url=common.text(params["url"]),
                                    victim=common.text(params["victim"]),
-                                   subscribe=common.text(params.get("subscribe")))
+                                   subscribe=common.text(params.get("subscribe")),
+                                   browser_check=bool(params.get("browser_check")))
     except Exception as exc:
         return common.inconclusive(tools_manager, cand, f"WebSocket verifier failed: {str(exc)[:200]}")
     _finalize(store, fresh)
@@ -468,13 +589,22 @@ async def verify_candidate(tools_manager: Any, cand: Any, run: Any) -> Optional[
     if not fresh["proof_confirmed"]:
         return common.inconclusive(tools_manager, cand,
                                    f"The fresh handshakes did not reproduce: {fresh['reason']}")
+    from app.services.agent import cswsh_samesite
+
+    # w1: who can carry it out, from both receipts' exchanges; the stricter wins.
+    verdict = cswsh_samesite.stricter(cswsh_samesite.exposure(store, payload),
+                                      cswsh_samesite.exposure(store, fresh))
     evidence = (f"Fresh cross-site WebSocket handshake ({PROOF_BASIS}): Origin "
                 f"{fresh['foreign_origin']} with {params['victim']}'s session cookies was upgraded "
                 f"(101) and received {(fresh.get('quotes') or [''])[0]}; the anonymous handshake did "
                 f"not ({fresh['statuses'].get('anonymous')}). Origin null: "
-                + ("accepted." if fresh.get("null_origin_accepted") else "refused."))
+                + ("accepted. " if fresh.get("null_origin_accepted") else "refused. ")
+                + cswsh_samesite.describe(verdict))
+    rationale = (f"Proof basis {PROOF_BASIS}: the server accepts a foreign Origin; "
+                 + cswsh_samesite.describe(verdict) + " An analyst can raise it.")
     good, why = common.confirm(tools_manager, cand, run, store, proof_kind=PROOF_KIND, basis=PROOF_BASIS,
-                               hunter_id=hunter_id, artifact_id=artifact_id, evidence=evidence)
+                               hunter_id=hunter_id, artifact_id=artifact_id, evidence=evidence,
+                               cap=verdict["cap"], rationale=rationale)
     if good:
         return common.result(cand, "confirmed", evidence, 4)
     return common.inconclusive(tools_manager, cand, why)

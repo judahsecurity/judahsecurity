@@ -50,6 +50,9 @@ _CATEGORY_PATTERNS: List[tuple] = [
     # s6 discovery-twin classes; before csrf/auth/authz so the specific name wins.
     ("cswsh", r"\bcswsh\b|cross[\s-]?site[\s-]?web[\s-]?socket|websocket[\s-]?hijack"),
     ("mass_assignment", r"mass[\s-]?assign"),
+    # w1: an APQ / persisted-query allowlist bypass (before graphql_batching).
+    ("graphql_persisted", r"\bapq\b|automatic[\s-]?persisted|persisted[\s-]?quer(?:y|ies)[\s-]?"
+                          r"(?:allow-?list|safe-?list|bypass)"),
     ("graphql_batching", r"graphql[\s-]?(?:query[\s-]?)?batch|batch(?:ed|ing)?[\s-]?(?:graphql|quer|operation)|alias[\s-]?(?:based[\s-]?)?brute"),
     ("business_logic", r"business[\s-]?logic|negative[\s-]?(?:quantity|amount|count|price)|price[\s-]?manipulat"),
     ("csrf", r"\bcsrf\b|cross[\s-]?site[\s-]?request[\s-]?forgery"),

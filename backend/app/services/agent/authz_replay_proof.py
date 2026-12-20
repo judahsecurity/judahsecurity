@@ -31,8 +31,10 @@ sequence and confirms only through the hunter + verifier pair.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -57,6 +59,15 @@ REFUSED = frozenset({401, 403, 404})
 READ_STEPS = ("owner", "actor", "anonymous")
 FUNCTION_STEPS = ("pre", "anonymous", "mid", "actor", "post")
 MIN_PRIVATE = 8
+# w1: the actor's own object, found on record when the hunter does not name it.
+MAX_OWN_CANDIDATES = 3
+OWN_SOURCES = ("named", "traffic", "whoami", "list")
+_OWNER_KEY = re.compile(r"(?i)^(?:owner|owner_?id|user|user_?id|account|account_?id|principal|"
+                        r"principal_?id|created_?by|author|author_?id|uid|customer_?id|member_?id|"
+                        r"profile_?id|sub|username)$")
+_ID_KEY = re.compile(r"(?i)^(?:id|uid|uuid|user_?id|account_?id|principal_?id|username|login|"
+                     r"handle|slug|customer_?id|member_?id|profile_?id)$")
+_ID_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
 _SKIP_HEADERS = frozenset({"host", "content-length", "cookie", "authorization", "connection",
                            "accept-encoding", "transfer-encoding", "proxy-authorization",
                            "x-api-key", "x-auth-token", "x-aegis-verify"})
@@ -264,6 +275,13 @@ def receipt_check(store: Any, payload: Any) -> Tuple[bool, str]:
                     or common.text(own_req.get("method")).upper() != "GET"
                     or common.same_target(common.text(own_req.get("url")), url)):
                 return False, "The actor's own-object control must be the actor's 2xx GET of another URL"
+            source = common.text((payload.get("actor_own") or {}).get("source")) or "named"
+            if source != "named" and (
+                    same_route(url, common.text(own_req.get("url"))) < 0
+                    or not (source == "whoami" or _owned_by(common.json_value(common.body(own_resp)),
+                                                            actor_principal))):
+                return False, ("A discovered own-object control must be the same route and show "
+                               "the actor as its owner")
             exclude.append(common.response_text(own_resp))
         leaks = private_leaks(common.body(ex["owner"][1]), common.body(actor_resp),
                               owner_principal=owner_principal, actor_principal=actor_principal,
@@ -330,6 +348,199 @@ def proof_valid(store: Any, candidate: Any, proof: Dict[str, Any],
     if first.get("mode") != mode:
         return False, f"Both receipts must be {mode} runs"
     return True, ""
+
+
+# -- the actor's own object (w1) ------------------------------------------------------------
+
+def own_discovery_enabled() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_AUTHZ_OWN_OBJECT_DISCOVERY", True))
+
+
+def _segments(url: str) -> List[str]:
+    return [p for p in (urlsplit(url).path or "/").split("/")]
+
+
+def same_route(owner_url: str, other_url: str) -> int:
+    """Index of the one path segment two same-origin URLs differ in, or -1."""
+    if common.http_origin(owner_url) != common.http_origin(other_url):
+        return -1
+    a, b = _segments(owner_url), _segments(other_url)
+    diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y] if len(a) == len(b) else []
+    if len(diff) != 1 or not a[diff[0]] or not _ID_VALUE.match(b[diff[0]] or "-"):
+        return -1
+    return diff[0]
+
+
+def _with_segment(url: str, index: int, value: str) -> str:
+    from urllib.parse import quote, urlunsplit
+
+    parts = urlsplit(url)
+    segments = _segments(url)
+    segments[index] = quote(common.text(value), safe="@:._-")
+    return urlunsplit((parts.scheme, parts.netloc, "/".join(segments), parts.query, ""))
+
+
+def _owned_by(data: Any, principal: str) -> bool:
+    """The principal id under an ownership-like key, anywhere in the JSON."""
+    return bool(principal) and any(
+        common.text(v) == principal and _OWNER_KEY.match(path.split(".")[-1])
+        for path, v in common.flatten(data) if not isinstance(v, bool))
+
+
+def _id_segments(owner_url: str, owner_values: List[str]) -> List[int]:
+    """Path segments of the owner's URL that look like an object or principal id."""
+    out = []
+    for index, segment in enumerate(_segments(owner_url)):
+        if not segment or not _ID_VALUE.match(segment):
+            continue
+        if (segment.isdigit() or re.fullmatch(r"[0-9a-fA-F-]{16,}", segment)
+                or segment in owner_values):
+            out.append(index)
+    return out
+
+
+def _actor_records(store: Any, actor: str, origin_url: str) -> List[Dict[str, Any]]:
+    """The actor's own successful GETs on this origin, newest first (bounded)."""
+    rows = []
+    try:
+        records = list(store.records.values())
+    except Exception:
+        return []
+    for item in records:
+        if not isinstance(item, dict) or item.get("kind") != "http_exchange":
+            continue
+        if item.get("identity") != actor:
+            continue
+        req, resp = common.exchange(item)
+        url = common.text(req.get("url"))
+        if (common.text(req.get("method")).upper() != "GET" or not common.ok(resp)
+                or common.http_origin(url) != common.http_origin(origin_url)):
+            continue
+        rows.append(item)
+    rows.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
+    return rows[:400]
+
+
+def own_object_candidates(store: Any, *, owner_url: str, actor: str, actor_principal: str,
+                          owner_principal: str, identity_checks: Dict[str, str],
+                          owner: str = "") -> List[Dict[str, str]]:
+    """Up to MAX_OWN_CANDIDATES URLs of the actor's own object, from what is on record.
+
+    Never enumerates: every candidate id was seen in the actor's own responses
+    (``identity_checks`` maps identity -> its registered check URL):
+
+    * ``traffic``: the actor's own 2xx GET of the same route (one id segment
+      differs) whose response shows the actor as owner;
+    * ``whoami``: the owner's URL embeds a value of the owner's identity
+      response (e.g. its user id); the same key's value from the actor's;
+    * ``list``: a list the actor read whose items carry the actor as owner,
+      their ids put in the owner URL's id segment.
+    """
+    out: List[Dict[str, str]] = []
+    seen = {owner_url}
+
+    def add(url: str, source: str, value: str = "") -> None:
+        if len(out) < MAX_OWN_CANDIDATES and url not in seen and same_route(owner_url, url) >= 0:
+            seen.add(url)
+            out.append({"url": url, "source": source, "value": value})
+
+    records = _actor_records(store, actor, owner_url)
+    for item in records:
+        req, resp = common.exchange(item)
+        url = common.text(req.get("url"))
+        if same_route(owner_url, url) >= 0 and _owned_by(common.json_value(common.body(resp)),
+                                                          actor_principal):
+            add(url, "traffic")
+    # whoami / profile: owner value -> segment, actor value for the same key.
+    def identity_values(name: str) -> Dict[str, str]:
+        check_url = identity_checks.get(name) or ""
+        for item in _actor_records(store, name, owner_url) if check_url else []:
+            req, resp = common.exchange(item)
+            if common.same_target(common.text(req.get("url")), check_url):
+                data = common.json_value(common.body(resp))
+                return {path: common.text(v) for path, v in common.flatten(data)
+                        if not isinstance(v, bool) and _ID_KEY.match(path.split(".")[-1])
+                        and _ID_VALUE.match(common.text(v) or "-")}
+        return {}
+
+    owner_values = identity_values(owner) if owner else {}
+    actor_values = identity_values(actor)
+    segments = _segments(owner_url)
+    for path, owner_value in owner_values.items():
+        actor_value = actor_values.get(path)
+        if not actor_value or actor_value == owner_value:
+            continue
+        for index, segment in enumerate(segments):
+            if segment == owner_value:
+                add(_with_segment(owner_url, index, actor_value), "whoami", actor_value)
+    # list endpoints the actor read: items owned by the actor.
+    id_indexes = _id_segments(owner_url, [owner_principal, *owner_values.values()])
+    for item in records:
+        if len(out) >= MAX_OWN_CANDIDATES or not id_indexes:
+            break
+        _req, resp = common.exchange(item)
+        data = common.json_value(common.body(resp))
+        lists = [data] if isinstance(data, list) else [v for v in (data or {}).values()
+                                                         if isinstance(v, list)] if isinstance(data, dict) else []
+        for rows in lists:
+            for entry in rows[:50]:
+                if not isinstance(entry, dict) or not _owned_by(entry, actor_principal):
+                    continue
+                value = next((common.text(entry[k]) for k in entry
+                              if re.fullmatch(r"(?i)id|uuid|slug", str(k))
+                              and _ID_VALUE.match(common.text(entry[k]) or "-")), "")
+                if value:
+                    for index in id_indexes:
+                        add(_with_segment(owner_url, index, value), "list", value)
+    return out
+
+
+async def discover_actor_own(manager: Any, params: Dict[str, Any], *, owner_principal: str,
+                             actor_principal: str, send: Any, steps: Dict[str, str],
+                             statuses: Dict[str, int], bodies: Dict[str, str]) -> Dict[str, Any]:
+    """Try the on-record candidates as the actor; the first that shows the actor's own object wins."""
+    from app.services.agent.assessment_scope import assert_url_in_scope
+    from app.services.agent.assessment_sessions import identity_registry
+    from app.services.agent.evidence_store import evidence_store
+
+    registry = identity_registry(manager)
+    checks = {}
+    for name in (params["owner"], params["actor"]):
+        try:
+            check = (registry.resolve(name, params["url"]).get("identity_check") or {})
+        except ValueError:
+            check = {}
+        if check.get("url"):
+            checks[name] = common.text(check["url"])
+    store = evidence_store(manager)
+    candidates = await asyncio.to_thread(
+        own_object_candidates, store, owner_url=params["url"], actor=params["actor"],
+        actor_principal=actor_principal, owner_principal=owner_principal, identity_checks=checks,
+        owner=params["owner"])
+    tried: List[Dict[str, Any]] = []
+    for index, candidate in enumerate(candidates):
+        try:
+            assert_url_in_scope(manager, candidate["url"])
+        except ValueError:
+            continue
+        step = f"actor_own_try{index}"
+        await send(step, "GET", candidate["url"], params["actor"])
+        stored = _stored_body(manager, steps.get(step))
+        data = common.json_value(stored)
+        owned = _owned_by(data, actor_principal) or (
+            candidate["source"] == "whoami" and data is not None)
+        foreign = _owned_by(data, owner_principal)
+        tried.append({"url": candidate["url"], "source": candidate["source"],
+                      "status": statuses.get(step), "evidence_id": steps.get(step)})
+        if 200 <= int(statuses.get(step) or 0) < 300 and owned and not foreign:
+            steps["actor_own"] = steps.pop(step)
+            statuses["actor_own"] = statuses.pop(step)
+            bodies["actor_own"] = bodies.pop(step, "")
+            return {"url": candidate["url"], "source": candidate["source"], "tried": tried}
+        steps.pop(step, None)
+    return {"url": "", "source": "", "tried": tried}
 
 
 # -- the sequence --------------------------------------------------------------------------
@@ -410,10 +621,20 @@ async def run_sequence(manager: Any, params: Dict[str, Any], *, ask_delete: bool
         await send("owner", "GET", params["url"], params["owner"])
         await send("actor", "GET", params["url"], params["actor"])
         await send("anonymous", "GET", params["url"], None)
-        if params.get("actor_own_url"):
-            await send("actor_own", "GET", params["actor_own_url"], params["actor"])
         owner_principal = _principal(manager, params["owner"], params["url"])
         actor_principal = _principal(manager, params["actor"], params["url"])
+        if params.get("actor_own_url"):
+            await send("actor_own", "GET", params["actor_own_url"], params["actor"])
+            payload["actor_own"] = {"url": params["actor_own_url"],
+                                    "source": params.get("actor_own_source") or "named"}
+        elif own_discovery_enabled():
+            # w1: the hunter named no own object; find it on record (bounded).
+            found = await discover_actor_own(
+                manager, params, owner_principal=owner_principal,
+                actor_principal=actor_principal, send=send, steps=steps, statuses=statuses,
+                bodies=bodies)
+            payload["actor_own"] = {"url": found["url"], "source": found["source"]}
+            payload["actor_own_tried"] = found["tried"]
         # Quotes come from the stored (redacted) responses: receipt_check
         # reads those, and a private value never lands in the receipt itself.
         stored = {name: _stored_body(manager, eid) for name, eid in steps.items()}
@@ -460,6 +681,22 @@ async def run_sequence(manager: Any, params: Dict[str, Any], *, ask_delete: bool
                 quotes.append(quote)
     payload["quotes"] = quotes
     return payload
+
+
+def control_line(payload: Dict[str, Any], params: Dict[str, Any]) -> str:
+    """The own-object control in one sentence (read mode)."""
+    own = payload.get("actor_own") or {}
+    statuses = payload.get("statuses") or {}
+    actor, owner = params["actor"], params["owner"]
+    if not own.get("url"):
+        tried = len(payload.get("actor_own_tried") or [])
+        return (f"control: no own object of {actor} found on record ({tried} candidate(s) tried); "
+                f"a refusal of {owner}'s object cannot be told apart from a broken session")
+    path = urlsplit(own["url"]).path
+    verdict = ("authorization holds" if statuses.get("actor") in REFUSED
+               else f"{actor} also reads {owner}'s object")
+    return (f"control: {actor} reads its own object {path} ({own.get('source')}) -> "
+            f"{statuses.get('actor_own')}; {owner}'s object -> {statuses.get('actor')}: {verdict}")
 
 
 def _stored_body(manager: Any, evidence_id: Any) -> str:
@@ -528,6 +765,10 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
                                hypothesis_id=hypothesis_id,
                                coverage_cell_id=common.text(kwargs.get("coverage_cell_id")),
                                test_type=TEST_TYPE, success=bool(payload["proof_confirmed"]))
+    own = payload.get("actor_own") or {}
+    if own.get("url") and not params.get("actor_own_url"):
+        # The verifier repeats the control the hunter found (a fresh request).
+        params = {**params, "actor_own_url": own["url"], "actor_own_source": own.get("source")}
     _remember(manager, artifact_id, params)
     await asyncio.to_thread(ledger_record, payload, artifact_id)
     lines = [f"Authorization replay ({params['mode']}) -> evidence {artifact_id}",
@@ -536,6 +777,8 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
              + (f" ({payload['reason']})" if payload["reason"] else "")]
     if payload.get("residual"):
         lines.append("NOT RESTORED (report to the analyst): " + json.dumps(payload["residual"])[:300])
+    if params["mode"] == MODE_READ:
+        lines.append(control_line(payload, params))
     if payload["proof_confirmed"]:
         lines.append(f"Submit with submit_finding_candidate(vulnerability_class='authorization', "
                      f"target='{params['url']}', evidence_ids=['{artifact_id}']). The verifier "
@@ -544,6 +787,7 @@ async def run_tool(manager: Any, **kwargs: Any) -> Dict[str, Any]:
             "reason": payload["reason"], "steps": payload["steps"], "statuses": payload["statuses"],
             "exchanges": [{"step": s, "evidence_id": e} for s, e in payload["steps"].items() if e],
             "quotes": payload["quotes"], "cleanup_confirmed": payload.get("cleanup_confirmed"),
+            "actor_own": payload.get("actor_own") or {}, "control": control_line(payload, params),
             "residual": payload.get("residual") or [], "output": "\n".join(lines)}
 
 

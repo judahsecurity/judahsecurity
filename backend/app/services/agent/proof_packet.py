@@ -39,7 +39,8 @@ CLASS_RECEIPTS = frozenset({"scoped_browser_check_client", "scoped_injection_pro
                             "scoped_jwt_probe", "scoped_race_probe", "scoped_owner_only",
                             "scoped_http_get", "scoped_xml_xxe", "upload_exec_probe",
                             "logic_tamper_probe", "xxe_inband_probe", "graphql_batch_probe",
-                            "authz_replay_probe", "cswsh_probe"}) | SQLI_RECEIPTS | BROWSER_XSS | RESPONSE_PROBE
+                            "authz_replay_probe", "cswsh_probe",
+                            "graphql_transport_probe"}) | SQLI_RECEIPTS | BROWSER_XSS | RESPONSE_PROBE
 
 
 def _records(store: Any, evidence_ids: List[str]) -> List[Dict[str, Any]]:

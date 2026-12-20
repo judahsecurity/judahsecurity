@@ -38,7 +38,10 @@ PROOFS_BY_CLASS = {
     # field refused alone but returned inside a batch.
     "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow",
                                 "object_authz_replay", "function_authz_replay",
-                                "graphql_batch_field_authz"}),
+                                "graphql_batch_field_authz",
+                                # w1: subscription events and persisted vs ad hoc forms
+                                # (graphql_transport_proof.py).
+                                "graphql_subscription_authz", "graphql_persisted_authz"}),
     # quoted_replay (generic_replay_proof.py, AGENT_GENERIC_REPLAY_PROOF): the
     # in-band variant, a fresh replay whose response quotes internal content
     # or a file that a control request does not get.
@@ -100,6 +103,9 @@ PROOFS_BY_CLASS = {
     # v3: a foreign-Origin WebSocket upgrade with the victim's cookies
     # delivered the victim's frames (cswsh_proof.py).
     "cswsh": frozenset({"cswsh_handshake"}),
+    # w1: an arbitrary query refused ad hoc as not persisted ran once registered
+    # through Automatic Persisted Queries (graphql_transport_proof.py).
+    "graphql_persisted_query": frozenset({"graphql_apq_bypass"}),
 }
 
 # v3 proof kinds -> the module whose proof_valid checks them, and its flag.
@@ -110,6 +116,9 @@ V3_PROOF_MODULES = {
     "object_authz_replay": "authz_replay_proof",
     "function_authz_replay": "authz_replay_proof",
     "cswsh_handshake": "cswsh_proof",
+    "graphql_subscription_authz": "graphql_transport_proof",
+    "graphql_apq_bypass": "graphql_transport_proof",
+    "graphql_persisted_authz": "graphql_transport_proof",
 }
 
 
@@ -167,6 +176,12 @@ _CLAIM_PATTERNS = (
      r"\bmass assignment\b|\baccount takeover\b|\bprivilege escalation\b|"
      # v3: function-level authorization (BFLA).
      r"\bBFLA\b|\bfunction[ -]level authori[sz]ation\b"),
+    # w1: after authorization (a persisted-vs-ad-hoc authorization claim stays
+    # authorization), before batching: an APQ / persisted-query
+    # allowlist bypass is its own claim.
+    ("graphql_persisted_query", r"\b(?:APQ|automatic persisted quer(?:y|ies))\b.{0,60}"
+     r"\b(?:bypass|register|arbitrary)|\bpersisted[ -]quer(?:y|ies)\b.{0,60}\b(?:allow-?list|"
+     r"safe-?list|bypass)|\b(?:allow-?list|safe-?list)\b.{0,60}\bpersisted[ -]quer"),
     # v3: after authorization, so "per-operation authorization in a batch"
     # stays an authorization claim.
     ("graphql_batching", r"\bGraphQL\b.{0,40}\bbatch(?:ing|ed)?\b|\bbatch(?:ed|ing)? "

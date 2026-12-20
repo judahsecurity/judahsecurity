@@ -12,6 +12,19 @@ import httpx
 from app.services.agent.evidence_store import origin
 
 
+def effective_host(host: str | None) -> str:
+    """http.cookiejar's effective request host: a dotless name gets ".local"."""
+    import ipaddress
+
+    name = str(host or "").lower()
+    try:
+        ipaddress.ip_address(name.strip("[]"))
+        return name
+    except ValueError:
+        pass
+    return name if "." in name or not name else name + ".local"
+
+
 def cookie_jar(url: str, stored: list | None = None, explicit=None) -> httpx.Cookies:
     origin(url)
     host = urlsplit(url).hostname
@@ -25,11 +38,18 @@ def cookie_jar(url: str, stored: list | None = None, explicit=None) -> httpx.Coo
         entries.extend({"name": k, "value": v} for k, v in explicit.items())
     elif isinstance(explicit, list):
         entries.extend(explicit)
+    effective = effective_host(host)
     for item in entries:
         if not isinstance(item, dict) or not item.get("name"):
             continue
         domain = str(item.get("domain") or host).lower()
         domain_cookie = domain.startswith(".")
+        if not domain_cookie and domain in (str(host or "").lower(), effective):
+            # w1: http.cookiejar matches a host-only cookie against the
+            # request's effective host, which is "<host>.local" for a dotless
+            # host (localhost, a Docker service name). Stored as the bare host,
+            # the identity's cookies were never sent there.
+            domain = effective
         expires = item.get("expires")
         expires = (
             int(expires) if isinstance(expires, (float, int)) and expires > 0 else None
@@ -53,11 +73,65 @@ def cookie_jar(url: str, stored: list | None = None, explicit=None) -> httpx.Coo
                 discard=expires is None,
                 comment=None,
                 comment_url=None,
-                rest={"HttpOnly": bool(item.get("httpOnly"))},
+                rest=_registry_rest(item),
                 rfc2109=False,
             )
         )
     return httpx.Cookies(jar)
+
+
+# w1: cookie attributes survive the registry -> jar -> registry round trip.
+# Before, every identity request rewrote the stored cookies without HttpOnly,
+# SameSite or Partitioned, so a later browser context or the WebSocket
+# SameSite check saw them as plain cookies.
+_REGISTRY_MARK = "x-prowl-registry"
+_SAMESITE = {"strict": "Strict", "lax": "Lax", "none": "None"}
+
+
+def samesite_value(value) -> str:
+    """'Strict' / 'Lax' / 'None' for a recognised SameSite value, else ''."""
+    return _SAMESITE.get(str(value or "").strip().lower(), "")
+
+
+def _registry_rest(item: dict) -> dict:
+    rest = {"HttpOnly": bool(item.get("httpOnly")), _REGISTRY_MARK: "1"}
+    samesite = samesite_value(item.get("sameSite", item.get("samesite")))
+    if samesite:
+        rest["SameSite"] = samesite
+    if item.get("partitioned"):
+        rest["Partitioned"] = True
+    return rest
+
+
+def _rest_attr(cookie, name: str):
+    rest = getattr(cookie, "_rest", None) or {}
+    for key, value in rest.items():
+        if str(key).lower() == name.lower():
+            return True, value
+    return False, None
+
+
+def cookie_entry(cookie) -> dict:
+    """A registry cookie entry for one jar cookie, attributes included.
+
+    A cookie the jar parsed from Set-Cookie carries its flags as nonstandard
+    attributes (a bare ``HttpOnly`` has the value None); one built from the
+    registry carries the stored ones.
+    """
+    entry = dict(name=cookie.name, value=cookie.value, domain=cookie.domain, path=cookie.path,
+                 secure=cookie.secure, expires=cookie.expires)
+    has_http, http_value = _rest_attr(cookie, "httponly")
+    entry["httpOnly"] = bool(has_http and http_value is not False)
+    has_samesite, samesite = _rest_attr(cookie, "samesite")
+    if has_samesite and samesite_value(samesite):
+        entry["sameSite"] = samesite_value(samesite)
+    elif has_samesite or not _rest_attr(cookie, _REGISTRY_MARK)[0]:
+        # Set by the server with SameSite missing or unrecognised: the
+        # browser's default applies (recorded, so it is not "unknown").
+        entry["sameSite_attr"] = "absent"
+    if _rest_attr(cookie, "partitioned")[0]:
+        entry["partitioned"] = True
+    return entry
 
 
 class IdentityRegistry:
@@ -211,11 +285,18 @@ def browser_storage_state(session: dict, target: str) -> dict:
     cookies = []
     for cookie in cookie_jar(target, session.get('cookies', [])).jar:
         domain = cookie.domain.lstrip('.')
+        if domain == effective_host(host) and domain != host:
+            domain = host  # the jar's "<host>.local" for a dotless host
         if host != domain and not (cookie.domain_initial_dot and host.endswith('.' + domain)):
             continue
-        cookies.append(dict(name=cookie.name, value=cookie.value, domain=host, path=cookie.path,
-                            expires=cookie.expires if cookie.expires is not None else -1,
-                            secure=cookie.secure, httpOnly=bool(cookie.get_nonstandard_attr('HttpOnly'))))
+        entry = cookie_entry(cookie)
+        row = dict(name=cookie.name, value=cookie.value, domain=host, path=cookie.path,
+                   expires=cookie.expires if cookie.expires is not None else -1,
+                   secure=cookie.secure, httpOnly=entry["httpOnly"])
+        # Chromium refuses SameSite=None without Secure; leave it to the default.
+        if entry.get("sameSite") and (entry["sameSite"] != "None" or cookie.secure):
+            row["sameSite"] = entry["sameSite"]
+        cookies.append(row)
     return dict(cookies=cookies, origins=deepcopy(session.get('storage_state', {}).get('origins', [])))
 
 

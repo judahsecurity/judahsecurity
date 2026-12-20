@@ -120,6 +120,11 @@ async def _bfla(manager, base, **extra):
 
 
 async def _cswsh(manager, base):
+    # w1: the operator's login is on record, so the SameSite=None; Secure session
+    # cookie the lab issues makes the hijack cross-site (capped at high, not medium).
+    for name in ("A", "B"):
+        await manager._http_exchange("POST", base + "/login", body={"username": name},
+                                     use_auth_session=False)
     return await manager.test_websocket_origin(url=base.replace("http://", "ws://") + "/live",
                                                identity="A")
 
