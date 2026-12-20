@@ -20,7 +20,8 @@ places where Prowl still accepts the model's word.
 | 4 Verbatim proof indicators | done (shadow-flag decisions wait on Phase 0) | 9c8b906 |
 | 5 Passive traffic signals | done | c986656 |
 | 6 Goal anchor + planning recovery | done | 60f0a44 |
-| 7 Price runs, count gate refusals | done | this commit |
+| 7 Price runs, count gate refusals | done | d7118b4 |
+| Re-check 2026-12-20 | 10 items open, see "Still open after Phase 7" | — |
 
 Phases 1, 3 and 5 add work per run; Phase 2 removes repeats. Their net effect on requests,
 cost and verified findings is unknown until Phase 0 runs.
@@ -316,6 +317,81 @@ figure yet.
 
 **Reading it.** A gate with a high count next to a missed issue of the same class is the first
 place to look for a refusal that cost recall.
+
+## Still open after Phase 7 (re-check, 2026-12-20)
+
+ARTEX's agent code was read again and compared against Prowl's current code. Items already
+covered above are left out:
+- carrying dead ends forward is covered by Phases 1–2, through the shared engagement brain
+- the discovery gate is covered by `tester_loop.complete_blocked_reason`
+- identity diff and object flow are covered by Phase 5
+
+The items below had no counterpart in the code. None of them is sized against a baseline,
+because Phase 0 hasn't run.
+
+1. **Measure per task.** ARTEX serves `GET /api/tasks/{id}/outcome` and `/api/skill-gaps`:
+   - findings by disposition and retest verdicts
+   - tokens, tool calls and wall time
+   - skills the agent asked for but didn't have (`server/task_outcome.go`,
+     `server/skill_gaps.go`)
+
+   Prowl's Phase 7 card has cost and gate counts but no requests per finding (see above).
+   It also has no ledger of missing skills. Run Phase 0 first: nothing in this list can be
+   ranked without it.
+2. **Efficiency flags are off in code.** These are set only in `docker-compose.yml`, and
+   `backend/app/core/config.py` defaults them to off:
+   - `AGENT_WORKER_POOL` (L192)
+   - `AGENT_EARLY_ATTACK_WAVE` (L197)
+   - `AGENT_PROVIDER_ROTATION` (L216)
+   - `AGENT_EGRESS_PROFILE`, which defaults to `passthrough` (L277)
+
+   Any run started outside compose (tests, the harness, a different deploy) gets the slow
+   path. Change the code defaults after Phase 0 confirms the compose flag set.
+3. **One cached prompt prefix shared by all workers.** ARTEX splits the worker system prompt
+   into a fixed prefix shared by sibling workers and a per-worker tail (`agent/worker.go`,
+   `ARTEX_CACHE_PREFIX`). It also leaves deferred MCP tool schemas out of the prompt and
+   lists them by name only (`agent/deferred.go`). An earlier ARTEX bug (#809) re-billed the
+   whole prompt every round.
+   - In Prowl, the static/tools/dynamic split in `prompt_cache.build_system_message` is used
+     only by the orchestrator.
+   - Specialists, hunt workers and the verifier get only `conversation_breakpoints`.
+
+   Check whether the specialists' system prompts share a byte-identical prefix. Measure the
+   cache-read ratio per role before changing anything.
+4. **Duplicate in-flight intents and host mutation leases.** `hunt_engine` refuses an intent
+   that duplicates an existing task by its key (L863, L929). ARTEX does two more things:
+   - It also refuses an in-flight intent with the same normalized summary and the same
+     targets (`agent/duplicate_intent.go`; bug #1193 sent two workers to one PoC).
+   - It keeps per-host mutation leases, so two mutating intents can't run against one host
+     at once (`agent/task_brief.go:246`).
+
+   Prowl's leases cover task claims and coverage cells, not mutations per host.
+5. **Blind differential checks over recorded traffic.** `passive_signals.py` covers CORS,
+   errors, unencoded reflection, JWT headers and leaked credentials. ARTEX also runs
+   zero-request boolean, timing and reflection diffs across recorded exchanges
+   (`traffic/blind_diff.go`). Prowl has these only as active probes.
+6. **Race and raw-wire tooling.** ARTEX has `RawHTTP` and `RaceHTTP` (`agent/wiretools.go`):
+   - races are sent with last-byte sync or as a single HTTP/2 packet
+   - the prompt forbids emulating races with threads
+
+   Race, smuggling and desync classes appear in Prowl's catalog and prompts, but no tool
+   sends synchronized requests. Without one, race findings are mostly out of reach.
+7. **Environmental-block handoff.** After the first environmental failure, an ARTEX worker
+   stops and asks the operator for one exact command (`agent/worker.go`). A paused,
+   blocked or exhausted intent resumes its own transcript with "Continue." instead of
+   starting over. Prowl's `loop_guard` stops after 3 identical failures; it doesn't hand off,
+   and specialists don't resume.
+8. **Mid-run steering.** ARTEX's `steerBox` queues a planner correction that the worker
+   picks up before its next tool call, so the run isn't restarted. Prowl has no equivalent
+   for a running specialist.
+9. **Egress governor coverage.** Raw-TCP scanners (nmap, naabu and others) and the
+   `execute_browser` / `deep_crawl` Chromium launches bypass `egress_governor`. ARTEX sends
+   all agent HTTP through its recording proxy.
+10. **Negation audit on reports.** Phase 1 stops a kill from counting as clean. ARTEX also
+    audits *text* claims that over-generalize one negative probe, such as "no SQLi anywhere"
+    (`agent/negation_audit.go`). Prowl's report and debrief text is not checked this way.
+
+Suggested order, after Phase 0: 2 → 3 → 4 (cheap; they cut waste) → 6 → 5 → 7–10.
 
 ## Not planned
 
