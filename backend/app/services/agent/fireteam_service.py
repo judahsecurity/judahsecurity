@@ -639,6 +639,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_curl",
             "execute_browser",
             "scoped_race_assigned",
+            # x1: synchronized race burst (last-byte / h2 single packet); a race
+            # cell closes tested_clean only on its receipt.
+            "test_race_condition",
             # v1: control vs tampered write, read back from the same state, restored.
             "test_logic_tamper",
             "record_surface_coverage",
@@ -658,7 +661,10 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "Mutate one control at a time. Demonstrate expected vs actual state; "
             "do not complete fraudulent transactions — prove the bypass. "
             "A leased race_condition cell goes through scoped_race_assigned (operator-"
-            "approved action path, observed readback, cleanup template). A price, "
+            "approved action path, observed readback, cleanup template); otherwise use "
+            "test_race_condition (synchronized burst; reads on the same barrier; a cleanup "
+            "request) and never emulate a race with sequential requests or threads. A "
+            "race_condition cell closes tested_clean only with its receipt_id. A price, "
             "quantity, coupon or state tamper goes through test_logic_tamper(mode='workflow'): "
             "the observed write and body, the one field to tamper, tamper_value, the GET that "
             "shows the resulting total/balance/state (readback_url, readback_field) and, for a "
@@ -788,6 +794,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         ),
         allowed_tools=[
             "test_request_smuggling",
+            "send_raw_http",
             "test_cache_poisoning",
             "compare_requests",
             "list_captured_requests",
@@ -798,8 +805,11 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         ],
         max_iterations=6,
         system_prompt_suffix=(
-            "Use test_request_smuggling in timing-detection mode only and "
-            "test_cache_poisoning (it adds a unique cache-buster to every probe). "
+            "Use test_request_smuggling (timing probes, then a differential with a "
+            "pipelined witness on our own connection) and test_cache_poisoning (it adds "
+            "a unique cache-buster to every probe). send_raw_http sends exact framing "
+            "variants; put a normal witness request after the carrier on the same "
+            "connection instead of relying on other clients' traffic. "
             "Never send a poisoning request on a shared cache key and never chain a "
             "desync into another user's request. Record results as leads with "
             "save_note and update_hypothesis; do not submit finding candidates."

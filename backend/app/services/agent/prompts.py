@@ -579,12 +579,24 @@ These tools implement specialized offensive test workflows and require the explo
   Returns baseline status, bypass count, and list of successful techniques.
   Example: bypass_403(url="https://target.com/admin")
 
-- **test_request_smuggling**: Probe for HTTP/1.1 request smuggling via timing-based CL.TE, TE.CL,
-  and TE.TE obfuscation detection using raw TCP/TLS sockets.
-  Args: **url** (required), technique (cl_te | te_cl | te_te | all, default all), timeout (default 20).
-  A probe that times out (>timeout seconds) indicates a desync condition.
-  Returns per-technique findings with elapsed_s and vulnerable flag.
+- **test_request_smuggling**: Detect HTTP/1.1 request smuggling (CL.TE, TE.CL, TE.TE) with recorded
+  raw probes on the pinned connection. Timing probes first; after a timing signal, a differential with
+  a pipelined witness request on the same connection (detection only: the smuggled prefix only lands on
+  our own witness). Args: **url** (required), technique (cl_te | te_cl | te_te | all, default all),
+  timeout (2-30, default 20), differential (on_signal | never). Returns per-probe signals, the
+  differential and evidence_ids. Record results as leads; there is no automated smuggling finding proof.
   Example: test_request_smuggling(url="https://target.com", technique="all")
+
+- **send_raw_http**: Send exact HTTP/1.x bytes: header order/case/duplicates, CL/TE combinations,
+  malformed chunks, bare LF line endings, HTTP/1.0, or 1-4 requests pipelined on one connection
+  (a framing carrier followed by a normal witness request on the same socket). Curl and normal clients
+  rewrite these bytes. Args: **url** (selects and authorizes host:port), and either raw (the request
+  text, bytes 0-255) / raw_b64, or structured method, target, version, headers ([[name, value], ...]
+  in order), body, chunks (list; chunked), terminate, line_ending, content_length, or requests (list of
+  1-4 of those). identity adds a registered identity's headers/cookies to structured requests.
+  timeout 1-30. Responses are parsed in order (Content-Length, chunked, close); every exchange is
+  recorded with the raw bytes. Write methods and ambiguous framing follow the run's write rules.
+  Example: send_raw_http(url="https://target.com/", requests=[{"raw": "POST / HTTP/1.1\\r\\nHost: target.com\\r\\nContent-Length: 6\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\nX"}, {"method": "GET", "target": "/"}])
 
 - **test_cache_poisoning**: Probe for web cache poisoning via unkeyed header injection.
   Sends canary values in X-Forwarded-Host, X-Forwarded-For, X-Original-URL, and other headers,
@@ -593,13 +605,18 @@ These tools implement specialized offensive test workflows and require the explo
   Returns confirmed poisoning, unkeyed header candidates, and fat-GET reflection result.
   Example: test_cache_poisoning(url="https://target.com/")
 
-- **test_race_condition**: Fire N concurrent requests to detect TOCTOU race conditions.
-  Useful for: coupon/voucher single-use, balance deductions, vote counters, rate limit bypass.
-  Args: **url** (required), method (GET/POST/PUT/PATCH, default POST), concurrency (default 15, max 50),
-  body (optional JSON dict), auth_headers (optional), expected_unique_field (optional JSON response
-  field to check for duplicates), timeout (default 30).
-  Returns success_count, status distribution, race indicators, and all responses.
-  Example: test_race_condition(url="https://target.com/api/coupon/redeem", method="POST", concurrency=20, body={"code": "SAVE10"}, auth_headers={"Authorization": "Bearer ..."})
+- **test_race_condition**: Synchronized race burst for TOCTOU (coupon/voucher single use, balance,
+  inventory, votes, invite limits). The requests are released together: last_byte_h1 pre-opens N pinned
+  connections, sends all but the last byte of each and releases the final bytes at once;
+  h2_single_packet puts N HTTP/2 streams on one connection and flushes every final frame in one write
+  (mode auto: h2 when TLS negotiates it, else last-byte). Never emulate a race with sequential requests,
+  threads or curl loops. Args: **url**, method (default POST), concurrency (2-30, default 10), body,
+  auth_headers or identity, expected_unique_field, mode, requests (distinct slots, same origin),
+  reads ({url, count}: reads on the same barrier, e.g. 3 redeems + 1 balance read), cleanup
+  ({method, url, body}: sent after the burst; the run ledger records burst and cleanup), timeout.
+  Returns per-slot statuses, release spread and a race_sync_probe receipt_id. A race_condition
+  coverage cell closes tested_clean only with such a receipt.
+  Example: test_race_condition(url="https://target.com/api/coupon/redeem", method="POST", concurrency=10, body={"code": "SAVE10"}, reads={"url": "https://target.com/api/balance", "count": 1}, identity="A")
 
 - **test_saml_sso**: Discover SAML/OAuth/OIDC endpoints and probe for signature wrapping,
   algorithm confusion, open OAuth redirect, and OIDC misconfiguration.
@@ -1023,6 +1040,7 @@ TOOL_PHASE_MAP = {
     "test_request_smuggling": ["exploitation", "post_exploitation"],
     "test_cache_poisoning": ["exploitation", "post_exploitation"],
     "test_race_condition": ["exploitation", "post_exploitation"],
+    "send_raw_http": ["exploitation", "post_exploitation"],
     "test_saml_sso": ["exploitation", "post_exploitation"],
     "test_credential_spray": ["exploitation", "post_exploitation"],
 

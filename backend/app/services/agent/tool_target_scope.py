@@ -90,6 +90,7 @@ KWARG_TOOLS: Dict[str, tuple] = {
     "test_request_smuggling": ("url",),
     "test_cache_poisoning": ("url",),
     "test_race_condition": ("url",),
+    "send_raw_http": ("url",),
     "test_saml_sso": ("url",),
     "run_oob_callback_workflow": ("url",),
     "check_test_identity": ("url",),

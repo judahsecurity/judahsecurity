@@ -1776,11 +1776,16 @@ async def _verify_scoped_race_candidate(
                 raise ValueError("Target origin changed")
             tools_manager._scoped_origin(cand.target)
             tools_manager._scoped_claim_race()
+            from app.services.agent.race_sync import exchange_recorder
+
             replay = await probe_race(
                 cand.target, readback_url, cleanup_template, method=method,
                 field=field, allowed_origin=scoped_origin,
                 state=tools_manager._scoped_state(identity, cand.target),
                 nonce=nonce, concurrency=int(payload.get("concurrency") or 10),
+                on_exchange=exchange_recorder(tools_manager, identity=identity,
+                                              coverage_cell_id=cand.coverage_cell_id,
+                                              source="scoped_race_verifier"),
             )
             summary = {"nonce": nonce, "path": payload.get("path"),
                        "readback_url": readback_url,
@@ -2667,7 +2672,21 @@ def apply_verdict(
             )
             if cand.proof_run_id:
                 cell["proof_run_id"] = cand.proof_run_id
-            if verdict == "refuted":
+            race_gap = ""
+            if verdict == "refuted" and str(cell.get("test_type") or "") == "race_condition":
+                # x1: a race cell closes clean only on a synchronized receipt.
+                from app.services.agent import race_sync as _race_sync
+
+                if _race_sync.require_sync_receipt():
+                    _store = evidence_store(tools_manager)
+                    if not any(_race_sync.clean_receipt_error(
+                            _store.records.get(eid), path=str(cell.get("path") or "")) is None
+                            for eid in cell.get("evidence_ids") or []):
+                        race_gap = ("Refuted without a synchronized race receipt; run "
+                                    "test_race_condition before closing this race cell")
+            if verdict == "refuted" and race_gap:
+                cell.update(status="inconclusive", reason=race_gap)
+            elif verdict == "refuted":
                 cell.update(status="tested_clean", reason=cand.verifier_summary or
                             cand.counterevidence.get("observation", "Independent control held"))
             elif verdict == "confirmed":

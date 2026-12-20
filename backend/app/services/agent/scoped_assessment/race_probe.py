@@ -8,11 +8,17 @@ readback, how many times the burst canary persisted. One sequential survivor
 and two or more concurrent survivors is the overrun signal. Both canaries are
 cleaned up. Nothing here is model supplied: the action path, readback, and
 cleanup path are operator policy, and the canaries are nonce bound.
+
+x1: the burst is released synchronized (``race_sync``: HTTP/1.1 last-byte
+sync on pre-opened pinned connections), not as separate requests started
+together, and its timing is reported in ``sync``; ``on_exchange`` lets the
+caller record every burst exchange.
 """
 
 from __future__ import annotations
 
-import asyncio
+import json
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -67,9 +73,38 @@ async def _cleanup(client: httpx.AsyncClient, template: str, *, canary: str,
     return False
 
 
+async def _sync_burst(url: str, *, method: str, field: str, canary: str, headers: dict,
+                      concurrency: int, on_exchange: Optional[Callable[..., Any]]) -> tuple:
+    """Statuses of a synchronized burst, its timing and recorded exchange ids."""
+    from app.services.agent import race_sync
+
+    slot_headers = [(k, v) for k, v in headers.items()] + [("Content-Type", "application/json")]
+    body = json.dumps({field: canary}).encode()
+    slots = [race_sync.Slot(method=method, url=url, headers=list(slot_headers), body=body)
+             for _ in range(concurrency)]
+    from app.services.agent.request_budget import acquire_async
+
+    for _ in slots:  # the burst counts against the request ceiling
+        await acquire_async()
+    burst = await race_sync.send_burst(slots, mode="last_byte_h1", timeout=30)
+    statuses, evidence_ids = [], []
+    for index, (slot, result) in enumerate(zip(slots, burst["results"])):
+        parsed = result.get("parsed") or {}
+        statuses.append(int(parsed.get("status") or 0))
+        if on_exchange is not None:
+            try:
+                evidence_ids.append(on_exchange(slot, result, index, burst["mode"]) or "")
+            except Exception:
+                evidence_ids.append("")
+    sync = {**race_sync.timing(burst), "synchronized": burst["mode"] in (
+        "last_byte_h1", "h2_single_packet")}
+    return statuses, sync, [e for e in evidence_ids if e]
+
+
 async def probe_race(action_url: str, readback_url: str, cleanup_template: str, *,
                      method: str, field: str, allowed_origin: str,
-                     state: dict | None, nonce: str, concurrency: int) -> dict:
+                     state: dict | None, nonce: str, concurrency: int,
+                     on_exchange: Optional[Callable[..., Any]] = None) -> dict:
     """Prove a limit the server enforces in series but not under concurrency."""
     if not nonce or len(nonce) > 40 or not nonce.isalnum():
         raise ValueError("A bounded alphanumeric nonce is required")
@@ -98,12 +133,11 @@ async def probe_race(action_url: str, readback_url: str, cleanup_template: str, 
                                       canary=seq, headers=headers) for _ in range(2)]
         sequential_count = await _readback_count(client, readback_url, canary=seq,
                                                  headers=headers)
-        # Concurrent burst: a fresh canary, fired together.
-        burst_statuses = list(await asyncio.gather(*[
-            _submit(client, action_url, method=method, field=field,
-                    canary=burst, headers=headers)
-            for _ in range(concurrency)
-        ]))
+        # Concurrent burst: a fresh canary, released together (x1: last-byte
+        # sync on pre-opened pinned connections).
+        burst_statuses, sync, burst_evidence = await _sync_burst(
+            action_url, method=method, field=field, canary=burst, headers=headers,
+            concurrency=concurrency, on_exchange=on_exchange)
         burst_count = await _readback_count(client, readback_url, canary=burst,
                                             headers=headers)
         seq_cleanup = await _cleanup(client, cleanup_template, canary=seq, headers=headers)
@@ -113,7 +147,8 @@ async def probe_race(action_url: str, readback_url: str, cleanup_template: str, 
         return sum(1 for status in statuses if 200 <= status < 300)
 
     confirmed = bool(
-        sequential_count == 1
+        sync.get("synchronized") is True
+        and sequential_count == 1
         and burst_count >= 2
         and _ok(seq_statuses) >= 1
         and _ok(burst_statuses) >= 2
@@ -130,6 +165,8 @@ async def probe_race(action_url: str, readback_url: str, cleanup_template: str, 
         "probe": {"canary": burst, "successes": _ok(burst_statuses),
                   "readback_count": burst_count, "overrun": burst_count >= 2},
         "cleanup_confirmed": bool(seq_cleanup and burst_cleanup),
+        "sync": sync,
+        "burst_evidence_ids": burst_evidence,
         "proof_confirmed": confirmed,
         "finding": False,
     }

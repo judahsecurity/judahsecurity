@@ -17,7 +17,6 @@ import json
 import logging
 import ssl
 import socket
-import subprocess
 import tempfile
 import os
 from datetime import datetime
@@ -70,6 +69,41 @@ class CertificateInfo:
         }
 
 
+def _fill_from_der(result: "CertificateInfo", der: bytes) -> None:
+    """Subject, issuer, SANs, validity and serial from a DER certificate."""
+    from cryptography import x509
+    from cryptography.x509.oid import ExtensionOID, NameOID
+
+    cert = x509.load_der_x509_certificate(der)
+
+    def attr(name, oid) -> str:
+        values = name.get_attributes_for_oid(oid)
+        return str(values[0].value) if values else ""
+
+    result.common_name = attr(cert.subject, NameOID.COMMON_NAME)
+    result.raw_subject = cert.subject.rfc4514_string()
+    result.issuer = attr(cert.issuer, NameOID.COMMON_NAME)
+    result.issuer_org = attr(cert.issuer, NameOID.ORGANIZATION_NAME)
+    result.is_self_signed = cert.subject == cert.issuer
+    try:
+        sans = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
+        result.subject_alt_names = list(sans.value.get_values_for_type(x509.DNSName))
+    except x509.ExtensionNotFound:
+        result.subject_alt_names = []
+    not_before = getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before
+    not_after = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after
+    result.not_before = not_before.replace(tzinfo=None)
+    result.not_after = not_after.replace(tzinfo=None)
+    result.is_expired = result.not_after < datetime.utcnow()
+    result.serial_number = format(cert.serial_number, "X")
+    domains = set()
+    if result.common_name:
+        domains.add(result.common_name)
+    domains.update(result.subject_alt_names)
+    result.is_wildcard = any(d.startswith("*.") for d in domains)
+    result.domains_found = sorted(domains)
+
+
 class SSLCertificateService:
     """Service for extracting SSL certificates from hosts."""
     
@@ -85,7 +119,7 @@ class SSLCertificateService:
         self.max_workers = max_workers
         self.tlsx_path = "tlsx"  # ProjectDiscovery's TLS scanner
     
-    def extract_certificate(self, host: str, port: int = 443) -> CertificateInfo:
+    def extract_certificate(self, host: str, port: int = 443, *, pinner: Any = None) -> CertificateInfo:
         """
         Extract SSL certificate from a host.
         
@@ -104,65 +138,22 @@ class SSLCertificateService:
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE  # We want to get the cert even if invalid
             
-            # Connect and get certificate
-            with socket.create_connection((host, port), timeout=self.timeout) as sock:
+            # x1: connect only to an address the organization's scope pinner
+            # judged (never-list, loopback, uncovered private addresses);
+            # nothing is connected without one.
+            if pinner is None:
+                result.error = "Refused: no organization scope to judge the address"
+                return result
+            from app.services.pinned_transport import connect_pinned
+
+            with connect_pinned(pinner, host, port, timeout=self.timeout) as sock:
                 with context.wrap_socket(sock, server_hostname=host) as ssock:
-                    cert = ssock.getpeercert(binary_form=False)
-                    cert_binary = ssock.getpeercert(binary_form=True)
-                    
-                    if cert:
-                        # Extract subject
-                        subject = dict(x[0] for x in cert.get('subject', []))
-                        result.common_name = subject.get('commonName', '')
-                        result.raw_subject = str(cert.get('subject', ''))
-                        
-                        # Extract issuer
-                        issuer = dict(x[0] for x in cert.get('issuer', []))
-                        result.issuer = issuer.get('commonName', '')
-                        result.issuer_org = issuer.get('organizationName', '')
-                        
-                        # Check if self-signed
-                        result.is_self_signed = (subject == issuer)
-                        
-                        # Extract SANs
-                        for san_type, san_value in cert.get('subjectAltName', []):
-                            if san_type == 'DNS':
-                                result.subject_alt_names.append(san_value)
-                        
-                        # Parse dates
-                        if cert.get('notBefore'):
-                            try:
-                                result.not_before = datetime.strptime(
-                                    cert['notBefore'], '%b %d %H:%M:%S %Y %Z'
-                                )
-                            except ValueError:
-                                pass
-                        
-                        if cert.get('notAfter'):
-                            try:
-                                result.not_after = datetime.strptime(
-                                    cert['notAfter'], '%b %d %H:%M:%S %Y %Z'
-                                )
-                                result.is_expired = result.not_after < datetime.utcnow()
-                            except ValueError:
-                                pass
-                        
-                        # Serial number
-                        result.serial_number = str(cert.get('serialNumber', ''))
-                        
-                        # Collect all domains found
-                        domains = set()
-                        if result.common_name:
-                            domains.add(result.common_name)
-                            if result.common_name.startswith('*.'):
-                                result.is_wildcard = True
-                        
-                        for san in result.subject_alt_names:
-                            domains.add(san)
-                            if san.startswith('*.'):
-                                result.is_wildcard = True
-                        
-                        result.domains_found = sorted(list(domains))
+                    # x1: with CERT_NONE, getpeercert() returns {} (the
+                    # certificate was not validated), so nothing was ever
+                    # extracted. Parse the DER form instead.
+                    der = ssock.getpeercert(binary_form=True)
+            if der:
+                _fill_from_der(result, der)
                     
         except ssl.SSLError as e:
             result.error = f"SSL Error: {str(e)}"
@@ -179,7 +170,9 @@ class SSLCertificateService:
         self, 
         hosts: List[str], 
         port: int = 443,
-        progress_callback: Optional[callable] = None
+        progress_callback: Optional[callable] = None,
+        *,
+        pinner: Any = None,
     ) -> List[CertificateInfo]:
         """
         Extract certificates from multiple hosts concurrently.
@@ -198,7 +191,7 @@ class SSLCertificateService:
         
         def extract_with_progress(host: str) -> CertificateInfo:
             nonlocal completed
-            result = self.extract_certificate(host, port)
+            result = self.extract_certificate(host, port, pinner=pinner)
             completed += 1
             if progress_callback:
                 progress_callback(completed, total, host)

@@ -551,6 +551,12 @@ class Settings(BaseSettings):
     # concurrent specialists change state on one host at the same time.
     AGENT_MUTATION_LEASES: bool = True
     AGENT_MUTATION_LEASE_WAIT_SECONDS: float = 90.0
+    # x1: send_raw_http, exact HTTP/1.x bytes on one pinned, scope-checked,
+    # recorded connection (raw_wire.py). Additive; write rules still apply.
+    AGENT_RAW_WIRE_TOOL: bool = True
+    # x1: a race_condition coverage cell closes tested_clean only on a
+    # synchronized race receipt (race_sync.py), never on single exchanges.
+    AGENT_RACE_REQUIRE_SYNC_RECEIPT: bool = True
     # Engine depth (docs/parity/d2-engine-depth.md).
     # Past the full run ceiling (wrap-up reserve spent), stop the run with no
     # further model call and record why. Only acts with AGENT_HIERARCHICAL_BUDGET.

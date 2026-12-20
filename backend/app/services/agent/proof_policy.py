@@ -512,10 +512,17 @@ def validate_proof(
                            or row.get("probe", {}).get("overrun") is not True
                            or int(row.get("probe", {}).get("readback_count") or 0) < 2
                            or int(row.get("probe", {}).get("successes") or 0) < 2
+                           # x1: the burst must have been released synchronized
+                           # (last-byte sync or an h2 single packet).
+                           or not isinstance(row.get("sync"), dict)
+                           or row["sync"].get("synchronized") is not True
+                           or row["sync"].get("mode") not in ("last_byte_h1",
+                                                              "h2_single_packet")
                            for row in (first, second))
                     # The two runs must use distinct nonce-bound canaries.
                     or first.get("probe", {}).get("canary") == second.get("probe", {}).get("canary")):
-                return False, "Independent sequential-vs-concurrent overrun proof is required"
+                return False, ("Independent sequential-vs-synchronized-burst overrun proof "
+                               "is required")
             return True, ""
         if kind == "scoped_browser_client":
             claim = candidate.vulnerability_class

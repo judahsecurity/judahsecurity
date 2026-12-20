@@ -72,7 +72,16 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 STATE_CHANGING_TOOLS = frozenset({
     "run_intruder_batch", "test_credential_spray", "execute_hydra", "execute_brutus",
     "mutate_captured_request",
+    # x1 (audit G12): a race burst is a write burst unless every slot is an
+    # explicit read; a scoped race always submits the approved action.
+    "test_race_condition", "scoped_race_assigned",
 })
+# x1: always mutating (ambiguous framing can carry a write past the front end).
+ALWAYS_MUTATING_TOOLS = frozenset({"test_request_smuggling"})
+# Tools whose own run starts from a baseline of the target (the smuggling
+# probe's witness GET, the scoped race probe's sequential control and
+# read-back): the lease applies, the baseline gate does not.
+SELF_BASELINED_TOOLS = frozenset({"test_request_smuggling", "scoped_race_assigned"})
 # Tools that can send any method; a mutation only when the method says so.
 _METHOD_TOOLS_PREFIXES = ("scoped_assessment_", "scoped_input_")
 _METHOD_TOOLS = frozenset({
@@ -318,6 +327,16 @@ def _methods(tool_name: str, args: dict) -> set[str]:
 
 def is_mutation(tool_name: str, args: Any) -> bool:
     args = args if isinstance(args, dict) else {}
+    if tool_name in ALWAYS_MUTATING_TOOLS:
+        return True
+    if tool_name == "send_raw_http":
+        # Every request line in the raw bytes (smuggled ones included) and
+        # the framing: a write method or ambiguous CL/TE framing is a mutation.
+        from app.services.agent.raw_wire import is_mutating_args
+
+        return is_mutating_args(args)
+    if tool_name == "test_race_condition" and not args.get("requests") and not args.get("method"):
+        return True  # the primary request defaults to POST
     methods = _methods(tool_name, args)
     if tool_name in STATE_CHANGING_TOOLS:
         # An explicit, all-safe method list (a GET captured request) is a read.
@@ -846,6 +865,8 @@ def baseline_refusal(manager: Any, tool_name: str, args: Any,
                      exemptions: Optional[list] = None) -> Optional[dict]:
     """A refusal when a mutation targets a host with no successful GET/HEAD yet."""
     if not leases_enabled() or not baseline_gate_enabled() or not is_mutation(tool_name, args):
+        return None
+    if tool_name in SELF_BASELINED_TOOLS:
         return None
     try:
         from app.services.agent.evidence_store import verification_run

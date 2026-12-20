@@ -2220,8 +2220,17 @@ async def extract_ssl_certificates(
         }
     
     # Extract SSL certificates
+    # x1: TLS connects go to addresses the organization's scope pinner judged
+    # (no metadata, loopback or uncovered private addresses).
+    from app.services.target_scope import OrgTargetScope, scope_pinner
+
+    try:
+        org_scope = OrgTargetScope.load(db, organization_id)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The organization's scope could not be read")
     ssl_service = get_ssl_certificate_service()
-    results = await ssl_service.extract_certificates_async(ips_to_scan, port=443)
+    results = await ssl_service.extract_certificates_async(
+        ips_to_scan, port=443, pinner=scope_pinner(org_scope, label="TLS certificate extraction"))
     
     # Collect all discovered domains
     all_domains_found = set()
