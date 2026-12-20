@@ -138,7 +138,9 @@ def render(warnings: List[Dict[str, Any]], env: Any = None, *, open_work: str = 
 def hunt_attempts(intents: Iterable[Any], facts: Iterable[Any]) -> List[Dict[str, Any]]:
     known = {getattr(f, "id", ""): f for f in facts}
     rows = []
-    finished = [i for i in intents if getattr(i, "status", "") in ("done", "failed")]
+    # x2 (T80): a task that ran into a target outage is neither progress nor waste.
+    finished = [i for i in intents if getattr(i, "status", "") in ("done", "failed")
+                and getattr(i, "verdict", "") != "target_unavailable"]
     finished.sort(key=lambda i: (getattr(i, "finished_at", 0) or 0))
     for intent in finished:
         positive = [known[f] for f in getattr(intent, "yields", []) or [] if f in known]

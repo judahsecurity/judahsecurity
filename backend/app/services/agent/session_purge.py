@@ -66,6 +66,7 @@ _REGISTRANTS = (
     "app.services.agent.mutation_leases",
     "app.services.agent.request_budget",
     "app.services.agent.egress_governor",
+    "app.services.agent.target_health",
     "app.services.agent.llm_chain",
     "app.services.agent.session_workspace",
     "app.services.agent.evidence_store",

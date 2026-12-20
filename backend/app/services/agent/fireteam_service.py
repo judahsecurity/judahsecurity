@@ -1466,6 +1466,10 @@ class SpecialistReport:
     facts: list[dict] = field(default_factory=list)
     # Key of this run's rows in agent_specialist_traces and its graph node.
     run_key: str = ""
+    # x2 (E95): structured debrief (worker_debrief.normalize): deltas,
+    # pivots, falsification attempts, mutation budget. Evidence ids are the
+    # specialist's own.
+    debrief: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -1518,6 +1522,17 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
     facts = payload.get("facts") or []
     if isinstance(facts, list):
         report.facts = [row for row in facts[:8] if isinstance(row, dict) and row.get("summary")]
+    if payload.get("debrief"):
+        try:
+            from app.services.agent.worker_debrief import mutations_from_calls, normalize
+
+            owned = {eid for call in (report.tool_calls or []) if call.success
+                     for eid in (call.evidence_ids or [])}
+            report.debrief = normalize(
+                payload.get("debrief"), known_evidence=lambda eid: eid in owned,
+                mutations_observed=mutations_from_calls(report.tool_calls or []))
+        except Exception:
+            logger.debug("specialist debrief skipped", exc_info=True)
 
 
 _MAX_LEADS = 5
@@ -2578,6 +2593,12 @@ async def _run_specialist_body(
             "and port. Every network request needs analyst approval and uses "
             "the shared request budget. Use only the listed tools."
         )
+    else:
+        # x2 (E95): falsification-first, bounded mutations, structured debrief.
+        from app.services.agent import worker_debrief as _debrief
+
+        if _debrief.enabled():
+            suffix += _debrief.prompt_guidance()
 
     memory_block = "None."
     org_id = None
@@ -3642,5 +3663,11 @@ def _merge_reports(mission: str, reports: list[SpecialistReport]) -> str:
                 lines.append(f"  * {kf}")
         if r.summary:
             lines.append(r.summary.strip())
+        if r.debrief:
+            # x2 (E95): deltas, falsification and unpursued pivots for the planner.
+            from app.services.agent.worker_debrief import lines as _debrief_lines
+
+            lines.append("- debrief:")
+            lines.extend(f"  * {row}" for row in _debrief_lines(r.debrief))
         lines.append("")
     return "\n".join(lines)

@@ -745,6 +745,13 @@ def _hunt_chain_leads(manager: Any, env: Any) -> str:
     return chain_perceptor.block_for_brain(brain, env)
 
 
+def _hunt_outage(url: str, start: float, end: float) -> str:
+    """``target_unavailable`` when ``url``'s host was down during [start, end] (x2, T80)."""
+    from app.services.agent import target_health
+
+    return target_health.outcome_during_outage(url, start=start, end=end)
+
+
 def _discovery_refusal(manager: Any, text: str) -> str:
     from app.services.agent.discovery_gate import refusal_for_claim
 
@@ -7479,6 +7486,56 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                         return True, reason
         return False, reason
 
+    def _retest_control_problem(self, controls, originals, bindings, retest_ids=()) -> str:
+        """Why the cited baseline refs are not a usable negative control ("" when one is).
+
+        A control is this run's HTTP exchange, not the proof request itself,
+        answered without a server error, whose response does not carry any
+        bound proof indicator, or (no indicator bound) does not look like the
+        reproduced response (x2, audit G9)."""
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.finding_retest import SIMILAR, _similarity
+
+        if not controls:
+            return "no evidence_refs with role baseline were cited"
+        indicators = [str(b.get("indicator") or "") for b in bindings
+                      if b.get("role") == "proof" and b.get("indicator")]
+
+        def response_of(evidence_id):
+            record = evidence_store(self).records.get(evidence_id) or {}
+            payload = record.get("payload") if isinstance(record, dict) else None
+            response = (payload or {}).get("response") if isinstance(payload, dict) else None
+            if record.get("kind") != "http_exchange" or not isinstance(response, dict):
+                return None
+            return response
+
+        def body_of(response):
+            return str(response.get("body") or response.get("body_preview") or "")
+
+        proof_bodies = [body_of(r) for r in (response_of(i) for i in retest_ids) if r]
+        reasons = []
+        for ref in controls:
+            response = response_of(ref["evidence_id"])
+            if response is None:
+                reasons.append(f"{ref['evidence_id']} is not an HTTP exchange from this run")
+                continue
+            if self._matches_original(ref["evidence_id"], originals)[0]:
+                reasons.append(f"{ref['evidence_id']} is the proof request itself")
+                continue
+            status = response.get("status")
+            if not isinstance(status, int) or status >= 500:
+                reasons.append(f"{ref['evidence_id']} got status {status}")
+                continue
+            body = body_of(response)
+            if any(ind in body for ind in indicators):
+                reasons.append(f"{ref['evidence_id']} shows the proof indicator too")
+                continue
+            if not indicators and any(_similarity(body, proof) >= SIMILAR for proof in proof_bodies):
+                reasons.append(f"{ref['evidence_id']} looks the same as the reproduced response")
+                continue
+            return ""
+        return "; ".join(reasons)[:400]
+
     async def record_finding_retest(self, finding_id: Any = None, verdict: str = "",
                                     summary: str = "", evidence_refs: Any = None,
                                     challenge: Any = None, **kwargs: Any) -> str:
@@ -7489,10 +7546,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         - fixed is accepted only when this run's latest replay_finding_proof
           for the finding returned fixed (original request no longer triggers,
           baseline control still works); its evidence is attached for you.
-        - reproduced is accepted when the latest replay returned reproduced, or
-          when evidence_refs cite a request from this run that is the original
-          proof request (same method, URL, query and body). A different payload
-          or endpoint is a new finding: create_finding(variant_of=<id>).
+        - reproduced is accepted when the latest replay returned reproduced
+          (its baseline control ran and did not show the signal), or when
+          evidence_refs cite a request from this run that is the original
+          proof request (same method, URL, query and body) AND a negative
+          control (role baseline: a normal request from this run whose
+          response does not show the proof signal). A different payload or
+          endpoint is a new finding: create_finding(variant_of=<id>).
         - inconclusive needs only the summary, stating what blocked the check
           (also the only verdict for a finding with no recorded proof).
         evidence_refs (optional): [{evidence_id, role, note}], roles retest,
@@ -7582,6 +7642,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                     f"({why}). A retest replays the recorded proof; if a different payload or "
                                     f"endpoint works, file it with create_finding(variant_of={fid}) and record "
                                     "this retest as inconclusive.")
+                    problem = self._retest_control_problem(
+                        [ref for ref in refs if ref["role"] == "baseline"], originals, bindings,
+                        [ref["evidence_id"] for ref in cited])
+                    if problem:
+                        db.rollback()
+                        return ("Error: reproduced from the original request needs a negative "
+                                f"control: {problem}. Send a normal request (the bound baseline or "
+                                "the same endpoint without the proof condition) in this run and cite "
+                                "it with role baseline; its response must not show the proof signal. "
+                                "Or use replay_finding_proof, which runs the control for you.")
                     basis = "original_request"
             if basis == "replay":
                 known = {ref["evidence_id"] for ref in refs}
@@ -12701,6 +12771,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         # Caido needs a selected project before it forwards anything; without
         # this check every exchange records Caido's own 500 page as the target's.
         await ensure_assessment_proxy_ready(url)
+        # x2 (T80): a host in an outage is paused (bounded wait, liveness probe)
+        # and the request fails as target_unavailable instead of being sent.
+        from app.services.agent import target_health as _target_health
+
+        await _target_health.gate(self, url)
+        _sent_url = url
         try:
             async with httpx.AsyncClient(
                 cookies=jar, follow_redirects=False, timeout=timeout,
@@ -12716,6 +12792,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 for hop in range(11):
                     if pilot is not None:
                         await pilot.acquire(str(req.url), req.method)
+                    _sent_url = str(req.url)
                     resp = await client.send(req, stream=max_response_bytes is not None)
                     governor_wait += float(resp.extensions.get("egress_wait_s") or 0.0)
                     if max_response_bytes is not None:
@@ -12744,6 +12821,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     nxt.headers.pop("cookie", None)
                     jar.set_cookie_header(nxt)
                     req = nxt
+        except httpx.TransportError as exc:
+            _target_health.observe_exception(_sent_url, exc)
+            raise
         except AssessmentProxyAnswered:
             # Nothing reached the target. A Caido restart drops its temporary
             # project, so set it up again and retry read-only requests once.
@@ -13472,7 +13552,36 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     or r["hypothesis_id"] != hypothesis_id
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
+            # x2 (T80): evidence recorded while the host was down is not a negative.
+            from app.services.agent import target_health
+
+            for r in rows:
+                url = str(r.get("target") or (r["payload"].get("request") or {}).get("url") or "")
+                if target_health.outcome_during_outage(url, at=r.get("created_at")):
+                    return json.dumps({
+                        "error": "target_unavailable: the cited evidence was recorded while the "
+                                 "target was in an outage, so it cannot kill the hypothesis. Keep "
+                                 "it open and re-test once the host answers again.",
+                        "outcome": "target_unavailable"})
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        if status == "killed":
+            # x2 (E96): an unqualified universal close ("not vulnerable", "no
+            # SQLi") is scoped to what was tried and stays reopenable with a
+            # reason alone.
+            from app.services.agent import negation_audit
+
+            if negation_audit.enabled():
+                hyp_now = next((h for h in brain.hypotheses
+                                if h.id == hypothesis_id or h.title == hypothesis_id), None)
+                text = close_reason or evidence or ""
+                audit = negation_audit.audit(
+                    f"{close_reason or ''} {evidence or ''}",
+                    target=getattr(hyp_now, "target", "") or "",
+                    parameter=getattr(hyp_now, "parameter", "") or "")
+                if text and audit.needs_scoping:
+                    close_reason = negation_audit.scoped_text(
+                        text, audit, target=getattr(hyp_now, "target", "") or "",
+                        parameter=getattr(hyp_now, "parameter", "") or "", limit=1000)
         try:
             hyp = _update(brain, hypothesis_id, status=status, evidence=evidence,
                           close_reason=close_reason, new_evidence=new_evidence,
@@ -14407,7 +14516,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             profile = get_specialist(intent.specialist)
             if profile is None:
                 return {"verdict": "blocked", "summary": "unknown specialist"}
-            mission = worker_mission(intent, engine.facts)
+            # x2 (E27 extension): same-host verified state facts and earlier
+            # work on this route (debriefs, negatives), bounded and framed.
+            from app.services.agent import worker_projection as _projection
+
+            stored_state = []
+            if _projection.enabled():
+                from app.services.agent.tools import get_tenant_context as _tenant
+
+                stored_state = await asyncio.to_thread(
+                    _projection.stored_state_facts, _tenant()[1], session_id,
+                    _projection.host_of(intent.target))
+            mission = worker_mission(intent, engine.facts, projection=_projection.projection(
+                intent, facts=list(engine.facts),
+                intents=list(getattr(engine, "prior_routes", []) or [])
+                + list(getattr(engine, "intents", []) or []),
+                stored=stored_state))
             from app.services.app_graph import graph_neighborhood
 
             around = graph_neighborhood(self, intent.target)
@@ -14451,6 +14575,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     "facts": list(getattr(report, "facts", []) or []),
                     "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
                     "leads": list(getattr(report, "leads", []) or []),
+                    "debrief": dict(getattr(report, "debrief", {}) or {}),
                     "new_candidates": len(new_candidates)}
 
         from app.services.agent.prior_findings import ensure_prior_findings
@@ -14524,6 +14649,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             # q2: passive traffic leads (T75/T76), host-scoped chain leads (E89).
             passive_leads=lambda: _hunt_passive_leads(self),
             chain_leads=lambda env: _hunt_chain_leads(self, env),
+            # x2: reassessment reads open coverage cells from the live brain;
+            # a task that ran during a target outage is target_unavailable.
+            brain=lambda: getattr(self, "_engagement_brain", None) or {},
+            outage=lambda url, start, end: _hunt_outage(url, start, end),
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -15390,6 +15519,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     "", coverage_cell_id
                 ):
                     raise ValueError("coverage cell does not match the cited evidence")
+            outage_outcome = ""
+            if status == "tested_clean":
+                # x2 (T80): a gateway/unavailable answer, or evidence recorded
+                # while the host was in an outage, is not a clean result.
+                from app.services.agent import target_health
+
+                ev_payload = evidence.get("payload") if isinstance(evidence.get("payload"), dict) else {}
+                ev_url = str(evidence.get("target")
+                             or (ev_payload.get("request") or {}).get("url") or path or "")
+                ev_status = ((ev_payload.get("response") or {}).get("status")
+                             if kind == "http_exchange" else ev_payload.get("status"))
+                outage_outcome = target_health.outcome_during_outage(
+                    ev_url, at=evidence.get("created_at"), status=ev_status)
+                if outage_outcome:
+                    status = "inconclusive"
+                    reason = (f"{outage_outcome}: the cited response (status {ev_status}) came "
+                              "from a target outage, so it is not a negative. "
+                              + (reason or ""))[:1000]
             row = record_surface_coverage(
                 brain,
                 method=method or "GET",
@@ -15416,14 +15563,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         except ValueError as exc:
             return json.dumps({"error": str(exc)}, indent=2)
         self._engagement_brain = brain.to_dict()
-        return json.dumps(
-            {
-                "row": row,
-                "coverage": coverage_progress(brain),
-                "engagement": self._brain_digest(),
-            },
-            indent=2,
-        )[:_tool_output_max_chars()]
+        out = {
+            "row": row,
+            "coverage": coverage_progress(brain),
+            "engagement": self._brain_digest(),
+        }
+        if outage_outcome:
+            out["outcome"] = outage_outcome
+            out["note"] = ("Recorded as inconclusive, not tested_clean: the target was "
+                           "unavailable. Re-test once it answers again.")
+        return json.dumps(out, indent=2)[:_tool_output_max_chars()]
 
     async def get_coverage(self) -> str:
         """Return inventory coverage (focus-area + takes_input denominator)."""

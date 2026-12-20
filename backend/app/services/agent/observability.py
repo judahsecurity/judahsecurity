@@ -140,51 +140,123 @@ def _bare_model_name(model: str) -> str:
 
 
 # Org LLM profile prices (USD per Mtok), registered when a profile model is
-# built so per-run accounting that only knows the model name uses them too.
-# Keys: "profile:<id>" and the bare model name (last registration wins).
-_CUSTOM_PRICING: Dict[str, Dict[str, float]] = {}
+# built. Keyed by (organization id, profile id) only: never by the bare model
+# name, which every tenant shares, so one organization's profile prices can
+# never change another organization's metered cost or budget (x2, audit
+# security 2). Lookups must name the organization; without one, or for a
+# label that is not ``profile:<id>:...``, the built-in table applies.
+_CUSTOM_PRICING: Dict[tuple, Dict[str, float]] = {}
+_CUSTOM_PRICING_MAX = 4096
+
+
+def _clean_prices(prices: Optional[Dict[str, Any]]) -> Optional[Dict[str, float]]:
+    if not isinstance(prices, dict):
+        return None
+    clean: Dict[str, float] = {}
+    for key in ("input", "output", "cache_read", "cache_write"):
+        value = prices.get(key)
+        if value is None:
+            continue
+        try:
+            clean[key] = float(value)
+        except (TypeError, ValueError):
+            return None
+    if "input" not in clean or "output" not in clean:
+        return None
+    return clean
+
+
+def _org_key(organization_id: Any) -> Optional[int]:
+    try:
+        return int(organization_id) if organization_id is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def register_model_pricing(model: str, prices: Optional[Dict[str, float]],
-                           profile_id: Optional[int] = None) -> None:
-    if not prices:
+                           profile_id: Optional[int] = None,
+                           organization_id: Optional[int] = None) -> None:
+    """Remember a profile's prices for its own organization.
+
+    ``model`` is accepted for compatibility and ignored: prices are never
+    keyed by model name. Without both a profile id and an organization id
+    nothing is registered."""
+    clean = _clean_prices(prices)
+    org = _org_key(organization_id)
+    if clean is None or profile_id is None or org is None:
         return
-    clean = {k: float(v) for k, v in prices.items()
-             if k in ("input", "output", "cache_read", "cache_write") and v is not None}
-    if "input" not in clean or "output" not in clean:
-        return
-    if profile_id is not None:
-        _CUSTOM_PRICING[f"profile:{int(profile_id)}"] = clean
-    if model:
-        _CUSTOM_PRICING[_bare_model_name(model)] = clean
+    if len(_CUSTOM_PRICING) >= _CUSTOM_PRICING_MAX:
+        _CUSTOM_PRICING.pop(next(iter(_CUSTOM_PRICING)))
+    _CUSTOM_PRICING[(org, int(profile_id))] = clean
 
 
-def custom_pricing_for(model: str) -> Optional[Dict[str, float]]:
-    model = model or ""
-    if model.startswith("profile:"):
-        pid = model.split(":", 2)[1]
-        if f"profile:{pid}" in _CUSTOM_PRICING:
-            return _CUSTOM_PRICING[f"profile:{pid}"]
-    return _CUSTOM_PRICING.get(_bare_model_name(model))
+def _profile_id_of(label: str) -> Optional[int]:
+    prefix, sep, rest = (label or "").partition(":")
+    if not sep or prefix.strip().lower() != "profile":
+        return None
+    pid = rest.split(":", 1)[0]
+    return int(pid) if pid.isdigit() else None
+
+
+def custom_pricing_for(model: str, organization_id: Optional[int] = None
+                       ) -> Optional[Dict[str, float]]:
+    """Registered prices for a ``profile:<id>:<model>`` label of this organization."""
+    org = _org_key(organization_id)
+    pid = _profile_id_of(model or "")
+    if org is None or pid is None:
+        return None
+    return _CUSTOM_PRICING.get((org, pid))
 
 
 def clear_custom_pricing() -> None:
     _CUSTOM_PRICING.clear()
 
 
+# Key under which the router stamps the serving chain member's prices on a
+# response message (model_router.ResilientFallbackChatModel), so accounting
+# that only holds the response prices the call with the profile that served it.
+RESPONSE_PRICING_KEY = "prowl_llm_pricing"
+
+
+def pricing_from_response(response: Any) -> Optional[Dict[str, float]]:
+    """Prices the router stamped on ``response`` for the member that served it."""
+    meta = getattr(response, "response_metadata", None)
+    if not isinstance(meta, dict):
+        return None
+    stamp = meta.get(RESPONSE_PRICING_KEY)
+    if not isinstance(stamp, dict):
+        return None
+    return _clean_prices(stamp.get("prices"))
+
+
+def pricing_from_llm(llm: Any) -> Optional[Dict[str, float]]:
+    """Prices of a router chain's primary member (its org's own profile), if any."""
+    for _ in range(3):
+        meta = getattr(llm, "member_meta", None)
+        if isinstance(meta, list) and meta and isinstance(meta[0], dict):
+            return _clean_prices(meta[0].get("prices"))
+        inner = getattr(llm, "primary", None)
+        if inner is None or inner is llm:
+            break
+        llm = inner
+    return None
+
+
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
                       cache_read_tokens: int = 0, cache_write_tokens: int = 0,
-                      prices: Optional[Dict[str, float]] = None) -> float:
+                      prices: Optional[Dict[str, float]] = None,
+                      organization_id: Optional[int] = None) -> float:
     """Cost estimate. Cache tokens are part of ``input_tokens``; cache reads bill
     at 10% of input on Anthropic (50% assumed elsewhere) and Anthropic cache
     writes at 125%.
 
     ``prices`` (USD per Mtok: ``input``, ``output`` and optional absolute
     ``cache_read`` / ``cache_write``) overrides the table, e.g. an org LLM
-    profile's prices. Without it a registered profile price for ``model`` is
-    used before the built-in table.
+    profile's prices. Without it, a ``profile:<id>:...`` label registered by
+    ``organization_id`` uses that profile's prices; anything else uses the
+    built-in table (never another organization's prices).
     """
-    custom = prices or custom_pricing_for(model)
+    custom = _clean_prices(prices) or custom_pricing_for(model, organization_id)
     if custom and "input" in custom and "output" in custom:
         claude = "claude" in _bare_model_name(model)
         cache_read = max(0, min(int(cache_read_tokens or 0), input_tokens))
@@ -240,16 +312,24 @@ def record_llm_usage(
     *,
     task: str = "",
     model: str = "",
+    prices: Optional[Dict[str, float]] = None,
+    organization_id: Optional[int] = None,
 ) -> Dict[str, int]:
-    """Accumulate usage onto a mutable dict (agent state or orchestrator bucket)."""
+    """Accumulate usage onto a mutable dict (agent state or orchestrator bucket).
+
+    Pricing order: explicit ``prices``, the prices the router stamped on the
+    response for the chain member that served it, the caller organization's
+    registered profile, then the built-in table."""
     usage = usage_from_llm_response(response)
+    prices = _clean_prices(prices) or pricing_from_response(response)
     totals = bucket.get("token_usage") or empty_token_usage()
     totals["input_tokens"] = int(totals.get("input_tokens") or 0) + usage["input_tokens"]
     totals["output_tokens"] = int(totals.get("output_tokens") or 0) + usage["output_tokens"]
     totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
     call_cost = estimate_cost_usd(model, usage["input_tokens"], usage["output_tokens"],
                                   usage.get("cache_read_tokens", 0),
-                                  usage.get("cache_write_tokens", 0))
+                                  usage.get("cache_write_tokens", 0),
+                                  prices=prices, organization_id=organization_id)
     totals["cache_read_tokens"] = (int(totals.get("cache_read_tokens") or 0)
                                    + int(usage.get("cache_read_tokens") or 0))
     totals["cache_write_tokens"] = (int(totals.get("cache_write_tokens") or 0)

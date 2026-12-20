@@ -211,10 +211,28 @@ async def test_run_replay_needs_a_working_control_before_fixed():
     report = await run_replay(_bindings(PROOF, CONTROL), send)
     assert report.verdict == "inconclusive" and "control also fails" in report.reason
 
-    # Reproduced does not need the control.
-    send, calls = _sender({"https://app.test/orders/7": (200, "order 7 of bob")})
+    # x2 (G9): reproduced runs the negative control too.
+    reproduced = {"https://app.test/orders/7": (200, "order 7 of bob")}
+    send, calls = _sender({**reproduced, "https://app.test/orders/mine": (200, "your orders")})
     report = await run_replay(_bindings(PROOF, CONTROL), send)
-    assert report.verdict == "reproduced" and len(calls) == 1
+    assert report.verdict == "reproduced" and len(calls) == 2
+    assert report.controls[0]["verdict"] == "passed"
+
+    # Without a bound control a reproduction is inconclusive.
+    send, calls = _sender(reproduced)
+    report = await run_replay(_bindings(PROOF), send)
+    assert report.verdict == "inconclusive" and "no replayable baseline control" in report.reason
+
+    # A control that also shows the indicator (static page): inconclusive.
+    send, _ = _sender({**reproduced, "https://app.test/orders/mine": (200, "all orders of bob")})
+    report = await run_replay(_bindings(PROOF, CONTROL), send)
+    assert report.verdict == "inconclusive" and "so does the baseline control" in report.reason
+    assert report.controls[0]["verdict"] == "failed"
+
+    # A control that fails (outage, logged out): inconclusive.
+    send, _ = _sender({**reproduced, "https://app.test/orders/mine": (503, "down")})
+    report = await run_replay(_bindings(PROOF, CONTROL), send)
+    assert report.verdict == "inconclusive" and "baseline control failed" in report.reason
 
     # A sender that refuses (missing identity, out of scope) leaves it inconclusive.
     send, _ = _sender({"https://app.test/orders/7": {"skip": "needs test identity 'alice'"}})
@@ -426,6 +444,8 @@ async def test_reproduced_must_be_the_original_request(org_db, monkeypatch):
     await manager.get_finding_retest_context(finding_id=12)
     await _fake_by_url(manager, store, monkeypatch, {
         "https://app.test/orders/8": (200, "order 8 of carol"),
+        "https://app.test/orders/mine": (200, "your orders"),
+        "https://app.test/orders/7?static=1": (200, "order 7 of bob"),
         "https://app.test/orders/7": (200, "order 7 of bob")})
 
     # A different endpoint that works is a variant, not this finding.
@@ -440,9 +460,32 @@ async def test_reproduced_must_be_the_original_request(org_db, monkeypatch):
 
     same = await manager._http_exchange("GET", "https://app.test/orders/7")
     remember(manager, same["evidence_id"], raw_request("GET", "https://app.test/orders/7", {}, ""))
+    # x2 (G9): without a negative control the reproduction is refused.
+    out = await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="GET /orders/7 still returns bob's order",
+        evidence_refs=[{"evidence_id": same["evidence_id"], "role": "retest"}], challenge=CHALLENGE)
+    assert "negative control" in out and "no evidence_refs with role baseline" in out
+    # The proof request itself is not a control.
+    out = await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="GET /orders/7 still returns bob's order",
+        evidence_refs=[{"evidence_id": same["evidence_id"], "role": "retest"},
+                       {"evidence_id": same["evidence_id"], "role": "baseline"}],
+        challenge=CHALLENGE)
+    assert "negative control" in out
+    # A control that does not differ from the proof (carries "of bob") is refused.
+    control = await manager._http_exchange("GET", "https://app.test/orders/7?static=1")
+    out = await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="GET /orders/7 still returns bob's order",
+        evidence_refs=[{"evidence_id": same["evidence_id"], "role": "retest"},
+                       {"evidence_id": control["evidence_id"], "role": "baseline"}],
+        challenge=CHALLENGE)
+    assert "looks the same as the reproduced response" in out
+    clean = await manager._http_exchange("GET", "https://app.test/orders/mine")
     saved = json.loads(await manager.record_finding_retest(
         finding_id=12, verdict="reproduced", summary="GET /orders/7 still returns bob's order",
-        evidence_refs=[{"evidence_id": same["evidence_id"], "role": "retest"}], challenge=CHALLENGE))
+        evidence_refs=[{"evidence_id": same["evidence_id"], "role": "retest"},
+                       {"evidence_id": clean["evidence_id"], "role": "baseline"}],
+        challenge=CHALLENGE))
     assert saved["recorded"] and saved["basis"] == "original_request"
 
 

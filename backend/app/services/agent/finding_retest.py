@@ -290,7 +290,10 @@ class ReplayReport:
 Sender = Callable[[ReplayPlan], Awaitable[Mapping[str, Any]]]
 
 
-async def _send_all(plans: List[ReplayPlan], send: Sender, judge: Callable) -> List[Dict[str, Any]]:
+async def _send_all(plans: List[ReplayPlan], send: Sender, judge: Callable,
+                    bodies: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Send each plan; with ``bodies`` the fresh response bodies are collected
+    alongside (never put in the report)."""
     out: List[Dict[str, Any]] = []
     for plan in plans:
         base = {"method": plan.method, "url": plan.url, "identity": plan.identity, "exact": plan.faithful}
@@ -311,7 +314,20 @@ async def _send_all(plans: List[ReplayPlan], send: Sender, judge: Callable) -> L
             result = judge(plan, got.get("status"), str(got.get("body") or ""))
         result.evidence_id = str(got.get("evidence_id") or "")
         out.append({**base, **asdict(result)})
+        if bodies is not None:
+            bodies.append(str(got.get("body") or ""))
     return out
+
+
+def control_shows_proof(plan: ReplayPlan, proof_body: str, control_body: str) -> bool:
+    """True when the negative control carries the same signal as the proof.
+
+    With an indicator: the control contains it too (a static page or shared
+    template that always shows it). Without one: the control looks as much
+    like the reproduced proof response as a reproduction would."""
+    if plan.indicator:
+        return plan.indicator in (control_body or "")
+    return _similarity(control_body, proof_body) >= SIMILAR
 
 
 async def run_replay(bindings: List[Mapping[str, Any]], send: Sender, *,
@@ -322,12 +338,14 @@ async def run_replay(bindings: List[Mapping[str, Any]], send: Sender, *,
         return ReplayReport("inconclusive",
                             "no recorded HTTP proof is bound to this finding, so there is nothing to "
                             "replay; it was filed before proof capture or without a proof request")
-    proof_results = await _send_all(proofs, send, judge_replay)
+    proof_bodies: List[str] = []
+    proof_results = await _send_all(proofs, send, judge_replay, proof_bodies)
     verdicts = [r["verdict"] for r in proof_results]
     if "reproduced" in verdicts:
-        hit = next(r for r in proof_results if r["verdict"] == "reproduced")
-        return ReplayReport("reproduced", f"the original request reproduced the issue: {hit['reason']}",
-                            proof_results)
+        index = verdicts.index("reproduced")
+        hit, hit_plan = proof_results[index], proofs[index]
+        return await _confirm_reproduced(bindings, send, unseal, hit, hit_plan,
+                                         proof_bodies[index], proof_results)
     if not verdicts or any(v != "fixed" for v in verdicts):
         why = "; ".join(sorted({r["reason"] for r in proof_results if r["verdict"] != "fixed"}))
         return ReplayReport("inconclusive", why or "no proof request could be replayed", proof_results)
@@ -346,6 +364,47 @@ async def run_replay(bindings: List[Mapping[str, Any]], send: Sender, *,
                             "evidence of a fix", proof_results, control_results)
     return ReplayReport("fixed", "the original request no longer triggers and the baseline control "
                                  "still works", proof_results, control_results)
+
+
+async def _confirm_reproduced(bindings, send: Sender, unseal: Any, hit: Dict[str, Any],
+                              hit_plan: ReplayPlan, hit_body: str,
+                              proof_results: List[Dict[str, Any]]) -> ReplayReport:
+    """A reproduction counts only against a negative control (x2, audit G9).
+
+    The bound baseline (a normal request) is resent: it must still behave as
+    it did, and its response must NOT carry the proof's signal. Otherwise a
+    page that always shows the indicator, or an error page that looks like
+    the proof, would read as reproduced."""
+    controls = plan_controls(bindings, unseal=unseal)
+    if not [c for c in controls if not c.skip_reason]:
+        why = "; ".join(c.skip_reason for c in controls if c.skip_reason)[:300]
+        return ReplayReport(
+            "inconclusive",
+            "the original request shows the proof signal again, but no replayable baseline control "
+            "is bound, so a page that always carries the signal cannot be ruled out"
+            + (f" ({why})" if why else ""), proof_results)
+    control_bodies: List[str] = []
+    control_results = await _send_all(controls, send, judge_control, control_bodies)
+    passed = [(r, b) for r, b in zip(control_results, control_bodies) if r["verdict"] == "passed"]
+    if not passed:
+        failed = "; ".join(r["reason"] for r in control_results if r["verdict"] != "passed")[:400]
+        return ReplayReport(
+            "inconclusive",
+            f"the original request shows the proof signal again, but the baseline control failed "
+            f"({failed}), so the reproduction is not separated from the environment",
+            proof_results, control_results)
+    echoed = [r for r, body in passed if control_shows_proof(hit_plan, hit_body, body)]
+    if len(echoed) == len(passed):
+        for row in echoed:
+            row["verdict"] = "failed"
+            row["reason"] = "the control response carries the same signal as the proof"
+        return ReplayReport(
+            "inconclusive",
+            "the original request shows the proof signal again, but so does the baseline control, "
+            "so the signal does not depend on the proof request", proof_results, control_results)
+    return ReplayReport("reproduced",
+                        f"the original request reproduced the issue ({hit['reason']}) and the "
+                        "baseline control does not show it", proof_results, control_results)
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -411,6 +470,7 @@ __all__ = [
     "ReplayReport",
     "ReplayResult",
     "RetestOutcome",
+    "control_shows_proof",
     "judge_control",
     "judge_replay",
     "plan_controls",

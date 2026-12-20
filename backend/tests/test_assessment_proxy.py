@@ -31,7 +31,8 @@ def test_proxy_is_disabled_without_explicit_configuration(monkeypatch):
     hooks = options.pop("event_hooks", {})
     assert options == {"verify": True, "trust_env": False}
     # Only the created-records hook; no proxy-error hook without a proxy.
-    assert [hook.__name__ for hook in hooks.get("response", [])] == ["_record_write_response"]
+    assert [hook.__name__ for hook in hooks.get("response", [])] == [
+        "_record_write_response", "httpx_response_hook"]
     assert assessment_browser_proxy() is None
     assert "proxy" not in launch_options()
     handlers = assessment_urllib_handlers()

@@ -44,6 +44,9 @@ ARTEX_PROFILE_FLAGS = (
     # how bugs are proven
     "AGENT_PROOF_PACKET", "AGENT_CONSTANT_RESPONSE_GATE", "AGENT_PROOF_INDICATOR_STRICT",
     "AGENT_PUBLISH_RECHECK", "AGENT_VERIFY_LOW_FINDINGS",
+    # engine health (x2)
+    "AGENT_TARGET_HEALTH", "AGENT_WORKER_DEBRIEF", "AGENT_NEGATION_AUDIT",
+    "AGENT_WORKER_STATE_PROJECTION",
 )
 # Non-boolean settings the profile needs (lessons must be injected for
 # AGENT_LESSONS_SPECIALISTS to change specialist prompts).
@@ -1038,6 +1041,32 @@ class Settings(BaseSettings):
     # Advice only: it never stops the run.
     AGENT_STAGNATION_WARNING: bool = True
     AGENT_STAGNATION_HOST_ATTEMPTS: int = 6
+    # x2 (E90 extension): planner-only reassessment advice on route+class
+    # fixation and shallow switching (reassessment.py). Advice only.
+    AGENT_PLANNER_REASSESSMENT: bool = True
+    # x2 (T80): per-host outage detection over the run's own traffic
+    # (target_health.py). After AGENT_TARGET_OUTAGE_THRESHOLD consecutive
+    # gateway/transport failures on 2+ routes of a host that answered before,
+    # the planner is warned, a light in-scope GET / liveness probe runs and
+    # work on that host (not the run) pauses until it answers again, waiting at
+    # most AGENT_TARGET_OUTAGE_WAIT_SECONDS per request. Results from the
+    # outage are recorded as target_unavailable, never as negatives.
+    AGENT_TARGET_HEALTH: bool = False
+    AGENT_TARGET_OUTAGE_THRESHOLD: int = 15
+    AGENT_TARGET_OUTAGE_PROBE_SECONDS: float = 15.0
+    AGENT_TARGET_OUTAGE_WAIT_SECONDS: float = 60.0
+    # x2 (E95): hunt and fireteam workers end with a structured debrief
+    # (observed deltas, adjacent pivots, falsification attempted, remaining
+    # mutation budget) that feeds the planner and the next worker.
+    AGENT_WORKER_DEBRIEF: bool = False
+    AGENT_WORKER_MUTATION_BUDGET: int = 3
+    # x2 (E96): audit universal negative claims on state writes (hunt facts,
+    # record_fact, hypothesis kills, debriefs): unqualified ones are scoped to
+    # what was tested and kept re-checkable (negation_audit.py).
+    AGENT_NEGATION_AUDIT: bool = False
+    # x2 (E27 extension): worker missions also carry same-host verified state
+    # facts and prior debriefs/negatives for the same route (bounded, framed).
+    AGENT_WORKER_STATE_PROJECTION: bool = False
     # h1: compact planner control-state view. The commander's turn keeps
     # goals, queue state, frontier counts, findings, coverage, guard state and
     # the blind-spot block, and drops historical lists (facts, proven

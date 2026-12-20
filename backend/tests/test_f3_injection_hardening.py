@@ -197,8 +197,10 @@ def test_negative_without_evidence_is_inferred_and_exhaustion_needs_discovery():
     weak = engine.add_fact(summary="not injectable", source="task", negative=True,
                            confidence="observed")
     assert weak.confidence == "inferred"
+    # x2 (E96): a scoped negative (input named) keeps observed provenance.
     strong = engine.add_fact(summary="not injectable with A,B", source="task", negative=True,
-                             confidence="observed", evidence_ids=["e1"])
+                             confidence="observed", evidence_ids=["e1"],
+                             target="https://t.test/s", parameter="q")
     assert strong.confidence == "observed"
     claim = engine.add_fact(summary="route space exhausted", source="task", negative=True,
                             confidence="observed", evidence_ids=["e2"])

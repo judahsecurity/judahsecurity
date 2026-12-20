@@ -141,9 +141,13 @@ def test_cost_with_custom_prices():
 
 def test_registered_profile_price_feeds_estimate():
     builtin = estimate_cost_usd("gpt-4o", 1_000_000, 0)
-    register_model_pricing("gpt-4o", {"input": 1.0, "output": 1.0}, profile_id=9)
-    assert estimate_cost_usd("profile:9:gpt-4o", 1_000_000, 0) == pytest.approx(1.0)
-    assert estimate_cost_usd("openai:gpt-4o", 1_000_000, 0) == pytest.approx(1.0)
+    register_model_pricing("gpt-4o", {"input": 1.0, "output": 1.0}, profile_id=9,
+                           organization_id=3)
+    assert estimate_cost_usd("profile:9:gpt-4o", 1_000_000, 0,
+                             organization_id=3) == pytest.approx(1.0)
+    # x2: never keyed by the bare model name, never served to another org.
+    assert estimate_cost_usd("openai:gpt-4o", 1_000_000, 0) == builtin
+    assert estimate_cost_usd("profile:9:gpt-4o", 1_000_000, 0, organization_id=4) == builtin
     clear_custom_pricing()
     assert estimate_cost_usd("gpt-4o", 1_000_000, 0) == builtin
 
@@ -385,7 +389,12 @@ def test_task_models_profile_reference_builds_profile_model(maker):
         llm = model_router.get_llm_for_task(db, 1, "reasoning", agent_config=cfg)
         assert llm.primary_label == f"profile:{p.id}:gpt-test"
         assert isinstance(llm.primary, ChatOpenAI) and llm.member_meta[0]["profile_id"] == p.id
-        assert estimate_cost_usd("gpt-test", 1_000_000, 0) == pytest.approx(1.5)
+        # x2: profile prices are org-scoped, never keyed by the bare model name.
+        assert estimate_cost_usd(llm.primary_label, 1_000_000, 0,
+                                 organization_id=1) == pytest.approx(1.5)
+        assert estimate_cost_usd("gpt-test", 1_000_000, 0) == pytest.approx(3.0)
+        assert estimate_cost_usd(llm.primary_label, 1_000_000, 0,
+                                 organization_id=2) == pytest.approx(3.0)
         # Another org's profile id is never used.
         other = model_router.get_llm_for_task(db, 1, "report", agent_config=cfg)
         assert not str(getattr(other, "primary_label", "")).startswith("profile:")
