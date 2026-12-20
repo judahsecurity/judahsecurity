@@ -85,6 +85,8 @@ Rules:
   runs as soon as step 1 records a positive fact (which it then receives), and is
   dropped if step 1 ends with nothing. New tasks get ids in order starting at
   {next_id}, so a chain can be sent in one round. Independent inputs run in parallel.
+- Run goals marked [x] are proven: spend tasks on the open ones. Code closes a goal when
+  the verifier confirms a finding with recorded evidence; you cannot close one.
 - At most {max_intents} new tasks. Zero tasks is valid when every direction is covered or
   the next step waits on a running task. Set "done": true only when the remaining facts
   are exhausted.
@@ -109,7 +111,7 @@ Your to-do list from earlier rounds:
 
 Current state:
 {overview}
-{rejected}
+{rejected}{goals}
 Goal (restated last; every task must serve it): {objective}
 """
 
@@ -653,6 +655,7 @@ class HuntEngine:
         confirmed: Optional[Callable[[], List[Dict[str, str]]]] = None,
         linger_seconds: float = 0.0,
         prior: Optional[Dict[str, Any]] = None,
+        goals: Optional[Callable[[], Dict[str, Any]]] = None,
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -708,6 +711,10 @@ class HuntEngine:
         # Finished routes from earlier hunts in this run (see load_prior).
         self.prior_routes: List[Intent] = []
         self.load_prior(prior)
+        # Run goals (run_goals.py): {"text": str, "all_met": bool}. The hunt
+        # stops once every goal is met by proof, like an ARTEX task.
+        self._goals = goals
+        self.goal_state: Dict[str, Any] = {}
 
     # -- facts ----------------------------------------------------------------
     def add_fact(self, *, summary: str, source: str, confidence: str = "observed",
@@ -877,8 +884,21 @@ class HuntEngine:
             facts=self._facts_view(), todo=self._todo_view(),
             next_id=f"T{len(self.intents) + 1}",
             overview=self._overview(self.prior_routes[-10:] + self.intents),
-            rejected=self._rejected_view(),
+            rejected=self._rejected_view(), goals=self._goals_view(),
         )
+
+    def _poll_goals(self) -> Dict[str, Any]:
+        if self._goals is None:
+            return {}
+        try:
+            self.goal_state = dict(self._goals() or {})
+        except Exception:
+            logger.debug("run goal evaluation failed", exc_info=True)
+        return self.goal_state
+
+    def _goals_view(self) -> str:
+        text = str(self._poll_goals().get("text") or "")
+        return f"\n{text}" if text else ""
 
     def _rejected_view(self) -> str:
         """Last round's rejected tasks, and the recovery note, for the planner.
@@ -1147,6 +1167,8 @@ class HuntEngine:
             return stop if isinstance(stop, str) else "stopped"
         if self._out_of_time():
             return "deadline"
+        if self._goals is not None and self._poll_goals().get("all_met"):
+            return "goals_met"
         return ""
 
     async def _planner_loop(self) -> None:
@@ -1294,6 +1316,7 @@ class HuntEngine:
             "lease_waits": self.lease_waits,
             "negations_scoped": self.negations_scoped,
             "steers": self.steers,
+            "goals": self.goal_state.get("progress") or {},
             "elapsed_seconds": round(elapsed, 1),
         }
 
@@ -1313,6 +1336,13 @@ def format_summary(summary: Dict[str, Any]) -> str:
     if summary["rejected"]:
         lines.append(f"Rejected planner tasks: {len(summary['rejected'])} "
                      f"({'; '.join(r['reason'] for r in summary['rejected'][:5])}).")
+    goals = summary.get("goals") or {}
+    if goals.get("total"):
+        lines.append(f"Run goals met by proof: {goals.get('met', 0)}/{goals['total']}.")
+        for goal in goals.get("goals") or []:
+            if goal.get("status") != "met" and goal.get("unbound"):
+                lines.append(f"- {goal['id']}: confirmed without evidence recorded in this run "
+                             f"({', '.join(goal['unbound'][:3])}); bind the proof request.")
     lines.append("Workers submit candidates only; the independent verifier decides true or "
                  "false positive before anything is published.")
     return "\n".join(lines)

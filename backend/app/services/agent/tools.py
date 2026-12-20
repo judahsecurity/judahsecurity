@@ -13387,6 +13387,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             return {"success": False, "error": f"hunt_{early_stop}",
                     "output": f"The hunt cannot start: {early_stop.replace('_', ' ')} reached."}
 
+        from app.services.agent import run_goals
+
+        goals_mode = run_goals.mode(settings)
+
+        def _goals() -> Dict[str, Any]:
+            # Code closes goals from confirmed candidates with evidence this
+            # run recorded; the planner only sees the result.
+            brain_live = getattr(self, "_engagement_brain", None)
+            goals = run_goals.update_brain(
+                brain_live, _known_evidence,
+                str(getattr(settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"))
+            return {"text": run_goals.progress_text(goals), "all_met": run_goals.all_met(goals),
+                    "progress": run_goals.progress(goals)}
+
         engine = HuntEngine(
             plan=_plan, run_worker=_run_worker, overview=_overview, in_scope=_in_scope,
             specialists=specialists, scope_label=active_target,
@@ -13404,6 +13418,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
+            goals=None if goals_mode == "off" else _goals,
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -13449,6 +13464,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             count_gate_event(brain_after, "host_lease_waits",
                              int(summary.get("lease_waits") or 0))
             count_gate_event(brain_after, "planner_steers", int(summary.get("steers") or 0))
+            if goals_mode != "off":
+                # Inline verification may have confirmed more after the hunt.
+                summary["goals"] = _goals()["progress"]
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,

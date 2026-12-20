@@ -435,3 +435,39 @@ suites pass.
 | 6 Prompt items | S | — |
 
 Phases 1–3 change what Prowl believes. Re-run the scorecard after each one.
+
+## ARTEX v0.7.2 end-to-end run: what it showed that Prowl lacked
+
+A public write-up ran ARTEX v0.7.2 with DeepSeek V4 Pro against Juice Shop 20.5.0. The run
+ended "done" with all five task goals met by proof in 13 minutes, for about $0.49. Compared
+with Prowl:
+
+| # | ARTEX | Prowl | State |
+|---|---|---|---|
+| A1 | Task goals from a template; the task is done when every goal is met by proof | One objective sentence restated in prompts | **done**: `run_goals.py` |
+| A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | open |
+| A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | open |
+| A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | open |
+| A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | open |
+| A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | open |
+
+### A1: run goals (`backend/app/services/agent/run_goals.py`)
+
+- The `web` template has five goals: authentication bypass or session forgery, access to
+  another user's data, server-side injection, client-side execution or redirection, and
+  sensitive data exposure. Each lists the `PROOFS_BY_CLASS` classes that satisfy it. Hygiene
+  classes and `known_cve` close none.
+- Code closes a goal, never the model. A goal is met only by a candidate the verifier marked
+  `confirmed` that cites an evidence_id in this run's evidence store (ARTEX bench-v2 rule R2).
+  A confirmed candidate without in-run evidence is listed as `unbound` on the goal and in the
+  hunt summary, so the gap between found and counted shows.
+- Saved as `engagement_brain["run_goals"]`; shown to the hunt planner before the goal anchor.
+- `AGENT_RUN_GOALS`:
+  - `off`
+  - `track` (default): evaluate, show the planner, and stop the hunt with
+    `stop_reason=goals_met` once all goals are met.
+  - `enforce`: also lets `complete` pass the tester-loop and methodology gates when every goal
+    is met. The background-execution block still applies.
+- `AGENT_RUN_GOAL_TEMPLATE` selects the template (`web`).
+- Not done: operator-supplied goals per run (API/UI), and showing goal progress in the UI.
+  Unmeasured, like everything else here, until Phase 0 runs.

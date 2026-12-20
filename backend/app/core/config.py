@@ -474,6 +474,12 @@ class Settings(BaseSettings):
     AGENT_FINAL_VERIFY_SPEND_SHARE: float = 0.1
     # Verify hunt candidates while the hunt runs (not only after it ends).
     AGENT_HUNT_VERIFY_INLINE: bool = True
+    # Run goals that close only on proof (run_goals.py, after ARTEX's task
+    # goals): off | track (evaluate, show the planner, stop the hunt once all
+    # are met) | enforce (also: all goals met lets the run complete past the
+    # methodology gate).
+    AGENT_RUN_GOALS: str = "track"
+    AGENT_RUN_GOAL_TEMPLATE: str = "web"
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets
     # its turn (it also yields after two batches); batches resume afterwards.
