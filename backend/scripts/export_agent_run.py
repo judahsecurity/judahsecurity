@@ -152,11 +152,21 @@ def _cost_summary(snapshot: Dict[str, Any], brain: Dict[str, Any],
                     if c.get("verified_at"))
         if s is not None and s >= 0
     ) if started else []
+    requests = snapshot.get("target_requests") if isinstance(snapshot.get("target_requests"), dict) else {}
+    used = requests.get("used")
+    try:
+        used = int(used) if used is not None else None
+    except (TypeError, ValueError):
+        used = None
     return {
         "spend_usd": spend,
         "confirmed": len(confirmed),
         "usd_per_confirmed": round(spend / len(confirmed), 4) if spend and confirmed else None,
         "seconds_to_first_confirmed": to_confirm[0] if to_confirm else None,
+        # Only runs with a request ceiling count what they sent.
+        "requests_used": used,
+        "requests_refused": requests.get("refused"),
+        "requests_per_confirmed": round(used / len(confirmed), 1) if used and confirmed else None,
     }
 
 
@@ -172,6 +182,10 @@ def _gate_summary(brain: Dict[str, Any]) -> Dict[str, Any]:
         "blindspots_open": sum(1 for h in hypotheses
                                if h.get("status") == "killed" and h.get("untested_dimensions")),
         "passive_leads": dict(Counter(str(h.get("status") or "open") for h in passive)),
+        # specialist:tool -> calls refused because the profile lacks the tool.
+        "tool_gaps": dict(sorted(
+            ((str(k), int(v or 0)) for k, v in (brain.get("tool_gaps") or {}).items()),
+            key=lambda item: -item[1])) if isinstance(brain.get("tool_gaps"), dict) else {},
     }
 
 

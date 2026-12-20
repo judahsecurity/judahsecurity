@@ -129,10 +129,36 @@ def test_export_prices_the_run_and_counts_gates():
     }
     cost = _cost_summary({"reported_cost_usd": "4.5"}, brain, {"started_at": "2026-12-01 10:00:00"})
     assert cost == {"spend_usd": 4.5, "confirmed": 2, "usd_per_confirmed": 2.25,
-                    "seconds_to_first_confirmed": 300.0}
+                    "seconds_to_first_confirmed": 300.0, "requests_used": None,
+                    "requests_refused": None, "requests_per_confirmed": None}
+    counted = _cost_summary({"reported_cost_usd": "4.5",
+                             "target_requests": {"used": 300, "refused": 7, "limit": 500}},
+                            brain, {})
+    assert (counted["requests_used"], counted["requests_refused"],
+            counted["requests_per_confirmed"]) == (300, 7, 150.0)
     assert _cost_summary({}, {}, {})["usd_per_confirmed"] is None
     gates = _gate_summary(brain)
     assert gates["events"] == {"killed_variant_refused": 1, "reopen_refused": 2}
     assert gates["hypotheses"] == {"killed": 3, "open": 1}
     assert gates["blindspots_open"] == 1 and gates["reopened"] == 1
     assert gates["passive_leads"] == {"open": 1, "killed": 1}
+    assert gates["tool_gaps"] == {}
+    from app.services.agent.engagement_brain import count_tool_gap
+
+    for _ in range(3):
+        count_tool_gap(brain, "xss", "sandbox_browser")
+    count_tool_gap(brain, "sqli", "run_custom_probe")
+    count_tool_gap(None, "sqli", "x")  # no brain: ignored
+    assert _gate_summary(brain)["tool_gaps"] == {"xss:sandbox_browser": 3,
+                                                 "sqli:run_custom_probe": 1}
+
+
+def test_snapshot_carries_the_request_ceiling_counter(monkeypatch, tmp_path):
+    from app.services.agent import request_budget, run_snapshot
+
+    assert run_snapshot._target_requests(9, "no-ceiling") is None
+    budget = request_budget.budget_for_session(9, "with-ceiling", 50)
+    budget.acquire()
+    budget.acquire()
+    counted = run_snapshot._target_requests(9, "with-ceiling")
+    assert counted["used"] == 2 and counted["limit"] == 50

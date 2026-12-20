@@ -179,6 +179,9 @@ def _cost(run: Dict[str, Any], core_proven: int) -> Dict[str, Any]:
     spend = cost.get("spend_usd")
     cost["usd_per_core_proven"] = (round(float(spend) / core_proven, 4)
                                    if spend and core_proven else None)
+    used = cost.get("requests_used")
+    cost["requests_per_core_proven"] = (round(float(used) / core_proven, 1)
+                                        if used and core_proven else None)
     return cost
 
 
@@ -250,6 +253,11 @@ def format_scorecard(card: Dict[str, Any]) -> str:
             f"${_num(cost.get('usd_per_core_proven'))} per proven core issue; "
             f"${_num(cost.get('usd_per_confirmed'))} per confirmed candidate; "
             f"first confirmed after {f'{first / 60:.1f} min' if first is not None else 'n/a'}")
+    if cost.get("requests_used") is not None:
+        lines.append(
+            f"Requests: {cost['requests_used']} sent to the target "
+            f"({cost.get('requests_refused') or 0} refused by the ceiling); "
+            f"{_num(cost.get('requests_per_core_proven'))} per proven core issue")
     gates = card.get("gates") or {}
     if gates.get("events") or gates.get("passive_leads"):
         events = ", ".join(f"{k}={v}" for k, v in (gates.get("events") or {}).items()) or "none"
@@ -260,6 +268,9 @@ def format_scorecard(card: Dict[str, Any]) -> str:
                          + ", ".join(f"{k}={v}" for k, v in sorted(passive.items())))
         if gates.get("blindspots_open"):
             lines.append(f"Killed with untested identities/methods: {gates['blindspots_open']}")
+    if gates.get("tool_gaps"):
+        lines.append("Tools asked for but missing: "
+                     + ", ".join(f"{k}={v}" for k, v in list(gates["tool_gaps"].items())[:8]))
     for row in card["rows"]:
         cause = f"  <- {row['likely_cause']}" if row.get("likely_cause") else ""
         lines.append(f"  [{row['bucket']:<10}] {row['id']:<26} {row['title']}{cause}")
@@ -291,7 +302,9 @@ def format_comparison(a: Dict[str, Any], b: Dict[str, Any]) -> str:
                  f"{len(b['extras']['refuted']):<18}")
     ca, cb = a.get("cost") or {}, b.get("cost") or {}
     for key, label in (("spend_usd", "spend usd"), ("usd_per_core_proven", "usd per proven issue"),
-                       ("seconds_to_first_confirmed", "s to first confirmed")):
+                       ("seconds_to_first_confirmed", "s to first confirmed"),
+                       ("requests_used", "target requests"),
+                       ("requests_per_core_proven", "requests per proven issue")):
         if ca.get(key) is not None or cb.get(key) is not None:
             lines.append(f"{label:<26} {_num(ca.get(key)):<18} {_num(cb.get(key)):<18}")
     ga = (a.get("gates") or {}).get("events") or {}

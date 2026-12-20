@@ -135,9 +135,11 @@ def test_cost_and_gates_are_scored_and_compared(tmp_path):
     export = _prowl_export(
         tmp_path, CANDIDATES,
         cost={"spend_usd": 6.0, "confirmed": 2, "usd_per_confirmed": 3.0,
-              "seconds_to_first_confirmed": 540.0},
+              "seconds_to_first_confirmed": 540.0, "requests_used": 420,
+              "requests_refused": 3},
         gates={"events": {"killed_variant_refused": 3, "proof_indicator_refused": 1},
-               "passive_leads": {"killed": 2, "proven": 1}, "blindspots_open": 4},
+               "passive_leads": {"killed": 2, "proven": 1}, "blindspots_open": 4,
+               "tool_gaps": {"xss:sandbox_browser": 3}},
     )
     card = sc.score_run(sc.load_run(export), sc.load_ground_truth())
     # One core issue is proven (GJ-SQLI-CATALOG verified): $6 / 1.
@@ -145,9 +147,11 @@ def test_cost_and_gates_are_scored_and_compared(tmp_path):
     text = sc.format_scorecard(card)
     assert "$6.00 spent; $6.00 per proven core issue" in text
     assert "first confirmed after 9.0 min" in text
+    assert "Requests: 420 sent to the target (3 refused by the ceiling); 420.00 per proven" in text
     assert "killed_variant_refused=3" in text and "proof_indicator_refused=1" in text
     assert "Passive leads by outcome: killed=2, proven=1" in text
     assert "untested identities/methods: 4" in text
+    assert "Tools asked for but missing: xss:sandbox_browser=3" in text
     bare = tmp_path / "bare"
     bare.mkdir()
     other = sc.score_run(sc.load_run(_prowl_export(bare, CANDIDATES[:1])), sc.load_ground_truth())
@@ -155,3 +159,4 @@ def test_cost_and_gates_are_scored_and_compared(tmp_path):
     assert "Cost:" not in sc.format_scorecard(other)
     table = sc.format_comparison(card, other)
     assert "gate killed_variant_refused" in table and "usd per proven issue" in table
+    assert "requests per proven issue" in table

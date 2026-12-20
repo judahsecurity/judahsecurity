@@ -287,6 +287,25 @@ def count_gate_event(brain: Any, name: str, n: int = 1) -> None:
     events[name] = int(events.get(name) or 0) + int(n)
 
 
+MAX_TOOL_GAPS = 60
+
+
+def count_tool_gap(brain: Any, specialist: str, tool: str) -> None:
+    """Count a tool a specialist asked for but does not have (ARTEX's skill-gap
+    ledger). Kept as a dict gate counter, so it is saved in the snapshot and
+    the export shows which profiles miss which tools. Only works on the dict
+    form of the brain, which is what workers write to."""
+    if not isinstance(brain, dict) or not tool:
+        return
+    gaps = brain.get("tool_gaps")
+    if not isinstance(gaps, dict):
+        gaps = brain["tool_gaps"] = {}
+    key = f"{specialist or 'unknown'}:{str(tool)[:64]}"
+    if key not in gaps and len(gaps) >= MAX_TOOL_GAPS:
+        return
+    gaps[key] = int(gaps.get(key) or 0) + 1
+
+
 def add_hypothesis(brain: "EngagementBrain", hyp: "Hypothesis") -> bool:
     """Append ``hyp`` unless it restates a killed hypothesis.
 

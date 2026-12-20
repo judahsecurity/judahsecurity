@@ -100,3 +100,41 @@ async def test_specialists_do_not_see_ceiling_refused_tools(monkeypatch):
         rb.current_request_budget.reset(token)
     assert "Request ceiling active" in seen_prompts[0] and "execute_curl" in seen_prompts[0]
     assert "execute_curl" not in called  # not offered, so the call is refused before execution
+
+
+@pytest.mark.asyncio
+async def test_a_tool_the_profile_lacks_is_counted_as_a_gap(monkeypatch):
+    from app.services.agent import fireteam_service, orchestrator
+    from app.services.agent.fireteam_service import SpecialistProfile, _run_specialist
+
+    replies = []
+
+    async def fake_llm(_llm, messages, **_kwargs):
+        replies.append(str(messages[-1].content))
+        return SimpleNamespace(content=json.dumps({
+            "tool_calls": [{"tool": "sandbox_browser", "args": {}}],
+        }))
+
+    async def fake_invoke(_manager, name, args, **_kwargs):
+        raise AssertionError("a refused tool must not run")
+
+    class Manager:
+        _credential_testing_allowed = False
+        _oob_callbacks_allowed = False
+        _engagement_brain = {}
+
+        def get_tool(self, name):
+            async def tool(**_):
+                return "ok"
+            return tool
+
+    manager = Manager()
+    monkeypatch.setattr(orchestrator, "_ledger_llm_call", fake_llm)
+    monkeypatch.setattr(fireteam_service, "_safe_invoke", fake_invoke)
+    await _run_specialist(
+        SpecialistProfile(name="probe", role="Test", allowed_tools=["replay_http_request"],
+                          max_iterations=2, max_tools_per_iteration=2),
+        "Check one input", ["https://app.example.test"], llm=None, tools_manager=manager,
+    )
+    assert manager._engagement_brain["tool_gaps"]["probe:sandbox_browser"] >= 1
+    assert any("allowed (sandbox_browser)" in r for r in replies[1:])

@@ -2247,7 +2247,19 @@ async def _run_specialist_body(
                     "matches": peer_board.search(query, exclude_run=run_key),
                 })
 
-        # Enforce allowlist + max parallelism per turn.
+        # Enforce allowlist + max parallelism per turn. A call to a tool the
+        # profile does not have is counted (tool_gaps), so profiles that keep
+        # missing a tool show up in the run export.
+        handled_locally = set(local_tools) | ({PEER_SEARCH_TOOL} if peer_board is not None else set())
+        missing = sorted({str(tc.get("tool")) for tc in tool_calls
+                          if isinstance(tc, dict) and tc.get("tool")
+                          and tc.get("tool") not in allowed_tools
+                          and tc.get("tool") not in handled_locally})
+        if missing:
+            from app.services.agent.engagement_brain import count_tool_gap
+
+            for name in missing:
+                count_tool_gap(getattr(tools_manager, "_engagement_brain", None), profile.name, name)
         tool_calls = [tc for tc in tool_calls if tc.get("tool") in allowed_tools][: profile.max_tools_per_iteration]
         if budget and directive.max_parallel_tool_calls:
             tool_calls = tool_calls[:directive.max_parallel_tool_calls]
@@ -2262,8 +2274,9 @@ async def _run_specialist_body(
                 })))
                 continue
             messages.append(HumanMessage(
-                content="None of the tools you requested are allowed. "
-                        "Pick from the allowlist or finish with done=true."
+                content="None of the tools you requested are allowed"
+                        + (f" ({', '.join(missing[:6])})" if missing else "")
+                        + ". Pick from the allowlist or finish with done=true."
             ))
             continue
 
