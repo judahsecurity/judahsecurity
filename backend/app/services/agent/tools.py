@@ -10999,6 +10999,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         auth_headers: Optional[Dict[str, str]] = None,
         expected_unique_field: Optional[str] = None,
         timeout: int = 30,
+        sync: str = "last_byte",
     ) -> str:
         """Fire N concurrent requests to detect race conditions (TOCTOU flaws).
 
@@ -11014,6 +11015,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             expected_unique_field: JSON response field to check for uniqueness
                                    across responses (e.g. "transaction_id").
             timeout: Total timeout in seconds.
+            sync: "last_byte" (default) pre-opens every connection, sends all
+                  but the last byte of each request, then releases the last
+                  bytes together; "gather" just starts N clients at once.
+                  last_byte falls back to gather behind an assessment proxy.
         """
         import asyncio as _asyncio
         import time as _time
@@ -11052,8 +11057,36 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             except Exception as ex:
                 return {"idx": idx, "status": "error", "elapsed_s": 0.0, "body": str(ex), "unique_field": None}
 
-        # Fire all requests concurrently (Last Byte Sync — all requests start as close together as possible)
-        responses = list(await _asyncio.gather(*[one_request(i) for i in range(concurrency)]))
+        from app.services.agent import last_byte_sync
+
+        sync_mode = "gather"
+        release_skew_ms = None
+        if str(sync or "").lower() == "last_byte" and last_byte_sync.available():
+            # Connections and TLS are set up first and the last byte of every
+            # request leaves together, so handshake jitter does not spread the
+            # burst (gather over fresh clients spreads it by tens of ms).
+            raw_body = json.dumps(body).encode() if body is not None and method in ("POST", "PUT", "PATCH") else b""
+            burst = await last_byte_sync.burst(
+                method, url, headers=headers, body=raw_body, count=concurrency,
+                timeout=float(timeout), verify=False)
+            sync_mode, release_skew_ms = "last_byte", burst["release_skew_ms"]
+            for row in burst["responses"]:
+                text = row.get("body")
+                try:
+                    parsed = json.loads(text) if isinstance(text, str) and text[:1] in "{[" else None
+                except ValueError:
+                    parsed = None
+                resp_body = parsed if parsed is not None else (str(text or "")[:500])
+                responses.append({
+                    "idx": row["idx"], "status": row["status"], "elapsed_s": row["elapsed_s"],
+                    "body": resp_body,
+                    "unique_field": (resp_body.get(expected_unique_field)
+                                     if isinstance(resp_body, dict) and expected_unique_field else None),
+                })
+        else:
+            # Plain concurrency: each request opens its own connection, so the
+            # burst is spread by connection setup. Used behind an assessment proxy.
+            responses = list(await _asyncio.gather(*[one_request(i) for i in range(concurrency)]))
         total_elapsed = round(_time.monotonic() - start, 2)
 
         status_counter: Dict[str, int] = {}
@@ -11078,6 +11111,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "url": url,
             "method": method,
             "concurrency": concurrency,
+            "sync_mode": sync_mode,
+            **({"release_skew_ms": release_skew_ms} if release_skew_ms is not None else {}),
             "total_elapsed_s": total_elapsed,
             "status_distribution": status_counter,
             "success_count": len(success_responses),
@@ -11086,7 +11121,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "responses": responses,
             "next_steps": (
                 ["Run with higher concurrency (30-50) to increase pressure.",
-                 "Try with last-byte-sync: pre-connect, send all but last byte, then flush simultaneously.",
+                 ("Requests were released with last-byte sync; a clean result is stronger evidence."
+                  if sync_mode == "last_byte" else
+                  "This burst used plain concurrency (assessment proxy); repeat without the proxy "
+                  "for last-byte sync if the window may be narrow."),
                  "Focus on state-changing endpoints: balance, coupon, invite, vote, order."]
                 if not race_indicators else
                 ["Confirm with a controlled experiment showing state inconsistency.",
