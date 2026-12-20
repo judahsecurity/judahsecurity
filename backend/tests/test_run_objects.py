@@ -16,7 +16,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.config import settings
@@ -47,7 +46,11 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # File-backed, one connection per session: a shared in-memory StaticPool
+    # connection lets a background thread's rollback undo another thread's
+    # uncommitted write (seen as a lost lease release in the archive scheduler).
+    engine = create_engine(f"sqlite:///{tmp_path / 'run_objects.db'}",
+                           connect_args={"check_same_thread": False, "timeout": 30})
     Base.metadata.create_all(engine, tables=[
         Organization.__table__, User.__table__, Asset.__table__, Vulnerability.__table__,
         AgentConversation.__table__, AgentRunLedger.__table__, AgentActionReceipt.__table__,
