@@ -26,6 +26,8 @@ from app.core.subprocess_env import scanner_env
 
 MAX_LEADS = 60
 MAX_READ_LINES = 200
+# x3: a checkout file larger than this is never loaded whole (read/grep/route hint).
+MAX_SOURCE_FILE_BYTES = 2_000_000
 _SKIP_DIRS = {".git", "node_modules", "vendor", "__pycache__", ".venv", "venv", "dist", "build"}
 _TEXT_SUFFIXES = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rb", ".java", ".kt",
@@ -243,6 +245,8 @@ def route_hint(source_dir: str, path: str, line: int, *, window: int = 80) -> st
     """Nearest route declaration at or above ``line`` in the same file."""
     try:
         file_path = _inside(source_dir, path)
+        if not file_path.is_file() or file_path.stat().st_size > MAX_SOURCE_FILE_BYTES:
+            return ""
         lines = file_path.read_text(errors="replace").splitlines()
     except (OSError, SourceAccessError):
         return ""
@@ -385,6 +389,8 @@ def read_source_file(source_dir: str, path: str, start_line: int = 1, lines: int
         return {"error": f"{path} is not a file in the checkout"}
     if file_path.suffix.lower() not in _TEXT_SUFFIXES and file_path.name not in ("Dockerfile", "Makefile"):
         return {"error": f"{path} is not a recognized source file"}
+    if file_path.stat().st_size > MAX_SOURCE_FILE_BYTES:
+        return {"error": f"{path} is larger than {MAX_SOURCE_FILE_BYTES} bytes; use grep_source"}
     text = file_path.read_text(errors="replace").splitlines()
     start = max(1, int(start_line or 1))
     count = max(1, min(int(lines or 80), MAX_READ_LINES))
@@ -413,6 +419,13 @@ def grep_source(source_dir: str, pattern: str, *, max_results: int = 40) -> Dict
             if path.suffix.lower() not in _TEXT_SUFFIXES:
                 continue
             try:
+                # x3: a symlinked file may point outside the checkout; never
+                # follow it (os.walk already skips symlinked directories).
+                if path.is_symlink():
+                    continue
+                real = path.resolve()
+                if real != base and base not in real.parents:
+                    continue
                 if path.stat().st_size > 1_000_000:
                     continue
                 for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):

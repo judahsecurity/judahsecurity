@@ -62,6 +62,14 @@ class AssessmentCapabilities:
         cmap = inventory_with_operations(cmap, brain.application_operations)
         self._capability_map = cmap
         seed_parameter_coverage_cells(brain, collect_parameter_inventory(cmap))
+        if getattr(self, "_source_surface", None):
+            # x3 (E97): source routes traffic now shows move to the observed path.
+            try:
+                from app.services.agent.source_surface import reconcile_with_traffic
+
+                reconcile_with_traffic(brain)
+            except Exception:
+                pass
 
     def _capture_requests(self):
         from app.services.agent.request_capture import RequestCaptureStore

@@ -812,6 +812,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
     # Source checkout for this run (resolved under AGENT_SOURCE_ROOT); empty
     # when the run has no source. See source_leads.py.
     _source_dir = SessionValue(lambda: "")
+    # x3 (E97): route inventory of that checkout (source_surface.build_surface).
+    _source_surface = SessionValue(lambda: None)
     _credential_testing_allowed = SessionValue(lambda: False)
     _oob_callbacks_allowed = SessionValue(lambda: False)
     # n1: the operator's upload_exec_allowed grant for this run, and the
@@ -1045,6 +1047,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "scan_source_leads": self.scan_source_leads,
             "read_source_file": self.read_source_file,
             "grep_source": self.grep_source,
+            "source_routes": self.source_routes,
             "read_evidence": self.read_evidence,
             "search_evidence": self.search_evidence,
             "run_assessment_workflow": self.run_assessment_workflow,
@@ -15267,7 +15270,29 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             return json.dumps({"error": str(exc)})
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         base_url = brain.target or (current_seed_target.get() or "")
+        from app.services.agent import source_surface
+
+        surface = None
+        seeded: Dict[str, Any] = {}
+        if source_surface.enabled():
+            # x3 (E97): the route inventory does not need semgrep; sink leads
+            # are tied to the route whose handler holds them before they
+            # become hypotheses.
+            try:
+                surface = await _asyncio.to_thread(source_surface.build_surface, source_dir)
+                source_surface.link_sinks(surface["routes"], result["leads"])
+                self._source_surface = surface
+            except Exception:
+                logger.debug("source route inventory failed", exc_info=True)
+                surface = None
         added = source_leads.ingest_source_leads(brain, result["leads"], base_url=base_url)
+        if surface is not None:
+            try:
+                seeded = source_surface.seed_frontier(
+                    brain, surface, base_url=base_url,
+                    in_scope=source_surface._scope_checker(self), leads=result["leads"])
+            except Exception:
+                logger.debug("source frontier seeding failed", exc_info=True)
         if added:
             from app.services.agent.penetration_task_graph import sync_graph_from_brain
 
@@ -15277,9 +15302,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 logger.debug("task graph sync after source leads failed", exc_info=True)
         self._engagement_brain = brain.to_dict()
         leads = result["leads"]
+        routes_summary = None
+        if surface is not None:
+            routes = surface.get("routes") or []
+            routes_summary = {
+                "routes": len(routes),
+                "frameworks": surface.get("frameworks"),
+                "unauthenticated": sum(1 for r in routes if "unauthenticated" in r.get("flags", [])),
+                "admin_without_role": sum(1 for r in routes if "admin_without_role" in r.get("flags", [])),
+                "sink_linked": sum(1 for r in routes if r.get("sinks")),
+                "cells_added": seeded.get("cells_added", 0),
+                "unobserved_routes": seeded.get("unobserved_routes", 0),
+                "truncated": bool(surface.get("truncated") or seeded.get("truncated")),
+                "notes": (list(surface.get("notes") or []) + list(seeded.get("notes") or []))[:6],
+            }
         return json.dumps({
             "leads": len(leads),
             "hypotheses_added": len(added),
+            "source_routes": routes_summary,
             "error": result.get("error") or None,
             "top_leads": [
                 {k: lead.get(k) for k in ("path", "line", "rule_id", "severity",
@@ -15289,6 +15329,36 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "next": ("fireteam_dispatch picks these up as open hypotheses; prove each "
                      "on the live target before submit_finding_candidate."),
         }, indent=2)[:_tool_output_max_chars()]
+
+    async def source_routes(self, query: str = "", flag: str = "", unobserved: bool = False,
+                            offset: int = 0, limit: int = 40) -> str:
+        """Routes declared in this run's source checkout, with auth/role hints.
+
+        query filters on path or handler; flag is unauthenticated,
+        admin_without_role or role_unchecked; unobserved=true lists routes no
+        traffic has shown yet. Code hints are leads: prove them live.
+        """
+        import asyncio as _asyncio
+
+        from app.services.agent import source_surface
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+        if not self._run_source_dir():
+            return json.dumps({"error": "This run has no source checkout (source_ref)."})
+        surface = getattr(self, "_source_surface", None)
+        if surface is None and source_surface.enabled():
+            surface = await _asyncio.to_thread(source_surface.build_surface, self._run_source_dir())
+            self._source_surface = surface
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        from urllib.parse import urlparse as _urlparse
+
+        host = _urlparse(brain.target or (current_seed_target.get() or "")).netloc.lower()
+        if isinstance(unobserved, str):
+            unobserved = unobserved.strip().lower() in ("1", "true", "yes")
+        out = source_surface.query_routes(surface, brain, query=str(query or ""), flag=str(flag or ""),
+                                          unobserved=bool(unobserved), host=host,
+                                          offset=int(offset or 0), limit=int(limit or 40))
+        return json.dumps(out, indent=1)[:_tool_output_max_chars()]
 
     async def read_source_file(self, path: str, start_line: int = 1, lines: int = 80) -> str:
         """Read lines from a file in this run's source checkout (path relative to it)."""
