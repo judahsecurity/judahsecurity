@@ -939,6 +939,10 @@ class AgentOrchestrator:
             if chain_perceptor.has_proven(brain):
                 parts.append(chain_perceptor.block_for_brain(brain, env))
             parts.append(stagnation.commander_block(org_id, session_id, brain, env))
+            # x2 (T80): hosts in (or just out of) an outage.
+            from app.services.agent import target_health
+
+            parts.append(target_health.planner_block(org_id, session_id, env))
             return "\n\n".join(p for p in parts if p)
 
         try:

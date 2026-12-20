@@ -191,3 +191,42 @@ def test_recheck_fails_closed_for_demoted_or_unknown_user(monkeypatch):
     assert admin_logs._recheck_superuser(1, None) is False
     # An invalid bearer token fails closed.
     assert admin_logs._recheck_superuser(1, "not-a-token") is False
+
+
+@pytest.mark.asyncio
+async def test_probe_batch_updates_existing_headers_and_stores_clean_title(monkeypatch):
+    """Bug fix: an in-place change to Asset.http_headers (plain JSON) was never saved."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.models  # noqa: F401
+    from app.db.database import Base
+    from app.models.asset import AssetType
+    from app.models.organization import Organization
+    from app.services import http_probe_service, target_scope
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    Base.metadata.create_all(engine, tables=[Organization.__table__, Asset.__table__])
+    maker = sessionmaker(bind=engine)
+    db = maker()
+    db.add(Organization(id=1, name="Acme"))
+    db.add(Asset(name="x.example", value="x.example", asset_type=AssetType.DOMAIN,
+                 organization_id=1, http_headers={"server": "old", "x-other": "1"}))
+    db.commit()
+
+    async def batch(hosts):
+        return [{"host": "x.example", "is_alive": True, "status_code": 200,
+                 "title": "Bad\x00Title", "final_url": "https://x.example/", "server": "new"}]
+
+    monkeypatch.setattr(http_probe_service, "_probe_hosts_batch", batch)
+    monkeypatch.setattr(target_scope, "require_platform_scope", lambda *_a, **_k: None)
+    monkeypatch.setattr(http_probe_service, "BATCH_DELAY", 0)
+    await http_probe_service._probe_hosts_async(db, organization_id=1, hosts=["x.example"])
+    db.close()
+    fresh = maker()
+    asset = fresh.query(Asset).one()
+    assert asset.http_headers == {"server": "new", "x-other": "1"}
+    assert asset.http_title == "BadTitle"
+    fresh.close()

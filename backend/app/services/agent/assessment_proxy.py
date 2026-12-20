@@ -172,6 +172,10 @@ def assessment_httpx_options(*, governed: bool = True, phase: str | None = None)
     # Any write another tool sends through this client is recorded too
     # (no body here; the agent's own exchanges record theirs with it).
     hooks.setdefault("response", []).append(_record_write_response)
+    # x2 (T80): per-host outage detection sees every assessment response.
+    from app.services.agent.target_health import httpx_response_hook as _health_hook
+
+    hooks["response"].append(_health_hook)
     if hooks:
         options["event_hooks"] = hooks
     # Without a recording proxy, the organization's selected upstream proxy

@@ -229,9 +229,10 @@ async def _probe_hosts_async(
                 total_resolved += 1
             
             if result.get("server"):
-                if not asset.http_headers:
-                    asset.http_headers = {}
-                asset.http_headers["server"] = clean_probe_text(result["server"], 200)
+                # A new dict: an in-place change to a plain JSON column is not
+                # tracked, so an existing asset's Server header never updated.
+                asset.http_headers = {**(asset.http_headers or {}),
+                                      "server": clean_probe_text(result["server"], 200)}
             
             asset.last_seen = datetime.utcnow()
         

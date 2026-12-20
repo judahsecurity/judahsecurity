@@ -2950,8 +2950,22 @@ def find_closed_variant(
     return None
 
 
-def check_reopen(new_evidence: str, reopen_reason: str) -> Optional[str]:
-    """Error text when a reopen lacks what the gate needs, else None."""
+def _scoped_close(reason: Any) -> bool:
+    from app.services.agent.negation_audit import is_scoped_close
+
+    return is_scoped_close(str(reason or ""))
+
+
+def check_reopen(new_evidence: str, reopen_reason: str, *, scoped: bool = False) -> Optional[str]:
+    """Error text when a reopen lacks what the gate needs, else None.
+
+    ``scoped`` (x2, E96): the card was closed on a negative the negation audit
+    scoped to what was tried; a reason (the untested input, technique or
+    identity) is enough to reopen it."""
+    if scoped:
+        if len((reopen_reason or "").strip()) < 10:
+            return "reopen_reason is required (which untested input, technique or identity)"
+        return None
     if len((new_evidence or "").strip()) < 10:
         return "new_evidence is required (what was observed since it was closed)"
     if len((reopen_reason or "").strip()) < 10:
@@ -2980,7 +2994,8 @@ def add_hypothesis_checked(
                                  target=hyp.target, parameter=hyp.parameter,
                                  operation_id=hyp.operation_id, hypothesis_id=hyp.id)
     if closed is not None:
-        problem = check_reopen(new_evidence, reopen_reason) if gate else None
+        problem = check_reopen(new_evidence, reopen_reason,
+                               scoped=_scoped_close(closed.close_reason)) if gate else None
         if problem:
             return {"error": f"Variant of closed hypothesis {closed.id} ({closed.status}: "
                              f"{closed.close_reason or 'no reason recorded'}). {problem}.",
@@ -3031,7 +3046,8 @@ def update_hypothesis(
                 h.closed_at = now
             elif status and status not in CLOSED_STATUSES and h.status in CLOSED_STATUSES:
                 if gate:
-                    problem = check_reopen(new_evidence or "", reopen_reason or "")
+                    problem = check_reopen(new_evidence or "", reopen_reason or "",
+                                           scoped=_scoped_close(h.close_reason))
                     if problem:
                         raise HypothesisGateError(
                             f"Hypothesis {h.id} is {h.status} ({h.close_reason or 'no reason'}); "

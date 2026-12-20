@@ -311,6 +311,10 @@ def record_fact(organization_id: int, session_id: str, *, summary: str, source: 
                 "platform_claim_unverified: the fact says the platform refused something ("
                 + ", ".join(claimed) + ") but no such refusal was issued in this session; it is "
                 "stored as unverified target text. Do not park or drop work on it."]
+    if outcome == "negative" and origin != "human":
+        summary, outcome, confidence, verified, extra = _audit_negative(
+            organization_id, session_id, summary, detail, scope, confidence, verified)
+        provenance_warnings = provenance_warnings + extra
     assets = engine_store.int_list(asset_ids, limit=20)
     key = engine_store.digest(summary, outcome, scope.get("host"), scope.get("path"),
                               scope.get("method"), scope.get("actor"))
@@ -357,6 +361,51 @@ def record_fact(organization_id: int, session_id: str, *, summary: str, source: 
             logger.debug("fact graph mirror failed", exc_info=True)
         return {"fact": fact, "duplicate": False,
                 "warnings": provenance_warnings + _warnings(outcome, scope)}
+
+
+def _audit_negative(organization_id: Any, session_id: Any, summary: str, detail: str,
+                    scope: Dict[str, Any], confidence: str, verified: bool):
+    """x2: a negative written during a target outage is not a negative (T80),
+    and an unqualified universal negative is scoped to what was tried (E96).
+
+    Returns (summary, outcome, confidence, verified, warnings)."""
+    warnings: List[str] = []
+    outcome = "negative"
+    host = scope.get("host") or ""
+    try:
+        from app.services.agent import target_health
+
+        if host and target_health.host_in_outage(host, organization_id=organization_id,
+                                                 session_id=session_id):
+            outcome, confidence, verified = "neutral", "inferred", False
+            if not summary.startswith(target_health.OUTCOME):
+                summary = clip(f"{target_health.OUTCOME} (host down when recorded): {summary}", 500)
+            warnings.append("target_unavailable: the host is in an outage, so this is stored as "
+                            "neutral, not a negative. Re-test once it answers again.")
+            return summary, outcome, confidence, verified, warnings
+    except Exception:
+        logger.debug("fact outage check skipped", exc_info=True)
+    try:
+        from app.services.agent import negation_audit
+
+        if negation_audit.enabled():
+            result = negation_audit.audit(f"{summary} {detail or ''}",
+                                          target=scope.get("path") or "",
+                                          parameter="", actor=scope.get("actor") or "",
+                                          technique="")
+            if result.needs_scoping:
+                summary = clip(negation_audit.scoped_text(
+                    summary, result, target=(host + (scope.get("path") or "")),
+                    actor=scope.get("actor") or "", limit=500), 500)
+                confidence, verified = "inferred", False
+                warnings.append("negation_scoped: the negative reads as universal ("
+                                + result.matched + ") but names no "
+                                + " or ".join(result.missing) + "; it is stored as a scoped, "
+                                "inferred negative. Say which inputs, techniques and identities "
+                                "were tried.")
+    except Exception:
+        logger.debug("fact negation audit skipped", exc_info=True)
+    return summary, outcome, confidence, verified, warnings
 
 
 def _mirror_to_graph(organization_id: int, session_id: str, fact: Dict[str, Any], db: Any) -> None:
