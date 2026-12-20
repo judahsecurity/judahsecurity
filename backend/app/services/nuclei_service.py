@@ -18,9 +18,16 @@ import os
 from typing import Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Routine customer scans must not execute templates that may alter or disrupt
+# targets. This also excludes the published Oracle24Shell exploit probe.
+ROUTINE_EXCLUDED_TAGS = frozenset({"intrusive", "dos", "destructive"})
+
+
+def routine_excluded_tags(extra: Optional[list[str]] = None) -> list[str]:
+    return sorted(ROUTINE_EXCLUDED_TAGS | {tag.strip().lower() for tag in (extra or []) if tag.strip()})
 
 
 def is_cidr_range(target: str) -> bool:
@@ -427,8 +434,7 @@ class NucleiService:
                 cmd.extend(["-tags", ",".join(tags)])
             
             # Add exclude tags
-            if exclude_tags:
-                cmd.extend(["-exclude-tags", ",".join(exclude_tags)])
+            cmd.extend(["-exclude-tags", ",".join(routine_excluded_tags(exclude_tags))])
             
             # Collect explicit template sources (shipped + org custom).
             #

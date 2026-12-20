@@ -48,6 +48,8 @@ ROUTE_PERMISSIONS: Tuple[Tuple[FrozenSet[str], "re.Pattern[str]", str], ...] = t
          r"|sessions/[^/]+/(steer|load|compact|stop|candidates))$", "agent.run"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(scans|scan-schedules|schedules|scan-profiles)(/|$)",
          "scans.run"),
+        ({"POST"}, r"^/emerging-checks/[^/]+/run$", "scans.run"),
+        ({"POST", "PUT", "PATCH", "DELETE"}, r"^/nuclei-templates(/|$)", "scans.run"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(assets|asset-inventory)(/|$)", "assets.edit"),
         ({"GET"}, r"^/asset-inventory/export$", "reports.export"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(vulnerabilities|exceptions)(/|$)", "findings.edit"),
