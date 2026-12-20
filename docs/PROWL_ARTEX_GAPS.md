@@ -20,7 +20,14 @@ places where Prowl still accepts the model's word.
 | 4 Verbatim proof indicators | done (shadow-flag decisions wait on Phase 0) | 9c8b906 |
 | 5 Passive traffic signals | done | c986656 |
 | 6 Goal anchor + planning recovery | done | 60f0a44 |
-| 7 Price runs, count gate refusals | done | this commit |
+| 7 Price runs, count gate refusals | done | d7118b4 |
+| 8 Context and cache telemetry | open | — |
+| 9 Code-owned worker debrief | open | — |
+| 10 Steer running work, wake on findings | open | — |
+| 11 Route-level and direction-level stagnation | open | — |
+| 12 Direction-level intent dedup | open | — |
+| 13 Shared worker cache prefix | open | — |
+| 14 Parse agent-run scanner output in code | open | — |
 
 Phases 1, 3 and 5 add work per run; Phase 2 removes repeats. Their net effect on requests,
 cost and verified findings is unknown until Phase 0 runs.
@@ -317,6 +324,194 @@ figure yet.
 **Reading it.** A gate with a high count next to a missed issue of the same class is the first
 place to look for a refusal that cost recall.
 
+## Phases 8–14: efficiency gaps found in the 2026-12-18 ARTEX main
+
+These came from a second pass over ARTEX (`main` as of 2026-12-18). None of them is in
+`PROWL_ARTEX_ALIGNMENT.md` or the phases above. They are about wasted turns, tokens and
+requests rather than about what Prowl believes. Like everything else here, they wait on
+Phase 0: a change stays only if the scorecard shows it cuts cost or requests without
+losing verified findings.
+
+## Phase 8: context and cache telemetry — open
+
+**Problem.** `observability.py` records `cache_read_tokens` per call, but nothing breaks a
+prompt down by part or reports the cache-read ratio per role. Without that, Phases 9–13
+can't be measured, and neither can the existing compaction and projection work.
+ARTEX records, for every LLM call, the bytes of static system prompt, dynamic system
+prompt, tool schemas, messages and tool results, plus cache-read/input per role and model
+(`docs/context-telemetry.md`, `GET /api/llm/context/summary`). It also exports one
+OpenTelemetry GenAI span per call when an OTLP endpoint is set.
+
+**Change.**
+- Record those five byte sizes and cache read/write tokens per call, tagged with the role
+  (commander, specialist lane, hunt planner, hunt worker, verifier) and the model.
+- Add a per-run summary to `scripts/export_agent_run.py` and the scorecard: cache-read
+  ratio per role, and the largest prompt part per role.
+- Add target requests sent to the snapshot, so the card can show requests per finding
+  (the gap left open in Phase 7).
+- Optional: OTel spans behind an env var, off by default.
+
+**Tests.** Unit tests for the size breakdown on a synthetic prompt, and that the export
+carries the per-role summary.
+
+## Phase 9: code-owned worker debrief — open
+
+**Already present.** Specialists, hunt workers included (they run through
+`fireteam_service._run_specialist`), can already read what their peers saw:
+- `search_peer_traces` (`PeerTraceBoard` in `fireteam_service.py`) searches other
+  specialists' tool results in the session. Limits: 4 searches per run, outside the tool
+  budget; the board keeps 400 entries; summaries are 1500 characters; 6 hits per search.
+- The specialist's opening includes the newest peer results (`board.recent`).
+- `worker_projection.py` gives each specialist a directive-scoped brain slice.
+
+This matches ARTEX's `search_all_worker_traces` and most of `task_brief`.
+
+**Problem.** What a specialist ruled out reaches the planner only as prose in its
+`ExecutorSummary`. ARTEX ends every worker run with a code-owned debrief
+(`agent/debrief.go`): `FALSIFIED_CLAIMS`, `OBSERVED_DELTAS` and `ADJACENT_PIVOTS`, each
+citing exchange ids. The planner sees it, and a falsified claim blocks re-dispatch only when
+its exchange ids check out.
+
+**Change.** Extend `ExecutorSummary` with falsified claims and observed deltas that must cite
+ids present in the evidence store; drop entries whose ids don't resolve. Feed them to the
+next hunt-planner round and the commander. Treat a falsified claim with valid ids like a
+scoped kill (Phase 1), and count refusals with `count_gate_event`.
+
+## Phase 10: steer running work, wake on findings — open
+
+**Problem.** The hunt planner can only `cancel` a running intent (`hunt_engine.py`). A
+worker that is close but off course is killed and restarted, losing its context. The
+planner also hears about a worker's finding only when that worker finishes.
+ARTEX has three mechanisms (`server/engine.go`, `agent/worker.go`):
+- `steer_work` puts a message in a box that the worker's pre-tool hook reads before its
+  next call.
+- `report_finding` wakes the planner at once with "intent X found Y".
+- A heartbeat round (600 s minimum) reviews running intents and steers or kills them,
+  independent of graph-change wakeups.
+
+**Change.**
+1. Add `steer` to the hunt planner's output, next to `cancel`. Deliver it as a note the
+   worker sees before its next tool call. Do the same for fireteam specialists.
+2. Wake the hunt planner when a worker files a finding or a proven hypothesis, through the
+   existing debounce.
+3. A slow heartbeat round in long (live/auto) hunts that is told to review running work.
+
+## Phase 11: route-level and direction-level stagnation — open
+
+**Problem.** `loop_guard.py` looks at one specialist's last 5 calls. Workers that hit the
+same route from different specialists, or the same direction across rounds, aren't seen.
+ARTEX catches both:
+- **Traffic stagnation** (`traffic/stagnation.go`, `server/stagnation.go`): per task, host,
+  method and route template, count status class plus response shape and header
+  fingerprint across all workers. Warn at R, 3R, 6R, 10R… (R = 25 by default), mark the
+  coverage cell stalled, and tell the worker to change one input or approach.
+- **Direction stagnation** (`agent/chain_perceptor.go`, `detectInfoGainStagnation`): a
+  normalized direction that ran 3 times with no finding, verified capability or verified
+  fact gets `pivot`. A host whose last 8 finished intents yielded nothing gets
+  `pivot_surface` if leads remain, else `verify_or_close`. At most 5 entries.
+
+**Change.**
+1. A run-level counter over `traffic_index.py`, keyed by host, method and route template
+   (reuse `finding_fingerprint`'s path collapsing). At the tier thresholds, mark the cell
+   inconclusive with a `stalled` reason (never clean, per Phase 1) and add a note to the
+   next prompt of every worker on that route.
+2. Show a stagnation list to the hunt planner and the commander, built from intent
+   outcomes, with the same 3-run and 8-run thresholds.
+
+This also gives Phase 2's open item (sweep → kill) the evidence it lacked: the stalled
+exchanges.
+
+## Phase 12: direction-level intent dedup — open
+
+**Problem.** The hunt engine refuses a duplicate only on exact `(path, parameter)`
+(`hunt_engine.py`, `_input_key`). The same idea in other words, or one with no parameter,
+runs again. ARTEX (`agent/duplicate_intent.go`, `normalizeDirection` in `agent/tools.go`)
+lowercases the summary, collapses whitespace and turns digit runs into `#`. It refuses a new
+intent whose result matches an open, running or paused intent that shares an asset or
+parent fact, and tells the planner to extend the existing one with `steer_work` instead.
+
+**Change.** Add the normalized-direction check alongside `_input_key`, against open and
+running hunt intents only, and refuse with the matching intent's id. Once Phase 10 lands,
+point the refusal at `steer`. Count refusals with `count_gate_event`
+(`intent_duplicate_refused`) so Phase 7's card shows whether it drops real work.
+
+## Phase 13: shared worker cache prefix — open
+
+**Already present.** `prompt_cache.py` caches the first two blocks of the planner prompt,
+and `conversation_breakpoints` gives specialists, hunt workers and the verifier a rolling
+breakpoint: the system prompt plus the newest message, so each turn reads the earlier
+conversation from cache. That covers most of a long worker's cost, on Anthropic models.
+
+**Problem.** What's left is sharing across lanes and providers. Each specialist's system
+prompt is one block with its lane's skill pack inline (`specialist_skills.py`), so
+specialists in different lanes can't share a cached prefix, and nothing sets a cache key
+for providers other than Anthropic.
+ARTEX does two things:
+- It splits worker system prompts at a fixed boundary (`agent/worker.go`, `agent/deferred.go`,
+  `ARTEX_CACHE_PREFIX`). Everything shared goes first; the intent, skill index and deferred
+  tools go after.
+- It lists skills by name only and loads a skill's body through a `Skill` tool on demand.
+  Their note: with the list only in the tool description, agents called it zero times
+  across 36 skills, so the names must be in the prompt.
+
+It also sends a stable `prompt_cache_key` and sticky-session headers to providers that
+route across backends (OpenRouter, Fireworks and similar; `llmpolicy/policy.go`,
+`docs/maas-cache-affinity.md`).
+
+**Change.**
+1. Reorder specialist system prompts: the shared body first with a cache breakpoint, then
+   the lane protocol, directive and projection.
+2. Try names-only lane skills with on-demand loading behind a flag, and compare
+   specialist success per lane before switching.
+3. Send a per-run or per-specialist cache key where the provider supports one.
+
+Measure each step with Phase 8's per-role cache-read ratio.
+
+## Phase 14: parse agent-run scanner output in code — open
+
+**Problem.** `scoped_assessment/scanner_leads.py` turns ffuf and sqlmap output into
+coverage cells, but the raw output still goes to the model (cut at
+`AGENT_TOOL_OUTPUT_MAX_CHARS`). Output from nmap, nuclei and httpx run by the agent is not
+parsed at all. The platform already has parsers outside the agent
+(`port_scanner_service._parse_nmap_xml`, `data_normalizer_service`). ARTEX's
+`ingest_scan_output` (`agent/scan_ingest.go`) parses nmap XML and nuclei, httpx and ffuf
+JSON in Go and writes assets and facts directly. The model never reads the raw output.
+
+**Change.**
+1. Reuse the platform parsers for agent-run nmap, nuclei and httpx output, and write
+   services, endpoints and leads into the brain and coverage cells.
+2. When parsing succeeds, return a short structured summary to the model (counts plus the
+   new rows) and keep the raw output in the evidence store behind `read_evidence`.
+
+## Smaller items, not phased
+
+- **Context-aware failover.** ARTEX's pool skips a profile whose context window can't hold
+  the request, and lets equal-priority profiles take turns going first (`llmpool/pool.go`).
+- **Per-host mutation leases.** Two writers can't change the same stateful host at once
+  (`agent/task_brief.go`, `lease_status`, `wait_for_lease`). Prowl's leases are per cell.
+- **Goal gate at creation.** A goal under 80 characters, or naming no URL, host, IP or path,
+  is refused before any tokens are spent (`server/goal_gate.go`).
+- **Side questions.** The operator can ask a running agent a question from an immutable
+  snapshot without disturbing its loop or cache (`sidequestion/`).
+- **Tool RAG.** BM25 over tool descriptions, top 12 plus core tools (`agent/toolrag.go`).
+  Off by default in ARTEX; Prowl's index-mode tool docs already cover most of it.
+- **One planner: already built, switched off.** ARTEX has one planner where Prowl has three
+  that overlap (commander, task graph and fireteam, hunt engine). `AGENT_LEAN_RUN`
+  (`core/config.py`, used in `orchestrator.py` and `tester_loop.py`) is Prowl's version of
+  ARTEX's shape: code drives recon, then the hunt engine, then verification and the report,
+  and the planner model runs only for operator steers. It is off "until benchmarked".
+  Phase 0 should score it next to the default path; it may save more than any phase here.
+- **Hunt planner sees a truncated list with no count.** `hunt_engine._facts_view` sends
+  the newest 40 facts (`MAX_FACTS_IN_PROMPT`) with no total or "N omitted", and the older
+  facts drop out without a digest (cold-graph digests reach autonomy runs only). ARTEX caps
+  every `graph_overview` list but always sends the totals (`done_intents_total`,
+  `frontier_open`), so the model doesn't read a cut list as complete, and folds cold nodes
+  into digests it can expand.
+- **Specialists aren't told what they have left.** ARTEX gives each worker a run-limits line
+  (wall-clock, turns and tokens remaining) so it writes back before the cutoff. Prowl
+  specialists get a wrap-up phase after the cutoff, but no remaining-turns or remaining-spend
+  line while they work.
+
 ## Not planned
 
 - **JEPA world model.** It ships untrained and is advisory only.
@@ -338,5 +533,12 @@ place to look for a refusal that cost recall.
 | 4 Untyped-finding proof + shadow decisions | M | 0 |
 | 5 Passive signals + identity diff | M–L | 0 |
 | 6 Prompt items | S | — |
+| 8 Context and cache telemetry | S–M | — |
+| 9 Code-owned worker debrief | S–M | 0 |
+| 10 Steer and wake on findings | M | 0 |
+| 11 Route and direction stagnation | M | 0, 1 |
+| 12 Direction-level intent dedup | S | 0, 7 |
+| 13 Shared worker cache prefix | S–M | 8 |
+| 14 Parse agent-run scanner output | M | 0 |
 
 Phases 1–3 change what Prowl believes. Re-run the scorecard after each one.
