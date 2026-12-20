@@ -572,3 +572,32 @@ def test_drop_run_releases_only_that_runs_governors():
     finally:
         eg._drop_listeners.pop()
         eg.reset()
+
+
+@pytest.mark.parametrize("command, added", [
+    (["nmap", "-sS", "10.0.0.1"], ["--max-rate", "500"]),         # 20 req/s x 25
+    (["/usr/bin/naabu", "-host", "x"], ["-rate", "500"]),
+    (["masscan", "10.0.0.0/24", "-p80"], ["--rate", "500"]),
+    (["hydra", "-l", "a", "-P", "w", "ssh://x"], ["-t", "2"]),     # max_concurrent
+])
+def test_raw_tcp_scanners_get_the_profile_rate_cap(command, added):
+    new, note = fwd.rate_limited_command(command, TEST_PROFILE)
+    assert new == command + added and note
+
+
+@pytest.mark.parametrize("command", [
+    ["nmap", "--max-rate", "50", "x"], ["nmap", "--min-rate=900", "x"],
+    ["naabu", "-rate", "10"], ["hydra", "-t", "1", "x"],
+    ["nmap", "--help"], ["testssl", "x"], ["sslyze", "x"],
+])
+def test_raw_tcp_scanners_keep_the_agents_own_rate(command):
+    assert fwd.rate_limited_command(command, TEST_PROFILE)[0] == command
+
+
+def test_raw_tcp_cap_only_inside_a_governed_run(run_context, monkeypatch):
+    command = ["nmap", "-sS", "x"]
+    monkeypatch.setattr(settings, "AGENT_EGRESS_PROFILE", "passthrough")
+    assert asyncio.run(fwd.govern_scanner_command(command, None)) == (command, None)
+    run_context()
+    new, env = asyncio.run(fwd.govern_scanner_command(command, None))
+    assert new == command + ["--max-rate", "500"] and env is None

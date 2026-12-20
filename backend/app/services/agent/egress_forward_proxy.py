@@ -787,10 +787,48 @@ SCANNER_PROXY_FLAGS: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "schemathesis": (None, ()),
     "jwt_tool": (None, ()),
 }
-# Raw TCP / UDP: an HTTP proxy cannot carry them. Their own rate flags apply.
+# Raw TCP / UDP: an HTTP proxy cannot carry them. RAW_TCP_RATE_FLAGS caps them.
 RAW_TCP_SCANNERS = frozenset({"naabu", "masscan", "nmap", "testssl", "testssl.sh",
                               "sslyze", "hydra"})
 _HELP_ARGS = frozenset({"-h", "--help", "-help", "help", "-version", "--version"})
+
+# Raw-TCP scanners cannot use the proxy, so the profile caps them with their
+# own flags instead, unless the agent already chose a rate. Packets per second
+# are not HTTP requests: a port scan sends many cheap SYNs, so the packet cap
+# is the profile's request rate times PACKETS_PER_REQUEST.
+PACKETS_PER_REQUEST = 25
+# scanner -> (flag to add, value kind, flags meaning the agent already chose)
+RAW_TCP_RATE_FLAGS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "nmap": ("--max-rate", "packets", ("--max-rate", "--min-rate")),
+    "naabu": ("-rate", "packets", ("-rate",)),
+    "masscan": ("--rate", "packets", ("--rate", "--max-rate")),
+    "hydra": ("-t", "tasks", ("-t",)),
+}
+
+
+def rate_limited_command(command: list[str], profile: egress_governor.EgressProfile
+                         ) -> tuple[list[str], str]:
+    """``command`` with the profile's rate cap added for a raw-TCP scanner.
+
+    testssl and sslyze open a handful of connections and are left alone.
+    """
+    name = scanner_name(command)
+    spec = RAW_TCP_RATE_FLAGS.get(name)
+    args = [str(a) for a in command[1:]]
+    if spec is None or not profile.enabled or any(a in _HELP_ARGS for a in args):
+        return command, ""
+    flag, kind, existing = spec
+    if _has_flag(args, existing):
+        return command, f"{name}: kept the agent's own {'/'.join(existing)}"
+    if kind == "tasks":
+        if not profile.max_concurrent:
+            return command, ""
+        value = int(profile.max_concurrent)
+    else:
+        if not profile.rate_per_second:
+            return command, ""
+        value = max(1, int(profile.rate_per_second * PACKETS_PER_REQUEST))
+    return list(command) + [flag, str(value)], f"{name}: {flag} {value} ({profile.name})"
 # Flags that take a URL value as the inline form ``--proxy=URL``.
 _INLINE_VALUE_FLAGS = frozenset({"--proxy"})
 
@@ -852,6 +890,11 @@ async def govern_scanner_command(command: list[str], env: dict | None
     not send target HTTP, and when the session has no registered scope.
     """
     name = scanner_name(command)
+    if name in RAW_TCP_RATE_FLAGS and enabled_for_current_run():
+        new_command, note = rate_limited_command(command, egress_governor.active_profile())
+        if note:
+            logger.info("egress rate cap %s", note)
+        return new_command, env
     if name not in SCANNER_PROXY_FLAGS or not enabled_for_current_run():
         return command, env
     if any(str(a) in _HELP_ARGS for a in command[1:]):
