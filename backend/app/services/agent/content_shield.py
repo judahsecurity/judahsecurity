@@ -318,7 +318,7 @@ TARGET_CONTENT_TOOLS = frozenset({
     "mcp_call", "mcp_registry_call", "mcp_list", "mcp_registry_list", "custom_tool_call",
     "execute_mcp_tool", "execute_garak", "execute_llm_red_team", "execute_uncover",
     "search_vulnx", "vulnx_query", "search_cve", "lookup_component_vulns",
-    "workspace_read_file", "read_source_file", "grep_source", "scan_source_leads",
+    "workspace_read_file", "read_source_file", "grep_source", "scan_source_leads", "source_routes",
     "get_tool_execution", "wait_tool_execution",
     "get_specialist_output", "search_specialist_traces", "expand_digest",
     "ingest_scan_output", "import_bbot_output", "android_surface", "ingest_android_surface",

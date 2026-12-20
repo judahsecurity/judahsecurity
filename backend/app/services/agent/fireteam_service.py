@@ -2534,6 +2534,12 @@ async def _run_specialist_body(
         allowed_tools.extend(t for t in ("read_source_file", "grep_source") if t not in allowed_tools)
         if profile.name == "code_sast" and "scan_source_leads" not in allowed_tools:
             allowed_tools.append("scan_source_leads")
+        # x3 (E97): the route inventory (auth hints, unobserved routes) for
+        # the lanes that test routes, authorization and inputs.
+        from app.services.agent.source_surface import SOURCE_ROUTE_SPECIALISTS, enabled as _surface_on
+
+        if _surface_on() and profile.name in SOURCE_ROUTE_SPECIALISTS and "source_routes" not in allowed_tools:
+            allowed_tools.append("source_routes")
     from app.services.agent.custom_probe import custom_probe_mode
 
     if custom_probe_mode() == "off":

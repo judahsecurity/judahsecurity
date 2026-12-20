@@ -943,6 +943,18 @@ class AgentOrchestrator:
             from app.services.agent import target_health
 
             parts.append(target_health.planner_block(org_id, session_id, env))
+            # x3 (E97): risky and unobserved routes from the run's checkout.
+            from app.services.agent import source_surface
+
+            surface = getattr(manager, "_source_surface", None) if manager is not None else None
+            if surface and source_surface.enabled():
+                from urllib.parse import urlsplit as _urlsplit
+
+                from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+                view = engagement_brain_from_dict(brain if isinstance(brain, dict) else {})
+                parts.append(source_surface.planner_block(
+                    surface, view, env, host=_urlsplit(str(view.target or "")).netloc.lower()))
             return "\n\n".join(p for p in parts if p)
 
         try:

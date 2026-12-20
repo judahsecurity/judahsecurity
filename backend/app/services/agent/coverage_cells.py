@@ -87,6 +87,12 @@ def lead_packet_for_cell(cell: dict[str, Any]) -> dict[str, Any]:
     plan = _matrix_plan(cell)
     if plan:
         packet["identity_matrix"] = plan
+    if isinstance(cell.get("source_route"), dict):
+        # x3 (E97): where the route is declared and what the code shows.
+        ref = cell["source_route"]
+        packet["source_route"] = {k: ref.get(k) for k in (
+            "template", "file", "line", "handler", "auth", "role", "flags", "observed", "sinks")
+            if ref.get(k) not in (None, "", [])}
     return packet
 
 

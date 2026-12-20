@@ -678,6 +678,11 @@ class Settings(BaseSettings):
     # live-test hypotheses. Empty disables source-aware runs.
     AGENT_SOURCE_ROOT: str = ""
     AGENT_SOURCE_SEMGREP_CONFIG: str = "p/default"
+    # x3 (E97): grey-box route inventory from the run's checkout (no code is
+    # run): routes, auth/role hints, sink links, coverage cells for in-scope
+    # routes, a planner block and the source_routes tool. Only acts on runs
+    # with a source checkout.
+    AGENT_SOURCE_SURFACE: bool = True
     # When a turn ends on its iteration or time budget, one bounded model call
     # lists leads the trace shows but that were never submitted, and saves them
     # as pending, evidence-free candidates for the next run's verifier
