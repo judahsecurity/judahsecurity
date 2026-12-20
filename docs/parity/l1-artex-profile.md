@@ -13,7 +13,7 @@ ARTEX was read for behavior only. None of its code, prompts or text is used.
 `backend/app/core/config.py` defines:
 
 - `AGENT_ARTEX_PROFILE: bool = True`
-- `ARTEX_PROFILE_FLAGS`: the 22 boolean settings the profile turns on
+- `ARTEX_PROFILE_FLAGS`: the boolean settings the profile turns on (26 after x2; see docs/parity/x2-engine-health.md for the four engine-health flags)
 - `ARTEX_PROFILE_VALUES`: the non-boolean settings it sets
   (`AGENT_FINDING_LESSONS="inject"`)
 - `ARTEX_PROFILE_EXCLUDED`: the settings it never touches
