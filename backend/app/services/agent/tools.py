@@ -13299,6 +13299,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     profile, mission, [intent.target], self._cheap_llm(), self,
                     time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
                     turn_budget=worker_turns,
+                    steering=intent.take_steering,
                 )
             finally:
                 current_sandbox_workspace.reset(ws_token)
@@ -13428,6 +13429,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                              int(summary.get("negations_scoped") or 0))
             count_gate_event(brain_after, "host_lease_waits",
                              int(summary.get("lease_waits") or 0))
+            count_gate_event(brain_after, "planner_steers", int(summary.get("steers") or 0))
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,

@@ -98,3 +98,43 @@ async def test_specialist_stops_on_an_environmental_turn_and_peers_skip_the_tool
     # Calling the hidden tool is not a profile gap: the environment hid it.
     assert "scan:execute_nuclei" not in manager._engagement_brain.get("tool_gaps", {})
     assert second.verdict != "proven"
+
+
+@pytest.mark.asyncio
+async def test_specialist_shows_steering_before_its_next_model_call(monkeypatch):
+    from app.services.agent import fireteam_service, orchestrator
+    from app.services.agent.fireteam_service import SpecialistProfile, _run_specialist
+
+    seen = []
+    queue = [[], ["switch to the UUID ids"], []]
+
+    async def fake_llm(_llm, messages, **_kwargs):
+        seen.append(str(messages[-1].content))
+        if len(seen) >= 2:
+            return SimpleNamespace(content=json.dumps({"done": True, "summary": "ok",
+                                                       "verdict": "inconclusive"}))
+        return SimpleNamespace(content=json.dumps({
+            "tool_calls": [{"tool": "replay_http_request", "args": {}}]}))
+
+    async def fake_invoke(_manager, name, args, **_kwargs):
+        return fireteam_service.ToolInvocation(tool=name, args=args, success=True, summary="200")
+
+    class Manager:
+        _credential_testing_allowed = False
+        _oob_callbacks_allowed = False
+
+        def get_tool(self, name):
+            async def tool(**_):
+                return "ok"
+            return tool
+
+    monkeypatch.setattr(orchestrator, "_ledger_llm_call", fake_llm)
+    monkeypatch.setattr(fireteam_service, "_safe_invoke", fake_invoke)
+    report = await _run_specialist(
+        SpecialistProfile(name="w", role="Test", allowed_tools=["replay_http_request"],
+                          max_iterations=4, max_tools_per_iteration=1),
+        "Check", ["https://app.test"], llm=None, tools_manager=Manager(),
+        steering=lambda: queue.pop(0) if queue else [],
+    )
+    assert seen[1].startswith("Planner steering") and "switch to the UUID ids" in seen[1]
+    assert report.steering_notes == ["switch to the UUID ids"]

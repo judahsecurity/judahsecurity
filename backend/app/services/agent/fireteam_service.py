@@ -1265,6 +1265,8 @@ class SpecialistReport:
     # Hunt-engine facts: one summarized conclusion each, positive or negative,
     # with the worker's confidence (observed | inferred). Raw, unvalidated.
     facts: list[dict] = field(default_factory=list)
+    # Planner steering notes this run received mid-flight (hunt engine).
+    steering_notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1840,10 +1842,15 @@ async def _run_specialist_body(
     execution_progress: Optional[Dict[str, Any]] = None,
     time_budget_seconds: float = 0.0,
     turn_budget: int = 0,
+    steering: Optional[Callable[[], list]] = None,
 ) -> SpecialistReport:
     """Run one specialist. Without a directive, ``time_budget_seconds`` sets the
     soft deadline that triggers the wrap-up turn (so a caller's hard timeout
-    does not discard the worker's leads) and ``turn_budget`` its turn limit."""
+    does not discard the worker's leads) and ``turn_budget`` its turn limit.
+
+    ``steering`` returns planner notes queued since the last turn (hunt engine
+    "steer"); they are shown before the next model call, so a running worker
+    is redirected without being restarted."""
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
     from app.services.agent.model_router import resolved_model_label
@@ -2186,6 +2193,17 @@ async def _run_specialist_body(
             exhausted_by = "time"
             break
         iteration += 1
+        if steering is not None:
+            try:
+                notes = [str(n)[:400] for n in (steering() or []) if str(n).strip()]
+            except Exception:
+                notes = []
+            if notes:
+                report.steering_notes.extend(notes)
+                messages.append(HumanMessage(content=(
+                    "Planner steering (the hunt planner saw new results while you worked; "
+                    "follow it unless it conflicts with your scope or directive):\n- "
+                    + "\n- ".join(notes))))
         if compactor is not None:
             try:
                 if compactor.maybe_compact(messages):

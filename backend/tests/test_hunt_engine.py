@@ -516,3 +516,43 @@ def test_read_only_tasks_still_run_in_parallel():
     summary = asyncio.run(_engine(plan, worker, workers=2).run())
     assert active["max"] == 2
     assert summary["lease_waits"] == 0
+
+
+def test_parse_plan_reads_steer_notes():
+    plan = parse_plan(json.dumps({"steer": [{"id": "T1", "note": "use the GraphQL id"},
+                                            {"id": "", "note": "x"}, "junk"]}))
+    assert plan["steer"] == [{"id": "T1", "note": "use the GraphQL id"}]
+    assert parse_plan("{}")["steer"] == []
+
+
+def test_planner_steers_a_running_worker_without_restarting_it():
+    seen = []
+
+    async def worker(intent):
+        # A worker reads its notes between steps, as _run_specialist does.
+        for _ in range(60):
+            seen.extend(intent.take_steering())
+            if seen:
+                break
+            await asyncio.sleep(0.02)
+        return {"verdict": "inconclusive", "summary": "", "key_findings": []}
+
+    rounds = {"n": 0}
+
+    async def plan(prompt):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            return json.dumps({"intents": [
+                {"title": "IDOR on order", "specialist": "explorer",
+                 "target": f"{SCOPE}/api/order/1", "parameter": "id",
+                 "objective": "read another user's order"}]})
+        if rounds["n"] == 2:
+            return json.dumps({"steer": [{"id": "T1", "note": "orders use UUIDs from F3"},
+                                         {"id": "T9", "note": "unknown task is ignored"}]})
+        return json.dumps({"done": True, "intents": []})
+
+    summary = asyncio.run(_engine(plan, worker, workers=1, planner_tick=0.1).run())
+    assert seen == ["orders use UUIDs from F3"]
+    assert summary["steers"] == 1
+    assert summary["tasks"][0]["steered"] == 1
+    assert summary["by_status"].get("done") == 1   # steered, not cancelled

@@ -7,7 +7,9 @@ engine spends model reasoning only on what those passes surfaced.
 - The planner is the only producer of work. Each wake-up is a fresh,
   short LLM session over a compact overview of the engagement brain
   (signals, candidates and verifier verdicts, finished intents). It emits
-  0..MAX_INTENTS_PER_ROUND intents, may cancel running ones, or declare done.
+  0..MAX_INTENTS_PER_ROUND intents, may cancel or steer running ones, or
+  declare done. A steer note reaches the running worker before its next model
+  call (ARTEX's steerBox), so a redirect does not cost a restart.
   Zero intents is a valid answer.
 - Workers claim intents from a queue and run one specialist each
   (fireteam_service._run_specialist) through the normal tool path, so scope,
@@ -89,9 +91,12 @@ Rules:
 - Targets must be URLs inside: {scope}.
 - specialist must be one of: {specialists}.
 - To stop a running task that is no longer worth it, list its id in "cancel".
+- To redirect a running task without restarting it (a new fact changes what it should
+  try), add {{"id": "T3", "note": "what to change and why"}} to "steer". The worker reads
+  the note before its next step. Prefer steer over cancel plus a new task.
 
 Return ONLY JSON:
-{{"done": false, "cancel": [], "todo": [{{"step": str, "done": false}}],
+{{"done": false, "cancel": [], "steer": [], "todo": [{{"step": str, "done": false}}],
   "intents": [{{"title": str, "specialist": str, "target": "in-scope URL", "parameter": str,
   "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": "",
   "after": ""}}]}}
@@ -166,6 +171,14 @@ class Intent:
     retry_of: str = ""
     fact_seq: int = 0          # facts that existed when the task was accepted
     after: str = ""            # a task that must yield a positive fact first (chains)
+    steering: List[str] = field(default_factory=list)   # planner notes not yet read
+    steered: int = 0           # notes delivered to the worker
+
+    def take_steering(self) -> List[str]:
+        """Pending planner notes for the running worker (each read once)."""
+        notes, self.steering = list(self.steering), []
+        self.steered += len(notes)
+        return notes
 
     def key(self) -> tuple:
         return (self.specialist, self.target.split("#")[0], self.parameter.strip().lower())
@@ -181,6 +194,8 @@ class Intent:
             row["retry_of"] = self.retry_of
         if self.after:
             row["after"] = self.after
+        if self.steered:
+            row["steered"] = self.steered
         if self.verdict:
             row["verdict"] = self.verdict
         if self.summary:
@@ -562,7 +577,12 @@ def parse_plan(text: str) -> Dict[str, Any]:
         return {"done": False, "cancel": [], "intents": []}
     intents = [row for row in data.get("intents") or [] if isinstance(row, dict)]
     cancel = [str(x) for x in data.get("cancel") or [] if isinstance(x, (str, int))]
+    steer = []
+    for row in data.get("steer") or []:
+        if isinstance(row, dict) and str(row.get("id") or "").strip() and str(row.get("note") or "").strip():
+            steer.append({"id": str(row["id"]).strip(), "note": str(row["note"]).strip()[:400]})
     plan: Dict[str, Any] = {"done": bool(data.get("done")), "cancel": cancel,
+                            "steer": steer[:MAX_INTENTS_PER_ROUND],
                             "intents": intents[:MAX_INTENTS_PER_ROUND]}
     todo = data.get("todo")
     if isinstance(todo, list):
@@ -662,6 +682,7 @@ class HuntEngine:
         self._mutation_leases: Dict[str, str] = {}
         self.lease_waits = 0
         self.negations_scoped = 0
+        self.steers = 0
 
         self.intents: List[Intent] = []
         self.rounds = 0
@@ -1092,6 +1113,13 @@ class HuntEngine:
             task = self._running.get(intent_id)
             if task is not None:
                 task.cancel()
+        for row in plan.get("steer") or []:
+            # Only a running task can be steered; anything else would need a
+            # new task, which the planner can ask for directly.
+            target = next((i for i in self.intents if i.id == row["id"]), None)
+            if target is not None and target.status == "running" and row["id"] not in plan["cancel"]:
+                target.steering.append(row["note"])
+                self.steers += 1
         added = 0
         for row in plan["intents"]:
             intent = self._accept(row)
@@ -1265,6 +1293,7 @@ class HuntEngine:
             "leads_received": self.leads_received,
             "lease_waits": self.lease_waits,
             "negations_scoped": self.negations_scoped,
+            "steers": self.steers,
             "elapsed_seconds": round(elapsed, 1),
         }
 
