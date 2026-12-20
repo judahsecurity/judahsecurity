@@ -361,7 +361,7 @@ def report_call(
             cost = estimate_cost_usd(
                 member.get("label") or model, usage["input_tokens"], usage["output_tokens"],
                 usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0),
-                prices=member.get("prices"),
+                prices=member.get("prices"), organization_id=tags.get("organization_id"),
             )
         call_id = str(uuid.uuid4())
         session_id = tags.get("session_id") or current_session_id()

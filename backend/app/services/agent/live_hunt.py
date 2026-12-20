@@ -312,13 +312,18 @@ def record_llm_spend(llm: Any, response: Any) -> None:
         return
     try:
         from app.services.agent.observability import (
-            estimate_cost_usd, model_id, usage_from_llm_response,
+            estimate_cost_usd, model_id, pricing_from_llm, pricing_from_response,
+            usage_from_llm_response,
         )
 
         usage = usage_from_llm_response(response)
+        # The serving member's own (org-scoped) prices, never a shared
+        # model-name table (x2, audit security 2).
+        prices = pricing_from_response(response) or pricing_from_llm(llm)
         meter["usd"] = float(meter.get("usd") or 0) + estimate_cost_usd(
             model_id(llm), usage["input_tokens"], usage["output_tokens"],
-            usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0))
+            usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0),
+            prices=prices)
         meter["calls"] = int(meter.get("calls") or 0) + 1
     except Exception:
         logger.debug("hunt spend metering failed", exc_info=True)

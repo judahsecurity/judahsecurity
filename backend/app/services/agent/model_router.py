@@ -888,6 +888,27 @@ def _is_rate_limited(exc: BaseException) -> bool:
     return isinstance(exc, ProfileRateLimited)
 
 
+def _stamp_member_pricing(result: Any, meta: dict) -> None:
+    """Record the serving member's own prices on the response message (x2).
+
+    Run and hunt accounting price a call from the response, so a fallback
+    member is priced as itself and an organization's profile prices travel
+    with its own calls only (never through a process-wide model-name table)."""
+    try:
+        from app.services.agent.observability import RESPONSE_PRICING_KEY
+
+        message = result.generations[0].message
+        metadata = getattr(message, "response_metadata", None)
+        if not isinstance(metadata, dict):
+            return
+        metadata[RESPONSE_PRICING_KEY] = {
+            "profile_id": meta.get("profile_id"),
+            "prices": dict(meta["prices"]) if isinstance(meta.get("prices"), dict) else None,
+        }
+    except Exception:
+        logger.debug("pricing stamp skipped", exc_info=True)
+
+
 class ResilientFallbackChatModel(BaseChatModel):
     """Try ``primary``, then each ``fallbacks`` entry on credit/quota/auth errors.
 
@@ -1104,6 +1125,7 @@ class ResilientFallbackChatModel(BaseChatModel):
                     continue
                 raise
             self._report(meta, messages, kwargs, result, None, None, started)
+            _stamp_member_pricing(result, meta)
             return result
 
     async def _attempt_async(self, index, llm, messages, stop, run_manager, kwargs) -> ChatResult:
@@ -1134,6 +1156,7 @@ class ResilientFallbackChatModel(BaseChatModel):
                     continue
                 raise
             self._report(meta, messages, kwargs, result, None, None, started)
+            _stamp_member_pricing(result, meta)
             return result
 
     def _on_success(self, index: int) -> None:
@@ -1615,7 +1638,8 @@ def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id,
                            profile.id, profile.name, type(exc).__name__)
             continue
         prices = profile.prices()
-        register_model_pricing(profile.model, prices, profile.id)
+        register_model_pricing(profile.model, prices, profile.id,
+                               organization_id=getattr(profile, "organization_id", None))
         models.append(llm)
         labels.append(profile.label)
         keys.append(_profile_breaker_key(profile))
