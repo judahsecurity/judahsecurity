@@ -13386,6 +13386,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
             count_gate_event(brain_after, "planner_tasks_rejected",
                              int(summary.get("rejected_total") or 0))
+            count_gate_event(brain_after, "negations_scoped",
+                             int(summary.get("negations_scoped") or 0))
+            count_gate_event(brain_after, "host_lease_waits",
+                             int(summary.get("lease_waits") or 0))
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,

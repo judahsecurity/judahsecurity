@@ -661,6 +661,7 @@ class HuntEngine:
         # Host -> id of the running task that holds its mutation lease.
         self._mutation_leases: Dict[str, str] = {}
         self.lease_waits = 0
+        self.negations_scoped = 0
 
         self.intents: List[Intent] = []
         self.rounds = 0
@@ -698,6 +699,17 @@ class HuntEngine:
             return None
         if key and key in self._fact_keys:
             return None
+        if negative:
+            # "No SQLi anywhere" from one probe would close the whole class.
+            # Keep the fact, but as inferred and local-only, so the route can
+            # be re-checked (see _retry_block).
+            from app.services.agent.negation_audit import audit_negation, scoped_summary
+
+            audit = audit_negation(f"{summary} {detail or ''}")
+            if audit.overbroad:
+                confidence = "inferred"
+                summary = scoped_summary(summary[:240])
+                self.negations_scoped += 1
         ids = _clean_ids(list(evidence_ids or []))
         if verify_evidence and self._known_evidence is not None:
             # The model may only point at evidence that was actually recorded.
@@ -1252,6 +1264,7 @@ class HuntEngine:
             "stop_reason": self.stop_reason,
             "leads_received": self.leads_received,
             "lease_waits": self.lease_waits,
+            "negations_scoped": self.negations_scoped,
             "elapsed_seconds": round(elapsed, 1),
         }
 
