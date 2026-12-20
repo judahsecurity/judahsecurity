@@ -25,7 +25,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
-from app.models.asset import Asset, AssetType, AssetStatus
+from app.models.asset import Asset, AssetType, AssetStatus, clean_probe_text
 from app.services.geolocation_service import (
     GeoLocationService,
     get_geolocation_service_for_org,
@@ -106,7 +106,7 @@ async def _probe_single_host(
                 result["is_alive"] = True
                 result["status_code"] = response.status_code
                 result["final_url"] = str(response.url)
-                result["server"] = response.headers.get("server")
+                result["server"] = clean_probe_text(response.headers.get("server"), 200)
                 
                 # Extract title from HTML
                 if "text/html" in response.headers.get("content-type", ""):
@@ -114,7 +114,8 @@ async def _probe_single_host(
                     import re
                     title_match = re.search(r'<title[^>]*>(.*?)</title>', text, re.IGNORECASE | re.DOTALL)
                     if title_match:
-                        result["title"] = title_match.group(1).strip()[:500]  # Limit title length
+                        # x2: no NUL/control characters (PostgreSQL rejects NUL).
+                        result["title"] = clean_probe_text(title_match.group(1), 500) or None
                 
                 # If we got a response, no need to try the other scheme
                 break
@@ -230,7 +231,7 @@ async def _probe_hosts_async(
             if result.get("server"):
                 if not asset.http_headers:
                     asset.http_headers = {}
-                asset.http_headers["server"] = result["server"]
+                asset.http_headers["server"] = clean_probe_text(result["server"], 200)
             
             asset.last_seen = datetime.utcnow()
         

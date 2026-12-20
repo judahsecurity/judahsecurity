@@ -116,29 +116,66 @@ class RingBufferHandler(logging.Handler):
             _GUARD.active = False
 
     def query(self, *, min_level: Any = None, logger: str = "", q: str = "",
-              since_seq: int = 0, limit: int = 200) -> Dict[str, Any]:
+              since_seq: int = 0, limit: int = 200,
+              oldest_first: Optional[bool] = None) -> Dict[str, Any]:
+        """Records matching the filters.
+
+        Without a cursor (``since_seq`` 0) the newest ``limit`` matches are
+        returned. With a cursor (or ``oldest_first``) the page is the OLDEST ``limit`` matches after
+        it (x2, audit G11): a tail that fell behind catches up from the
+        retained ring page by page instead of jumping to the newest record and
+        silently dropping the lines in between. ``next_seq`` is where the next
+        page starts (the last record examined, matched or not), ``more`` says
+        whether retained records remain after it, and ``missed`` counts
+        records after the cursor that the ring already evicted."""
         floor = level_no(min_level, 0) if min_level else 0
         needle = (q or "").lower()
         prefix = (logger or "").strip()
         with self.lock_:
             snapshot = list(self.records)
             latest = self.seq
-        out = []
-        for item in reversed(snapshot):
-            if item["seq"] <= since_seq:
-                break
+
+        def matches(item: dict) -> bool:
             if item["levelno"] < floor:
-                continue
+                return False
             if prefix and not (item["logger"] == prefix or item["logger"].startswith(prefix + ".")):
-                continue
+                return False
             if needle and needle not in item["message"].lower() and needle not in item["exc"].lower():
-                continue
-            out.append(item)
-            if len(out) >= limit:
-                break
-        out.reverse()
+                return False
+            return True
+
+        out = []
+        since = max(0, int(since_seq or 0))
+        next_seq = latest
+        more = False
+        missed = 0
+        if oldest_first is None:
+            oldest_first = since > 0
+        if not oldest_first:
+            for item in reversed(snapshot):
+                if matches(item):
+                    out.append(item)
+                    if len(out) >= limit:
+                        break
+            out.reverse()
+        else:
+            oldest = snapshot[0]["seq"] if snapshot else latest + 1
+            missed = max(0, oldest - since - 1)
+            next_seq = since
+            for item in snapshot:
+                if item["seq"] <= since:
+                    continue
+                if len(out) >= limit:
+                    more = True
+                    break
+                next_seq = item["seq"]
+                if matches(item):
+                    out.append(item)
+            else:
+                next_seq = max(since, latest)
         return {"items": out, "latest_seq": latest, "capacity": self.records.maxlen,
-                "buffered": len(snapshot)}
+                "buffered": len(snapshot), "next_seq": next_seq, "more": more,
+                "missed": missed}
 
     def loggers(self) -> List[str]:
         with self.lock_:

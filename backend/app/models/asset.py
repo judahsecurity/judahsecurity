@@ -3,7 +3,9 @@
 import enum
 from datetime import datetime
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Enum, ForeignKey, Text, JSON, Index
-from sqlalchemy.orm import relationship
+import re
+
+from sqlalchemy.orm import relationship, validates
 
 from app.db.database import Base
 
@@ -34,6 +36,23 @@ class AssetStatus(str, enum.Enum):
     UNVERIFIED = "unverified"
     INACTIVE = "inactive"
     ARCHIVED = "archived"
+
+
+# x2 (audit G10): page titles and URLs come from probed targets. PostgreSQL
+# rejects NUL in text columns, so one hostile title failed the whole batch
+# commit. Control characters and lone surrogates are dropped on assignment.
+_PROBE_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
+
+
+def clean_probe_text(value, limit: int = 500):
+    """Target-supplied text safe for a String column (None stays None)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    value = _PROBE_TEXT_CONTROL.sub("", value)
+    value = " ".join(value.split())
+    return value[:limit]
 
 
 class Asset(Base):
@@ -137,6 +156,10 @@ class Asset(Base):
     http_title = Column(String(500), nullable=True)
     http_headers = Column(JSON, default=dict)
     live_url = Column(String(500), nullable=True)  # The actual URL that responded (e.g., https://example.com)
+
+    @validates("http_title", "live_url")
+    def _clean_probe_text(self, _key, value):
+        return clean_probe_text(value, 500)
     
     # DNS info
     dns_records = Column(JSON, default=dict)  # A, AAAA, MX, TXT, NS, etc.

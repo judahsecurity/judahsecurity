@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_superuser
+from app.api.deps import get_current_superuser, oauth2_scheme_optional
 from app.db.database import get_db
 from app.models.user import User
 from app.services import log_view
@@ -25,6 +25,13 @@ router = APIRouter(prefix="/admin/logs", tags=["Admin"])
 STREAM_POLL_SECONDS = 1.0
 STREAM_KEEPALIVE_SECONDS = 15.0
 STREAM_MAX_SECONDS = 1800.0
+# x2 (audit G11): the stream re-checks that its user is still an active
+# superuser (and, with a bearer token, that the session is still valid) this
+# often, and ends when that no longer holds.
+STREAM_RECHECK_SECONDS = 30.0
+# Pages sent back to back while catching up, before the stream yields to the
+# poll interval again.
+STREAM_CATCHUP_PAGES = 20
 Level = Query(None, pattern="^(?i:debug|info|warning|error|critical)$")
 
 
@@ -73,6 +80,42 @@ def logs_meta(_user: User = Depends(get_current_superuser)):
     }
 
 
+def _recheck_superuser(user_id, token: Optional[str]) -> bool:
+    """True while the streaming user still holds superuser access (blocking DB read)."""
+    from app.api.deps import user_for_token
+    from app.db.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        if token:
+            user = user_for_token(db, token)
+        else:
+            user = db.get(User, user_id) if user_id is not None else None
+            if user is None or not user.is_active:
+                return False
+        return bool(user.is_superuser) and (user_id is None or user.id == user_id)
+    except HTTPException:
+        return False
+    except Exception:
+        # Fail closed: a stream that cannot prove access ends.
+        return False
+    finally:
+        db.close()
+
+
+def stream_access_check(
+    user: User = Depends(get_current_superuser),
+    token: Optional[str] = Depends(oauth2_scheme_optional),
+):
+    """Callable the stream runs periodically; True while access still holds."""
+    user_id = getattr(user, "id", None)
+
+    def check() -> bool:
+        return _recheck_superuser(user_id, token)
+
+    return check
+
+
 @router.get("/stream")
 async def stream_logs(
     request: Request,
@@ -81,6 +124,7 @@ async def stream_logs(
     q: str = Query("", max_length=200),
     since_seq: Optional[int] = Query(None, ge=0),
     _user: User = Depends(get_current_superuser),
+    still_allowed=Depends(stream_access_check),
 ):
     """Server-sent events: ``event: logs`` with new records as they arrive.
 
@@ -88,6 +132,12 @@ async def stream_logs(
     ``Last-Event-ID`` resumes after the last record it saw. A cursor ahead of
     the buffer means the backend restarted (sequence numbers start again), so
     the stream replays the new buffer and says ``reset`` in its ready event.
+
+    A burst larger than one page is sent page by page from the retained ring
+    (oldest first), so no line is skipped while it is still buffered; lines
+    the ring evicted before they were sent are reported as ``missed``. Access
+    is re-checked every ``STREAM_RECHECK_SECONDS``; the stream sends
+    ``event: end`` and closes once the user is no longer an active superuser.
     """
     handler = _handler()
     last_event = request.headers.get("last-event-id", "").strip()
@@ -99,20 +149,33 @@ async def stream_logs(
 
     async def events():
         position = int(since_seq)
-        started = beat = time.monotonic()
+        started = beat = checked = time.monotonic()
         ready = {"seq": position, "reset": reset}
         yield f"retry: 3000\nevent: ready\ndata: {json.dumps(ready)}\n\n"
         while time.monotonic() - started < STREAM_MAX_SECONDS:
             if await request.is_disconnected():
                 break
-            page = handler.query(min_level=level, logger=logger, q=q, since_seq=position, limit=500)
-            if page["items"]:
-                position = page["items"][-1]["seq"]
-                beat = time.monotonic()
-                yield f"id: {position}\nevent: logs\ndata: {json.dumps({'items': page['items']})}\n\n"
+            if time.monotonic() - checked >= STREAM_RECHECK_SECONDS:
+                checked = time.monotonic()
+                if not await asyncio.to_thread(still_allowed):
+                    yield f"event: end\ndata: {json.dumps({'reason': 'unauthorized'})}\n\n"
+                    return
+            sent = False
+            for _ in range(STREAM_CATCHUP_PAGES):
+                page = handler.query(min_level=level, logger=logger, q=q,
+                                     since_seq=position, limit=500, oldest_first=True)
+                data = {"items": page["items"]}
+                if page.get("missed"):
+                    data["missed"] = page["missed"]
+                position = max(position, int(page.get("next_seq") or 0))
+                if page["items"] or page.get("missed"):
+                    beat = time.monotonic()
+                    sent = True
+                    yield f"id: {position}\nevent: logs\ndata: {json.dumps(data)}\n\n"
+                if not page.get("more"):
+                    break
+            if sent:
                 continue
-            # Nothing matched: skip past filtered-out records.
-            position = max(position, page["latest_seq"])
             if time.monotonic() - beat >= STREAM_KEEPALIVE_SECONDS:
                 beat = time.monotonic()
                 yield ": keepalive\n\n"
