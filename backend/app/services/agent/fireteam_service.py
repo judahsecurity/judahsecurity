@@ -2021,6 +2021,20 @@ async def _run_specialist_body(
             "the shared request budget. Use only the listed tools."
         )
 
+    # Tools this engagement already knows cannot work here (missing binary,
+    # service down) are not offered at all (environment_block.py).
+    from app.services.agent.environment_block import (
+        block as _env_block, blocked_tools as _env_blocked, classify as _env_classify,
+        startup_blocks as _env_startup,
+    )
+
+    unusable = _env_startup(tools_manager)
+    hidden_env = [name for name in allowed_tools if name in unusable]
+    if hidden_env:
+        allowed_tools = [name for name in allowed_tools if name not in unusable]
+        suffix += ("\n\nNot available in this environment (do not call): "
+                   + ", ".join(sorted(hidden_env)[:12]) + ".")
+
     memory_block = "None."
     org_id = None
     session_id = None
@@ -2254,7 +2268,10 @@ async def _run_specialist_body(
         missing = sorted({str(tc.get("tool")) for tc in tool_calls
                           if isinstance(tc, dict) and tc.get("tool")
                           and tc.get("tool") not in allowed_tools
-                          and tc.get("tool") not in handled_locally})
+                          and tc.get("tool") not in handled_locally
+                          # Hidden because the environment cannot run it, not
+                          # because the profile lacks it.
+                          and tc.get("tool") not in _env_blocked(tools_manager)})
         if missing:
             from app.services.agent.engagement_brain import count_tool_gap
 
@@ -2318,6 +2335,18 @@ async def _run_specialist_body(
             tool_calls = sendable
         except Exception:
             logger.debug("fireteam %s: loop guard failed", profile.name, exc_info=True)
+        # A tool another specialist (or this one) found unusable in this
+        # environment is refused before it runs.
+        env_table = _env_blocked(tools_manager)
+        if env_table:
+            for tc in [tc for tc in tool_calls if tc.get("tool") in env_table]:
+                loop_refusals.append({
+                    "tool": tc["tool"], "success": False, "evidence_ids": [],
+                    "summary": f"{tc['tool']} cannot run in this environment "
+                               f"(operator: {env_table[tc['tool']]}). Use another tool.",
+                    "error": "environment_blocked",
+                })
+            tool_calls = [tc for tc in tool_calls if tc.get("tool") not in env_table]
         if loop_refusals and not tool_calls:
             looped_turns += 1
             if looped_turns >= 2:
@@ -2361,6 +2390,26 @@ async def _run_specialist_body(
 
         for tc, tr in zip(tool_calls, tool_results):
             report.tool_calls.append(tr)
+        env_fixes = []
+        for tr in tool_results:
+            if tr.success:
+                continue
+            # Error text only: a summary may quote target output (an RCE probe
+            # echoing "command not found" is a result, not the environment).
+            fix = _env_classify(tr.tool, tr.error or "")
+            if fix:
+                _env_block(tools_manager, tr.tool, fix)
+                env_fixes.append((tr.tool, fix))
+        if tool_results and len(env_fixes) == len(tool_results):
+            # The whole turn failed on the environment, not the target: stop
+            # instead of spending turns, and say what the operator must fix.
+            report.verdict = "blocked"
+            report.stop_reason = "blocked"
+            tool, fix = env_fixes[0]
+            report.rewrite_hint = f"environment: {tool} cannot run here; operator: {fix}"
+            report.summary = report.summary or (
+                f"Stopped: {tool} failed for an environmental reason. Operator: {fix}.")
+            break
         try:
             from app.services.agent.loop_guard import Attempt, record_engagement_attempts
 
