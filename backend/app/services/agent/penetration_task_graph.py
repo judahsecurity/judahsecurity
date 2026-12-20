@@ -133,9 +133,36 @@ class ExecutorSummary:
     stop_reason: str = ""  # done | exhausted | blocked
     progress: str = ""     # where an exhausted run stopped + next step
     leads: List[Dict[str, Any]] = field(default_factory=list)
+    # x2 (T80): when the specialist's tools ran (wall clock), so a kill can be
+    # checked against target outage windows.
+    started_at: float = 0.0
+    finished_at: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+def _outage_outcome(brain: Any, hypothesis_id: str, summary: "ExecutorSummary") -> str:
+    """``target_unavailable`` when the hypothesis's host was down while the
+    specialist tested it (x2, T80); "" otherwise or when unknown."""
+    try:
+        from app.services.agent import target_health
+
+        target = ""
+        for hypothesis in getattr(brain, "hypotheses", None) or []:
+            if getattr(hypothesis, "id", "") == hypothesis_id:
+                target = str(getattr(hypothesis, "target", "") or "")
+                break
+        target = target or str(getattr(brain, "target", "") or "")
+        if not target:
+            return ""
+        if "://" not in target:
+            target = "https://" + target.lstrip("/")
+        start = summary.started_at or summary.finished_at or time.time()
+        end = summary.finished_at or time.time()
+        return target_health.outcome_during_outage(target, start=start, end=end)
+    except Exception:
+        return ""
 
 
 @dataclass
@@ -671,6 +698,9 @@ def parse_executor_summary(report: Any) -> ExecutorSummary:
         stop_reason=str(getattr(report, "stop_reason", "") or ""),
         progress=str(getattr(report, "progress", "") or "")[:800],
         leads=[dict(x) for x in (getattr(report, "leads", None) or []) if isinstance(x, dict)][:5],
+        started_at=min((float(getattr(t, "started_at", 0) or 0) for t in tool_calls
+                        if getattr(t, "started_at", 0)), default=0.0),
+        finished_at=time.time(),
     )
 
 
@@ -773,6 +803,10 @@ def apply_executor_summary(
                 _release_lease(node)
             continue
         verdict = result.get("verdict")
+        outage = _outage_outcome(brain, node.id, summary) if verdict == "killed" else ""
+        if outage:
+            # x2 (T80): a kill observed during a target outage is not a negative.
+            verdict = outage
         evidence = str(result.get("evidence") or "")[:2000]
         node.evidence_ids = [str(item) for item in result.get("evidence_ids", [])][:50]
         weak_reason = (
@@ -799,6 +833,9 @@ def apply_executor_summary(
         # until the verifier rules (independent_verify.apply_verdict).
         node.awaiting_verification = bool(
             verdict == "proven" and node.evidence_ids and node.status == NODE_RETRY)
+        if outage:
+            node.last_failure = (f"{outage}: the host was down while this was tested; "
+                                 "re-test once it answers")[:500]
         node.evidence = evidence
         _release_lease(node)
         update_hypothesis(brain, node.id, status=hyp_status, evidence=evidence)

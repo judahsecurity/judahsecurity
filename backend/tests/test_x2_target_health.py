@@ -271,3 +271,43 @@ def test_stagnation_ignores_outage_tasks():
                    objective="", round=1, status="done", verdict="target_unavailable",
                    finished_at=i) for i in range(5)]
     assert hunt_attempts(rows, []) == []
+
+
+def test_fireteam_kill_during_outage_is_retried_not_killed():
+    from app.services.agent.engagement_brain import EngagementBrain, Hypothesis
+    from app.services.agent.penetration_task_graph import (
+        ExecutorSummary, PenetrationTaskGraph, TaskNode, apply_executor_summary,
+    )
+    from app.services.agent import tools
+
+    def run(outage):
+        brain = EngagementBrain(target=BASE, hypotheses=[Hypothesis(
+            id="a", title="a", assumption="", test="", pass_criteria="", kill_criteria="",
+            specialist="api_authz", target=BASE + "/orders")])
+        graph = PenetrationTaskGraph(nodes={"a": TaskNode(id="a", title="a",
+                                                          specialist="api_authz",
+                                                          status="running")})
+        org_token = tools.current_organization_id.set(3)
+        sid_token = tools.current_session_id.set("ft")
+        try:
+            target_health.reset_for_tests()
+            if outage:
+                health = target_health.monitor(3, "ft")
+                health.observe(BASE + "/", status=200)
+                _fail(health, 5)
+            apply_executor_summary(graph, brain, ExecutorSummary(
+                specialist="api_authz", verdict="killed", evidence="denied",
+                tools_run=["replay_http_request", "compare_requests"],
+                started_at=time.time() - 30, finished_at=time.time(),
+                hypothesis_results=[{"hypothesis_id": "a", "verdict": "killed",
+                                     "evidence_ids": ["e1", "e2"], "evidence": "denied"}]))
+        finally:
+            tools.current_session_id.reset(sid_token)
+            tools.current_organization_id.reset(org_token)
+        return graph.nodes["a"], brain.hypotheses[0]
+
+    node, hyp = run(outage=False)
+    assert node.status == "killed" and hyp.status == "killed"
+    node, hyp = run(outage=True)
+    assert node.status != "killed" and hyp.status != "killed"
+    assert node.last_failure.startswith("target_unavailable")
