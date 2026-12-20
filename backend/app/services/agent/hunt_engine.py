@@ -14,7 +14,12 @@ engine spends model reasoning only on what those passes surfaced.
   method policy, the request ceiling and the publication gate still apply.
 - A finished worker wakes the planner. Wake-ups are debounced so a burst of
   results costs one planning round.
-- Every intent is checked against the session scope and deduplicated.
+- Every intent is checked against the session scope and deduplicated. A task
+  that restates one already in flight on the same input is refused even when
+  it names another specialist (ARTEX's duplicate_intent check, where two
+  workers ended up on one PoC).
+- Host mutation lease: two tasks that change server state never run against
+  one host at the same time. The second waits in the queue; it is not refused.
 - Facts with lineage. What the first pass and the verifier found, and what
   each worker concluded (including negatives), is kept as facts. Once facts
   exist, every intent must name the facts it derives from, and each finished
@@ -404,6 +409,41 @@ SPECIALIST_CLASS = {
 }
 
 
+_WORD = re.compile(r"[a-z][a-z0-9_]+")
+_STOPWORDS = frozenset(
+    "a an and are as at be by for from in into is it of on or the this to via with "
+    "test tests testing check checks try probe probes verify confirm see whether if "
+    "using use parameter param input value endpoint route".split())
+# Words that mean the task changes server state. Writes are allowed (see the
+# planner prompt); they just must not interleave on one host.
+_MUTATING = re.compile(
+    r"\b(post|put|patch|delete|create|register|signup|sign up|upload|update|modify|"
+    r"change|reset|transfer|purchase|checkout|redeem|coupon|race|replay|"
+    r"mass assignment|write)\b", re.I)
+
+
+def intent_fingerprint(title: str, objective: str) -> frozenset:
+    """Order-free content words of a task, ids and numbers dropped."""
+    words = _WORD.findall(f"{title} {objective}".lower())
+    return frozenset(w for w in words if w not in _STOPWORDS and not w.isdigit())
+
+
+def _similar(a: frozenset, b: frozenset, threshold: float = 0.75) -> bool:
+    if not a or not b:
+        return False
+    return len(a & b) / len(a | b) >= threshold
+
+
+def intent_mutates(intent: "Intent") -> bool:
+    return bool(_MUTATING.search(f"{intent.title} {intent.objective}"))
+
+
+def intent_host(intent: "Intent") -> str:
+    from urllib.parse import urlsplit
+
+    return (urlsplit(str(intent.target or "")).netloc or "").lower()
+
+
 def _input_key(url: str, parameter: str) -> tuple:
     from urllib.parse import urlsplit
 
@@ -618,6 +658,9 @@ class HuntEngine:
         self._lead_event = asyncio.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.leads_received = 0
+        # Host -> id of the running task that holds its mutation lease.
+        self._mutation_leases: Dict[str, str] = {}
+        self.lease_waits = 0
 
         self.intents: List[Intent] = []
         self.rounds = 0
@@ -862,6 +905,11 @@ class HuntEngine:
         if any(i.status in ("waiting", "queued", "running") for i in same):
             self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
             return None
+        twin = self._in_flight_twin(intent)
+        if twin is not None:
+            self.rejected.append({"title": title,
+                                  "reason": f"restates in-flight task {twin.id} on the same input"})
+            return None
         finished = [i for i in same if i.status in ("done", "failed")]
         if finished:
             reason = self._retry_block(finished, intent, known)
@@ -876,6 +924,39 @@ class HuntEngine:
             else:
                 intent.status = "waiting"
         return intent
+
+    def _in_flight_twin(self, intent: Intent) -> Optional[Intent]:
+        """A waiting/queued/running task on the same input saying the same thing,
+        whatever specialist it names."""
+        path, name = _input_key(intent.target, intent.parameter)
+        mine = intent_fingerprint(intent.title, intent.objective)
+        for other in self.intents:
+            if other.status not in ("waiting", "queued", "running"):
+                continue
+            if intent_host(other) != intent_host(intent):
+                continue
+            if _input_key(other.target, other.parameter) != (path, name):
+                continue
+            if _similar(mine, intent_fingerprint(other.title, other.objective)):
+                return other
+        return None
+
+    # -- host mutation leases -------------------------------------------------
+    def _take_lease(self, intent: Intent) -> bool:
+        """True when ``intent`` may start now. Read-only tasks always may."""
+        if not intent_mutates(intent):
+            return True
+        host = intent_host(intent)
+        holder = self._mutation_leases.get(host)
+        if holder and holder != intent.id:
+            return False
+        self._mutation_leases[host] = intent.id
+        return True
+
+    def _release_lease(self, intent: Intent) -> None:
+        host = intent_host(intent)
+        if self._mutation_leases.get(host) == intent.id:
+            del self._mutation_leases[host]
 
     # -- chains ---------------------------------------------------------------
     def _positive_yields(self, intent: Intent) -> List[str]:
@@ -1119,6 +1200,13 @@ class HuntEngine:
                 intent.status = "cancelled"
                 self._wake.set()
                 continue
+            if not self._take_lease(intent):
+                # Another task is changing this host's state; let a free
+                # worker try something else first.
+                self.lease_waits += 1
+                self._queue.put_nowait(intent)
+                await asyncio.sleep(0.05)
+                continue
             task = asyncio.create_task(self._execute(intent))
             self._running[intent.id] = task
             try:
@@ -1127,6 +1215,7 @@ class HuntEngine:
                 if not task.cancelled():
                     raise
             finally:
+                self._release_lease(intent)
                 self._running.pop(intent.id, None)
                 self._wake.set()
 
@@ -1162,6 +1251,7 @@ class HuntEngine:
             "todo": list(self.todo),
             "stop_reason": self.stop_reason,
             "leads_received": self.leads_received,
+            "lease_waits": self.lease_waits,
             "elapsed_seconds": round(elapsed, 1),
         }
 

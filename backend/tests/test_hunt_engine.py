@@ -433,3 +433,86 @@ def test_only_one_recovery_round_per_idle_streak():
     assert summary["stop_reason"] == "idle"
     assert 'did not set "done"' not in plan.calls["prompts"][0]
     assert summary["recoveries"] == 1 and summary["rejected_total"] == 0
+
+
+def test_refuses_a_restated_in_flight_task_under_another_specialist():
+    gate = asyncio.Event()
+    ran = []
+
+    async def slow(intent):
+        ran.append(intent.id)
+        await gate.wait()
+        return {"verdict": "inconclusive", "summary": "", "key_findings": []}
+
+    plan = _plan_sequence({"intents": [
+        {"title": "SQL injection on category", "specialist": "sqli",
+         "target": f"{SCOPE}/catalog?category=Gin", "parameter": "category",
+         "objective": "boolean true/false differential on category"},
+        {"title": "Injection on category", "specialist": "explorer",
+         "target": f"{SCOPE}/catalog?category=Tonic", "parameter": "category",
+         "objective": "SQL injection boolean true/false differential on category"},
+        {"title": "Reflected XSS on category", "specialist": "xss",
+         "target": f"{SCOPE}/catalog?category=Gin", "parameter": "category",
+         "objective": "check the value is echoed unencoded into HTML"},
+    ]})
+    engine = _engine(plan, slow, workers=3)
+
+    async def go():
+        task = asyncio.create_task(engine.run())
+        await asyncio.sleep(0.3)
+        gate.set()
+        return await task
+
+    summary = asyncio.run(go())
+    reasons = [r["reason"] for r in summary["rejected"]]
+    assert any(r.startswith("restates in-flight task T1") for r in reasons)
+    # A different idea on the same input still runs.
+    assert sorted(ran) == ["T1", "T2"]
+
+
+def test_mutating_tasks_on_one_host_never_overlap():
+    active = {"n": 0, "max": 0}
+    ran = []
+
+    async def worker(intent):
+        ran.append(intent.id)
+        active["n"] += 1
+        active["max"] = max(active["max"], active["n"])
+        await asyncio.sleep(0.05)
+        active["n"] -= 1
+        return {"verdict": "inconclusive", "summary": "", "key_findings": []}
+
+    plan = _plan_sequence({"intents": [
+        {"title": "Mass assignment on profile", "specialist": "explorer",
+         "target": f"{SCOPE}/api/profile", "parameter": "role",
+         "objective": "PUT the profile with an extra role field"},
+        {"title": "Coupon race", "specialist": "explorer",
+         "target": f"{SCOPE}/api/cart", "parameter": "coupon",
+         "objective": "redeem the same coupon twice in parallel"},
+    ]})
+    summary = asyncio.run(_engine(plan, worker, workers=2).run())
+    assert sorted(ran) == ["T1", "T2"]
+    assert active["max"] == 1
+    assert summary["lease_waits"] >= 1
+
+
+def test_read_only_tasks_still_run_in_parallel():
+    active = {"n": 0, "max": 0}
+
+    async def worker(intent):
+        active["n"] += 1
+        active["max"] = max(active["max"], active["n"])
+        await asyncio.sleep(0.05)
+        active["n"] -= 1
+        return {"verdict": "inconclusive", "summary": "", "key_findings": []}
+
+    plan = _plan_sequence({"intents": [
+        {"title": "SQLi on category", "specialist": "sqli",
+         "target": f"{SCOPE}/catalog?category=Gin", "parameter": "category",
+         "objective": "boolean true/false"},
+        {"title": "Reflect on q", "specialist": "xss",
+         "target": f"{SCOPE}/search?q=x", "parameter": "q", "objective": "reflection"},
+    ]})
+    summary = asyncio.run(_engine(plan, worker, workers=2).run())
+    assert active["max"] == 2
+    assert summary["lease_waits"] == 0

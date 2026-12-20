@@ -120,8 +120,8 @@ services:
       # failed Postgres setup falls back to memory with a warning.
       - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-postgres}
       # ARTEX-style planner/worker efficiency (docs/PROWL_ARTEX_ALIGNMENT.md).
-      # Code defaults stay off; deployments run with them on. Set any to false
-      # (egress: passthrough) to roll back.
+      # Code defaults match these. Set any to false (egress: passthrough) to
+      # roll back.
       - AGENT_WORKER_POOL=${AGENT_WORKER_POOL:-true}
       - AGENT_EARLY_ATTACK_WAVE=${AGENT_EARLY_ATTACK_WAVE:-true}
       - AGENT_PROVIDER_ROTATION=${AGENT_PROVIDER_ROTATION:-true}

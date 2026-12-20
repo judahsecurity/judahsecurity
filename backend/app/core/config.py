@@ -189,12 +189,12 @@ class Settings(BaseSettings):
     # slot claims the next ready task-graph node at once instead of idling
     # until the slowest specialist ends. Scheduled autonomy runs keep fixed
     # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
-    AGENT_WORKER_POOL: bool = False
+    AGENT_WORKER_POOL: bool = True
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later
-    # waves still use the full map. Agent mode only; off by default.
-    AGENT_EARLY_ATTACK_WAVE: bool = False
+    # waves still use the full map. Agent mode only.
+    AGENT_EARLY_ATTACK_WAVE: bool = True
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.
@@ -211,9 +211,10 @@ class Settings(BaseSettings):
     AGENT_PROMPT_CACHE_TTL: str = "5m"
     # Assign each fireteam specialist the next provider from the org's keyed
     # cloud providers (A, B, A, B) instead of sending every parallel specialist
-    # to one provider's rate limit. Off = one model per task, as before.
+    # to one provider's rate limit. Off = one model per task. A single keyed
+    # provider makes this a no-op.
     # Pool: agent config task_models["rotation"], else every keyed cloud provider.
-    AGENT_PROVIDER_ROTATION: bool = False
+    AGENT_PROVIDER_ROTATION: bool = True
     # Where provider breakers and rotation cursors persist across restarts:
     # "auto" = Redis when AGENT_LLM_STATE_REDIS_URL or REDIS_URL is set, else
     # memory; "redis"; "memory". An unreachable Redis silently means memory.
@@ -274,7 +275,10 @@ class Settings(BaseSettings):
     # Per-host egress governor shared by every specialist in a run
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
     # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
-    AGENT_EGRESS_PROFILE: str = "passthrough"
+    # The efficiency flags above and this profile default to what
+    # docker-compose.yml runs, so runs started elsewhere (harness, tests,
+    # other deploys) take the same path.
+    AGENT_EGRESS_PROFILE: str = "balanced"
     # Loop guard (loop_guard.py): a tool call with the same arguments that
     # fails with the same error AGENT_LOOP_GUARD_THRESHOLD times in a row, or
     # returns the identical result that often, is not sent again. Applies to

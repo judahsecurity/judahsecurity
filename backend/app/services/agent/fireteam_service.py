@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from app.services.agent.prompt_cache import conversation_breakpoints
+from app.services.agent.prompt_cache import conversation_breakpoints, system_message_for
 
 if TYPE_CHECKING:
     from app.services.agent.operation_directive import OperationDirective
@@ -1480,27 +1480,17 @@ def _specialist_finish_rule() -> str:
     return _HUNT_FINISH_RULE if hunt_discipline_enabled() else _STRICT_FINISH_RULE
 
 
-_SPECIALIST_SYSTEM_PROMPT = """\
-You are {epithet}, a specialist sub-agent in Judah Security's Aegis fireteam.
+# The specialist system prompt is three blocks, most shared first, so
+# parallel specialists and hunt workers share one cached prefix (ARTEX's
+# static/dynamic worker prompt split, ARTEX_CACHE_PREFIX):
+#   shared - identical for every specialist in a run
+#   role   - identical for every run of one profile with the same tools
+#   task   - this run's directive, mission, targets, notes and limits
+_SPECIALIST_SHARED_PROMPT = """\
+You are a specialist sub-agent in Judah Security's Aegis fireteam.
 Other specialists run in parallel. Stay strictly in your lane.
 You MUST NOT call fireteam_dispatch or spawn sub-agents.
-
-EPITHET / ROLE: {epithet} — {role}
-
-OPERATION DIRECTIVE:
-{directive}
-
-SHARED MISSION CONTEXT:
-{mission}
-
-TARGETS: {targets}
-
-AVAILABLE TOOLS (allowlist -- you MAY NOT call anything else):
-{tool_list}
-Use only the argument names shown above. Names with ? are optional. For execute_* tools that take args, pass one CLI argument string in {{"args": "..."}}.
-
-PALACE / HUNT NOTES (compact — URL, param, hypothesis, next mutation):
-{memory}
+Your role, tools, directive and limits follow in the sections below.
 
 INSTRUCTIONS:
 1. Obey the operation directive (goal, PASS/KILL, hypothesis ids).
@@ -1541,13 +1531,54 @@ INSTRUCTIONS:
 6. Medium+ findings: call validate_finding first; submit_finding_candidate only on SUBMIT.
    Write demonstrated-compromise reports (description + impact + assets + remediation),
    not 'login worked' or template-match-only.
-7. Do not exceed {max_iter} iterations. {finish_rule}
+7. Obey the RUN LIMITS section (iteration limit and finish rule).
 8. Work only on the single leased hypothesis or exact parameter coverage cell in the directive. Return one hypothesis_results entry when a hypothesis ID is leased; sibling tests stay open. Pass hypothesis_id and coverage_cell_id to replay_http_request/compare_requests when available. A scoped_input_probe_assigned receipt belongs to its exact coverage cell and lease; a negative receipt for one technique is inconclusive for the whole input. Only independent verification marks proven.
 9. Imagining tool output is a failure (soliloquy). If you did not call a tool, verdict=retry.
 9. save_note(category='hunt') with URL/param/hypothesis/next mutation — not raw httpx.
 
-{suffix}
+{shared_suffix}
 """
+
+_SPECIALIST_ROLE_PROMPT = """\
+EPITHET / ROLE: {epithet} — {role}
+You are {epithet}.
+
+AVAILABLE TOOLS (allowlist -- you MAY NOT call anything else):
+{tool_list}
+Use only the argument names shown above. Names with ? are optional. For execute_* tools that take args, pass one CLI argument string in {{"args": "..."}}.
+
+{role_suffix}
+"""
+
+_SPECIALIST_TASK_PROMPT = """\
+OPERATION DIRECTIVE:
+{directive}
+
+SHARED MISSION CONTEXT:
+{mission}
+
+TARGETS: {targets}
+
+PALACE / HUNT NOTES (compact — URL, param, hypothesis, next mutation):
+{memory}
+
+RUN LIMITS: Do not exceed {max_iter} iterations. {finish_rule}
+"""
+
+
+def specialist_prompt_blocks(*, epithet: str, role: str, directive: str, mission: str,
+                             targets: str, tool_list: str, memory: str, max_iter: int,
+                             finish_rule: str, shared_suffix: str = "",
+                             role_suffix: str = "") -> tuple:
+    """(shared, role, task) system prompt blocks for one specialist run."""
+    return (
+        _SPECIALIST_SHARED_PROMPT.format(shared_suffix=shared_suffix).rstrip() + "\n",
+        _SPECIALIST_ROLE_PROMPT.format(epithet=epithet, role=role, tool_list=tool_list,
+                                       role_suffix=role_suffix).rstrip() + "\n",
+        _SPECIALIST_TASK_PROMPT.format(directive=directive, mission=mission, targets=targets,
+                                       memory=memory, max_iter=max_iter,
+                                       finish_rule=finish_rule).rstrip() + "\n",
+    )
 
 
 def _tool_contract(tools_manager: Any, tool_name: str) -> str:
@@ -1832,9 +1863,12 @@ async def _run_specialist_body(
     from app.services.agent.specialist_skills import skill_pack_for
 
     skill_pack = skill_pack_for(profile.name)
-    suffix_parts = [profile.system_prompt_suffix.strip()] if profile.system_prompt_suffix else []
+    role_parts = [profile.system_prompt_suffix.strip()] if profile.system_prompt_suffix else []
     if skill_pack:
-        suffix_parts.append(skill_pack)
+        role_parts.append(skill_pack)
+    # Everything below is the same for every specialist in this run, so it
+    # goes in the shared, cached prompt block.
+    suffix_parts: list = []
     from app.services.agent.proof_policy import PROOF_GUIDANCE
     suffix_parts.append(PROOF_GUIDANCE)
     from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE
@@ -1857,7 +1891,8 @@ async def _run_specialist_body(
             "This run has no operator authorization for out-of-band or third-party "
             "callbacks. Do not register callback services or embed callback URLs."
         )
-    suffix = "\n\n".join(suffix_parts)
+    shared_suffix = "\n\n".join(suffix_parts)
+    suffix = "\n\n".join(role_parts)
 
     if isinstance(directive, OperationDirective):
         directive_block = directive.to_prompt_block()
@@ -2044,7 +2079,7 @@ async def _run_specialist_body(
         **({OVERVIEW_TOOL: overview} if overview is not None else {}),
     }
 
-    sys_prompt = _SPECIALIST_SYSTEM_PROMPT.format(
+    shared_block, role_block, task_block = specialist_prompt_blocks(
         epithet=profile.epithet or profile.name,
         role=profile.role,
         directive=directive_block,
@@ -2059,10 +2094,11 @@ async def _run_specialist_body(
         memory=memory_block,
         max_iter=max_iter,
         finish_rule=_specialist_finish_rule(),
-        suffix=suffix,
+        shared_suffix=shared_suffix,
+        role_suffix=suffix,
     )
 
-    messages: list = [SystemMessage(content=sys_prompt)]
+    messages: list = [system_message_for(llm, shared_block, role_block, task_block)]
     messages.append(HumanMessage(content=_specialist_opening(
         tools_manager, profile.name,
         directive=directive if isinstance(directive, OperationDirective) else None,
