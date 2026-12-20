@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1, k2, m1, m2, n1, q1, q2, q3 and q4, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`, `m1-depth-finish.md`, `m2-browser-harvest.md`, `n1-upload-exec.md`, `q1-security-fixes.md`, `q2-passive-leads.md`, `q3-android-depth.md`, `q4-platform.md`; q-batches follow the `9c5069c6` re-audit of 49 upstream commits), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1, k2, m1, m2, n1, q1, q2, q3 and q4, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`, `m1-depth-finish.md`, `m2-browser-harvest.md`, `n1-upload-exec.md`, `q1-security-fixes.md`, `q2-passive-leads.md`, `q3-android-depth.md`, `q4-platform.md`; the `95c5cea7` re-audit of 36 commits added E95-E99 and T78-T80 (batches w1, x1, x2, x3); q-batches follow the `9c5069c6` re-audit of 49 upstream commits), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 94 | 14 | 77 | 0 | 0 | 3 |
-| Traffic, evidence, control | 77 | 12 | 65 | 0 | 0 | 0 |
+| Agent engine | 99 | 14 | 82 | 0 | 0 | 3 |
+| Traffic, evidence, control | 80 | 12 | 68 | 0 | 0 | 0 |
 | Platform, integrations | 79 | 9 | 70 | 0 | 0 | 0 |
-| **Total** | **250** | **35** | **212** | **0** | **0** | **3** |
+| **Total** | **258** | **35** | **220** | **0** | **0** | **3** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -226,6 +226,11 @@ accepts target approvals).
 | E92 | Platform-refusal claims checked against refusals actually issued | DONE | q1: `refusal_ledger.py`, `AGENT_PLATFORM_CLAIM_CHECK` on; dispatcher codes, scope/egress denials and the request ceiling are recorded; a fact claiming a refusal with no ledger match is downgraded to unverified target text (homoglyph/markdown folding), and `record_planning_wait` refuses waits citing such claims |
 | E93 | Android device playbook | DONE | q3: own-text `skill_packs/android_device/SKILL.md`, shown to the mobile specialists and summarised for the main agent only when `AGENT_ADB_ACCESS` and `AGENT_ANDROID_DEVICE_PLAYBOOK` are on |
 | E94 | Learned world-model sidecar scoring recorded exchanges | SKIP | ARTEX `6d23ef6b`/`9c5069c6`: ships untrained, no published gain over simple baselines, PyTorch sidecar and cross-org training archive conflict with tenant isolation; Prowl's deterministic `blind_diff`, `identity_diff`, `constant_gate`, passive leads and blind spots cover the same signal |
+| E95 | Worker debrief contract and falsification-first guidance | DONE | x2: `worker_debrief.py`, observed deltas, unpursued pivots, falsification attempts and a code-counted mutation budget; feeds the planner, hunt memory and the next worker on the route (ARTEX profile) |
+| E96 | Universal negation audit on state writes | DONE | x2: `negation_audit.py`, unqualified universal negatives from hunt facts, `record_fact`, kills and debriefs rewritten as scoped inferred negatives, reopenable with a reason (ARTEX profile) |
+| E97 | Grey-box route surface from source | DONE | x3: `source_routes.py`/`source_surface.py`, routes from 11 framework families with auth/role detection, unobserved/unauthenticated/BFLA/IDOR/injection cells seeded in scope, semgrep sinks tied to routes, `source_routes` tool, symlink-safe bounded reads, `AGENT_SOURCE_SURFACE` on |
+| E98 | Planner fixation and shallow-switching reassessment | DONE | x2: `reassessment.py`, route+class fixation and one-shot directions past unpursued leads trigger a bounded advisory; extends E90 |
+| E99 | Same-host verified state facts in worker missions | DONE | x2: `worker_projection.py`, up to 6 verified state facts plus earlier tasks, debriefs and negatives for the route, framed as data (ARTEX profile); extends E27 |
 | E85 | Automatic identity authorization matrix | DONE | k1 (depth audit G3): `identity_matrix.py`, `AGENT_IDENTITY_MATRIX` on (inert without registered identities), cap `AGENT_IDENTITY_MATRIX_MAX_CELLS`=400; anonymous plus every registered identity on writes, object-id, tenant and admin-like operations; backfills both ways; keeps completion and route-exhaustion open; failed logins close cells with one reason. m1: auto replay of recorded baselines as each actor (`identity_matrix_replay.py`, 60 per run, 8 per wave; writes only where `AGENT_ALLOW_WRITES` and write rules allow, never DELETE; differentials become pending candidates, never published) and automatic `no_identity_with_role:<role>` skips. No UI |
 
 ## Inventory: traffic, evidence, control (T)
@@ -309,6 +314,9 @@ accepts target approvals).
 | T75 | Passive signal analyzer feeding the planner | DONE | q2: `passive_signals.py`, `AGENT_PASSIVE_LEADS` on; reflected parameters, SQL/template/stack errors, source maps, credentialed CORS reflection, unsigned/placeholder JWTs, session cookie flags, secret-shaped leaks (kind only); deduped, capped, data-enveloped block of up to 10 new leads per round, seeds hypotheses, never evidence; in-scope hosts only |
 | T76 | Passive access gaps from recorded traffic | DONE | q2: `access_gaps.py`, `AGENT_PASSIVE_ACCESS_GAPS` on; actor model follows logins, renewed cookies and JWT subjects; refused-only and single-actor route leads; prioritises matching identity-matrix cells |
 | T77 | Late OOB callbacks with planner wake-up | DONE | q2: `oob_late.py`, `AGENT_OOB_LATE_CALLBACKS` on (only with the run's OOB grant); one org- and session-bound Interactsh session per run, per-probe tokens, background poll up to 4 h, late callbacks recorded as evidence and wake the hunt planner; Interactsh sessions now owned per org with a per-owner slot cap |
+| T78 | Raw wire HTTP tool and recorded smuggling probes | DONE | x1: `raw_wire.py` `send_raw_http` (exact bytes, CL/TE, malformed chunks, pipelining, tolerant parsing, pinned and proxied, recorded); `smuggling_probe.py` detection-only on Prowl's own connection |
+| T79 | Synchronized race sending | DONE | x1: `race_sync.py`, HTTP/1.1 last-byte sync and HTTP/2 single packet (`h2`), mixed read/write bursts, ledger and receipts; race cells need a synced receipt to close clean |
+| T80 | Target outage detection | DONE | x2: `target_health.py`, gateway/transport failure streaks per origin pause that host, a liveness probe, results recorded as `target_unavailable` never as negatives (ARTEX profile) |
 
 ## Inventory: platform and integrations (P)
 
