@@ -27,11 +27,17 @@ def release_assessment(release: str | None) -> str:
         return "unknown"
     major, minor, third, _fourth, _fifth = (int(v or 0) for v in match.groups())
     if major == 19:
+        if minor < 3:
+            return "unknown"  # unsupported releases are not proven safe
         return "affected_release" if 3 <= minor <= 32 else "outside_affected_release"
     if major == 21:
+        if minor < 3:
+            return "unknown"
         return "affected_release" if 3 <= minor <= 24 else "outside_affected_release"
     if major == 23:
-        return "affected_release" if (minor, third) >= (4, 0) and (minor, third) <= (26, 3) else "outside_affected_release"
+        if (minor, third) < (4, 0):
+            return "unknown"
+        return "affected_release" if (minor, third) <= (26, 3) else "outside_affected_release"
     return "unknown"
 
 

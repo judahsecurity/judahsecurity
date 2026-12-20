@@ -12,9 +12,11 @@ from app.services.nuclei_service import routine_excluded_tags
 @pytest.mark.parametrize(("release", "expected"), [
     ("19.32", "affected_release"),
     ("19.33", "outside_affected_release"),
+    ("19.2", "unknown"),
     ("21.24", "affected_release"),
     ("23.26.3.1", "affected_release"),
     ("23.26.4", "outside_affected_release"),
+    ("23.3", "unknown"),
     ("Oracle 19.32", "unknown"),
     (None, "unknown"),
 ])
