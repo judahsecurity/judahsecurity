@@ -136,5 +136,23 @@ async def test_specialist_shows_steering_before_its_next_model_call(monkeypatch)
         "Check", ["https://app.test"], llm=None, tools_manager=Manager(),
         steering=lambda: queue.pop(0) if queue else [],
     )
-    assert seen[1].startswith("Planner steering") and "switch to the UUID ids" in seen[1]
+    assert seen[1].startswith("Steering received") and "switch to the UUID ids" in seen[1]
     assert report.steering_notes == ["switch to the UUID ids"]
+
+
+def test_operator_steers_reach_every_running_specialist_once():
+    from app.services.agent import run_control
+
+    sid = "steer-broadcast"
+    run_control.queue_steer(sid, "old note before the specialist started")
+    a = run_control.specialist_steering(sid)
+    b = run_control.specialist_steering(sid)
+    assert a() == [] and b() == []
+    run_control.queue_steer(sid, "focus on /api/v2")
+    assert a() == ["Operator: focus on /api/v2"]
+    assert b() == ["Operator: focus on /api/v2"]   # broadcast, not consumed
+    assert a() == []
+    # The commander's own queue still gets both notes.
+    assert run_control.drain_steers(sid) == ["old note before the specialist started",
+                                             "focus on /api/v2"]
+    assert run_control.specialist_steering(None)() == []

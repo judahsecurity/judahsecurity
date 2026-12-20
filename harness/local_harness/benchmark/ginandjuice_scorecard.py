@@ -255,7 +255,8 @@ def format_scorecard(card: Dict[str, Any]) -> str:
             f"first confirmed after {f'{first / 60:.1f} min' if first is not None else 'n/a'}")
     if cost.get("requests_used") is not None:
         lines.append(
-            f"Requests: {cost['requests_used']} sent to the target "
+            f"Requests: {'at least ' if cost.get('requests_counted') == 'lower_bound' else ''}"
+            f"{cost['requests_used']} sent to the target "
             f"({cost.get('requests_refused') or 0} refused by the ceiling); "
             f"{_num(cost.get('requests_per_core_proven'))} per proven core issue")
     gates = card.get("gates") or {}

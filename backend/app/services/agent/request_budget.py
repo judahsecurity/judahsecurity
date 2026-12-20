@@ -251,16 +251,63 @@ def active() -> Optional[RequestBudget]:
     return current_request_budget.get()
 
 
+class RequestTally:
+    """Counts target requests in a run without a ceiling (for the scorecard).
+
+    Fed by the same hooks a ceiling uses for in-process HTTP: acquire(),
+    acquire_async(), httpx_event_hooks() and urllib_handler(). Paths that only
+    count against a ceiling (sandbox jobs, scoped sessions) are not included,
+    so without a ceiling this is a lower bound.
+    """
+
+    def __init__(self) -> None:
+        self.sent = 0
+        self._lock = threading.Lock()
+
+    def add(self, n: int = 1) -> None:
+        with self._lock:
+            self.sent += int(n)
+
+
+current_request_tally: ContextVar[Optional[RequestTally]] = ContextVar(
+    "current_request_tally", default=None)
+_tallies: Dict[Tuple[int, str], RequestTally] = {}
+
+
+def tally_for_session(organization_id: int, session_id: str) -> RequestTally:
+    key = (int(organization_id or 0), str(session_id))
+    with _budgets_lock:
+        tally = _tallies.get(key)
+        if tally is None:
+            tally = _tallies[key] = RequestTally()
+        return tally
+
+
+def existing_tally(organization_id: int, session_id: str) -> Optional[RequestTally]:
+    with _budgets_lock:
+        return _tallies.get((int(organization_id or 0), str(session_id)))
+
+
+def _count_uncapped(n: int = 1) -> None:
+    tally = current_request_tally.get()
+    if tally is not None:
+        tally.add(n)
+
+
 def acquire(phase: str = TESTING) -> None:
     budget = current_request_budget.get()
     if budget is not None:
         budget.acquire(phase)
+    else:
+        _count_uncapped()
 
 
 async def acquire_async(phase: str = TESTING) -> None:
     budget = current_request_budget.get()
     if budget is not None:
         await budget.acquire_async(phase)
+    else:
+        _count_uncapped()
 
 
 def is_unmetered_tool(tool_name: str) -> bool:
@@ -289,7 +336,14 @@ def httpx_event_hooks(phase: str = TESTING) -> dict:
     """httpx event hooks that count each request against the run's budget."""
     budget = current_request_budget.get()
     if budget is None:
-        return {}
+        tally = current_request_tally.get()
+        if tally is None:
+            return {}
+
+        async def tally_count(_request) -> None:
+            tally.add(1)
+
+        return {"request": [tally_count]}
 
     async def count(_request) -> None:
         await budget.acquire_async(phase)
@@ -300,7 +354,8 @@ def httpx_event_hooks(phase: str = TESTING) -> dict:
 def urllib_handler(phase: str = TESTING):
     """A urllib handler that counts each request, or None without a budget."""
     budget = current_request_budget.get()
-    if budget is None:
+    tally = current_request_tally.get()
+    if budget is None and tally is None:
         return None
     from urllib.request import BaseHandler
 
@@ -308,7 +363,10 @@ def urllib_handler(phase: str = TESTING):
         handler_order = 100
 
         def http_request(self, request):
-            budget.acquire(phase)
+            if budget is not None:
+                budget.acquire(phase)
+            else:
+                tally.add(1)
             return request
 
         https_request = http_request
@@ -319,3 +377,4 @@ def urllib_handler(phase: str = TESTING):
 def reset_for_tests() -> None:
     with _budgets_lock:
         _budgets.clear()
+        _tallies.clear()

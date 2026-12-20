@@ -1267,6 +1267,10 @@ class SpecialistReport:
     facts: list[dict] = field(default_factory=list)
     # Planner steering notes this run received mid-flight (hunt engine).
     steering_notes: list[str] = field(default_factory=list)
+    # True when this run continued an earlier attempt's transcript.
+    resumed: bool = False
+    # Kills downgraded to inconclusive because the claim was wider than the check.
+    negations_scoped: int = 0
 
 
 @dataclass
@@ -1322,6 +1326,34 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
     facts = payload.get("facts") or []
     if isinstance(facts, list):
         report.facts = [row for row in facts[:8] if isinstance(row, dict) and row.get("summary")]
+    _scope_overbroad_kills(report, payload)
+
+
+def _scope_overbroad_kills(report: SpecialistReport, payload: dict) -> None:
+    """A kill argued as "no SQLi anywhere" says more than one probe shows.
+
+    Such a kill becomes inconclusive (the check stays open for a retry) and
+    its evidence text carries the local-only note (negation_audit.py).
+    """
+    from app.services.agent.negation_audit import audit_negation, scoped_summary
+
+    for row in report.hypothesis_results:
+        if str(row.get("verdict") or "").lower() != "killed":
+            continue
+        if audit_negation(str(row.get("evidence") or "")).overbroad:
+            row["verdict"] = "inconclusive"
+            row["evidence"] = scoped_summary(str(row.get("evidence") or ""))[:2000]
+            row["negation_scoped"] = True
+            report.negations_scoped += 1
+    if report.verdict == "killed":
+        claim = " ".join(str(payload.get(k) or "") for k in ("summary", "evidence"))
+        if audit_negation(claim).overbroad:
+            report.verdict = "inconclusive"
+            report.evidence = scoped_summary(report.evidence)[:2000] if report.evidence else ""
+            report.rewrite_hint = (report.rewrite_hint or
+                                   "kill was argued for the whole class from a local check; "
+                                   "test the other inputs or variants before killing")
+            report.negations_scoped += 1
 
 
 _MAX_LEADS = 5
@@ -1843,6 +1875,7 @@ async def _run_specialist_body(
     time_budget_seconds: float = 0.0,
     turn_budget: int = 0,
     steering: Optional[Callable[[], list]] = None,
+    resume_key: str = "",
 ) -> SpecialistReport:
     """Run one specialist. Without a directive, ``time_budget_seconds`` sets the
     soft deadline that triggers the wrap-up turn (so a caller's hard timeout
@@ -1850,7 +1883,10 @@ async def _run_specialist_body(
 
     ``steering`` returns planner notes queued since the last turn (hunt engine
     "steer"); they are shown before the next model call, so a running worker
-    is redirected without being restarted."""
+    is redirected without being restarted.
+
+    ``resume_key`` names the task for transcript resume (hunt routes); with a
+    directive the leased hypothesis and coverage cell name it instead."""
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
     from app.services.agent.model_router import resolved_model_label
@@ -2091,6 +2127,22 @@ async def _run_specialist_body(
         projection_enabled,
     )
 
+    # Operator steers sent from the UI while this specialist runs reach it
+    # before its next model call, alongside any hunt-planner notes.
+    try:
+        from app.services.agent.run_control import specialist_steering
+
+        operator_steering = specialist_steering(session_id)
+    except Exception:
+        operator_steering = None
+    planner_steering = steering
+    if operator_steering is not None:
+        def steering() -> list:  # noqa: F811 - wraps the caller's steering
+            notes = list(operator_steering() or [])
+            if planner_steering is not None:
+                notes += list(planner_steering() or [])
+            return notes
+
     compactor = TranscriptCompactor() if compaction_enabled() else None
     overview = BrainOverview(tools_manager) if projection_enabled() and pilot is None else None
     if overview is not None and not overview.available():
@@ -2120,11 +2172,31 @@ async def _run_specialist_body(
     )
 
     messages: list = [system_message_for(llm, shared_block, role_block, task_block)]
-    messages.append(HumanMessage(content=_specialist_opening(
+    opening = _specialist_opening(
         tools_manager, profile.name,
         directive=directive if isinstance(directive, OperationDirective) else None,
         targets=target_list,
-    )))
+    )
+    # An earlier run of this same task that ran out of budget (or hit the
+    # environment) left its transcript: continue it instead of starting over.
+    from app.services.agent import specialist_resume
+
+    task_resume_key = specialist_resume.task_key(
+        profile.name, route=resume_key,
+        directive=directive if isinstance(directive, OperationDirective) else None)
+    resumed = specialist_resume.take(tools_manager, task_resume_key)
+    if resumed and resumed.get("messages"):
+        earlier = list(resumed["messages"])
+        note = (f"{opening}\n\n"
+                + specialist_resume.CONTINUE_NOTE.format(reason=resumed.get("reason") or "budget"))
+        if isinstance(earlier[-1], HumanMessage) and isinstance(earlier[-1].content, str):
+            earlier[-1] = HumanMessage(content=f"{earlier[-1].content}\n\n{note}")
+        else:
+            earlier.append(HumanMessage(content=note))
+        messages.extend(earlier)
+        report.resumed = True
+    else:
+        messages.append(HumanMessage(content=opening))
 
     iteration = 0
     max_tool_calls = directive.max_tool_calls if isinstance(directive, OperationDirective) else 0
@@ -2201,8 +2273,8 @@ async def _run_specialist_body(
             if notes:
                 report.steering_notes.extend(notes)
                 messages.append(HumanMessage(content=(
-                    "Planner steering (the hunt planner saw new results while you worked; "
-                    "follow it unless it conflicts with your scope or directive):\n- "
+                    "Steering received while you worked (from the operator or the hunt "
+                    "planner); follow it unless it conflicts with your scope or directive:\n- "
                     + "\n- ".join(notes))))
         if compactor is not None:
             try:
@@ -2482,6 +2554,15 @@ async def _run_specialist_body(
     elif not report.stop_reason:
         report.stop_reason = "done"
 
+    if report.negations_scoped:
+        from app.services.agent.engagement_brain import count_gate_event
+
+        brain_dict = getattr(tools_manager, "_engagement_brain", None)
+        if isinstance(brain_dict, dict):
+            count_gate_event(brain_dict, "negations_scoped", report.negations_scoped)
+    resume_reason = specialist_resume.resumable(report)
+    if resume_reason and task_resume_key:
+        specialist_resume.save(tools_manager, task_resume_key, messages, resume_reason)
     report.duration_seconds = (datetime.utcnow() - start).total_seconds()
     if not report.summary and not report.error:
         report.summary = (

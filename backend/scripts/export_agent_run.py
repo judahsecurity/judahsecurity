@@ -163,11 +163,29 @@ def _cost_summary(snapshot: Dict[str, Any], brain: Dict[str, Any],
         "confirmed": len(confirmed),
         "usd_per_confirmed": round(spend / len(confirmed), 4) if spend and confirmed else None,
         "seconds_to_first_confirmed": to_confirm[0] if to_confirm else None,
-        # Only runs with a request ceiling count what they sent.
+        # A ceiling counts every request; without one only in-process HTTP
+        # clients are counted (a lower bound).
         "requests_used": used,
+        "requests_counted": ("lower_bound" if requests.get("lower_bound")
+                             else "ceiling" if used is not None else None),
         "requests_refused": requests.get("refused"),
         "requests_per_confirmed": round(used / len(confirmed), 1) if used and confirmed else None,
+        # Share of each specialist's input tokens read from the prompt cache.
+        "cache_read_ratio_by_agent": _cache_ratios(snapshot.get("cache_by_agent")),
     }
+
+
+def _cache_ratios(by_agent: Any) -> Dict[str, float]:
+    if not isinstance(by_agent, dict):
+        return {}
+    out: Dict[str, float] = {}
+    for agent, row in sorted(by_agent.items()):
+        if not isinstance(row, dict):
+            continue
+        total = int(row.get("input_tokens") or 0)
+        if total > 0:
+            out[str(agent)] = round(int(row.get("cache_read_tokens") or 0) / total, 3)
+    return out
 
 
 def _gate_summary(brain: Dict[str, Any]) -> Dict[str, Any]:

@@ -26,6 +26,8 @@ python-dotenv==1.2.4
 
 # HTTP client for scanning
 httpx==0.25.2
+# HTTP/2 framing for the single-packet race probe (last_byte_sync.py).
+h2==4.4.1
 # openai>=1.x vendors httpx_aiohttp and needs aiohttp.SocketTimeoutError (aiohttp>=3.10).
 # Avoid 3.14.0/3.14.1 (keepalive pool poisoning); 3.14.2+ is fine.
 aiohttp==3.14.5

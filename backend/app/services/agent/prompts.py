@@ -586,8 +586,12 @@ These tools implement specialized offensive test workflows and require the explo
   Useful for: coupon/voucher single-use, balance deductions, vote counters, rate limit bypass.
   Args: **url** (required), method (GET/POST/PUT/PATCH, default POST), concurrency (default 15, max 50),
   body (optional JSON dict), auth_headers (optional), expected_unique_field (optional JSON response
-  field to check for duplicates), timeout (default 30).
-  Returns success_count, status distribution, race indicators, and all responses.
+  field to check for duplicates), timeout (default 30), sync ("last_byte" default: connections
+  open first and every request's final byte is released together; "single_packet": HTTP/2
+  streams on one connection with all final frames in one TCP packet, the tightest window, for
+  https targets that speak h2, falling back to last_byte otherwise).
+  Returns success_count, status distribution, race indicators, sync_mode, and all responses.
+  Do not emulate races by calling other tools in parallel.
   Example: test_race_condition(url="https://target.com/api/coupon/redeem", method="POST", concurrency=20, body={"code": "SAVE10"}, auth_headers={"Authorization": "Bearer ..."})
 
 - **test_saml_sso**: Discover SAML/OAuth/OIDC endpoints and probe for signature wrapping,

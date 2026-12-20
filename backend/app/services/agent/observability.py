@@ -242,6 +242,17 @@ def add_usage_records(bucket: Dict[str, Any], records: Iterable[Dict[str, Any]])
             "cost_usd": float(record.get("cost_usd") or 0),
             **({"agent": str(record["agent"])} if record.get("agent") else {}),
         })
+        # Per-specialist input vs cache reads: shows whether the shared
+        # specialist prompt prefix is actually read from cache.
+        agent = str(record.get("agent") or "")
+        if agent:
+            by_agent = dict(totals.get("cache_by_agent") or {})
+            row = dict(by_agent.get(agent) or {"calls": 0, "input_tokens": 0, "cache_read_tokens": 0})
+            row["calls"] += 1
+            row["input_tokens"] += inp
+            row["cache_read_tokens"] += int(record.get("cache_read_tokens") or 0)
+            by_agent[agent] = row
+            totals["cache_by_agent"] = by_agent
     totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
     totals["calls"] = calls[-50:]
     bucket["token_usage"] = totals

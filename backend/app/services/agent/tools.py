@@ -11017,8 +11017,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             timeout: Total timeout in seconds.
             sync: "last_byte" (default) pre-opens every connection, sends all
                   but the last byte of each request, then releases the last
-                  bytes together; "gather" just starts N clients at once.
-                  last_byte falls back to gather behind an assessment proxy.
+                  bytes together; "single_packet" sends every request as an
+                  HTTP/2 stream on one connection and releases all final
+                  frames in one TCP packet (tightest; https targets that
+                  negotiate h2, else it falls back to last_byte before sending
+                  anything); "gather" just starts N clients at once. Both
+                  synced modes fall back to gather behind an assessment proxy.
         """
         import asyncio as _asyncio
         import time as _time
@@ -11061,15 +11065,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
         sync_mode = "gather"
         release_skew_ms = None
-        if str(sync or "").lower() == "last_byte" and last_byte_sync.available():
+        burst = None
+        mode_wanted = str(sync or "").lower()
+        raw_body = (json.dumps(body).encode()
+                    if body is not None and method in ("POST", "PUT", "PATCH") else b"")
+        if (mode_wanted == "single_packet" and last_byte_sync.available()
+                and last_byte_sync.http2_supported()):
+            try:
+                burst = await last_byte_sync.single_packet(
+                    method, url, headers=headers, body=raw_body, count=concurrency,
+                    timeout=float(timeout), verify=False)
+                sync_mode = "single_packet"
+            except last_byte_sync.NotHTTP2:
+                mode_wanted = "last_byte"   # nothing was sent; use last-byte sync
+        if burst is None and mode_wanted in ("last_byte", "single_packet") and last_byte_sync.available():
             # Connections and TLS are set up first and the last byte of every
             # request leaves together, so handshake jitter does not spread the
             # burst (gather over fresh clients spreads it by tens of ms).
-            raw_body = json.dumps(body).encode() if body is not None and method in ("POST", "PUT", "PATCH") else b""
             burst = await last_byte_sync.burst(
                 method, url, headers=headers, body=raw_body, count=concurrency,
                 timeout=float(timeout), verify=False)
             sync_mode, release_skew_ms = "last_byte", burst["release_skew_ms"]
+        if burst is not None:
             for row in burst["responses"]:
                 text = row.get("body")
                 try:
@@ -13300,6 +13317,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                     time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
                     turn_budget=worker_turns,
                     steering=intent.take_steering,
+                    # A retry of the same route continues the earlier transcript.
+                    resume_key="|".join(intent.key()[1:]),
                 )
             finally:
                 current_sandbox_workspace.reset(ws_token)

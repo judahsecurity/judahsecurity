@@ -66,3 +66,31 @@ def test_hunt_keeps_a_located_negative_as_observed():
     positive = engine.add_fact(summary="SQL injection anywhere we looked", source="task",
                                confidence="observed")
     assert positive.confidence == "observed"
+
+
+def test_specialist_kill_argued_for_the_whole_class_becomes_inconclusive():
+    from app.services.agent.fireteam_service import SpecialistReport, _fill_summary_contract
+
+    report = SpecialistReport(specialist="sqli", role="r", mission="m", summary="")
+    _fill_summary_contract(report, {
+        "verdict": "killed", "summary": "The application is not vulnerable to SQL injection.",
+        "hypothesis_results": [
+            {"hypothesis_id": "h1", "verdict": "killed", "evidence": "No SQLi anywhere"},
+            {"hypothesis_id": "h2", "verdict": "killed",
+             "evidence": "No SQL injection on /catalog parameter category (boolean + time)"},
+        ],
+    })
+    h1, h2 = report.hypothesis_results
+    assert h1["verdict"] == "inconclusive" and h1["evidence"].endswith(SCOPE_NOTE)
+    assert h2["verdict"] == "killed" and "negation_scoped" not in h2
+    assert report.verdict == "inconclusive" and report.rewrite_hint
+    assert report.negations_scoped == 2
+
+
+def test_located_specialist_kill_stands():
+    from app.services.agent.fireteam_service import SpecialistReport, _fill_summary_contract
+
+    report = SpecialistReport(specialist="xss", role="r", mission="m", summary="")
+    _fill_summary_contract(report, {"verdict": "killed",
+                                    "summary": "q= on /search is encoded; no XSS there"})
+    assert report.verdict == "killed" and report.negations_scoped == 0

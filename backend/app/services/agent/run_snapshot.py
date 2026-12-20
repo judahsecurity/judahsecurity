@@ -147,13 +147,19 @@ def _path(organization_id: int, session_id: str) -> Path:
 
 
 def _target_requests(organization_id: int, session_id: str) -> Optional[Dict[str, int]]:
-    """The session's request-ceiling counter (used, refused, limit), when the
-    run had a ceiling. Without one nothing counts requests, so this is None."""
+    """The session's request counter: the ceiling's (used, refused, limit), or
+    without a ceiling the in-process tally (a lower bound), else None."""
     try:
         from app.services.agent.request_budget import existing_budget
 
         budget = existing_budget(organization_id, session_id)
-        return budget.snapshot() if budget is not None else None
+        if budget is not None:
+            return budget.snapshot()
+        from app.services.agent.request_budget import existing_tally
+
+        tally = existing_tally(organization_id, session_id)
+        # Without a ceiling only in-process HTTP clients are counted.
+        return {"used": tally.sent, "lower_bound": 1} if tally is not None else None
     except Exception:
         return None
 
@@ -191,6 +197,7 @@ def save_run_snapshot(
         "current_phase": state.get("current_phase"),
         "original_objective": state.get("original_objective"),
         "reported_cost_usd": (state.get("token_usage") or {}).get("cost_usd"),
+        "cache_by_agent": (state.get("token_usage") or {}).get("cache_by_agent"),
         "target_requests": _target_requests(organization_id, session_id),
         "reauthentication_required": reauthentication_required,
     })

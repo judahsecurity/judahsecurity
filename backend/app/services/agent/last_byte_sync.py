@@ -199,4 +199,138 @@ def _record_writes(method: str, url: str, responses: List[Dict[str, Any]]) -> No
                          body=body, source="race_last_byte")
 
 
-__all__ = ["available", "burst", "build_request", "parse_response"]
+class NotHTTP2(RuntimeError):
+    """The server did not negotiate HTTP/2; nothing was sent."""
+
+
+def http2_supported() -> bool:
+    try:
+        import h2.connection  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+async def single_packet(method: str, url: str, *, headers: Optional[Mapping[str, str]] = None,
+                        body: bytes = b"", count: int = 15, timeout: float = 30.0,
+                        verify: bool = True, prior_knowledge: bool = False) -> Dict[str, Any]:
+    """HTTP/2 single-packet burst: ``count`` streams on one connection.
+
+    Every stream's headers (and all of its body but the last byte) go first;
+    then the final frame of every stream is written in one send, so they
+    arrive in a single TCP packet and the server sees them together. Raises
+    ``NotHTTP2`` before anything is sent when HTTP/2 is not negotiated (https)
+    and ``prior_knowledge`` is not set (http).
+    """
+    import h2.config
+    import h2.connection
+    import h2.events
+
+    from app.services.agent import request_budget
+
+    count = max(2, min(MAX_CONNECTIONS, int(count)))
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("single-packet needs an absolute http(s) URL")
+    if parts.scheme == "http" and not prior_knowledge:
+        raise NotHTTP2("plain http has no ALPN; HTTP/2 needs prior knowledge")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    context = None
+    if parts.scheme == "https":
+        context = ssl.create_default_context()
+        if not verify:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        context.set_alpn_protocols(["h2"])
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(parts.hostname, port, ssl=context,
+                                server_hostname=parts.hostname if context else None),
+        timeout=timeout)
+    try:
+        if context is not None:
+            ssl_object = writer.get_extra_info("ssl_object")
+            if not ssl_object or ssl_object.selected_alpn_protocol() != "h2":
+                raise NotHTTP2("server did not negotiate h2")
+        for _ in range(count):
+            await request_budget.acquire_async()
+        conn = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
+        conn.initiate_connection()
+        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        base = [(":method", method.upper()), (":path", path), (":scheme", parts.scheme),
+                (":authority", parts.netloc)]
+        extra = [(str(k).lower(), str(v)) for k, v in (headers or {}).items()
+                 if str(k).lower() not in ("host", "connection", "content-length",
+                                           "transfer-encoding", "keep-alive", "upgrade")]
+        if body:
+            extra.append(("content-length", str(len(body))))
+        streams: List[int] = []
+        for _ in range(count):
+            sid = conn.get_next_available_stream_id()
+            conn.send_headers(sid, base + extra, end_stream=False)
+            if len(body) > 1:
+                conn.send_data(sid, body[:-1], end_stream=False)
+            streams.append(sid)
+        writer.write(conn.data_to_send())
+        await writer.drain()
+        # Let the held frames land before the final ones, so only the final
+        # frames share the release packet.
+        await asyncio.sleep(0.05)
+        for sid in streams:
+            if body:
+                conn.send_data(sid, body[-1:], end_stream=True)
+            else:
+                conn.end_stream(sid)
+        final = conn.data_to_send()
+        writer.write(final)
+        await writer.drain()
+        start = time.perf_counter()
+
+        status: Dict[int, Any] = {}
+        resp_headers: Dict[int, Dict[str, str]] = {}
+        bodies: Dict[int, bytearray] = {sid: bytearray() for sid in streams}
+        ended: Dict[int, float] = {}
+        deadline = time.monotonic() + timeout
+        while len(ended) < len(streams) and time.monotonic() < deadline:
+            try:
+                data = await asyncio.wait_for(reader.read(65536),
+                                              timeout=max(0.01, deadline - time.monotonic()))
+            except asyncio.TimeoutError:
+                break
+            if not data:
+                break
+            for event in conn.receive_data(data):
+                if isinstance(event, h2.events.ResponseReceived):
+                    hdrs = {str(k): str(v) for k, v in event.headers}
+                    resp_headers[event.stream_id] = {k: v for k, v in hdrs.items()
+                                                     if not k.startswith(":")}
+                    try:
+                        status[event.stream_id] = int(hdrs.get(":status", "0"))
+                    except ValueError:
+                        status[event.stream_id] = "error"
+                elif isinstance(event, h2.events.DataReceived):
+                    if event.stream_id in bodies and len(bodies[event.stream_id]) < MAX_RESPONSE_BYTES:
+                        bodies[event.stream_id] += event.data
+                    conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                elif isinstance(event, (h2.events.StreamEnded, h2.events.StreamReset)):
+                    ended.setdefault(event.stream_id, time.perf_counter())
+            pending = conn.data_to_send()
+            if pending:
+                writer.write(pending)
+                await writer.drain()
+    finally:
+        writer.close()
+    responses = []
+    for idx, sid in enumerate(streams):
+        responses.append({
+            "idx": idx, "status": status.get(sid, "error"),
+            "elapsed_s": round(ended.get(sid, time.perf_counter()) - start, 4),
+            "body": bytes(bodies[sid]).decode("utf-8", "replace"),
+            "headers": resp_headers.get(sid, {}),
+        })
+    _record_writes(method, url, responses)
+    return {"responses": responses, "release_bytes": len(final), "connected": 1}
+
+
+__all__ = ["available", "burst", "build_request", "parse_response", "single_packet",
+           "http2_supported", "NotHTTP2"]

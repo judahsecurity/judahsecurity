@@ -4697,6 +4697,7 @@ class AgentOrchestrator:
         effective_mode = assessment_mode or resolve_org_default_mode(organization_id)
         depth_token = set_assessment_depth(effective_mode)
         budget_token = None
+        tally_token = None
         register_run(session_id, this_task)
         try:
             pilot_policy = None
@@ -4728,6 +4729,13 @@ class AgentOrchestrator:
                 if limit:
                     budget_token = current_request_budget.set(
                         budget_for_session(organization_id, session_id, limit))
+                else:
+                    # No ceiling: still count what is sent, for the scorecard.
+                    from app.services.agent.request_budget import (
+                        current_request_tally, tally_for_session,
+                    )
+                    tally_token = current_request_tally.set(
+                        tally_for_session(organization_id, session_id))
             if mode == "agent" or assessment_policy is not None:
                 self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
             else:
@@ -4890,6 +4898,9 @@ class AgentOrchestrator:
             if budget_token is not None:
                 from app.services.agent.request_budget import current_request_budget
                 current_request_budget.reset(budget_token)
+            if tally_token is not None:
+                from app.services.agent.request_budget import current_request_tally
+                current_request_tally.reset(tally_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4964,6 +4975,7 @@ class AgentOrchestrator:
         register_run(session_id, this_task)
         pilot_token = None
         budget_token = None
+        tally_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
@@ -4974,6 +4986,12 @@ class AgentOrchestrator:
             )
             _resumed_budget = existing_budget(organization_id, session_id)
             budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
+            if _resumed_budget is None:
+                # Resumed run without a ceiling: keep counting into its tally.
+                from app.services.agent.request_budget import current_request_tally, existing_tally
+                _resumed_tally = existing_tally(organization_id, session_id)
+                if _resumed_tally is not None:
+                    tally_token = current_request_tally.set(_resumed_tally)
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -5017,6 +5035,9 @@ class AgentOrchestrator:
             if budget_token is not None:
                 from app.services.agent.request_budget import current_request_budget
                 current_request_budget.reset(budget_token)
+            if tally_token is not None:
+                from app.services.agent.request_budget import current_request_tally
+                current_request_tally.reset(tally_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -5049,6 +5070,7 @@ class AgentOrchestrator:
         register_run(session_id, this_task)
         pilot_token = None
         budget_token = None
+        tally_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
@@ -5059,6 +5081,12 @@ class AgentOrchestrator:
             )
             _resumed_budget = existing_budget(organization_id, session_id)
             budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
+            if _resumed_budget is None:
+                # Resumed run without a ceiling: keep counting into its tally.
+                from app.services.agent.request_budget import current_request_tally, existing_tally
+                _resumed_tally = existing_tally(organization_id, session_id)
+                if _resumed_tally is not None:
+                    tally_token = current_request_tally.set(_resumed_tally)
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -5101,6 +5129,9 @@ class AgentOrchestrator:
             if budget_token is not None:
                 from app.services.agent.request_budget import current_request_budget
                 current_request_budget.reset(budget_token)
+            if tally_token is not None:
+                from app.services.agent.request_budget import current_request_tally
+                current_request_tally.reset(tally_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
