@@ -152,6 +152,8 @@ fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let id = g
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
+    drop(g);
+    run.intent_ready.notify_one();
     tracing::info!(intent = id, "dispatched: {}", i.title);
     Ok(format!("queued intent n{id}"))
 }

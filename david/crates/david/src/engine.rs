@@ -1,102 +1,131 @@
-//! The run loop: planner rounds wake on every finished worker, workers claim
-//! queued intents, findings go to Judah as they appear.
+//! The run loop. The planner runs as its own task and never blocks workers:
+//! a worker claims a queued intent as soon as a slot is free, including while
+//! a planner round is in progress. Finished workers wake the planner through
+//! the debounced `Scheduler`. Findings go to Judah as they appear.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Result;
 use david_core::{ExplorationGraph, IntentStatus, Severity, Verification};
 use tokio::io::AsyncWriteExt;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
+use crate::planner::RoundResult;
 use crate::run::Run;
+use crate::scheduler::{Idle, Scheduler};
 use crate::worker::{WorkerOutcome, run_intent};
 
+fn queued(run: &Run) -> usize {
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .count_status(IntentStatus::Queued)
+}
+
 pub async fn execute(run: Arc<Run>) -> Result<()> {
+    let mut sched = Scheduler::new(
+        run.cfg.planner_debounce,
+        run.cfg.max_planner_rounds,
+        Instant::now(),
+    );
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();
-    let mut rounds = 0u32;
+    let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
 
     loop {
-        if run.budget.exhausted() {
+        let now = Instant::now();
+        let exhausted = run.budget.exhausted();
+        if exhausted {
             tracing::warn!("run budget exhausted: {}", run.budget.summary());
-            break;
         }
 
-        // Every pass is a wake-up: the first one, or a worker just finished.
-        if rounds < run.cfg.max_planner_rounds {
-            rounds += 1;
-            let r = match crate::planner::round(&run, rounds).await {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::error!("planner round {rounds} failed: {e:#}");
-                    if workers.is_empty() {
-                        break;
+        // Fill free worker slots first, whatever the planner is doing.
+        if sched.may_claim() && !exhausted {
+            while workers.len() < run.cfg.max_workers && run.budget.can_start_worker() {
+                let Some(intent) = run.graph.lock().expect("graph poisoned").claim_next() else {
+                    break;
+                };
+                workers.spawn(run_intent(run.clone(), intent));
+            }
+        }
+
+        if sched.should_start_planner(now, !exhausted) {
+            let round = sched.planner_started();
+            let r = run.clone();
+            planner = Some(tokio::spawn(async move {
+                crate::planner::round(&r, round).await
+            }));
+        }
+
+        let can_start = sched.may_claim() && !exhausted && run.budget.can_start_worker();
+        match sched.idle(workers.len(), queued(&run), can_start) {
+            Idle::Finish => break,
+            Idle::WakePlanner if !exhausted => {
+                sched.wake_now(now);
+                continue;
+            }
+            Idle::WakePlanner => break,
+            Idle::Wait => {}
+        }
+
+        let wake = sched.next_wake();
+        tokio::select! {
+            Some(res) = workers.join_next(), if !workers.is_empty() => {
+                match res {
+                    Ok(o) => tracing::info!(
+                        intent = o.intent,
+                        status = ?o.status,
+                        "intent n{} finished: {}",
+                        o.intent,
+                        o.summary.lines().next().unwrap_or("")
+                    ),
+                    Err(e) => tracing::error!("worker task failed: {e}"),
+                }
+                flush(&run).await;
+                sched.on_event(Instant::now());
+            }
+            res = async { planner.as_mut().expect("guarded").await }, if planner.is_some() => {
+                planner = None;
+                match res {
+                    Ok(Ok(r)) => {
+                        tracing::info!(round = sched.rounds(), dispatched = r.dispatched, proved = r.proved, "planner round done");
+                        sched.planner_finished(true, r.proved);
                     }
-                    crate::planner::RoundResult {
-                        dispatched: 0,
-                        proved: false,
+                    Ok(Err(e)) => {
+                        tracing::error!("planner round {} failed: {e:#}", sched.rounds());
+                        sched.planner_finished(false, false);
+                    }
+                    Err(e) => {
+                        tracing::error!("planner task failed: {e}");
+                        sched.planner_finished(false, false);
                     }
                 }
-            };
-            if r.proved {
-                tracing::info!("planner concluded the engagement");
-                break;
             }
-            let queued = run
-                .graph
-                .lock()
-                .expect("graph poisoned")
-                .count_status(IntentStatus::Queued);
-            if r.dispatched == 0 && queued == 0 && workers.is_empty() {
-                tracing::info!("planner has no new direction; finishing");
-                break;
-            }
-        }
-
-        while workers.len() < run.cfg.max_workers && run.budget.can_start_worker() {
-            let Some(intent) = run.graph.lock().expect("graph poisoned").claim_next() else {
-                break;
-            };
-            workers.spawn(run_intent(run.clone(), intent));
-        }
-
-        if workers.is_empty() {
-            // Nothing can run: either the budget is in reserve or no intent is queued.
-            if rounds >= run.cfg.max_planner_rounds {
-                break;
-            }
-            continue;
-        }
-
-        match workers.join_next().await {
-            Some(Ok(o)) => tracing::info!(
-                intent = o.intent,
-                status = ?o.status,
-                "intent n{} finished: {}",
-                o.intent,
-                o.summary.lines().next().unwrap_or("")
-            ),
-            Some(Err(e)) => tracing::error!("worker task failed: {e}"),
-            None => {}
-        }
-        flush(&run).await;
-        if rounds >= run.cfg.max_planner_rounds && workers.is_empty() {
-            let queued = run
-                .graph
-                .lock()
-                .expect("graph poisoned")
-                .count_status(IntentStatus::Queued);
-            if queued == 0 || !run.budget.can_start_worker() {
-                break;
-            }
+            // The planner queued an intent mid-round: claim it now.
+            _ = run.intent_ready.notified() => {}
+            _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {}
         }
     }
 
-    // A worker still running when the loop ends is allowed to finish.
-    while let Some(res) = workers.join_next().await {
-        if let Err(e) = res {
-            tracing::error!("worker task failed: {e}");
+    tracing::info!(
+        rounds = sched.rounds(),
+        concluded = sched.concluded(),
+        "run loop finished"
+    );
+
+    // Intents that never ran are recorded as skipped.
+    {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        let left: Vec<_> = g
+            .nodes
+            .iter()
+            .filter(|n| n.status == Some(IntentStatus::Queued))
+            .map(|n| n.id)
+            .collect();
+        for id in left {
+            g.set_status(id, IntentStatus::Skipped);
+            g.set_outcome(id, "not run: the engagement ended first");
         }
-        flush(&run).await;
     }
     flush(&run).await;
     Ok(())

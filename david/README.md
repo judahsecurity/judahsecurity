@@ -32,11 +32,20 @@ API that Aegis Vanguard uses.
                                          Judah /api/v1/ingest/findings
 ```
 
-- **Planner.** Each time a worker finishes, the planner wakes. It reads a fresh
-  overview of the graph: every intent with its outcome, the facts, the
-  findings, and which assets are still untested. It can dispatch intents, keep
-  plan notes across rounds, or end the engagement with `prove_goal`. Each round
-  is a new, short conversation, so its context does not grow over a long run.
+- **Planner.** The planner runs as its own task and never holds up workers.
+  When a worker finishes, the planner wakes after a short debounce
+  (`--planner-debounce-ms`, default 1500), so several completions are handled
+  in one round. Completions during a round schedule one follow-up round. Each
+  round reads a fresh overview of the graph: every intent with its outcome, the
+  facts, the findings, and which assets are still untested. It can dispatch
+  intents, keep plan notes across rounds, or end the engagement with
+  `prove_goal`. Each round is a new, short conversation, so its context does not
+  grow over a long run.
+- **Scheduling.** A free worker slot claims the next queued intent at once,
+  including an intent the planner queued a moment ago in a round that is still
+  running. The run ends when nothing is running, nothing is queued, and the
+  planner has seen every completion without queuing anything new. Intents still
+  queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `dns_lookup`, `record_fact`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
@@ -122,6 +131,9 @@ the plumbing: dispatch, scope and write refusals, evidence verification, and
 the payload Judah receives.
 
 ## Not built yet
+
+`docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
+platform features. In short:
 
 - Command execution in a sandbox (nuclei, httpx, sqlmap...). Workers only have
   HTTP and DNS today.

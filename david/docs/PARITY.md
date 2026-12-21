@@ -1,0 +1,74 @@
+# David: parity tracker
+
+David's goal is to be at least as fast and efficient as ARTEX, plus the parts
+of Prowl that are better than ARTEX, written from scratch in Rust. ARTEX is
+AGPL-3.0: we take its design, never its code.
+
+"As efficient as ARTEX" is a claim to measure, not to assume. Each item lands
+with tests, and the whole set is judged on the same Gin & Juice scorecard as
+Prowl (wall time, cost, verified findings, false positives).
+
+Status: **done**, **partial**, or **missing**.
+
+## Scheduling and planning
+
+| Mechanism | What it saves | Status |
+|---|---|---|
+| Planner never blocks workers; debounced, coalesced wake-ups | Idle worker slots | **done**: `scheduler.rs`, `engine.rs`; tested by `worker_starts_while_planner_round_is_still_running` |
+| Refuse duplicate in-flight intents | Repeated work | missing |
+| One state-changing worker per host at a time (mutation lease) | Workers clashing | missing |
+| Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | missing |
+| Audit of overbroad negative claims | Closing areas that were not really tested | missing |
+| Coverage frontier and discovery gate | Testing blind, missed surface | partial: per-run asset coverage, no gate |
+
+## Context and tokens
+
+| Mechanism | What it saves | Status |
+|---|---|---|
+| Shared cached prompt prefix across workers | Re-read tokens | partial: identical system prompt and tools per role |
+| Digests of old graph sections | Growing planner input | missing |
+| Spill large tool output to a file, recall on demand | Context size | missing |
+| Worker transcript compaction | Context size | missing |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | not needed yet (5 tools) |
+| Small model for closed yes/no decisions | Big-model calls | missing |
+| Layered budgets with a wrap-up reserve | Runaway cost | **done** |
+
+## Loop health
+
+| Mechanism | What it saves | Status |
+|---|---|---|
+| Fail-loop and anti-poll guards | Wasted turns | **done** |
+| Constant-response detection | Wasted turns | missing |
+| Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
+| Resume a worker's transcript; operator steering | Lost work, slow correction | missing |
+
+## Network and evidence
+
+| Mechanism | What it saves | Status |
+|---|---|---|
+| Findings verified against recorded traffic | False positives | **done** |
+| Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | partial: per-host spacing only |
+| Recording proxy for all agent traffic | Lost evidence | missing |
+| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | missing |
+| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | missing |
+
+## Prowl features to carry over
+
+| Feature | Status |
+|---|---|
+| Independent verifier, typed proof, receipts, replay | partial: quote verification only |
+| Scoped race probe with canaries and readback | missing |
+| Specialists with skill packs and tool allowlists | missing |
+| Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
+
+## Platform integration (run from /agent, tied to the organization)
+
+| Feature | Status |
+|---|---|
+| Launch from the /agent page, stream events over its WebSocket | missing |
+| Sessions and findings stored against the user's organization | partial: findings via an org-bound agent key |
+| Tool execution through `probe-runner` / `probe-egress` | missing |
+| Traffic through Caido | missing |
+| Model failover and provider rotation | missing (Anthropic server-side fallback only) |
+| Multi-account testing (identities) | missing |
+| Retest mode | missing |

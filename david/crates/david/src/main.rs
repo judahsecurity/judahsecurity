@@ -13,6 +13,7 @@ mod net;
 mod planner;
 mod prompts;
 mod run;
+mod scheduler;
 mod tools;
 mod worker;
 
@@ -84,6 +85,10 @@ struct RunArgs {
     max_workers: usize,
     #[arg(long, default_value_t = 30)]
     max_planner_rounds: u32,
+    /// After a worker finishes, how long the planner waits for more
+    /// completions before its next round.
+    #[arg(long, default_value_t = 1500)]
+    planner_debounce_ms: u64,
     /// Minimum time between two requests to the same host.
     #[arg(long, default_value_t = 250)]
     min_interval_ms: u64,
@@ -205,6 +210,7 @@ async fn run(args: RunArgs) -> Result<()> {
         ledger: TrafficLedger::new(),
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
+        intent_ready: tokio::sync::Notify::new(),
         net: Net::new(
             scope.clone(),
             args.allow_internal,
@@ -216,6 +222,7 @@ async fn run(args: RunArgs) -> Result<()> {
         cfg: RunConfig {
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
+            planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             planner_effort,
             worker_effort,
             out_dir: out_dir.clone(),

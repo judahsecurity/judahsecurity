@@ -96,6 +96,9 @@ impl Approver {
 pub struct RunConfig {
     pub max_workers: usize,
     pub max_planner_rounds: u32,
+    /// How long the planner waits after a worker finishes, to batch several
+    /// completions into one round.
+    pub planner_debounce: std::time::Duration,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
@@ -115,6 +118,9 @@ pub struct Run {
     pub findings: Mutex<Vec<Finding>>,
     /// Findings not yet sent to Judah.
     pub outbox: Mutex<Vec<Finding>>,
+    /// Signalled when the planner queues an intent, so a free worker slot
+    /// claims it without waiting for the round to end.
+    pub intent_ready: tokio::sync::Notify,
     pub net: Net,
     pub llm: Llm,
     pub judah: JudahClient,
