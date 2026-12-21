@@ -449,7 +449,7 @@ with Prowl:
 | A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | **done**: `egress_audit.py` |
 | A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | open |
 | A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | open |
-| A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | open |
+| A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | **done**: `AGENT_MODEL_THINKING` |
 
 ### A1: run goals (`backend/app/services/agent/run_goals.py`)
 
@@ -488,3 +488,21 @@ with Prowl:
   targets, `chain_intact`) and `run_goals`.
 - Not done: the run's UI card. Raw-TCP scanners still bypass every proxy (A2), so their
   connections are not in the log.
+
+### A6: reasoning mode per task tier, and DeepSeek V4 (`llm_factory.py`, `model_router.py`)
+
+- `AGENT_MODEL_THINKING` is a default mode plus `task=mode` overrides, e.g. `off` (default)
+  or `off,reasoning=provider`. Tasks are the router tiers (reasoning, offensive, report, recon,
+  vision); modes are `off`, `on`, `provider` (send nothing). `get_llm_for_task` passes the
+  tier's mode to the model and to its credit fallbacks; other `build_chat_model` callers get
+  the default.
+- DeepSeek V4 takes it as `thinking: {"type": "enabled" | "disabled"}` in the request body.
+  Other providers get nothing yet: Anthropic thinking is already off unless configured, and
+  OpenAI reasoning models cannot turn it off.
+- DeepSeek retired `deepseek-chat` and `deepseek-reasoner`, the same mistake that broke the
+  write-up's judge. The default is now `deepseek-v4-pro`; old names in org configs map to
+  `deepseek-flash` / `deepseek-v4-pro` with a warning (`RETIRED_MODEL_ALIASES`).
+- The price table has both V4 models at peak rates, with their cache-hit price (2-3% of
+  input, not the 50% assumed for other providers). The write-up's run, 6.65M input (6.34M
+  cached) and 78k output on V4 Pro, prices at about $1.00 peak and $0.50 off-peak; the
+  write-up reports $0.49 off-peak.

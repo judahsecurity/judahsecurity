@@ -106,7 +106,9 @@ class Settings(BaseSettings):
     # DeepSeek (OpenAI-compatible). Optional; per-org keys can also be set in the
     # encrypted API-config store. Provider string: "deepseek".
     DEEPSEEK_API_KEY: Optional[str] = None
-    DEEPSEEK_MODEL: str = "deepseek-chat"
+    # deepseek-chat / deepseek-reasoner are retired; old names are mapped to
+    # deepseek-flash / deepseek-v4-pro (llm_factory.RETIRED_MODEL_ALIASES).
+    DEEPSEEK_MODEL: str = "deepseek-v4-pro"
 
     # Moonshot / Kimi (OpenAI-compatible). Optional; per-org keys via API-config
     # store (service name "kimi"). Env var matches Moonshot docs: MOONSHOT_API_KEY.
@@ -484,6 +486,12 @@ class Settings(BaseSettings):
     # action ledger (egress_audit.py, after ARTEX's egress audit). Past
     # AGENT_EGRESS_AUDIT_MAX rows, allowed decisions are only counted.
     AGENT_EGRESS_AUDIT: bool = True
+    # Model reasoning ("thinking") mode: a default plus task=mode overrides
+    # (tasks: reasoning, offensive, report, recon, vision; modes: off, on,
+    # provider). Off by default: it burned budget and broke JSON verdicts in
+    # the ARTEX + DeepSeek V4 run. Applied where the provider takes a switch
+    # (DeepSeek V4); "provider" sends nothing.
+    AGENT_MODEL_THINKING: str = "off"
     AGENT_EGRESS_AUDIT_MAX: int = 20000
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets
