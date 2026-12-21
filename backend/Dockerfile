@@ -340,6 +340,21 @@ RUN if [ -x /opt/projectdiscovery/httpx ]; then \
       /usr/local/bin/httpx -version; \
     fi
 
+# bbot (run_bbot tool). Isolated venv so its dependencies never touch the
+# locked requirements. The dry run installs the module dependencies of the two
+# presets bbot_recon offers into BBOT_HOME at build time, so scans can run with
+# --no-deps as appuser. A dependency failure only degrades those modules.
+ARG BBOT_VERSION=3.1.0
+ENV AGENT_BBOT_HOME=/opt/bbot-home
+RUN python3 -m venv /opt/bbot-venv \
+    && /opt/bbot-venv/bin/pip install --no-cache-dir "bbot==${BBOT_VERSION}" \
+    && ln -sf /opt/bbot-venv/bin/bbot /usr/local/bin/bbot \
+    && command -v bbot >/dev/null \
+    && mkdir -p "${AGENT_BBOT_HOME}" \
+    && (bbot -t example.com -p subdomain-enum web -c "home=${AGENT_BBOT_HOME}" \
+          --dry-run -y --silent \
+        || echo "WARNING: some bbot module dependencies failed to install")
+
 # Create non-root user
 RUN adduser --disabled-password --gecos '' appuser \
     && chown -R appuser:appuser /app \
@@ -349,6 +364,7 @@ RUN adduser --disabled-password --gecos '' appuser \
     && mkdir -p /app/data/screenshots /app/data/delphi_cache \
     && chown -R appuser:appuser /app/data \
     && chown -R appuser:appuser /opt/EyeWitness \
+    && chown -R appuser:appuser /opt/bbot-home \
     && chmod +x /app/docker-entrypoint.py
 
 # Stay root so the entrypoint can chown named volumes (they mount as root:root),

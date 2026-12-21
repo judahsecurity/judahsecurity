@@ -686,6 +686,17 @@ sudo docker compose up -d --build
 # sudo docker compose up -d --build backend scanner
 ```
 
+If `.env` sets `GHIDRA_RUNNER_TOKEN` and `GHIDRA_SHA256` (the Ghidra binary-analysis
+sidecar), add its overlay to every manual compose command, otherwise the backend
+restarts without the Ghidra settings:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d --build
+```
+
+`scripts/push-to-ec2.sh` and the production deploy workflow add the overlay
+automatically when both values are set.
+
 To **pull from a different branch** (e.g. `develop`):
 
 ```bash
@@ -722,13 +733,15 @@ You can add these to `.env` on the instance if you use the features; the app run
 |----------|---------|
 | `TAVILY_API_KEY` | Agent web search (CVE/exploit research). Get key at [tavily.com](https://tavily.com). |
 | `AGENT_TOOL_OUTPUT_MAX_CHARS` | Max characters of tool output sent to the agent (default 20000). |
-| `AGENT_CHECKPOINTER` | `memory` (default) or `postgres`. Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
+| `AGENT_CHECKPOINTER` | `memory` (code default) or `postgres` (the `docker-compose.yml` default). Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
+| `AGENT_WORKER_POOL`, `AGENT_EARLY_ATTACK_WAVE`, `AGENT_PROVIDER_ROTATION`, `AGENT_EGRESS_PROFILE` | ARTEX-style planner/worker efficiency. Off / `passthrough` in code; `docker-compose.yml` turns them on (`balanced` egress). See `docs/PROWL_ARTEX_ALIGNMENT.md`. |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Neo4j graph (attack surface relationships). |
 
 ### Agent checkpoints (`AGENT_CHECKPOINTER`)
 
-Prowl's interactive runs save a LangGraph checkpoint after every step. With the
-default `AGENT_CHECKPOINTER=memory` those checkpoints live in the backend process:
+Prowl's interactive runs save a LangGraph checkpoint after every step.
+`docker-compose.yml` sets `AGENT_CHECKPOINTER=postgres`; with the code default
+`AGENT_CHECKPOINTER=memory` those checkpoints live in the backend process:
 a restart or redeploy loses any run that was paused for an approval or a question,
 or still running.
 

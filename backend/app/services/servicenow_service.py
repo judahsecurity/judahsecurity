@@ -677,6 +677,7 @@ def _queue_close_validation(db, vuln: Vulnerability, org_id: int, delivery: Serv
         db.query(FindingValidation)
         .filter(
             FindingValidation.vulnerability_id == vuln.id,
+            FindingValidation.kind == "finding",
             FindingValidation.status.in_([ValidationStatus.QUEUED, ValidationStatus.RUNNING]),
         )
         .first()

@@ -667,6 +667,7 @@ def skill_pack_for(specialist: str) -> str:
         "sqli": ("sqli", "wordpress"),
         "ssrf": ("ssrf",),
         "risk_assessor": ("risk_assessment",),
+        "web_recon": ("bbot",),
     }.get(specialist) or ()
     if extra:
         try:

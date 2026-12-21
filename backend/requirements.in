@@ -26,6 +26,8 @@ python-dotenv==1.2.4
 
 # HTTP client for scanning
 httpx==0.25.2
+# HTTP/2 framing for the single-packet race probe (last_byte_sync.py).
+h2==4.4.1
 # openai>=1.x vendors httpx_aiohttp and needs aiohttp.SocketTimeoutError (aiohttp>=3.10).
 # Avoid 3.14.0/3.14.1 (keepalive pool poisoning); 3.14.2+ is fine.
 aiohttp==3.14.5
@@ -85,8 +87,14 @@ anthropic>=0.34.0
 # Graph Database
 neo4j==5.15.0
 
-# WebSocket support
-websockets>=14,<16
+# WebSocket support (agent websocket_* tools need the 15.0+ proxy= argument)
+websockets>=15,<16
+
+# gRPC assessment tools: native HTTP/2 calls, server reflection, JSON mapping
+grpcio==1.76.0
+grpcio-reflection==1.76.0
+grpcio-tools==1.76.0
+protobuf>=6.31.1,<7
 
 # GitHub API for secret scanning
 PyGithub==2.1.1

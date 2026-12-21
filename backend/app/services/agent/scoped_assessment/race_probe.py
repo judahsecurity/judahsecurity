@@ -13,6 +13,7 @@ cleanup path are operator policy, and the canaries are nonce bound.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 
@@ -42,6 +43,29 @@ async def _submit(client: httpx.AsyncClient, url: str, *, method: str,
         return response.status_code
     except httpx.HTTPError:
         return 0
+
+
+async def _burst(client: httpx.AsyncClient, url: str, *, method: str, field: str,
+                 canary: str, headers: dict, concurrency: int, verify) -> tuple[list[int], str]:
+    from app.services.agent import last_byte_sync
+
+    if last_byte_sync.available():
+        body = json.dumps({field: canary}).encode()
+        try:
+            result = await last_byte_sync.burst(
+                method, url, headers={**headers, "Content-Type": "application/json"},
+                body=body, count=concurrency, timeout=30.0, verify=verify is not False)
+            return ([r["status"] if isinstance(r["status"], int) else 0
+                     for r in result["responses"]], "last_byte")
+        except (OSError, ValueError, asyncio.TimeoutError):
+            # Never re-send after a partial burst: a second wave would add
+            # canaries and could fake an overrun. No successes, no proof.
+            return [0] * concurrency, "last_byte_failed"
+    statuses = list(await asyncio.gather(*[
+        _submit(client, url, method=method, field=field, canary=canary, headers=headers)
+        for _ in range(concurrency)
+    ]))
+    return statuses, "gather"
 
 
 async def _readback_count(client: httpx.AsyncClient, url: str, *, canary: str,
@@ -98,12 +122,13 @@ async def probe_race(action_url: str, readback_url: str, cleanup_template: str, 
                                       canary=seq, headers=headers) for _ in range(2)]
         sequential_count = await _readback_count(client, readback_url, canary=seq,
                                                  headers=headers)
-        # Concurrent burst: a fresh canary, fired together.
-        burst_statuses = list(await asyncio.gather(*[
-            _submit(client, action_url, method=method, field=field,
-                    canary=burst, headers=headers)
-            for _ in range(concurrency)
-        ]))
+        # Concurrent burst: a fresh canary, fired together. Last-byte sync
+        # holds every request one byte short and releases them at once, so
+        # connection setup does not spread the burst; behind an assessment
+        # proxy the plain concurrent path is used.
+        burst_statuses, sync_mode = await _burst(
+            client, action_url, method=method, field=field, canary=burst,
+            headers=headers, concurrency=concurrency, verify=options.get("verify", True))
         burst_count = await _readback_count(client, readback_url, canary=burst,
                                             headers=headers)
         seq_cleanup = await _cleanup(client, cleanup_template, canary=seq, headers=headers)
@@ -124,6 +149,7 @@ async def probe_race(action_url: str, readback_url: str, cleanup_template: str, 
         "field": field, "method": method,
         "requests_sent": len(seq_statuses) + len(burst_statuses),
         "concurrency": concurrency,
+        "sync_mode": sync_mode,
         "control": {"canary": seq, "successes": _ok(seq_statuses),
                     "readback_count": sequential_count, "single_use_enforced":
                     sequential_count == 1},

@@ -7,14 +7,21 @@ engine spends model reasoning only on what those passes surfaced.
 - The planner is the only producer of work. Each wake-up is a fresh,
   short LLM session over a compact overview of the engagement brain
   (signals, candidates and verifier verdicts, finished intents). It emits
-  0..MAX_INTENTS_PER_ROUND intents, may cancel running ones, or declare done.
+  0..MAX_INTENTS_PER_ROUND intents, may cancel or steer running ones, or
+  declare done. A steer note reaches the running worker before its next model
+  call (ARTEX's steerBox), so a redirect does not cost a restart.
   Zero intents is a valid answer.
 - Workers claim intents from a queue and run one specialist each
   (fireteam_service._run_specialist) through the normal tool path, so scope,
   method policy, the request ceiling and the publication gate still apply.
 - A finished worker wakes the planner. Wake-ups are debounced so a burst of
   results costs one planning round.
-- Every intent is checked against the session scope and deduplicated.
+- Every intent is checked against the session scope and deduplicated. A task
+  that restates one already in flight on the same input is refused even when
+  it names another specialist (ARTEX's duplicate_intent check, where two
+  workers ended up on one PoC).
+- Host mutation lease: two tasks that change server state never run against
+  one host at the same time. The second waits in the queue; it is not refused.
 - Facts with lineage. What the first pass and the verifier found, and what
   each worker concluded (including negatives), is kept as facts. Once facts
   exist, every intent must name the facts it derives from, and each finished
@@ -84,14 +91,15 @@ Rules:
 - Targets must be URLs inside: {scope}.
 - specialist must be one of: {specialists}.
 - To stop a running task that is no longer worth it, list its id in "cancel".
+- To redirect a running task without restarting it (a new fact changes what it should
+  try), add {{"id": "T3", "note": "what to change and why"}} to "steer". The worker reads
+  the note before its next step. Prefer steer over cancel plus a new task.
 
 Return ONLY JSON:
-{{"done": false, "cancel": [], "todo": [{{"step": str, "done": false}}],
+{{"done": false, "cancel": [], "steer": [], "todo": [{{"step": str, "done": false}}],
   "intents": [{{"title": str, "specialist": str, "target": "in-scope URL", "parameter": str,
   "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": "",
   "after": ""}}]}}
-
-Assessment objective: {objective}
 
 Facts (id, summary, confidence, negative, source, from_task):
 {facts}
@@ -101,6 +109,8 @@ Your to-do list from earlier rounds:
 
 Current state:
 {overview}
+{rejected}
+Goal (restated last; every task must serve it): {objective}
 """
 
 WORKER_RULES = """Worker rules:
@@ -161,6 +171,14 @@ class Intent:
     retry_of: str = ""
     fact_seq: int = 0          # facts that existed when the task was accepted
     after: str = ""            # a task that must yield a positive fact first (chains)
+    steering: List[str] = field(default_factory=list)   # planner notes not yet read
+    steered: int = 0           # notes delivered to the worker
+
+    def take_steering(self) -> List[str]:
+        """Pending planner notes for the running worker (each read once)."""
+        notes, self.steering = list(self.steering), []
+        self.steered += len(notes)
+        return notes
 
     def key(self) -> tuple:
         return (self.specialist, self.target.split("#")[0], self.parameter.strip().lower())
@@ -176,6 +194,8 @@ class Intent:
             row["retry_of"] = self.retry_of
         if self.after:
             row["after"] = self.after
+        if self.steered:
+            row["steered"] = self.steered
         if self.verdict:
             row["verdict"] = self.verdict
         if self.summary:
@@ -404,6 +424,41 @@ SPECIALIST_CLASS = {
 }
 
 
+_WORD = re.compile(r"[a-z][a-z0-9_]+")
+_STOPWORDS = frozenset(
+    "a an and are as at be by for from in into is it of on or the this to via with "
+    "test tests testing check checks try probe probes verify confirm see whether if "
+    "using use parameter param input value endpoint route".split())
+# Words that mean the task changes server state. Writes are allowed (see the
+# planner prompt); they just must not interleave on one host.
+_MUTATING = re.compile(
+    r"\b(post|put|patch|delete|create|register|signup|sign up|upload|update|modify|"
+    r"change|reset|transfer|purchase|checkout|redeem|coupon|race|replay|"
+    r"mass assignment|write)\b", re.I)
+
+
+def intent_fingerprint(title: str, objective: str) -> frozenset:
+    """Order-free content words of a task, ids and numbers dropped."""
+    words = _WORD.findall(f"{title} {objective}".lower())
+    return frozenset(w for w in words if w not in _STOPWORDS and not w.isdigit())
+
+
+def _similar(a: frozenset, b: frozenset, threshold: float = 0.75) -> bool:
+    if not a or not b:
+        return False
+    return len(a & b) / len(a | b) >= threshold
+
+
+def intent_mutates(intent: "Intent") -> bool:
+    return bool(_MUTATING.search(f"{intent.title} {intent.objective}"))
+
+
+def intent_host(intent: "Intent") -> str:
+    from urllib.parse import urlsplit
+
+    return (urlsplit(str(intent.target or "")).netloc or "").lower()
+
+
 def _input_key(url: str, parameter: str) -> tuple:
     from urllib.parse import urlsplit
 
@@ -522,7 +577,12 @@ def parse_plan(text: str) -> Dict[str, Any]:
         return {"done": False, "cancel": [], "intents": []}
     intents = [row for row in data.get("intents") or [] if isinstance(row, dict)]
     cancel = [str(x) for x in data.get("cancel") or [] if isinstance(x, (str, int))]
+    steer = []
+    for row in data.get("steer") or []:
+        if isinstance(row, dict) and str(row.get("id") or "").strip() and str(row.get("note") or "").strip():
+            steer.append({"id": str(row["id"]).strip(), "note": str(row["note"]).strip()[:400]})
     plan: Dict[str, Any] = {"done": bool(data.get("done")), "cancel": cancel,
+                            "steer": steer[:MAX_INTENTS_PER_ROUND],
                             "intents": intents[:MAX_INTENTS_PER_ROUND]}
     todo = data.get("todo")
     if isinstance(todo, list):
@@ -618,10 +678,21 @@ class HuntEngine:
         self._lead_event = asyncio.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.leads_received = 0
+        # Host -> id of the running task that holds its mutation lease.
+        self._mutation_leases: Dict[str, str] = {}
+        self.lease_waits = 0
+        self.negations_scoped = 0
+        self.steers = 0
 
         self.intents: List[Intent] = []
         self.rounds = 0
         self.rejected: List[Dict[str, str]] = []
+        self._last_rejected: List[Dict[str, str]] = []
+        # One immediate re-plan when a round queues nothing without "done"
+        # (ARTEX's report_planning_wait recovery); reset when work is queued.
+        self._recovered = False
+        self.recoveries = 0
+        self._recovery_note = ""
         self.stop_reason = ""
         self._queue: asyncio.Queue[Intent] = asyncio.Queue()
         self._wake = asyncio.Event()
@@ -649,6 +720,17 @@ class HuntEngine:
             return None
         if key and key in self._fact_keys:
             return None
+        if negative:
+            # "No SQLi anywhere" from one probe would close the whole class.
+            # Keep the fact, but as inferred and local-only, so the route can
+            # be re-checked (see _retry_block).
+            from app.services.agent.negation_audit import audit_negation, scoped_summary
+
+            audit = audit_negation(f"{summary} {detail or ''}")
+            if audit.overbroad:
+                confidence = "inferred"
+                summary = scoped_summary(summary[:240])
+                self.negations_scoped += 1
         ids = _clean_ids(list(evidence_ids or []))
         if verify_evidence and self._known_evidence is not None:
             # The model may only point at evidence that was actually recorded.
@@ -795,7 +877,22 @@ class HuntEngine:
             facts=self._facts_view(), todo=self._todo_view(),
             next_id=f"T{len(self.intents) + 1}",
             overview=self._overview(self.prior_routes[-10:] + self.intents),
+            rejected=self._rejected_view(),
         )
+
+    def _rejected_view(self) -> str:
+        """Last round's rejected tasks, and the recovery note, for the planner.
+
+        Without this the planner never learns why its tasks were refused, and a
+        round of only rejected tasks reads to the loop as "nothing to do".
+        """
+        lines = []
+        if self._last_rejected:
+            lines.append("\nRejected in your last round (fix the reason or drop the task):")
+            lines += [f"- {r['title'][:120]}: {r['reason']}" for r in self._last_rejected[:8]]
+        if self._recovery_note:
+            lines.append("\n" + self._recovery_note)
+        return "\n".join(lines)
 
     def _accept(self, row: Dict[str, Any]) -> Optional[Intent]:
         title = str(row.get("title") or "").strip()[:200]
@@ -841,6 +938,11 @@ class HuntEngine:
         if any(i.status in ("waiting", "queued", "running") for i in same):
             self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
             return None
+        twin = self._in_flight_twin(intent)
+        if twin is not None:
+            self.rejected.append({"title": title,
+                                  "reason": f"restates in-flight task {twin.id} on the same input"})
+            return None
         finished = [i for i in same if i.status in ("done", "failed")]
         if finished:
             reason = self._retry_block(finished, intent, known)
@@ -855,6 +957,39 @@ class HuntEngine:
             else:
                 intent.status = "waiting"
         return intent
+
+    def _in_flight_twin(self, intent: Intent) -> Optional[Intent]:
+        """A waiting/queued/running task on the same input saying the same thing,
+        whatever specialist it names."""
+        path, name = _input_key(intent.target, intent.parameter)
+        mine = intent_fingerprint(intent.title, intent.objective)
+        for other in self.intents:
+            if other.status not in ("waiting", "queued", "running"):
+                continue
+            if intent_host(other) != intent_host(intent):
+                continue
+            if _input_key(other.target, other.parameter) != (path, name):
+                continue
+            if _similar(mine, intent_fingerprint(other.title, other.objective)):
+                return other
+        return None
+
+    # -- host mutation leases -------------------------------------------------
+    def _take_lease(self, intent: Intent) -> bool:
+        """True when ``intent`` may start now. Read-only tasks always may."""
+        if not intent_mutates(intent):
+            return True
+        host = intent_host(intent)
+        holder = self._mutation_leases.get(host)
+        if holder and holder != intent.id:
+            return False
+        self._mutation_leases[host] = intent.id
+        return True
+
+    def _release_lease(self, intent: Intent) -> None:
+        host = intent_host(intent)
+        if self._mutation_leases.get(host) == intent.id:
+            del self._mutation_leases[host]
 
     # -- chains ---------------------------------------------------------------
     def _positive_yields(self, intent: Intent) -> List[str]:
@@ -971,11 +1106,20 @@ class HuntEngine:
         except Exception as exc:
             logger.warning("hunt planner round failed: %s", type(exc).__name__)
             return 0
+        self._recovery_note = ""
         plan = parse_plan(text)
+        rejected_before = len(self.rejected)
         for intent_id in plan["cancel"]:
             task = self._running.get(intent_id)
             if task is not None:
                 task.cancel()
+        for row in plan.get("steer") or []:
+            # Only a running task can be steered; anything else would need a
+            # new task, which the planner can ask for directly.
+            target = next((i for i in self.intents if i.id == row["id"]), None)
+            if target is not None and target.status == "running" and row["id"] not in plan["cancel"]:
+                target.steering.append(row["note"])
+                self.steers += 1
         added = 0
         for row in plan["intents"]:
             intent = self._accept(row)
@@ -989,6 +1133,9 @@ class HuntEngine:
             self.todo = plan["todo"]
         if plan["done"]:
             self._planner_done = True
+        self._last_rejected = self.rejected[rejected_before:]
+        if added:
+            self._recovered = False
         return added
 
     def _out_of_time(self) -> bool:
@@ -1011,6 +1158,19 @@ class HuntEngine:
             if halt:
                 self.stop_reason = halt
                 break
+            if (not busy and idle_rounds >= 1 and not self._planner_done
+                    and not self._recovered and self.rounds < self.max_rounds):
+                # The planner queued nothing and did not say it is done: one
+                # immediate re-plan, told so, before the hunt goes idle.
+                self._recovered = True
+                self.recoveries += 1
+                self._recovery_note = (
+                    "Your last round queued no task and did not set \"done\". Nothing is "
+                    "running. Either send at least one task grounded in a fact (fixing any "
+                    "rejection above), or set \"done\": true if every direction is covered.")
+                added = await self._plan_round()
+                idle_rounds = 0 if added else idle_rounds + 1
+                continue
             if not busy and (self._planner_done or idle_rounds >= 1
                              or self.rounds >= self.max_rounds):
                 # Open-ended: new leads reopen a finished or idle plan.
@@ -1080,6 +1240,13 @@ class HuntEngine:
                 intent.status = "cancelled"
                 self._wake.set()
                 continue
+            if not self._take_lease(intent):
+                # Another task is changing this host's state; let a free
+                # worker try something else first.
+                self.lease_waits += 1
+                self._queue.put_nowait(intent)
+                await asyncio.sleep(0.05)
+                continue
             task = asyncio.create_task(self._execute(intent))
             self._running[intent.id] = task
             try:
@@ -1088,6 +1255,7 @@ class HuntEngine:
                 if not task.cancelled():
                     raise
             finally:
+                self._release_lease(intent)
                 self._running.pop(intent.id, None)
                 self._wake.set()
 
@@ -1117,10 +1285,15 @@ class HuntEngine:
             "tasks": [i.brief() for i in self.intents],
             "by_status": by_status,
             "rejected": self.rejected[:20],
+            "rejected_total": len(self.rejected),
+            "recoveries": self.recoveries,
             "facts": [f.brief() for f in self.facts][-60:],
             "todo": list(self.todo),
             "stop_reason": self.stop_reason,
             "leads_received": self.leads_received,
+            "lease_waits": self.lease_waits,
+            "negations_scoped": self.negations_scoped,
+            "steers": self.steers,
             "elapsed_seconds": round(elapsed, 1),
         }
 

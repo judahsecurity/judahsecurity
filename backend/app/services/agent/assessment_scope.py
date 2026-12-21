@@ -11,14 +11,50 @@ def _host(value: str) -> str:
     return (parsed.hostname or "").strip().lower().rstrip(".")
 
 
-def register_scope(manager, *targets: str) -> set[str]:
-    """Add operator/orchestrator supplied targets to this assessment session."""
+def register_scope(manager, *targets: str, publish: bool = True) -> set[str]:
+    """Add operator/orchestrator supplied targets to this assessment session.
+
+    ``publish`` also shares the hosts with the run's local egress forward
+    proxy (``egress_forward_proxy.py``), which applies this same scope rule to
+    scanner and browser traffic. Pass ``publish=False`` for a throwaway
+    manager that only evaluates a check.
+    """
     scope = manager._assessment_scope
     for target in targets:
         host = _host(str(target or ""))
         if host:
             scope.add(host)
+    if publish:
+        try:
+            from app.services.agent.egress_forward_proxy import publish_scope
+
+            publish_scope(scope)
+        except Exception:  # never let scope bookkeeping break registration
+            pass
     return set(scope)
+
+
+def host_in_scope(host: str, scope) -> bool:
+    """The host rule of ``assert_url_in_scope``: exact or ``*.`` wildcard entry;
+    a literal IP address needs an exact entry."""
+    host = str(host or "").strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host:
+        return False
+    exact = host in scope
+    if exact:
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return False
+    return any(
+        item.startswith("*.") and host.endswith(item[1:]) and host != item[2:]
+        for item in scope
+    )
 
 
 def allowed_hosts(manager) -> set[str]:

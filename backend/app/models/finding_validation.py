@@ -51,6 +51,11 @@ class FindingValidation(Base):
         nullable=False, index=True,
     )
 
+    # "finding": re-test the finding itself (validator / native replay).
+    # "preconditions": read-only checks of Oracle verification tasks
+    # (app.services.precondition_verification); never sets the finding's verdict.
+    kind = Column(String(20), nullable=False, default="finding", server_default="finding", index=True)
+
     # Run lifecycle
     status = Column(Enum(ValidationStatus), default=ValidationStatus.QUEUED, nullable=False, index=True)
 

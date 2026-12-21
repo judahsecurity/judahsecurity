@@ -256,6 +256,46 @@ class EgressGovernor:
                        host, status, delay, source)
         return event
 
+    # -- cooldowns shared with out-of-process egress ------------------------
+    def cooldowns(self) -> dict[str, float]:
+        """Seconds of cooldown left per host key (for the probe relay's pacer)."""
+        now = time.monotonic()
+        with self._lock:
+            return {host: round(state.blocked_until - now, 3)
+                    for host, state in self._hosts.items() if state.blocked_until > now}
+
+    def note_backoff(self, host: str, status: int, delay_seconds: float,
+                     source: str = "relay") -> dict | None:
+        """Apply a 429/503 cooldown seen by traffic this process did not send
+        (the probe relay). Returns the backoff event, like ``release``."""
+        try:
+            delay = max(0.0, min(float(delay_seconds), RETRY_AFTER_MAX_SECONDS))
+        except (TypeError, ValueError):
+            return None
+        host = str(host)
+        now = time.monotonic()
+        with self._lock:
+            state = self._hosts.get(host)
+            if state is None:
+                state = self._hosts[host] = _HostState(tokens=float(self.profile.burst),
+                                                       updated=now)
+            state.failures += 1
+            state.blocked_until = max(state.blocked_until, now + delay)
+            self.stats["backoffs"] += 1
+            event = {"host": host, "status": status, "delay_seconds": round(delay, 3),
+                     "source": source, "consecutive": state.failures, "at": time.time()}
+            self.events.append(event)
+        return event
+
+    def pacing_spec(self, *, max_wait_seconds: float = 30.0) -> dict:
+        """The profile and current cooldowns, for a pacer in another process."""
+        profile = self.profile
+        return {"profile": profile.name, "rate_per_second": profile.rate_per_second,
+                "burst": profile.burst, "max_concurrent": profile.max_concurrent,
+                "backoff_base_seconds": profile.backoff_base_seconds,
+                "backoff_cap_seconds": profile.backoff_cap_seconds,
+                "max_wait_seconds": max_wait_seconds, "cooldowns": self.cooldowns()}
+
     # -- GET cache ---------------------------------------------------------
     def cache_key(self, method: str, url: str, headers: dict | list) -> str | None:
         """Key over URL and every request header (identity included), or None."""
@@ -345,6 +385,29 @@ def current_scope() -> tuple:
 
 _registry: dict[tuple, EgressGovernor] = {}
 _registry_lock = threading.Lock()
+# Called as listener(key, governor) after a governor leaves the registry
+# (idle eviction, drop_governor, reset). The run's local forward proxy
+# (egress_forward_proxy.py) uses this to shut itself down.
+_drop_listeners: list = []
+
+
+def add_drop_listener(listener) -> None:
+    if listener not in _drop_listeners:
+        _drop_listeners.append(listener)
+
+
+def _notify_dropped(dropped: list[tuple[tuple, EgressGovernor]]) -> None:
+    for key, governor in dropped:
+        for listener in list(_drop_listeners):
+            try:
+                listener(key, governor)
+            except Exception:
+                logger.debug("egress governor drop listener failed", exc_info=True)
+
+
+def governor_key(profile: EgressProfile | None = None, scope: tuple | None = None) -> tuple:
+    profile = profile or active_profile()
+    return (profile.name, *(current_scope() if scope is None else scope))
 
 
 def current_governor() -> EgressGovernor | None:
@@ -355,20 +418,59 @@ def current_governor() -> EgressGovernor | None:
     scope = current_scope()
     key = (profile.name, *scope)
     now = time.monotonic()
+    dropped: list[tuple[tuple, EgressGovernor]] = []
     with _registry_lock:
         governor = _registry.get(key)
         if governor is None:
             for stale in [k for k, g in _registry.items()
                           if now - g.last_used > _IDLE_EVICT_SECONDS]:
-                _registry.pop(stale, None)
+                dropped.append((stale, _registry.pop(stale)))
             governor = _registry[key] = EgressGovernor(profile=profile, scope=scope)
         governor.last_used = now
-        return governor
+    if dropped:
+        _notify_dropped(dropped)
+    return governor
+
+
+def is_registered(key: tuple, governor: EgressGovernor) -> bool:
+    with _registry_lock:
+        return _registry.get(key) is governor
+
+
+def drop_governor(key: tuple | None = None) -> bool:
+    """Forget one run's governor (default: the current run's) and notify listeners."""
+    key = governor_key() if key is None else key
+    with _registry_lock:
+        governor = _registry.pop(key, None)
+    if governor is None:
+        return False
+    _notify_dropped([(key, governor)])
+    return True
+
+
+def drop_run(run_id: str | None) -> int:
+    """Forget every governor of one finished run and notify listeners.
+
+    Called when the run's ledger row is closed, so the run's local forward
+    proxy shuts down at once instead of waiting for idle eviction. Keys end
+    with the run id (see ``current_scope``); matching on it alone works from
+    any task, without the run's context variables.
+    """
+    if not run_id:
+        return 0
+    with _registry_lock:
+        keys = [key for key in _registry if key and key[-1] == run_id]
+        dropped = [(key, _registry.pop(key)) for key in keys]
+    if dropped:
+        _notify_dropped(dropped)
+    return len(dropped)
 
 
 def reset() -> None:
     with _registry_lock:
+        dropped = list(_registry.items())
         _registry.clear()
+    _notify_dropped(dropped)
 
 
 def record_backoff(event: dict | None) -> None:

@@ -212,7 +212,21 @@ async def execute_browser_actions(
         if os.environ.get("AEGIS_BROWSER_DISABLE_SANDBOX", "").lower() in ("1", "true", "yes"):
             logger.warning("Chromium sandbox disabled by explicit assessment configuration")
             browser_args.extend(["--no-sandbox", "--disable-setuid-sandbox"])
-        browser = await pw.chromium.launch(headless=True, args=browser_args)
+        launch_kwargs: Dict[str, Any] = {"headless": True, "args": browser_args}
+        if not isinstance(spec, list) and spec.get("allowed_origin"):
+            # A scoped session already stays on one origin, so the run's
+            # governed forward proxy (pacing, 429/503 backoff) cannot block
+            # anything it would load. Unscoped sessions keep a direct launch.
+            try:
+                from app.services.agent.egress_forward_proxy import browser_proxy_for_current_run
+
+                proxy = browser_proxy_for_current_run()
+            except Exception:
+                logger.debug("egress proxy unavailable for execute_browser", exc_info=True)
+                proxy = None
+            if proxy:
+                launch_kwargs["proxy"] = proxy
+        browser = await pw.chromium.launch(**launch_kwargs)
         try:
             ctx_kwargs: Dict[str, Any] = {
                 "viewport": {"width": 1280, "height": 720},

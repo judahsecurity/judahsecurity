@@ -19,6 +19,9 @@ the verifier caught.
 
 For a Prowl export, each miss gets a likely cause from the run record (no
 coverage for that class, browser/OAST/POST tooling never ran, budget end).
+The card also prices the run (spend per proven core issue, time to the first
+confirmed candidate) and shows how often each code gate fired, so a change
+that raises recall by spending more, or a gate that refuses real work, shows.
 
 Inputs:
 - Prowl: ``scripts/export_agent_run.py`` output (schema ``prowl-run-export/1``).
@@ -164,8 +167,22 @@ def score_run(run: Dict[str, Any], truth: Dict[str, Any]) -> Dict[str, Any]:
             "other": [f["title"] for f in extras if f["status"] not in ("confirmed", "refuted")],
         },
         "run": (run["export"] or {}).get("run") or {},
+        "cost": _cost(run, counts["verified"] + counts["reproduced"]),
+        "gates": (run["export"] or {}).get("gates") or {},
         "warning": _state_warning(run),
     }
+
+
+def _cost(run: Dict[str, Any], core_proven: int) -> Dict[str, Any]:
+    """Spend and time from a Prowl export, priced per proven core issue."""
+    cost = dict((run.get("export") or {}).get("cost") or {})
+    spend = cost.get("spend_usd")
+    cost["usd_per_core_proven"] = (round(float(spend) / core_proven, 4)
+                                   if spend and core_proven else None)
+    used = cost.get("requests_used")
+    cost["requests_per_core_proven"] = (round(float(used) / core_proven, 1)
+                                        if used and core_proven else None)
+    return cost
 
 
 def _state_warning(run: Dict[str, Any]) -> str:
@@ -228,6 +245,33 @@ def format_scorecard(card: Dict[str, Any]) -> str:
         lines.append(f"Run: {run.get('status')} {f'in {duration / 60:.0f} min' if duration else ''}"
                      f"{segments}"
                      f"{' - ' + str(run.get('reason'))[:80] if run.get('reason') else ''}")
+    cost = card.get("cost") or {}
+    if cost.get("spend_usd") is not None or cost.get("seconds_to_first_confirmed") is not None:
+        first = cost.get("seconds_to_first_confirmed")
+        lines.append(
+            f"Cost: ${_num(cost.get('spend_usd'))} spent; "
+            f"${_num(cost.get('usd_per_core_proven'))} per proven core issue; "
+            f"${_num(cost.get('usd_per_confirmed'))} per confirmed candidate; "
+            f"first confirmed after {f'{first / 60:.1f} min' if first is not None else 'n/a'}")
+    if cost.get("requests_used") is not None:
+        lines.append(
+            f"Requests: {'at least ' if cost.get('requests_counted') == 'lower_bound' else ''}"
+            f"{cost['requests_used']} sent to the target "
+            f"({cost.get('requests_refused') or 0} refused by the ceiling); "
+            f"{_num(cost.get('requests_per_core_proven'))} per proven core issue")
+    gates = card.get("gates") or {}
+    if gates.get("events") or gates.get("passive_leads"):
+        events = ", ".join(f"{k}={v}" for k, v in (gates.get("events") or {}).items()) or "none"
+        lines.append(f"Gates: {events}")
+        passive = gates.get("passive_leads") or {}
+        if passive:
+            lines.append("Passive leads by outcome: "
+                         + ", ".join(f"{k}={v}" for k, v in sorted(passive.items())))
+        if gates.get("blindspots_open"):
+            lines.append(f"Killed with untested identities/methods: {gates['blindspots_open']}")
+    if gates.get("tool_gaps"):
+        lines.append("Tools asked for but missing: "
+                     + ", ".join(f"{k}={v}" for k, v in list(gates["tool_gaps"].items())[:8]))
     for row in card["rows"]:
         cause = f"  <- {row['likely_cause']}" if row.get("likely_cause") else ""
         lines.append(f"  [{row['bucket']:<10}] {row['id']:<26} {row['title']}{cause}")
@@ -242,6 +286,10 @@ def format_scorecard(card: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _num(value: Any) -> str:
+    return "n/a" if value is None else f"{float(value):.2f}"
+
+
 def format_comparison(a: Dict[str, Any], b: Dict[str, Any]) -> str:
     lines = [f"{'issue':<26} {a['label'][:18]:<18} {b['label'][:18]:<18}"]
     for row_a, row_b in zip(a["rows"], b["rows"]):
@@ -253,6 +301,17 @@ def format_comparison(a: Dict[str, Any], b: Dict[str, Any]) -> str:
     lines.append(f"{'core reproduced':<26} {a['core']['reproduced']:<18} {b['core']['reproduced']:<18}")
     lines.append(f"{'false positives caught':<26} {len(a['extras']['refuted']):<18} "
                  f"{len(b['extras']['refuted']):<18}")
+    ca, cb = a.get("cost") or {}, b.get("cost") or {}
+    for key, label in (("spend_usd", "spend usd"), ("usd_per_core_proven", "usd per proven issue"),
+                       ("seconds_to_first_confirmed", "s to first confirmed"),
+                       ("requests_used", "target requests"),
+                       ("requests_per_core_proven", "requests per proven issue")):
+        if ca.get(key) is not None or cb.get(key) is not None:
+            lines.append(f"{label:<26} {_num(ca.get(key)):<18} {_num(cb.get(key)):<18}")
+    ga = (a.get("gates") or {}).get("events") or {}
+    gb = (b.get("gates") or {}).get("events") or {}
+    for key in sorted(set(ga) | set(gb)):
+        lines.append(f"{'gate ' + key:<26} {ga.get(key, 0):<18} {gb.get(key, 0):<18}")
     return "\n".join(lines)
 
 

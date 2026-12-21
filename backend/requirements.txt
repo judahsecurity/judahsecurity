@@ -145,11 +145,24 @@ greenlet==3.5.6
     # via
     #   playwright
     #   sqlalchemy
+grpcio==1.76.0
+    # via
+    #   -r requirements.in
+    #   grpcio-reflection
+    #   grpcio-tools
+grpcio-reflection==1.76.0
+    # via -r requirements.in
+grpcio-tools==1.76.0
+    # via -r requirements.in
 h11==0.16.0
     # via
     #   httpcore
     #   httpcore2
     #   uvicorn
+h2==4.4.1
+    # via -r requirements.in
+hpack==4.2.0
+    # via h2
 httpcore==1.0.9
     # via httpx
 httpcore2==2.17.0
@@ -168,6 +181,8 @@ httpx2==2.17.0
     #   anthropic
     #   langsmith
     #   openai
+hyperframe==6.1.0
+    # via h2
 idna==3.20
     # via
     #   anyio
@@ -354,6 +369,11 @@ propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
+protobuf==6.33.6
+    # via
+    #   -r requirements.in
+    #   grpcio-reflection
+    #   grpcio-tools
 psycopg==3.3.9
     # via
     #   -r requirements.in
@@ -571,6 +591,7 @@ typing-extensions==4.16.0
     #   beautifulsoup4
     #   click-repl
     #   fastapi
+    #   grpcio
     #   httpx2
     #   langchain-core
     #   langchain-protocol
@@ -655,3 +676,6 @@ zopfli==0.4.3
     # via fonttools
 zstandard==0.25.0
     # via langsmith
+
+# The following packages are considered to be unsafe in a requirements file:
+# setuptools

@@ -37,6 +37,7 @@ import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPane
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
+import { SessionArtifactsPanel } from '@/components/agent/SessionArtifactsPanel';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -53,6 +54,16 @@ type PendingToolConfirmation = {
   expires_at?: number;
   message?: string;
   ai_review?: { decision: string; reason: string } | null;
+  // Set when Prowl governance requires a human (risky class / high risk score).
+  governance?: {
+    risk_classes: string[];
+    score?: number;
+    level?: string;
+    reasons: string[];
+    tainted?: boolean;
+    separate_approver?: boolean;
+    reason_required?: boolean;
+  } | null;
 };
 
 // ═══════════════════════════════════════════════════════
@@ -738,6 +749,7 @@ function AgentPageContent() {
   const handleWsMessageRef = useRef<(data: Record<string, unknown>, sid: string) => void>(() => {});
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [showHistory, setShowHistory] = useState(true);
+  const [historyQuery, setHistoryQuery] = useState('');
   const [chainData, setChainData] = useState<ChainData | null>(null);
   const [engagementReplay, setEngagementReplay] = useState<ReplayStep[]>([]);
   const [runLedger, setRunLedger] = useState<AgentRunLedger | null>(null);
@@ -761,6 +773,7 @@ function AgentPageContent() {
   } | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingToolConfirmation | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmReason, setConfirmReason] = useState('');
   const [liveCost, setLiveCost] = useState<number | null>(null);
   const [spendLimit, setSpendLimit] = useState<number | null>(null);
   const [pendingLoadSessionId, setPendingLoadSessionId] = useState<string | null>(null);
@@ -880,8 +893,10 @@ function AgentPageContent() {
           setPendingConfirmation(previous => {
             if (!next) return null;
             if (previous?.token === next.token) {
-              if (!next.ai_review || previous.ai_review?.reason === next.ai_review.reason) return previous;
-              return { ...previous, ai_review: next.ai_review };
+              const governance = previous.governance ?? next.governance;
+              if ((!next.ai_review || previous.ai_review?.reason === next.ai_review.reason)
+                  && governance === previous.governance) return previous;
+              return { ...previous, ai_review: next.ai_review ?? previous.ai_review, governance };
             }
             lastAgentActivityRef.current = Date.now();
             return {
@@ -890,6 +905,7 @@ function AgentPageContent() {
               tool_args: next.tool_args || {},
               message: `Tool '${next.tool_name}' requires operator approval before continuing.`,
               ai_review: next.ai_review,
+              governance: next.governance,
             };
           });
         })
@@ -942,9 +958,9 @@ function AgentPageContent() {
   }, [mode]);
 
   useEffect(() => {
+    loadConversations();
     if (agentAvailable) {
       api.getAgentPlaybooks().then(setPlaybooks).catch(() => setPlaybooks([]));
-      loadConversations();
       if (!sessionId) setSessionId(crypto.randomUUID());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1941,11 +1957,14 @@ function AgentPageContent() {
               </Button>
             </div>
             <div className="flex items-center gap-1.5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              <History className="h-3 w-3" /> History
+              <History className="h-3 w-3" /> Conversations
+            </div>
+            <div className="px-3 pb-2">
+              <Input aria-label="Search conversations" placeholder="Search conversations" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} className="h-8 text-xs" />
             </div>
             <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
   {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">No conversations yet.</p>}
-  {conversations.map((c) => (
+  {conversations.filter((conversation) => (conversation.title || conversation.session_id).toLowerCase().includes(historyQuery.toLowerCase())).map((c) => (
     <div
       key={c.session_id}
       className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer text-sm hover:bg-muted/60 transition-colors ${c.session_id === sessionId ? 'bg-muted' : ''}`}
@@ -1967,6 +1986,7 @@ function AgentPageContent() {
       </Button>
     </div>
   ))}
+  {conversations.length > 0 && !conversations.some((conversation) => (conversation.title || conversation.session_id).toLowerCase().includes(historyQuery.toLowerCase())) && <p className="p-2 text-xs text-muted-foreground">No matching conversations.</p>}
             </div>
           </aside>
         )}
@@ -2042,15 +2062,14 @@ function AgentPageContent() {
                 <MessageSquare className="h-7 w-7 text-primary/50" />
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground/80">Ask anything about your attack surface</p>
-                <p className="text-xs text-muted-foreground">Run scans, analyze CVEs, query assets, or chain attack scenarios</p>
+                <p className="text-lg font-semibold">Ask Judah AI</p>
+                <p className="text-sm text-muted-foreground">Investigate exposure, prioritize vulnerabilities, or start an assessment.</p>
               </div>
               <div className="flex flex-wrap gap-2 justify-center max-w-lg">
                 {[
-                  'Run a full recon on our primary domain',
-                  'What are our highest risk open ports?',
-                  'Scan for critical vulnerabilities',
-                  'Show exposed subdomains',
+                  'Which critical vulnerabilities are reachable?',
+                  'What changed in our attack surface this week?',
+                  'Summarize our highest risk assets',
                 ].map((prompt) => (
                   <button
                     key={prompt}
@@ -2119,21 +2138,50 @@ function AgentPageContent() {
                     AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
                   </p>
                 )}
+                {pendingConfirmation.governance && (
+                  <div className="mt-2 space-y-1 text-xs">
+                    <p className="font-semibold text-orange-200">
+                      Risky action: {pendingConfirmation.governance.risk_classes.join(', ') || 'high risk score'}
+                      {typeof pendingConfirmation.governance.score === 'number'
+                        && ` (risk ${pendingConfirmation.governance.level} ${pendingConfirmation.governance.score.toFixed(2)})`}
+                      {pendingConfirmation.governance.tainted && ' after a prompt injection in tool output'}
+                    </p>
+                    <ul className="list-disc pl-4 text-muted-foreground">
+                      {pendingConfirmation.governance.reasons.map(reason => <li key={reason}>{reason}</li>)}
+                    </ul>
+                    {pendingConfirmation.governance.separate_approver && (
+                      <p className="text-muted-foreground">A different user from the one who started the run must approve.</p>
+                    )}
+                  </div>
+                )}
                 {pendingConfirmation.tool_args && (
                   <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
                     {JSON.stringify(pendingConfirmation.tool_args, null, 2).slice(0, 2500)}
                   </pre>
                 )}
               </div>
+              {pendingConfirmation.governance && (
+                <input
+                  value={confirmReason}
+                  onChange={event => setConfirmReason(event.target.value)}
+                  placeholder={pendingConfirmation.governance.reason_required
+                    ? 'Why approve? (required, recorded in the audit log)'
+                    : 'Reason (recorded in the audit log)'}
+                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm"
+                />
+              )}
               <div className="flex gap-2 flex-wrap">
                 <Button
                   size="sm"
-                  disabled={confirmBusy}
+                  disabled={confirmBusy || Boolean(pendingConfirmation.governance?.reason_required
+                    && !confirmReason.trim())}
                   onClick={async () => {
                     if (!pendingConfirmation.token) return;
                     setConfirmBusy(true);
                     try {
-                      await api.decideAgentConfirmation(pendingConfirmation.token, true);
+                      await api.decideAgentConfirmation(pendingConfirmation.token, true,
+                        confirmReason.trim() || undefined);
+                      setConfirmReason('');
                       setPendingConfirmation(null);
                       toast({ title: 'Approved', description: `${pendingConfirmation.tool_name} will continue.` });
                     } catch (e) {
@@ -2158,7 +2206,9 @@ function AgentPageContent() {
                     if (!pendingConfirmation.token) return;
                     setConfirmBusy(true);
                     try {
-                      await api.decideAgentConfirmation(pendingConfirmation.token, false, 'Operator denied');
+                      await api.decideAgentConfirmation(pendingConfirmation.token, false,
+                        confirmReason.trim() || 'Operator denied');
+                      setConfirmReason('');
                       setPendingConfirmation(null);
                       toast({ title: 'Denied', description: `${pendingConfirmation.tool_name} blocked.` });
                     } catch (e) {
@@ -2712,6 +2762,7 @@ function AgentPageContent() {
                       </p>
                     )}
                     {sessionId && runLedger?.run_id && <CaptureSessionPanel sessionId={sessionId} />}
+                    {sessionId && runLedger?.run_id && <SessionArtifactsPanel sessionId={sessionId} />}
                     {engagementReplay.length > 0 && (
                       <EngagementReplay steps={engagementReplay} tokenUsage={replayUsage} costUsd={replayCost} />
                     )}

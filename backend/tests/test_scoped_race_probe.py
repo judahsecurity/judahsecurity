@@ -90,6 +90,7 @@ async def test_race_probe_confirms_concurrent_overrun():
         assert proof["probe"]["overrun"] is True
         assert proof["probe"]["readback_count"] >= 2
         assert proof["proof_confirmed"] is True
+        assert proof["sync_mode"] == "last_byte"
     finally:
         server.shutdown()
         server.server_close()

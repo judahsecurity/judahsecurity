@@ -586,8 +586,12 @@ These tools implement specialized offensive test workflows and require the explo
   Useful for: coupon/voucher single-use, balance deductions, vote counters, rate limit bypass.
   Args: **url** (required), method (GET/POST/PUT/PATCH, default POST), concurrency (default 15, max 50),
   body (optional JSON dict), auth_headers (optional), expected_unique_field (optional JSON response
-  field to check for duplicates), timeout (default 30).
-  Returns success_count, status distribution, race indicators, and all responses.
+  field to check for duplicates), timeout (default 30), sync ("last_byte" default: connections
+  open first and every request's final byte is released together; "single_packet": HTTP/2
+  streams on one connection with all final frames in one TCP packet, the tightest window, for
+  https targets that speak h2, falling back to last_byte otherwise).
+  Returns success_count, status distribution, race indicators, sync_mode, and all responses.
+  Do not emulate races by calling other tools in parallel.
   Example: test_race_condition(url="https://target.com/api/coupon/redeem", method="POST", concurrency=20, body={"code": "SAVE10"}, auth_headers={"Authorization": "Bearer ..."})
 
 - **test_saml_sso**: Discover SAML/OAuth/OIDC endpoints and probe for signature wrapping,
@@ -634,7 +638,7 @@ These tools implement specialized offensive test workflows and require the explo
 - **sync_engagement_brain**: Seed observation→methodology hypothesis cards AND a threat model from the capability map (call after deep_crawl / ingest_urls_into_map).
 - **build_threat_model**: Explicit threat-model bootstrap. source=auto|url|map|code. URL uses the crawl map (or a bare URL); code inventories a local checkout (never executes target code). Optional repo_path, languages, frameworks, owner_notes, rebuild.
 - **get_threat_model** / **update_threat_model**: Read or refine a threat row (status, likelihood, controls, deprioritize_reason) after an owner interview.
-- **update_hypothesis**: Mark hypothesis open|in_progress|proven|killed with evidence.
+- **update_hypothesis**: Mark hypothesis open|in_progress|proven|killed with evidence. A killed hypothesis reopens only with reopen_reason and new_evidence_ids the kill did not cite; a restated variant of a killed idea is not added.
 - **queue_finding_followups**: After a confirmed finding, enqueue chain cards; optional **cve_id** / **cwe_ids** boost related methodology cards (CVE→CWE loop-back).
 - **get_methodology_progress**: Assessment checklist — ready_for_coverage_spray / ready_to_complete / blockers. Also lists open procedure packs.
 - **lookup_methodology_procedure**: Load short Burp-style HOW-TO packs for a methodology_id (CSRF, IDOR, XSS, session tokens, …). Call when an open card needs concrete steps. Args: methodology_id or methodology_ids.
@@ -654,7 +658,9 @@ These tools implement specialized offensive test workflows and require the explo
 - All Exploitation tools
 """
 
-    tools = informational_tools
+    from app.services.agent.protocol_common import PROTOCOL_TOOL_DOCS
+
+    tools = informational_tools + ARTIFACT_TOOL_DOCS + PROTOCOL_TOOL_DOCS
 
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
@@ -981,6 +987,16 @@ TOOL_PHASE_MAP = {
     "run_port_scan": ["informational", "exploitation", "post_exploitation"],
     "check_http_status": ["informational", "exploitation", "post_exploitation"],
 }
+
+
+# HAR / APK / Ghidra / bbot tools (artifact_tools.py) keep their own table.
+from app.services.agent.artifact_tools import ARTIFACT_TOOL_DOCS, ARTIFACT_TOOL_PHASES  # noqa: E402
+
+TOOL_PHASE_MAP.update(ARTIFACT_TOOL_PHASES)
+
+from app.services.agent.protocol_common import PROTOCOL_TOOL_PHASES  # noqa: E402
+
+TOOL_PHASE_MAP.update(PROTOCOL_TOOL_PHASES)
 
 
 def is_tool_allowed_in_phase(tool_name: str, phase: str) -> bool:

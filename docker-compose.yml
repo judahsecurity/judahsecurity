@@ -57,6 +57,7 @@ services:
       - AEGIS_INTERACTSH_RPC_ENABLED=${AEGIS_INTERACTSH_RPC_ENABLED:-true}
       - AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=${AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS:-35}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
+      - AUDIT_CHAIN_ANCHOR_FILE=${AUDIT_CHAIN_ANCHOR_FILE:-/app/data/audit/chain_anchors.jsonl}
       - AEGIS_EVIDENCE_RETENTION_SECONDS=${AEGIS_EVIDENCE_RETENTION_SECONDS:-86400}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}
       - AEGIS_ASSESSMENT_PROXY_API_URL=${AEGIS_ASSESSMENT_PROXY_API_URL:-}
@@ -115,8 +116,23 @@ services:
       - AGENT_PRICE_LIMIT_USD=${AGENT_PRICE_LIMIT_USD:-20}
       - AGENT_REST_MAX_ITERATIONS=${AGENT_REST_MAX_ITERATIONS:-15}
       # memory | postgres. postgres keeps agent checkpoints in DATABASE_URL so
-      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md).
-      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-memory}
+      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md). A
+      # failed Postgres setup falls back to memory with a warning.
+      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-postgres}
+      # ARTEX-style planner/worker efficiency (docs/PROWL_ARTEX_ALIGNMENT.md).
+      # Code defaults match these. Set any to false (egress: passthrough) to
+      # roll back.
+      - AGENT_WORKER_POOL=${AGENT_WORKER_POOL:-true}
+      - AGENT_EARLY_ATTACK_WAVE=${AGENT_EARLY_ATTACK_WAVE:-true}
+      - AGENT_PROVIDER_ROTATION=${AGENT_PROVIDER_ROTATION:-true}
+      # passthrough | quiet | balanced | aggressive: per-host rate, concurrency
+      # and 429/503 cooldown for agent HTTP, scanners and the scoped browser.
+      - AGENT_EGRESS_PROFILE=${AGENT_EGRESS_PROFILE:-balanced}
+      # Governance stays record-only until its logs are reviewed
+      # (docs/PROWL_GOVERNANCE.md): off | shadow | enforce.
+      - AGENT_RISK_SCORER=${AGENT_RISK_SCORER:-shadow}
+      - AGENT_RISKY_ACTION_APPROVAL=${AGENT_RISKY_ACTION_APPROVAL:-shadow}
+      - AGENT_DECISION_TRIAGE=${AGENT_DECISION_TRIAGE:-shadow}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
@@ -216,6 +232,7 @@ services:
       - panorama_data:/app/data/panorama
       - delphi_cache:/app/data/delphi_cache
       - evidence_data:/app/data/evidence
+      - audit_anchors:/app/data/audit
       - caido_assessment_ca_public:/app/certs/caido:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -391,10 +408,13 @@ services:
     security_opt: ["no-new-privileges:true"]
     # Headroom for sandbox_browser jobs (headless Chromium).
     pids_limit: 512
-    mem_limit: 2g
+    # 2g was not enough for a headless Chromium job beside shell jobs; jobs
+    # died mid-run (RemoteDisconnected). Browser jobs also run one at a time.
+    mem_limit: 3g
     cpus: 1.0
     environment:
       - PROBE_RUNNER_TOKEN=${PROBE_RUNNER_TOKEN:-}
+      - PROBE_MAX_BROWSER_JOBS=${PROBE_MAX_BROWSER_JOBS:-1}
       # Recorded in each job's provenance receipt as the toolbox the job ran
       # against. Set to the pinned image digest in production.
       - PROBE_IMAGE_REF=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
@@ -638,6 +658,7 @@ services:
       - AGENT_ALLOW_OOB_CALLBACKS=${AGENT_ALLOW_OOB_CALLBACKS:-false}
       - AEGIS_AGENT_EGRESS_IP=${AEGIS_AGENT_EGRESS_IP:-}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
+      - AUDIT_CHAIN_ANCHOR_FILE=${AUDIT_CHAIN_ANCHOR_FILE:-/app/data/audit/chain_anchors.jsonl}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}
       - AEGIS_ASSESSMENT_PROXY_API_URL=${AEGIS_ASSESSMENT_PROXY_API_URL:-}
       - AEGIS_ASSESSMENT_CA_BUNDLE=${AEGIS_ASSESSMENT_CA_BUNDLE:-}
@@ -656,6 +677,7 @@ services:
       - scan_outputs:/app/outputs
       - screenshots_data:/app/data/screenshots
       - evidence_data:/app/data/evidence
+      - audit_anchors:/app/data/audit
     networks:
       - asm_network
 
@@ -989,6 +1011,7 @@ volumes:
   phoenix_data:
     driver: local
   evidence_data:
+  audit_anchors:
     driver: local
   interactsh_state:
     driver: local

@@ -91,8 +91,10 @@ async def sync_business_apps(
     organization_id: int,
     *,
     client: Optional[httpx.AsyncClient] = None,
+    link_assets: bool = True,
 ) -> Dict[str, Any]:
-    """Pull every business application for the org. The caller commits."""
+    """Pull every business application for the org, then link assets to them
+    from CMDB relationships. The caller commits."""
     integration = (
         db.query(ServiceNowIntegration).filter(ServiceNowIntegration.organization_id == organization_id).first()
     )
@@ -134,8 +136,28 @@ async def sync_business_apps(
             if len(records) < PAGE_SIZE:
                 break
             offset += PAGE_SIZE
+        db.flush()
+        links = await _link_assets(db, organization_id, instance, _headers(integration), client) if link_assets else None
     finally:
         if own_client:
             await client.aclose()
     logger.info("ServiceNow business apps: synced %d for org %s", seen, organization_id)
-    return {"synced": seen, "table": TABLE}
+    result: Dict[str, Any] = {"synced": seen, "table": TABLE}
+    if links is not None:
+        result["links"] = links
+    return result
+
+
+async def _link_assets(db: Session, organization_id: int, instance: str, headers: Dict[str, str],
+                       client: httpx.AsyncClient) -> Dict[str, Any]:
+    """Link assets from CMDB relationships. A failure here never fails the
+    application sync: the apps are still saved and the error is reported."""
+    from app.services.business_app_cmdb_links import CmdbAccessError, link_assets_from_cmdb
+
+    try:
+        return await link_assets_from_cmdb(db, organization_id, instance, headers, client=client)
+    except CmdbAccessError as exc:
+        return {"error": str(exc)}
+    except httpx.HTTPError as exc:
+        logger.warning("CMDB asset linking failed for org %s: %s", organization_id, exc)
+        return {"error": "ServiceNow request failed while reading CMDB relationships"}

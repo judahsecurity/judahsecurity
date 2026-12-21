@@ -20,6 +20,7 @@ export interface BusinessAppSummary {
   owner?: string | null;
   external_url?: string | null;
   inherited_from_asset?: boolean;
+  link_source?: 'cmdb' | 'manual' | null;
 }
 
 interface FactorView {
@@ -275,7 +276,11 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
               <span className="font-mono">{app.app_id}</span>
               <span>{app.name}</span>
               {app.business_criticality && <span className="text-muted-foreground">· {app.business_criticality}</span>}
-              {app.inherited_from_asset && <span className="text-muted-foreground">(from asset)</span>}
+              {app.inherited_from_asset && (
+                <span className="text-muted-foreground">
+                  {app.link_source === 'cmdb' ? '(from asset, via ServiceNow CMDB)' : '(from asset)'}
+                </span>
+              )}
               {app.external_url && (
                 <a href={app.external_url} target="_blank" rel="noopener noreferrer" className="text-primary">
                   <ExternalLink className="h-3 w-3" />

@@ -45,6 +45,7 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_skills as agent_skills_router
+from app.api.routes import agent_artifacts as agent_artifacts_router
 from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
 from app.api.routes import ingestion as ingestion_router
@@ -69,6 +70,7 @@ from app.models.agent_autonomy_work import AgentAutonomyWork, AgentRunSnapshot  
 from app.models.scoped_assessment_run import ScopedAssessmentRun  # noqa: F401 — private service capabilities
 from app.models.prowl_publication import ProwlPublication  # noqa: F401 — finding idempotency
 from app.models.platform_audit import PlatformAuditLog  # noqa: F401 — platform audit log
+from app.models.governance_audit import GovernanceAuditRecord  # noqa: F401 — hash-chained audit
 from app.models.org_role import OrgRole  # noqa: F401 — custom roles
 from app.models.saved_view import SavedView  # noqa: F401 — saved list views
 from app.models.workflow import (  # noqa: F401 — ensure workflow tables are created
@@ -218,6 +220,7 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skills_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_artifacts_router.router, prefix=settings.API_PREFIX)
 app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
 app.include_router(ingestion_router.router, prefix=settings.API_PREFIX)
@@ -230,8 +233,12 @@ app.include_router(mcp_router.router, prefix=settings.API_PREFIX)
 app.include_router(prowl_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import audit as audit_router
 app.include_router(audit_router.router, prefix=settings.API_PREFIX)
+from app.api.routes import audit_chain as audit_chain_router
+app.include_router(audit_chain_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import roles as roles_router
 app.include_router(roles_router.router, prefix=settings.API_PREFIX)
+from app.api.routes import local_models as local_models_router
+app.include_router(local_models_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import asset_inventory as asset_inventory_router
 app.include_router(asset_inventory_router.router, prefix=settings.API_PREFIX)
 app.include_router(mitre_router.router, prefix=settings.API_PREFIX)
@@ -347,6 +354,7 @@ async def startup_event():
     apply_agent_ledger_migrations()
     apply_rbac_migrations()
     apply_integration_asset_migrations()
+    apply_governance_audit_migrations()
 
     # Check ProjectDiscovery tools installation
     from app.services.nuclei_service import NucleiService
@@ -726,6 +734,16 @@ def apply_oracle_migrations():
         "CREATE INDEX IF NOT EXISTS ix_vuln_sev_dirty ON vulnerabilities (sev_dirty) WHERE sev_dirty",
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS business_app_id INTEGER REFERENCES business_applications(id) ON DELETE SET NULL",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS business_app_id INTEGER REFERENCES business_applications(id) ON DELETE SET NULL",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS business_app_link_source VARCHAR(20)",
+        "ALTER TABLE finding_validations ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'finding'",
+        "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS final_priority VARCHAR(10)",
+        "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS final_priority_due_at TIMESTAMP",
+        "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS final_priority_version VARCHAR(16)",
+        "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS cmdb_gap BOOLEAN",
+        "CREATE INDEX IF NOT EXISTS ix_vuln_final_priority ON vulnerabilities (final_priority)",
+        "CREATE INDEX IF NOT EXISTS ix_vuln_final_priority_due ON vulnerabilities (final_priority_due_at)",
+        "CREATE INDEX IF NOT EXISTS ix_vuln_cmdb_gap ON vulnerabilities (cmdb_gap)",
+        "CREATE INDEX IF NOT EXISTS ix_finding_validations_kind ON finding_validations (kind)",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS risk_weight_defaults JSON",
         "CREATE INDEX IF NOT EXISTS ix_vuln_sev_score  ON vulnerabilities (sev_score)",
         "CREATE INDEX IF NOT EXISTS ix_vuln_sev_level  ON vulnerabilities (sev_level)",
@@ -812,6 +830,27 @@ def apply_agent_ledger_migrations():
             "ALTER TABLE agent_action_receipts "
             "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)"
         ))
+
+
+def apply_governance_audit_migrations():
+    """Make governance_audit_chain append-only (db/migrations/add_governance_audit_chain.sql)."""
+    from sqlalchemy import text
+
+    statements = [
+        "CREATE OR REPLACE FUNCTION governance_audit_chain_append_only() RETURNS trigger AS $$ "
+        "BEGIN RAISE EXCEPTION 'governance_audit_chain is append-only'; END; $$ LANGUAGE plpgsql",
+        "DROP TRIGGER IF EXISTS trg_governance_audit_chain_append_only ON governance_audit_chain",
+        "CREATE TRIGGER trg_governance_audit_chain_append_only BEFORE UPDATE OR DELETE "
+        "ON governance_audit_chain FOR EACH ROW EXECUTE FUNCTION governance_audit_chain_append_only()",
+    ]
+    try:
+        if engine.dialect.name != "postgresql":
+            return
+        with engine.begin() as conn:
+            for statement in statements:
+                conn.execute(text(statement))
+    except Exception as exc:
+        logger.error("Governance audit migration failed (non-fatal): %s", exc)
 
 
 def apply_rbac_migrations():

@@ -575,10 +575,14 @@ def _format_vulnx_search_output(raw_json: str, query: str) -> str:
 
 
 from app.services.agent.session_runtime import SessionValue
+# Ad-hoc target HTTP clients: assessment proxy + egress governor (Phase 4a).
+from app.services.agent.assessment_proxy import assessment_httpx_options as _target_http  # noqa: E402
 
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
+from app.services.agent.artifact_tools import ARTIFACT_TOOLS, ArtifactTools
+from app.services.agent.protocol_assessment import PROTOCOL_TOOLS, ProtocolAssessmentTools
 
 
 
@@ -596,7 +600,8 @@ def _in_worker_thread(func):
 
     return wrapper
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools,
+                      ProtocolAssessmentTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -606,6 +611,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _request_capture_store = SessionValue(lambda: None)
     _pilot_request_cookie_headers = SessionValue(dict)
     _scoped_browser_exchanges = SessionValue(dict)
+    # Per-assessment probe state: the manager is shared by every session.
+    _probe_replay_table = SessionValue(dict)
+    _sandbox_probe_memo = SessionValue(dict)
+    _loop_guard_history = SessionValue(list)
     _scoped_sweep_responses = SessionValue(dict)
     _scoped_link_baselines = SessionValue(dict)
     _scoped_get_count = SessionValue(lambda: 0)
@@ -934,6 +943,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         tools["search_vulnx"] = self.search_vulnx       # single CVE deep-dive by ID
         tools["vulnx_query"] = self.vulnx_query         # search CVEs by technology/query
         tools.update({name: getattr(self, name) for name in CAPABILITY_TOOLS})
+        tools.update({name: getattr(self, name) for name in ARTIFACT_TOOLS})
+        tools.update({name: getattr(self, name) for name in PROTOCOL_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:
@@ -3865,6 +3876,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if denied:
             return denied
 
+        # Explainable risk score + taint (governance/); the gate below reads it.
+        from app.services.agent.governance import pre_tool_call
+        await pre_tool_call(self, tool_name, tool_args)
+
         # -- Per-tool confirmation gate ---------------------------------------
         # Consult the org's agent confirmation policy. Dangerous tools
         # (execute_*, create_scan, ...) either pause for a human ``approve`` or
@@ -4305,6 +4320,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             capability_map["api_samples"], identity=capture_identity,
                             source="crawl",
                         )
+                        if tool_name == "execute_deep_crawl":
+                            try:
+                                # XML POSTs need a private capture for XXE tests.
+                                self._capture_crawl_xml_requests(
+                                    capability_map["api_samples"], identity=capture_identity)
+                            except Exception:
+                                logger.exception("Could not capture crawl XML requests")
                         # The queue and scoped probes must use the same map.
                         capability_map = self._capability_map
                     if capability_map:
@@ -6193,6 +6215,26 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                              "status": decision.existing_status}
             except Exception:
                 logger.debug("create_finding fingerprint check failed", exc_info=True)
+            if not regression_of:
+                # Cheap closed-list second opinion (decision_triage.py): shadow
+                # logs only; enforce may stop a confident near-duplicate once.
+                triage_msg = None
+                try:
+                    from app.services.agent.decision_triage import duplicate_second_opinion
+                    triage_msg = await duplicate_second_opinion(
+                        db, asset_id=asset.id, title=title or "", description=description or "",
+                        vulnerability_class=str(kwargs.get("vulnerability_class")
+                                                or getattr(verified, "vulnerability_class", "") or ""),
+                        target=target or "", parameter=str(kwargs.get("parameter") or ""),
+                        severity=str(severity or ""), fingerprint=fingerprint,
+                        skip_ids=[variant_of["finding_id"]] if variant_of else [],
+                        organization_id=org_id, session_id=str(current_session_id.get() or ""),
+                    )
+                except Exception:
+                    logger.debug("create_finding decision triage skipped", exc_info=True)
+                if triage_msg:
+                    db.rollback()
+                    return triage_msg
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -6225,6 +6267,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.add(vuln)
             db.commit()
             db.refresh(vuln)
+            from app.services.agent.governance import audit_event
+            audit_event("finding.published", organization_id=org_id, target=f"vulnerability:{vuln.id}",
+                        detail={"title": title[:200], "severity": str(severity)})
             ra_msg = ""
             try:
                 from app.services.agent.risk_assessment import (
@@ -6486,6 +6531,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 raw_requests=raw_requests(self), sealer=seal,
             )
             if errors:
+                self._count_indicator_refusals(errors)
                 db.rollback()
                 return json.dumps({"error": "nothing was bound", "details": errors[:5]})
             vuln.metadata_ = meta
@@ -6815,6 +6861,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 raw_requests=raw_requests(self), sealer=seal,
             )
             if errors:
+                self._count_indicator_refusals(errors)
                 db.rollback()
                 return "Error: nothing was recorded: " + "; ".join(errors[:5])
             outcome = RetestOutcome(verdict=verdict)
@@ -7055,6 +7102,31 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "redactions": redactions[:100],
         }, indent=2)
 
+    def _absolutize_script_urls(self, urls: Any) -> str:
+        """Resolve paths like ``/resources/js/app.js`` against the assessment target.
+
+        Agents often pass the paths they saw in the capability map; the scanner
+        only accepts absolute http(s) URLs and used to fail with "No valid
+        http(s) URLs in input" for every such call.
+        """
+        from urllib.parse import urljoin, urlsplit
+
+        if isinstance(urls, (list, tuple)):
+            urls = "\n".join(str(u) for u in urls)
+        cmap = getattr(self, "_capability_map", None) or {}
+        base = str(cmap.get("target") or cmap.get("scope") or "")
+        if urlsplit(base).scheme not in ("http", "https"):
+            return str(urls or "")
+        out = []
+        for raw in str(urls or "").replace(",", "\n").split("\n"):
+            u = raw.strip()
+            if not u:
+                continue
+            if not u.startswith(("http://", "https://")):
+                u = urljoin(base.rstrip("/") + "/", u)
+            out.append(u)
+        return "\n".join(out)
+
     async def scan_js_urls_for_secrets(
         self,
         urls: str,
@@ -7070,6 +7142,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         except (TypeError, ValueError):
             mu = 30
         mu = max(1, min(mu, 100))
+        urls = self._absolutize_script_urls(urls)
         try:
             result = await asyncio.to_thread(run_scan, urls, mu)
         except Exception as e:
@@ -7584,7 +7657,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.injection_payloads import INTERESTING_PARAM_NAMES
 
         try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False) as client:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True, **_target_http(verify_target=False, budget_phase="discovery")) as client:
                 resp = await client.get(url)
         except Exception as e:
             return json.dumps({"error": f"Failed to fetch {url}: {e}"})
@@ -8185,6 +8258,80 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         return compact_sandbox_result(result, max_chars=limit, spill=_spill)
 
+    def _replay_table(self) -> Dict[str, Dict[str, Any]]:
+        table = getattr(self, "_probe_replay_table", None)
+        if not isinstance(table, dict):
+            table = {}
+            self._probe_replay_table = table
+        return table
+
+    def _observe_for_replay(self, exchanges: List[Dict[str, Any]]) -> None:
+        """Remember each cookie-less answer so a third identical request is replayed."""
+        try:
+            from probe_sandbox.egress import (
+                MAX_REPLAY_BODY,
+                MAX_REPLAY_ENTRIES,
+                REPLAY_MAX_ELAPSED,
+                request_fingerprint,
+                response_digest,
+            )
+        except ImportError:
+            return
+        import base64
+
+        table = self._replay_table()
+        for exchange in exchanges or []:
+            request = exchange.get("request") or {}
+            response = exchange.get("response") or {}
+            if (response.get("truncated") or response.get("binary") or request.get("truncated")
+                    or response.get("decode_note")):
+                # A body egress could not decode is stored still encoded.
+                continue
+            fp = request_fingerprint(request.get("method", ""), request.get("url", ""),
+                                     request.get("headers") or {}, request.get("body") or "")
+            body = str(response.get("body") or "").encode("utf-8")
+            status = int(response.get("status") or 0)
+            if not fp or not status or len(body) > MAX_REPLAY_BODY:
+                continue
+            row = table.pop(fp, None) or {"digests": []}
+            row["digests"] = (row["digests"] + [response_digest(status, body)])[-3:]
+            # A slow answer may be the signal (time-based probes); an instant
+            # replay would hide it, so such requests are always sent.
+            try:
+                elapsed = float(response.get("elapsed_s") or 0)
+            except (TypeError, ValueError):
+                elapsed = 0.0
+            row["slow"] = bool(row.get("slow")) or elapsed >= REPLAY_MAX_ELAPSED
+            row["entry"] = {
+                "fingerprint": fp, "status": status,
+                "headers": [[str(k)[:100], str(v)[:1000]]
+                            for k, v in list((response.get("headers") or {}).items())[:40]],
+                "body_b64": base64.b64encode(body).decode(),
+            }
+            table[fp] = row  # re-inserted last: oldest entries are evicted first
+            while len(table) > MAX_REPLAY_ENTRIES * 2:
+                table.pop(next(iter(table)))
+
+    def _replay_cache_for_job(self) -> List[Dict[str, Any]]:
+        """Entries whose last two or more answers were identical."""
+        try:
+            from probe_sandbox.egress import MAX_REPLAY_BYTES, MAX_REPLAY_ENTRIES
+        except ImportError:
+            return []
+        rows = [row["entry"] for row in self._replay_table().values()
+                if len(row["digests"]) >= 2 and len(set(row["digests"])) == 1
+                and not row.get("slow")]
+        # Newest first, within the relay's byte budget (it rejects larger jobs).
+        out: List[Dict[str, Any]] = []
+        total = 0
+        for entry in reversed(rows[-MAX_REPLAY_ENTRIES:]):
+            size = len(entry["body_b64"]) * 3 // 4
+            if total + size > MAX_REPLAY_BYTES:
+                continue
+            total += size
+            out.append(entry)
+        return out[::-1]
+
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
@@ -8193,6 +8340,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         """
         from app.services.agent.evidence_store import evidence_store
 
+        try:
+            self._observe_for_replay(exchanges)
+        except Exception:
+            logger.debug("replay table not updated", exc_info=True)
         store = evidence_store(self)
         index: List[Dict[str, Any]] = []
         for exchange in exchanges:
@@ -8304,11 +8455,87 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
         return self._sandbox_result_text(result)
 
+    # ------------------------------------------------------------------
+    # Probe reuse: an identical sandbox script is not re-sent to the target.
+    # ------------------------------------------------------------------
+
+    _PROBE_SCRIPT_FILE = re.compile(
+        r"""(?:^|[\s;&|(])(?:python3?|bash|sh|node|ruby|perl|php)?\s*(?:\./)?([\w./-]+\.(?:py|sh|js|rb|pl|php))\b"""
+    )
+
+    # Data files a command reads: curl -d @f, -b/-K/-T f, shell < f.
+    _PROBE_INPUT_FILE = re.compile(
+        r"""(?:(?<=[\s='"])@|(?:^|\s)<(?!<)\s*|(?:^|\s)(?:-b|--cookie|-K|--config|-T|--upload-file)\s*)['"]?([\w./-]*[\w-])(?=['"\s;|&)]|$)"""
+    )
+
+    @classmethod
+    def _probe_reusable(cls, command: str) -> bool:
+        """True when ``command`` is self-contained, so its text fixes what it sends.
+
+        A command that runs a script file written by an earlier call can send
+        something new with the same text, so it is never reused; one that
+        writes the file itself (heredoc, echo, tee) is.
+        """
+        text = str(command or "")
+        if not text.strip():
+            return False
+        names = set(cls._PROBE_SCRIPT_FILE.findall(text)) | {
+            name for name in cls._PROBE_INPUT_FILE.findall(text)
+            if not name.startswith(("http", "-")) and "=" not in name}
+        for name in names:
+            written = re.search(
+                rf"(?:>>?|\btee(?:\s+-a)?)\s*['\"]?{re.escape(name)}\b", text,
+            )
+            if not written:
+                return False
+        return True
+
+    def _probe_memo(self) -> Dict[str, Dict[str, Any]]:
+        memo = getattr(self, "_sandbox_probe_memo", None)
+        if not isinstance(memo, dict):
+            memo = {}
+            self._sandbox_probe_memo = memo
+        return memo
+
+    def _probe_memo_key(self, kind: str, command: str, hosts: Any) -> str:
+        import hashlib
+
+        raw = json.dumps([kind, str(command or "").strip(), hosts,
+                          self._probe_method_policy()], sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+    def _reused_probe(self, key: str) -> Optional[str]:
+        prior = self._probe_memo().get(key)
+        if not prior:
+            return None
+        prior["reuse_count"] = int(prior.get("reuse_count") or 0) + 1
+        result = dict(prior["result"])
+        result["reused"] = True
+        result["reuse_note"] = (
+            "This exact script already ran in this assessment, so its earlier result is "
+            "returned and no request was sent. The evidence IDs below are from that run. "
+            "Change the script to test something new; to deliberately send it again "
+            "(the target's state changed, e.g. after logging in), pass rerun_reason."
+        )
+        return self._sandbox_result_text(result)
+
+    def _remember_probe(self, key: str, result: Dict[str, Any]) -> None:
+        if result.get("error") or result.get("timed_out") or result.get("ok") is False:
+            return
+        exit_code = result.get("exit_code", result.get("returncode", 0))
+        if exit_code not in (0, None):
+            return
+        memo = self._probe_memo()
+        memo[key] = {"result": result}
+        if len(memo) > 500:
+            memo.pop(next(iter(memo)))
+
     async def sandbox_shell(
         self,
         command: str,
         allowed_hosts: Optional[str] = None,
         timeout_sec: float = 60,
+        rerun_reason: str = "",
         **kwargs: Any,
     ) -> str:
         """Run a shell command in the isolated probe runner (bash, curl, jq,
@@ -8321,7 +8548,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         only; SYN/UDP/OS detection are unavailable); connections are logged in
         tcp. Inside a hunt task, files persist between calls in the task's own
         workspace (your working directory and HOME), so you can write a script
-        once and rerun it; outside one, each call starts empty.
+        once and rerun it; outside one, each call starts empty. A command
+        identical to one that already succeeded returns the earlier result
+        without sending requests; set rerun_reason to send it again.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_shell
 
@@ -8330,12 +8559,32 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "error": "sandbox_shell_disabled",
                 "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_SHELL=true.",
             })
-        result = await run_sandbox_shell(
-            command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
-            method_policy=self._probe_method_policy(),
-            oob_allowed=bool(self._oob_callbacks_allowed),
-        )
+        memo_key = ""
+        if self._probe_reusable(command):
+            memo_key = self._probe_memo_key("shell", command, self._probe_scope_hosts(allowed_hosts))
+            if not str(rerun_reason or "").strip():
+                reused = self._reused_probe(memo_key)
+                if reused is not None:
+                    return reused
+        from app.services.agent.custom_probe import current_replay_cache
+
+        replay_token = current_replay_cache.set(
+            [] if str(rerun_reason or "").strip() else self._replay_cache_for_job())
+        try:
+            result = await run_sandbox_shell(
+                command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
+                method_policy=self._probe_method_policy(),
+                oob_allowed=bool(self._oob_callbacks_allowed),
+            )
+        finally:
+            current_replay_cache.reset(replay_token)
         result["execution"] = "isolated"
+        if result.get("requests_replayed"):
+            result["replay_note"] = (
+                f"{result['requests_replayed']} request(s) were answered from earlier identical "
+                "responses without contacting the target (marked X-Prowl-Replayed: 1); the "
+                "same request had already got the same answer twice. To send them to the "
+                "target again, pass rerun_reason.")
         from app.services.agent.probe_provenance import record_sandbox_exec
         result["provenance"] = record_sandbox_exec(
             kind="shell", command=command,
@@ -8348,6 +8597,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
             )
+        if memo_key:
+            self._remember_probe(memo_key, result)
         return self._sandbox_result_text(result)
 
     async def sandbox_browser(
@@ -8355,6 +8606,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         script: str,
         allowed_hosts: Optional[str] = None,
         timeout_sec: float = 90,
+        rerun_reason: str = "",
         **kwargs: Any,
     ) -> str:
         """Run a Playwright (Python, sync API) script in headless Chromium in the
@@ -8372,6 +8624,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         sinks, client-side template injection, prototype pollution and
         client-side redirects; prove a finding with the structured browser
         checks, which the independent verifier replays. Print results to stdout.
+        A script identical to one that already succeeded returns the earlier
+        result without sending requests; set rerun_reason to send it again.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_browser
 
@@ -8382,12 +8636,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_BROWSER=true.",
             })
         hosts = self._probe_scope_hosts(allowed_hosts)
-        result = await run_sandbox_browser(
-            script, allowed_hosts=hosts, timeout_sec=timeout_sec,
-            method_policy=self._probe_method_policy(),
-            oob_allowed=bool(self._oob_callbacks_allowed),
-        )
+        memo_key = self._probe_memo_key("browser", script, hosts) if str(script or "").strip() else ""
+        if memo_key and not str(rerun_reason or "").strip():
+            reused = self._reused_probe(memo_key)
+            if reused is not None:
+                return reused
+        from app.services.agent.custom_probe import current_replay_cache
+
+        replay_token = current_replay_cache.set(
+            [] if str(rerun_reason or "").strip() else self._replay_cache_for_job())
+        try:
+            result = await run_sandbox_browser(
+                script, allowed_hosts=hosts, timeout_sec=timeout_sec,
+                method_policy=self._probe_method_policy(),
+                oob_allowed=bool(self._oob_callbacks_allowed),
+            )
+        finally:
+            current_replay_cache.reset(replay_token)
         result["execution"] = "isolated_browser"
+        if result.get("requests_replayed"):
+            result["replay_note"] = (
+                f"{result['requests_replayed']} request(s) were answered from earlier identical "
+                "responses without contacting the target (marked X-Prowl-Replayed: 1); the "
+                "same request had already got the same answer twice. To send them to the "
+                "target again, pass rerun_reason.")
         from app.services.agent.probe_provenance import record_sandbox_exec
         result["provenance"] = record_sandbox_exec(
             kind="browser", command=script, scope_hosts=hosts,
@@ -8399,6 +8671,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "a client-side issue, run the matching structured browser check so the "
                 "independent verifier can replay it."
             )
+        if memo_key:
+            self._remember_probe(memo_key, result)
         return self._sandbox_result_text(result)
 
     def _probe_method_policy(self) -> Optional[Dict[str, Any]]:
@@ -9156,7 +9430,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 return "", {}, f"{target} (fetch failed: {e})"
         try:
             async with httpx.AsyncClient(
-                verify=False,
+                **_target_http(verify_target=False, budget_phase="discovery"),
                 headers={"User-Agent": "JudahASM-Kickoff/1.0"},
                 follow_redirects=True,
                 timeout=15.0,
@@ -10402,7 +10676,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         baseline_status = None
         baseline_length = 0
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 br = await client.get(url, headers=base_headers)
                 baseline_status = br.status_code
                 baseline_length = len(br.content)
@@ -10413,7 +10687,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         async def probe_one(p: Dict) -> Dict:
             try:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                     method = p.get("method", "GET")
                     if method == "POST":
                         resp = await client.post(p["url"], headers=p["headers"])
@@ -10649,7 +10923,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             probe_hdrs = {header_name: canary_value, "Cache-Control": "no-cache", "Pragma": "no-cache"}
             probe_url = busted(url)
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                     # Poison probe on a unique cache key
                     r1 = await client.get(probe_url, headers={**probe_hdrs, "User-Agent": "Mozilla/5.0 (Security Assessment)"})
                     body1 = r1.text[:4000]
@@ -10688,7 +10962,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # Fat GET probe: inject query param into body for GET request
         fat_get_result = None
         try:
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 r = await client.request("GET", busted(url), content=f"utm_content={canary}",
                                          headers={"Content-Length": str(len(f"utm_content={canary}")),
                                                   "Content-Type": "application/x-www-form-urlencoded"})
@@ -10725,6 +10999,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         auth_headers: Optional[Dict[str, str]] = None,
         expected_unique_field: Optional[str] = None,
         timeout: int = 30,
+        sync: str = "last_byte",
     ) -> str:
         """Fire N concurrent requests to detect race conditions (TOCTOU flaws).
 
@@ -10740,6 +11015,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             expected_unique_field: JSON response field to check for uniqueness
                                    across responses (e.g. "transaction_id").
             timeout: Total timeout in seconds.
+            sync: "last_byte" (default) pre-opens every connection, sends all
+                  but the last byte of each request, then releases the last
+                  bytes together; "single_packet" sends every request as an
+                  HTTP/2 stream on one connection and releases all final
+                  frames in one TCP packet (tightest; https targets that
+                  negotiate h2, else it falls back to last_byte before sending
+                  anything); "gather" just starts N clients at once. Both
+                  synced modes fall back to gather behind an assessment proxy.
         """
         import asyncio as _asyncio
         import time as _time
@@ -10759,7 +11042,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         async def one_request(idx: int) -> Dict[str, Any]:
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, **_target_http(governed=False, verify_target=False)) as client:
                     req_start = _time.monotonic()
                     if method in ("POST", "PUT", "PATCH"):
                         resp = await client.request(method, url, json=body, headers=headers)
@@ -10778,8 +11061,49 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             except Exception as ex:
                 return {"idx": idx, "status": "error", "elapsed_s": 0.0, "body": str(ex), "unique_field": None}
 
-        # Fire all requests concurrently (Last Byte Sync — all requests start as close together as possible)
-        responses = list(await _asyncio.gather(*[one_request(i) for i in range(concurrency)]))
+        from app.services.agent import last_byte_sync
+
+        sync_mode = "gather"
+        release_skew_ms = None
+        burst = None
+        mode_wanted = str(sync or "").lower()
+        raw_body = (json.dumps(body).encode()
+                    if body is not None and method in ("POST", "PUT", "PATCH") else b"")
+        if (mode_wanted == "single_packet" and last_byte_sync.available()
+                and last_byte_sync.http2_supported()):
+            try:
+                burst = await last_byte_sync.single_packet(
+                    method, url, headers=headers, body=raw_body, count=concurrency,
+                    timeout=float(timeout), verify=False)
+                sync_mode = "single_packet"
+            except last_byte_sync.NotHTTP2:
+                mode_wanted = "last_byte"   # nothing was sent; use last-byte sync
+        if burst is None and mode_wanted in ("last_byte", "single_packet") and last_byte_sync.available():
+            # Connections and TLS are set up first and the last byte of every
+            # request leaves together, so handshake jitter does not spread the
+            # burst (gather over fresh clients spreads it by tens of ms).
+            burst = await last_byte_sync.burst(
+                method, url, headers=headers, body=raw_body, count=concurrency,
+                timeout=float(timeout), verify=False)
+            sync_mode, release_skew_ms = "last_byte", burst["release_skew_ms"]
+        if burst is not None:
+            for row in burst["responses"]:
+                text = row.get("body")
+                try:
+                    parsed = json.loads(text) if isinstance(text, str) and text[:1] in "{[" else None
+                except ValueError:
+                    parsed = None
+                resp_body = parsed if parsed is not None else (str(text or "")[:500])
+                responses.append({
+                    "idx": row["idx"], "status": row["status"], "elapsed_s": row["elapsed_s"],
+                    "body": resp_body,
+                    "unique_field": (resp_body.get(expected_unique_field)
+                                     if isinstance(resp_body, dict) and expected_unique_field else None),
+                })
+        else:
+            # Plain concurrency: each request opens its own connection, so the
+            # burst is spread by connection setup. Used behind an assessment proxy.
+            responses = list(await _asyncio.gather(*[one_request(i) for i in range(concurrency)]))
         total_elapsed = round(_time.monotonic() - start, 2)
 
         status_counter: Dict[str, int] = {}
@@ -10804,6 +11128,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "url": url,
             "method": method,
             "concurrency": concurrency,
+            "sync_mode": sync_mode,
+            **({"release_skew_ms": release_skew_ms} if release_skew_ms is not None else {}),
             "total_elapsed_s": total_elapsed,
             "status_distribution": status_counter,
             "success_count": len(success_responses),
@@ -10812,7 +11138,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "responses": responses,
             "next_steps": (
                 ["Run with higher concurrency (30-50) to increase pressure.",
-                 "Try with last-byte-sync: pre-connect, send all but last byte, then flush simultaneously.",
+                 ("Requests were released with last-byte sync; a clean result is stronger evidence."
+                  if sync_mode == "last_byte" else
+                  "This burst used plain concurrency (assessment proxy); repeat without the proxy "
+                  "for last-byte sync if the window may be narrow."),
                  "Focus on state-changing endpoints: balance, coupon, invite, vote, order."]
                 if not race_indicators else
                 ["Confirm with a controlled experiment showing state inconsistency.",
@@ -10867,7 +11196,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "/auth/realms/", "/auth/oauth2/callback", "/login/oauth/callback",
             ]
             discovered_endpoints: List[str] = []
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 for p in saml_paths:
                     probes_run += 1
                     try:
@@ -10887,7 +11216,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # 2. OAuth state parameter check
         if "oauth_bypass" in active:
             oauth_paths = ["/oauth/authorize", "/oauth2/authorize", "/connect/authorize", "/auth/realms/"]
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 for p in oauth_paths:
                     probes_run += 1
                     try:
@@ -10916,7 +11245,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if "oidc_misconfig" in active:
             probes_run += 1
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, **_target_http(verify_target=False)) as client:
                     r = await client.get(f"{url}/.well-known/openid-configuration")
                     if r.status_code == 200:
                         try:
@@ -11079,7 +11408,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 await _asyncio.sleep(delay_seconds)
                 try:
                     payload = {username_field: username, password_field: password}
-                    async with httpx.AsyncClient(timeout=15, verify=False, follow_redirects=True) as client:
+                    async with httpx.AsyncClient(timeout=15, follow_redirects=True, **_target_http(verify_target=False)) as client:
                         resp = await client.post(login_url, json=payload,
                                                  headers={"Content-Type": "application/json",
                                                           "User-Agent": "Mozilla/5.0 (Authorized Security Test)"})
@@ -11149,8 +11478,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         The target request remains subject to assessment scope and identity
         controls. ``location`` may be query, query_template, header, body_json,
-        body_form, or raw; raw bodies must contain ``{{callback_url}}``. A
-        callback returns a proof object ready for ``record_verify_verdict``.
+        body_form, or raw. A raw body needs ``{{callback_url}}`` where the
+        callback goes, except plain XML: for XXE pass the request's normal XML
+        and, in ``field``, the element to replace (default: the first text
+        node); the server adds the external entity. A callback returns a
+        proof object ready for ``record_verify_verdict``.
 
         When ``sql_family`` is set (mysql/postgresql/oracle/sqlserver), the
         server builds a bounded, server-owned out-of-band SQLi payload for the
@@ -12004,9 +12336,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     f"status {base_ex['response']['status']}→{mut_ex['response']['status']}; "
                     f"len {base_ex['response']['length']}→{mut_ex['response']['length']}"
                 )
-                update_hypothesis(brain, hypothesis_id, status=status, evidence=evidence)
+                hyp = update_hypothesis(brain, hypothesis_id, status=status, evidence=evidence)
                 self._engagement_brain = brain.to_dict()
-                out["hypothesis_update"] = {"id": hypothesis_id, "status": status}
+                # A killed hypothesis stays killed: a comparison is not new
+                # evidence for reopening it.
+                out["hypothesis_update"] = {
+                    "id": hypothesis_id,
+                    "status": getattr(hyp, "status", status),
+                }
             except Exception as exc:
                 out["hypothesis_update_error"] = str(exc)
 
@@ -12142,17 +12479,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         status: str,
         evidence: str = "",
         evidence_ids: Optional[List[str]] = None,
+        reopen_reason: str = "",
+        new_evidence_ids: Optional[List[str]] = None,
     ) -> str:
-        """Mark a hypothesis open|in_progress|proven|killed with evidence."""
+        """Mark a hypothesis open|in_progress|proven|killed with evidence.
+
+        A killed hypothesis reopens only with reopen_reason and new_evidence_ids
+        (evidence IDs the kill did not cite).
+        """
         from app.services.agent.engagement_brain import (
             engagement_brain_from_dict,
+            count_gate_event,
+            reopen_refusal,
             update_hypothesis as _update,
         )
 
         status = (status or "").strip().lower()
         if status not in ("open", "in_progress", "proven", "killed"):
             return json.dumps(
-                {"error": "status must be one of open|in_progress|proven|killed"},
+                {"error": "status must be one of open|in_progress|proven|killed",
+                 "hint": "For an inconclusive or blocked result, leave the hypothesis open and "
+                         "call record_surface_coverage(status='inconclusive', reason=...) "
+                         "with the proof gap."},
                 indent=2,
             )
         if status == "proven":
@@ -12164,8 +12512,45 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     or r["hypothesis_id"] != hypothesis_id
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
+        if status in ("open", "in_progress"):
+            brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            current = next(
+                (h for h in brain.hypotheses if hypothesis_id in (h.id, h.title)), None
+            )
+            if current is not None:
+                from app.services.agent.evidence_store import evidence_store
+
+                records = evidence_store(self).records
+                known_new = [i for i in (new_evidence_ids or []) if records.get(i)]
+                refusal = reopen_refusal(current, status, reopen_reason, known_new)
+                if refusal:
+                    count_gate_event(brain, "reopen_refused")
+                    self._engagement_brain = brain.to_dict()
+                    return json.dumps({"error": refusal}, indent=2)
+                new_evidence_ids = known_new
+        method = ""
+        if status == "killed":
+            request = (rows[0].get("payload") or {}).get("request") or {}
+            method = str(request.get("method") or "") if isinstance(request, dict) else ""
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
-        hyp = _update(brain, hypothesis_id, status=status, evidence=evidence)
+        if status == "killed":
+            from app.services.agent.engagement_brain import contradicting_signals
+
+            hyp_row = next((h for h in brain.hypotheses
+                            if h.id == hypothesis_id or h.title == hypothesis_id), None)
+            contradictions = contradicting_signals(brain, hyp_row) if hyp_row else []
+            if contradictions:
+                return json.dumps({
+                    "error": "hypothesis_contradicted",
+                    "detail": "Confirmed results in this hypothesis's class and scope disprove "
+                              "a negative. Leave it for independent verification to mark proven.",
+                    "contradictions": contradictions[:10],
+                }, indent=2)
+        hyp = _update(
+            brain, hypothesis_id, status=status, evidence=evidence,
+            evidence_ids=evidence_ids if status == "killed" else None, method=method,
+            reopen_reason=reopen_reason, new_evidence_ids=new_evidence_ids,
+        )
         if not hyp:
             return json.dumps(
                 {"error": f"hypothesis not found: {hypothesis_id}", "known": [h.id for h in brain.hypotheses]},
@@ -12931,6 +13316,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     profile, mission, [intent.target], self._cheap_llm(), self,
                     time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
                     turn_budget=worker_turns,
+                    steering=intent.take_steering,
+                    # A retry of the same route continues the earlier transcript.
+                    resume_key="|".join(intent.key()[1:]),
                 )
             finally:
                 current_sandbox_workspace.reset(ws_token)
@@ -13051,10 +13439,33 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
+            from app.services.agent.engagement_brain import count_gate_event
+
+            count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
+            count_gate_event(brain_after, "planner_tasks_rejected",
+                             int(summary.get("rejected_total") or 0))
+            count_gate_event(brain_after, "negations_scoped",
+                             int(summary.get("negations_scoped") or 0))
+            count_gate_event(brain_after, "host_lease_waits",
+                             int(summary.get("lease_waits") or 0))
+            count_gate_event(brain_after, "planner_steers", int(summary.get("steers") or 0))
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,
                 "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+
+    def _count_indicator_refusals(self, errors: List[str]) -> None:
+        """Count proof bindings refused because the indicator was not in the
+        recorded response (finding_evidence.indicator_missing)."""
+        refused = sum(1 for e in errors if "does not appear verbatim" in str(e))
+        brain = getattr(self, "_engagement_brain", None)
+        if not refused or not isinstance(brain, dict):
+            return
+        from app.services.agent.engagement_brain import count_gate_event
+
+        brain = dict(brain)
+        count_gate_event(brain, "proof_indicator_refused", refused)
+        self._engagement_brain = brain
 
     def _cheap_llm(self):
         """Resolve a specialist/verifier LLM the same provider-aware way the main
@@ -14590,7 +15001,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             for field_name in (
                 "application_operations", "authorization_matrix", "proof_receipts",
                 "candidates", "coverage", "coverage_cells", "proof_escalations",
-                "verification_receipts",
+                "verification_receipts", "gate_events",
             ):
                 value = getattr(live, field_name, None)
                 if value:

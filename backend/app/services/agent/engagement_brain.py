@@ -15,10 +15,13 @@ The orchestrator owns this state; specialists consume slices of it.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 HypothesisStatus = str  # open | in_progress | proven | killed
@@ -48,6 +51,12 @@ class Hypothesis:
     cwe_ids: List[str] = field(default_factory=list)
     capec_ids: List[str] = field(default_factory=list)
     owasp: str = ""
+    # Scopes a kill did not exercise (identity:x, method:Y): a negative under one
+    # scope says nothing about the others, so the planner sees them as blindspots.
+    untested_dimensions: List[str] = field(default_factory=list)
+    # Evidence the kill cited; a reopen must bring evidence outside this set.
+    kill_evidence_ids: List[str] = field(default_factory=list)
+    reopen_log: List[Dict[str, Any]] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -128,6 +137,9 @@ class EngagementBrain:
     # Facts, tried routes and to-do carried from one hunt to the next
     # (hunt_engine.HuntEngine.memory).
     hunt_memory: Dict[str, Any] = field(default_factory=dict)
+    # How often each code gate fired this session (count_gate_event): the
+    # run export reads it so a scorecard can show what the gates refused.
+    gate_events: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -161,6 +173,7 @@ class EngagementBrain:
             "followup_proposals": list(self.followup_proposals or []),
             "assignment_chains": list(self.assignment_chains or []),
             "hunt_memory": dict(self.hunt_memory or {}),
+            "gate_events": dict(self.gate_events or {}),
         }
 
 
@@ -194,6 +207,143 @@ def engagement_brain_from_dict(data: Optional[Dict[str, Any]]) -> EngagementBrai
 def _hyp_id(*parts: str) -> str:
     raw = "|".join(p.strip().lower() for p in parts if p)
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------------------
+# Closed-hypothesis registry: a killed idea is not re-run under a new title
+# ---------------------------------------------------------------------------
+
+# Sources that carry new mechanics by construction (a proven parent).
+_FRESH_MECHANICS_SOURCES = frozenset({"chain", "finding"})
+
+
+def hypothesis_fingerprint(hyp: "Hypothesis", target: str = "") -> str:
+    """SHA-256 over (class, host, endpoint+parameter, identity, tenant).
+
+    Ids differ by source and title wording; this does not. Returns "" when the
+    class, host or endpoint is unclear, so it never collides by guesswork.
+    Idea from ARTEX's closed-hypothesis check (agent/hypothesis.go).
+    """
+    from types import SimpleNamespace
+
+    from app.services.agent.finding_fingerprint import normalize_endpoint, normalize_host
+    from app.services.agent.proof_policy import inferred_vulnerability_class
+
+    try:
+        cls = inferred_vulnerability_class(
+            SimpleNamespace(title=hyp.title, description=hyp.assumption)
+        )
+    except Exception:
+        cls = ""
+    if not cls and hyp.cwe_ids:
+        cls = "cwe:" + sorted(str(c).strip().upper() for c in hyp.cwe_ids)[0]
+    if not cls and hyp.methodology_id:
+        cls = "method:" + hyp.methodology_id.strip().lower()
+    where = hyp.target or target
+    host = normalize_host(where)
+    endpoint = normalize_endpoint(where, hyp.parameter)
+    if not (cls and host and endpoint):
+        return ""
+    who = f"{(hyp.identity or 'anonymous').strip().lower()}|{(hyp.tenant or '').strip().lower()}"
+    return hashlib.sha256(f"{cls}\n{host}\n{endpoint}\n{who}".encode()).hexdigest()
+
+
+def killed_variant_of(brain: "EngagementBrain", hyp: "Hypothesis") -> Optional["Hypothesis"]:
+    """The killed hypothesis ``hyp`` restates, if any."""
+    if hyp.source in _FRESH_MECHANICS_SOURCES or hyp.parent_finding:
+        return None
+    fingerprint = hypothesis_fingerprint(hyp, brain.target)
+    if not fingerprint:
+        return None
+    for other in brain.hypotheses:
+        if (other.status == "killed" and other.id != hyp.id
+                and hypothesis_fingerprint(other, brain.target) == fingerprint):
+            return other
+    return None
+
+
+GATE_EVENTS = (
+    "killed_variant_refused",   # add_hypothesis: restated a killed idea
+    "reopen_refused",           # update_hypothesis: reopen without new evidence
+    "hypothesis_killed",        # a hypothesis was killed
+    "kill_left_blindspot",      # ...under one identity/method, others untested
+    "proof_indicator_refused",  # bind_evidence: indicator not in the response
+    "passive_leads_queued",     # passive_signals: leads from recorded traffic
+    "planner_recoveries",       # hunt_engine: re-plan after an empty round
+    "planner_tasks_rejected",   # hunt_engine: planner tasks refused by code
+)
+
+
+def count_gate_event(brain: Any, name: str, n: int = 1) -> None:
+    """Add ``n`` to ``brain.gate_events[name]``; ``brain`` may be the dict form."""
+    if brain is None or n <= 0:
+        return
+    if isinstance(brain, dict):
+        events = brain.get("gate_events")
+        if not isinstance(events, dict):
+            events = brain["gate_events"] = {}
+    else:
+        events = brain.gate_events
+    events[name] = int(events.get(name) or 0) + int(n)
+
+
+MAX_TOOL_GAPS = 60
+
+
+def count_tool_gap(brain: Any, specialist: str, tool: str) -> None:
+    """Count a tool a specialist asked for but does not have (ARTEX's skill-gap
+    ledger). Kept as a dict gate counter, so it is saved in the snapshot and
+    the export shows which profiles miss which tools. Only works on the dict
+    form of the brain, which is what workers write to."""
+    if not isinstance(brain, dict) or not tool:
+        return
+    gaps = brain.get("tool_gaps")
+    if not isinstance(gaps, dict):
+        gaps = brain["tool_gaps"] = {}
+    key = f"{specialist or 'unknown'}:{str(tool)[:64]}"
+    if key not in gaps and len(gaps) >= MAX_TOOL_GAPS:
+        return
+    gaps[key] = int(gaps.get(key) or 0) + 1
+
+
+def add_hypothesis(brain: "EngagementBrain", hyp: "Hypothesis") -> bool:
+    """Append ``hyp`` unless it restates a killed hypothesis.
+
+    Every seeding path goes through here. A variant of a killed idea is
+    refused; it comes back only through update_hypothesis with new evidence.
+    """
+    dead = killed_variant_of(brain, hyp)
+    if dead is not None:
+        logger.info(
+            "hypothesis %s (%s) not added: restates killed %s",
+            hyp.id, hyp.title[:80], dead.id,
+        )
+        count_gate_event(brain, "killed_variant_refused")
+        return False
+    brain.hypotheses.append(hyp)
+    return True
+
+
+def reopen_refusal(
+    hyp: "Hypothesis",
+    status: Optional[str],
+    reopen_reason: str = "",
+    new_evidence_ids: Optional[Iterable[str]] = None,
+) -> str:
+    """Why ``hyp`` may not move to ``status``; "" when it may."""
+    if hyp.status != "killed" or status not in ("open", "in_progress"):
+        return ""
+    fresh = [
+        str(i) for i in (new_evidence_ids or [])
+        if str(i or "").strip() and str(i) not in set(hyp.kill_evidence_ids)
+    ]
+    if (reopen_reason or "").strip() and fresh:
+        return ""
+    return (
+        f"Hypothesis {hyp.id} was killed. Reopening it needs reopen_reason and "
+        "new_evidence_ids that the kill did not cite; otherwise test a different "
+        "identity, method or mechanism as a new hypothesis."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2341,7 +2491,7 @@ def seed_hypotheses_from_capability_map(
         if hid in existing:
             covered_hunts.add(str(m.get("hunt") or ""))
             continue
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=str(m.get("title") or mid),
@@ -2408,7 +2558,7 @@ def seed_hypotheses_from_capability_map(
             if q.get("hunt") == hunt:
                 evidence = str(q.get("evidence") or "")
                 break
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=card["title"],
@@ -2490,7 +2640,7 @@ def seed_hypotheses_from_threat_model(
         hid = _hyp_id(brain.target, "threat", card["id"])
         if hid in existing_ids:
             continue
-        brain.hypotheses.append(
+        add_hypothesis(brain, 
             Hypothesis(
                 id=hid,
                 title=str(card.get("title") or card["id"]),
@@ -2837,9 +2987,10 @@ def queue_followups_for_finding(
             source="chain",
             parent_finding=title or vuln_type,
         )
-        brain.hypotheses.append(hyp)
-        created.append(hyp)
         existing.add(hid)
+        if not add_hypothesis(brain, hyp):
+            continue
+        created.append(hyp)
 
     if brain.phase not in ("coverage", "report"):
         brain.phase = "attack"
@@ -2853,29 +3004,115 @@ def queue_followups_for_finding(
     return created
 
 
+def untested_dimensions_for_kill(
+    brain: EngagementBrain, hyp: Hypothesis, method: str = ""
+) -> List[str]:
+    """Scopes on this hypothesis's surface that its kill did not exercise.
+
+    The kill was observed as one identity and one method. Other identities the
+    engagement knows and other methods seen on the same path stay unexamined.
+    """
+    tested_identity = (hyp.identity or "anonymous").strip()
+    identities = {"anonymous", *[(i or "").strip() for i in (brain.identities or [])]}
+    out = [f"identity:{i}" for i in sorted(identities - {tested_identity, ""})]
+    target = hyp.target or brain.target or ""
+    if target:
+        from urllib.parse import urlparse
+
+        path = urlparse(target).path if "://" in target else target
+        path = "/" + path.lstrip("/") if path else "/"
+        tested_method = (method or "GET").upper()
+        methods = {
+            str(c.get("method") or "").upper()
+            for c in (brain.coverage_cells or [])
+            if isinstance(c, dict) and (c.get("path") or "") == path
+        }
+        methods |= {
+            str(s.get("method") or "").upper()
+            for s in (brain.surfaces or [])
+            if isinstance(s, dict) and (s.get("path") or "") == path
+        }
+        out += [f"method:{m}" for m in sorted(methods - {tested_method, ""})]
+    return out[:8]
+
+
 def update_hypothesis(
     brain: EngagementBrain,
     hypothesis_id: str,
     *,
     status: Optional[str] = None,
     evidence: Optional[str] = None,
+    evidence_ids: Optional[Iterable[str]] = None,
+    method: str = "",
+    reopen_reason: str = "",
+    new_evidence_ids: Optional[Iterable[str]] = None,
 ) -> Optional[Hypothesis]:
+    """Move a hypothesis; a killed one reopens only with new evidence.
+
+    A refused reopen leaves the hypothesis unchanged and returns it; callers
+    that must tell the model why check ``reopen_refusal`` first.
+    """
     for h in brain.hypotheses:
         if h.id == hypothesis_id or h.title == hypothesis_id:
+            refusal = reopen_refusal(h, status, reopen_reason, new_evidence_ids)
+            if refusal:
+                logger.info("update_hypothesis: %s", refusal)
+                count_gate_event(brain, "reopen_refused")
+                return h
+            if h.status == "killed" and status in ("open", "in_progress"):
+                h.reopen_log = [*h.reopen_log, {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "reason": reopen_reason.strip()[:500],
+                    "evidence_ids": [str(i) for i in (new_evidence_ids or []) if i][:20],
+                }][-10:]
             if status:
                 h.status = status
             if evidence is not None:
                 h.evidence = evidence[:2000]
             h.updated_at = datetime.now(timezone.utc).isoformat()
-            if status in ("proven", "killed"):
-                cov_status = "finding" if status == "proven" else "tested_clean"
+            if status == "proven":
                 record_surface_coverage(
                     brain,
                     path=h.target or brain.target,
-                    status=cov_status,
-                    reason=f"hypothesis {h.id} {status}",
+                    status="finding",
+                    reason=f"hypothesis {h.id} proven",
                     hypothesis_id=h.id,
                 )
+            elif status == "killed":
+                # A kill is the executor's verdict, not a validated negative
+                # receipt: only record_surface_coverage with checked evidence
+                # closes coverage (see release_coverage_cell_lease). Annotate the
+                # surface without settling it, and keep the scopes it missed.
+                ids = [str(i) for i in (evidence_ids or []) if str(i or "").strip()]
+                h.kill_evidence_ids = ids[:50]
+                h.untested_dimensions = untested_dimensions_for_kill(brain, h, method)
+                count_gate_event(brain, "hypothesis_killed")
+                if h.untested_dimensions:
+                    count_gate_event(brain, "kill_left_blindspot")
+                untested = (
+                    f"; untested: {', '.join(h.untested_dimensions)}"
+                    if h.untested_dimensions else ""
+                )
+                record_surface_coverage(
+                    brain,
+                    method=method or "GET",
+                    path=h.target or brain.target,
+                    status="inconclusive",
+                    reason=(
+                        f"hypothesis {h.id} killed as {h.identity or 'anonymous'}"
+                        f"{untested}"
+                    ),
+                    hypothesis_id=h.id,
+                    identity=h.identity or "anonymous",
+                    tenant=h.tenant,
+                    parameter=h.parameter,
+                    operation_id=h.operation_id,
+                    evidence_id=ids[0] if ids else "",
+                    request_ids=ids,
+                    advisory=True,
+                )
+            elif status in ("open", "in_progress"):
+                h.untested_dimensions = []
             brain.next_steps = _derive_next_steps(brain)
             return h
     return None
@@ -2971,7 +3208,9 @@ def ensure_spawned_hypotheses(
             target=brain.target,
             source="spawn",
         )
-        brain.hypotheses.append(hyp)
+        if not add_hypothesis(brain, hyp):
+            existing_ids.add(hid)
+            continue
         created.append(hyp)
         existing_open.add(hyp.specialist)
         existing_ids.add(hid)
@@ -3015,8 +3254,27 @@ def format_engagement_brain_for_prompt(
     data: Optional[Dict[str, Any]],
     *,
     redact_secrets: bool = True,
+    cold_view: Any = None,
 ) -> str:
+    """Render the brain for a prompt.
+
+    ``cold_view`` (``cold_graph.ColdView``, optional) holds digests of cold
+    settled cards and approaches: they replace those bodies in the rendering
+    (killed titles in the task graph, older approaches). Open and proven cards
+    are never covered, and the brain data itself is not changed.
+    """
     brain = engagement_brain_from_dict(data)
+    covered_ids: set = set()
+    digest_lines: List[str] = []
+    if cold_view is not None:
+        try:
+            from app.services.agent.cold_graph import format_digests_for_prompt
+
+            digest_lines = format_digests_for_prompt(cold_view)
+            if digest_lines:
+                covered_ids = set(cold_view.covered_ids)
+        except Exception:
+            covered_ids, digest_lines = set(), []
     if (
         not brain.hypotheses
         and not brain.credentials
@@ -3059,6 +3317,17 @@ def format_engagement_brain_for_prompt(
     lines.append(
         f"Hypotheses: {len(open_hyps)} open, {len(proven)} proven, {len(killed)} killed"
     )
+    blind = [h for h in killed if h.untested_dimensions]
+    if blind:
+        lines.append(
+            "Blindspots (killed under one scope only; a kill is not clean coverage "
+            "for these):"
+        )
+        for h in blind[:5]:
+            lines.append(
+                f"  - id={h.id} {h.title[:80]} | tested as {h.identity or 'anonymous'}; "
+                f"untested: {', '.join(h.untested_dimensions[:6])}"
+            )
     if open_hyps:
         lines.append("Open hypothesis queue (dispatch specialists for these):")
         pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -3105,7 +3374,11 @@ def format_engagement_brain_for_prompt(
             )
 
             lines.append("")
-            lines.append(format_graph_for_scheduler(graph_from_dict(brain.task_graph)))
+            graph_view = graph_from_dict(brain.task_graph)
+            if covered_ids:
+                lines.append(format_graph_for_scheduler(graph_view, omit_settled_ids=covered_ids))
+            else:
+                lines.append(format_graph_for_scheduler(graph_view))
         except Exception:
             pass
 
@@ -3148,9 +3421,20 @@ def format_engagement_brain_for_prompt(
         except Exception:
             pass
 
-    if brain.approaches:
+    if digest_lines:
+        lines.extend(digest_lines)
+
+    shown_approaches = brain.approaches
+    if covered_ids:
+        from app.services.agent.cold_graph import approach_id
+
+        shown_approaches = [
+            a for a in brain.approaches
+            if approach_id(a.technique, a.target, a.result, a.detail) not in covered_ids
+        ]
+    if shown_approaches:
         lines.append("Approaches tried (do not blindly repeat failures):")
-        for a in brain.approaches[-8:]:
+        for a in shown_approaches[-8:]:
             lines.append(f"  - {a.technique} @ {a.target or '?'} → {a.result}")
 
     if brain.next_steps:
@@ -3915,10 +4199,21 @@ def record_surface_coverage(
     proof_run_id: str = "",
     verifier_run_id: str = "",
     finding_id: str = "",
+    advisory: bool = False,
 ) -> Dict[str, Any]:
+    """Record one surface result.
+
+    ``advisory`` writes annotate without settling: they never override a row or
+    cell that is already terminal (finding, tested_clean, skipped) or leased,
+    and they never close anything themselves.
+    """
     status = (status or "tested_clean").strip().lower()
+    if advisory and status in ("finding", "tested_clean", "skipped"):
+        raise ValueError("advisory coverage cannot settle a surface")
     if status not in _COVERAGE_STATUSES:
-        raise ValueError(f"Unknown coverage status: {status}")
+        raise ValueError(
+            f"Unknown coverage status: {status}; use one of {', '.join(_COVERAGE_STATUSES)}"
+        )
     if status in {"skipped", "inconclusive"} and not (reason or "").strip():
         raise ValueError(f"{status} coverage requires a reason")
     path = (path or brain.target or "/").strip() or "/"
@@ -3978,8 +4273,11 @@ def record_surface_coverage(
             and (row.get("method") or "GET").upper() == method.upper()
             and row_host == rec_host
         ):
-            row["status"] = status
-            row["reason"] = reason[:500]
+            if not (advisory and (row.get("status") or "untested") in (
+                "finding", "tested_clean", "skipped",
+            )):
+                row["status"] = status
+                row["reason"] = reason[:500]
             row["hypothesis_id"] = hypothesis_id or row.get("hypothesis_id") or ""
             row["finding_title"] = finding_title or row.get("finding_title") or ""
             row["updated_at"] = now
@@ -4011,6 +4309,7 @@ def record_surface_coverage(
                 finding_id=finding_id,
                 finding_title=finding_title,
                 updated_at=now,
+                advisory=advisory,
             )
             return {**row, "coverage_cell": cell}
     rec = {
@@ -4054,6 +4353,7 @@ def record_surface_coverage(
         finding_id=finding_id,
         finding_title=finding_title,
         updated_at=now,
+        advisory=advisory,
     )
     return {**rec, "coverage_cell": cell}
 
@@ -4338,3 +4638,123 @@ def _maybe_extract_encryption_key(
         valid_on=[target] if target else [],
         notes=(title[:200] or "JS-leaked client encryption_key") + " (redact in findings)",
     )
+
+
+# ---------------------------------------------------------------------------
+# Hypothesis contradictions: a confirmed finding disproves a "negative".
+# ---------------------------------------------------------------------------
+
+# Vulnerability classes, keyed by the tokens that name them in a test type,
+# candidate class or title.
+_VULN_CLASS_PATTERNS = {
+    "sqli": re.compile(r"\bsqli\b|sql[\s_-]*injection|\bsql\b", re.I),
+    "xss": re.compile(r"\bxss\b|cross[\s_-]*site[\s_-]*scripting", re.I),
+    "ssti": re.compile(r"\bssti\b|template[\s_-]*injection|\bcsti\b", re.I),
+    "cmdi": re.compile(r"\bcmdi\b|command[\s_-]*injection|\brce\b|os[\s_-]*command", re.I),
+    "nosql": re.compile(r"\bnosql", re.I),
+    "xxe": re.compile(r"\bxxe\b|xml[\s_-]*external[\s_-]*entit", re.I),
+    "crlf": re.compile(r"\bcrlf\b|header[\s_-]*injection|response[\s_-]*splitting", re.I),
+    "ldap": re.compile(r"\bldap[\s_-]*injection", re.I),
+    "xpath": re.compile(r"\bxpath[\s_-]*injection", re.I),
+}
+
+# Classes each specialist's hypothesis speaks for. The threat-model
+# "injection" hypothesis covers SQL, OS, template and HTML contexts alike.
+_SPECIALIST_CLASSES = {
+    "injection": frozenset(_VULN_CLASS_PATTERNS),
+    "sqli": frozenset({"sqli"}),
+    "xss": frozenset({"xss"}),
+    "nosql": frozenset({"nosql"}),
+    "ssti": frozenset({"ssti"}),
+    "xxe": frozenset({"xxe"}),
+    "crlf": frozenset({"crlf"}),
+}
+
+
+def vulnerability_classes(*texts: Any) -> set[str]:
+    """Classes named by any of ``texts`` (test types, classes, titles)."""
+    joined = " ".join(str(t or "") for t in texts)
+    return {name for name, pattern in _VULN_CLASS_PATTERNS.items() if pattern.search(joined)}
+
+
+def _hypothesis_path(brain: EngagementBrain, hypothesis: Hypothesis) -> str:
+    """The hypothesis's path, or "" when it is site-wide."""
+    target = (hypothesis.target or "").strip()
+    if not target or target.rstrip("/") == (brain.target or "").strip().rstrip("/"):
+        return ""
+    key = surface_key("GET", target)
+    path = key.split(" ", 1)[1]
+    path = "/" + path.split("/", 1)[1] if not path.startswith("/") else path
+    return "" if path.rstrip("/") == "" else path.rstrip("/")
+
+
+def _signal_in_scope(scope_path: str, signal_target: str) -> bool:
+    if not scope_path:
+        return True
+    key = surface_key("GET", signal_target or "/").split(" ", 1)[1]
+    path = "/" + key.split("/", 1)[1] if not key.startswith("/") else key
+    path = path.rstrip("/") or "/"
+    return path == scope_path or path.startswith(scope_path + "/")
+
+
+def contradicting_signals(brain: EngagementBrain, hypothesis: Hypothesis) -> List[str]:
+    """Confirmed results that disprove calling ``hypothesis`` negative.
+
+    A confirmed candidate or a coverage cell recorded as a finding counts when
+    it was raised against this hypothesis, or when its vulnerability class is
+    one the hypothesis speaks for and it lies within the hypothesis's scope
+    (site-wide hypotheses cover every path).
+    """
+    classes = _SPECIALIST_CLASSES.get((hypothesis.specialist or "").strip().lower(), frozenset())
+    scope = _hypothesis_path(brain, hypothesis)
+    out: List[str] = []
+
+    def _matches(hyp_id: str, target: str, *texts: Any) -> bool:
+        if hyp_id and hyp_id == hypothesis.id:
+            return True
+        return bool(classes & vulnerability_classes(*texts)) and _signal_in_scope(scope, target)
+
+    for cand in brain.candidates or []:
+        if not isinstance(cand, dict) or cand.get("status") != "confirmed":
+            continue
+        if _matches(str(cand.get("hypothesis_id") or ""), str(cand.get("target") or ""),
+                    cand.get("test_type"), cand.get("vulnerability_class"), cand.get("title")):
+            out.append(f"confirmed candidate {cand.get('id')}: {str(cand.get('title') or '')[:160]}")
+    for cell in brain.coverage_cells or []:
+        if not isinstance(cell, dict) or cell.get("status") != "finding":
+            continue
+        if _matches(str(cell.get("hypothesis_id") or ""), str(cell.get("path") or ""),
+                    cell.get("test_type")):
+            out.append(
+                f"coverage finding {cell.get('id')}: {cell.get('test_type')} "
+                f"{cell.get('method') or 'GET'} {cell.get('path')} {cell.get('parameter') or ''}".strip()
+            )
+    return out
+
+
+def promote_hypotheses_for_confirmed(brain: EngagementBrain, candidate: Dict[str, Any]) -> List[str]:
+    """Mark site-wide hypotheses of the candidate's class proven.
+
+    Called after independent verification confirms ``candidate``. Path-scoped
+    hypotheses are left alone: a finding on one page says nothing about
+    another. Returns the ids promoted.
+    """
+    classes = vulnerability_classes(
+        candidate.get("test_type"), candidate.get("vulnerability_class"), candidate.get("title"),
+    )
+    if not classes:
+        return []
+    promoted: List[str] = []
+    for hyp in brain.hypotheses:
+        if hyp.status == "proven" or hyp.id == candidate.get("hypothesis_id"):
+            continue
+        spoken = _SPECIALIST_CLASSES.get((hyp.specialist or "").strip().lower(), frozenset())
+        if not (spoken & classes) or _hypothesis_path(brain, hyp):
+            continue
+        update_hypothesis(
+            brain, hyp.id, status="proven",
+            evidence=f"Proven by confirmed candidate {candidate.get('id')}: "
+                     f"{str(candidate.get('title') or '')[:200]}",
+        )
+        promoted.append(hyp.id)
+    return promoted

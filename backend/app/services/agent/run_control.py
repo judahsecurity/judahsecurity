@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 _stop_requested: set[str] = set()
 _running: dict[str, asyncio.Task] = {}
 _steers: dict[str, List[str]] = {}
+_steer_log: dict[str, List[str]] = {}
+_steer_seq: dict[str, int] = {}
+_MAX_STEER_LOG = 20
 _compact_requested: set[str] = set()
 _load_briefs: dict[str, List[str]] = {}
 _price_limits: dict[str, float] = {}
@@ -106,7 +109,43 @@ def queue_steer(session_id: str, message: str) -> bool:
     if not session_id or not (message or "").strip():
         return False
     _steers.setdefault(session_id, []).append(message.strip()[:4000])
+    # Also broadcast to the specialists running in this session: the commander
+    # is blocked on a fireteam wave while they run and would only read the
+    # steer after the wave ends (see specialist_steering).
+    log = _steer_log.setdefault(session_id, [])
+    log.append(message.strip()[:4000])
+    del log[:-_MAX_STEER_LOG]
+    _steer_seq[session_id] = _steer_seq.get(session_id, 0) + 1
     return has_running_task(session_id)
+
+
+def steer_seq(session_id: Optional[str]) -> int:
+    """How many operator steers this session has received so far."""
+    return _steer_seq.get(session_id or "", 0)
+
+
+def steers_since(session_id: Optional[str], seq: int) -> Tuple[List[str], int]:
+    """Operator steers after ``seq`` (not consumed), and the new sequence number."""
+    if not session_id:
+        return [], seq
+    total = _steer_seq.get(session_id, 0)
+    if total <= seq:
+        return [], total
+    log = _steer_log.get(session_id, [])
+    fresh = log[-min(total - seq, len(log)):] if log else []
+    return [n for n in fresh if n], total
+
+
+def specialist_steering(session_id: Optional[str]):
+    """A callable for one specialist run: each call returns the operator steers
+    queued since the previous call (starting from now)."""
+    state = {"seq": steer_seq(session_id)}
+
+    def take() -> List[str]:
+        notes, state["seq"] = steers_since(session_id, state["seq"])
+        return [f"Operator: {n}" for n in notes]
+
+    return take
 
 
 def drain_steers(session_id: Optional[str]) -> List[str]:

@@ -710,6 +710,30 @@ class AgentOrchestrator:
             return f"Cost budget reached (${cost_cap:.2f}); reporting partial coverage"
         return None
 
+    @staticmethod
+    def _run_budget_wrapup_reason(state: AgentState) -> str:
+        """A fireteam found the run unable to afford another specialist.
+
+        The run then goes straight to its final report, paid from the wrap-up
+        reserve (layered_budget.py), instead of planning until the hard cap.
+        """
+        from app.services.agent.layered_budget import wrapup_reason
+        return wrapup_reason(state.get("session_id"))
+
+    @staticmethod
+    def _set_parent_budget(state: AgentState) -> None:
+        """Publish the run's remaining spend for a fireteam started by this tool."""
+        try:
+            from app.services.agent.layered_budget import current_parent_budget, parent_budget
+            from app.services.agent.run_control import get_price_limit
+            from app.services.agent.session_ops import price_limit_usd
+
+            session_id = state.get("session_id")
+            limit = price_limit_usd(get_price_limit(session_id) or state.get("price_limit_usd"))
+            current_parent_budget.set(parent_budget(state.get("token_usage"), price_limit_usd=limit))
+        except Exception:
+            logger.debug("parent budget skipped", exc_info=True)
+
     def _unavailable_tools_note(self) -> str:
         """Prompt block listing execute_* tools whose binary isn't installed here.
 
@@ -759,6 +783,10 @@ class AgentOrchestrator:
             )
         
         logger.info(f"[{user_id}/{session_id}] Initializing state...")
+        # A wrap-up asked for by the previous turn's fireteam does not carry
+        # over: this turn's budget checks decide again.
+        from app.services.agent.layered_budget import clear_wrapup
+        clear_wrapup(session_id)
         
         # Migrate legacy state if needed
         state = migrate_legacy_objective(state)
@@ -2263,8 +2291,15 @@ class AgentOrchestrator:
             capability_map_formatted = format_capability_map_for_prompt(
                 recon_map_update or state.get("capability_map")
             )
+            cold_view = None
+            try:
+                # Cold-node digests (AGENT_COLD_GRAPH_COMPACTION); never blocks.
+                from app.services.agent.cold_graph import cold_view_for_state
+                cold_view = cold_view_for_state(state)
+            except Exception:
+                logger.debug("cold graph round skipped", exc_info=True)
             engagement_brain_formatted = format_engagement_brain_for_prompt(
-                state.get("engagement_brain")
+                state.get("engagement_brain"), cold_view=cold_view
             )
 
             if pipeline_suggestion:
@@ -2304,6 +2339,14 @@ class AgentOrchestrator:
                 )
             else:
                 steer_prompt = "Based on the current state, what is your next action? Output EXACTLY ONE valid JSON object."
+            # Goal anchor: the objective sits near the top of a long system
+            # prompt; restate it right before the question, the last text the
+            # model reads (ARTEX's plannerGoalAnchor). Outside the cached prefix.
+            if current_objective:
+                steer_prompt = (
+                    f"Objective (restated; the next action must serve it): "
+                    f"{str(current_objective)[:1500]}\n\n" + steer_prompt
+                )
             if pending_output is not None:
                 steer_prompt = _latest_output_block(pending_output[1]) + "\n\n" + steer_prompt
             if operator_steers:
@@ -3208,6 +3251,10 @@ class AgentOrchestrator:
                         user_id, tool_name, forced,
                     )
 
+        # A fireteam dispatched by this tool sizes its specialists against
+        # what the run has left (layered_budget.py).
+        self._set_parent_budget(state)
+
         # Bound a single tool call so a hung/blocking tool can never stall the
         # turn. Cap = min(configured per-tool ceiling, remaining turn budget) so
         # we always exit before the outer request timeout. `result` is assigned
@@ -3821,6 +3868,9 @@ class AgentOrchestrator:
         settled_brain = self._settle_coverage_from_traffic(brain_update or state.get("engagement_brain"))
         if settled_brain is not None:
             brain_update = settled_brain
+        passive_brain = self._queue_passive_signals(brain_update or state.get("engagement_brain"))
+        if passive_brain is not None:
+            brain_update = passive_brain
         if brain_update:
             updates["engagement_brain"] = brain_update
             try:
@@ -4080,6 +4130,52 @@ class AgentOrchestrator:
             return brain
         return None
 
+    def _queue_passive_signals(self, brain: Any) -> Optional[Dict[str, Any]]:
+        """Queue leads from recorded traffic without sending requests
+        (passive_signals.py), on the AGENT_COVERAGE_FROM_TRAFFIC_SECONDS
+        interval. Returns the updated brain when a lead was added, else None."""
+        interval = float(getattr(settings, "AGENT_COVERAGE_FROM_TRAFFIC_SECONDS", 30) or 0)
+        if (not getattr(settings, "AGENT_PASSIVE_SIGNALS", True) or interval <= 0
+                or not isinstance(brain, dict)):
+            return None
+        now = time.monotonic()
+        if now - float(getattr(self, "_passive_signals_at", 0.0) or 0.0) < interval:
+            return None
+        self._passive_signals_at = now
+        try:
+            from app.services.agent.engagement_brain import engagement_brain_from_dict
+            from app.services.agent.evidence_store import evidence_store
+            from app.services.agent.passive_signals import (
+                queue_differential_leads, queue_passive_leads,
+            )
+
+            store = evidence_store(self.tool_manager)
+            scanned = getattr(self, "_passive_scanned", None)
+            if scanned is None:
+                scanned = self._passive_scanned = set()
+            records = store.records
+            fresh = (records[rid] for rid in list(records) if rid not in scanned)
+            parsed = engagement_brain_from_dict(brain)
+            added = queue_passive_leads(parsed, fresh, scanned)
+            # Pairs of exchanges (true/false, delay/plain) can complete at any
+            # time, so the differential pass reads every record, not only new ones.
+            if len(records) != getattr(self, "_differential_seen", -1):
+                self._differential_seen = len(records)
+                added += queue_differential_leads(parsed, list(records.values()))
+        except Exception:
+            logger.exception("passive traffic signals failed")
+            return None
+        if not added:
+            return None
+        logger.info("Passive traffic signals: %d lead(s) queued", len(added))
+        try:
+            from app.services.agent.penetration_task_graph import sync_graph_from_brain
+
+            sync_graph_from_brain(parsed)
+        except Exception:
+            logger.debug("task graph sync after passive signals failed", exc_info=True)
+        return parsed.to_dict()
+
     def _save_final_snapshot(self, state: AgentState, brain: Optional[Dict[str, Any]] = None) -> None:
         """Save the run's state when it ends, however it ends.
 
@@ -4129,6 +4225,10 @@ class AgentOrchestrator:
             )
         if not completion_reason:
             completion_reason = self._spend_budget_reason(state)
+        if not completion_reason:
+            completion_reason = self._run_budget_wrapup_reason(state) or None
+        from app.services.agent.layered_budget import clear_wrapup
+        clear_wrapup(state.get("session_id"))
         if not completion_reason and state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             completion_reason = "Iteration budget reached; reporting partial coverage"
         completion_reason = completion_reason or "Session ended"
@@ -4339,6 +4439,8 @@ class AgentOrchestrator:
             return "generate_response"
         if self._spend_budget_reason(state):
             return "generate_response"
+        if self._run_budget_wrapup_reason(state):
+            return "generate_response"
         if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             return "generate_response"
         if state.get("task_complete"):
@@ -4373,6 +4475,8 @@ class AgentOrchestrator:
         if self._turn_budget_exceeded():
             return "generate_response"
         if self._spend_budget_reason(state):
+            return "generate_response"
+        if self._run_budget_wrapup_reason(state):
             return "generate_response"
         if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             return "generate_response"
@@ -4593,6 +4697,7 @@ class AgentOrchestrator:
         effective_mode = assessment_mode or resolve_org_default_mode(organization_id)
         depth_token = set_assessment_depth(effective_mode)
         budget_token = None
+        tally_token = None
         register_run(session_id, this_task)
         try:
             pilot_policy = None
@@ -4624,6 +4729,13 @@ class AgentOrchestrator:
                 if limit:
                     budget_token = current_request_budget.set(
                         budget_for_session(organization_id, session_id, limit))
+                else:
+                    # No ceiling: still count what is sent, for the scorecard.
+                    from app.services.agent.request_budget import (
+                        current_request_tally, tally_for_session,
+                    )
+                    tally_token = current_request_tally.set(
+                        tally_for_session(organization_id, session_id))
             if mode == "agent" or assessment_policy is not None:
                 self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
             else:
@@ -4786,6 +4898,9 @@ class AgentOrchestrator:
             if budget_token is not None:
                 from app.services.agent.request_budget import current_request_budget
                 current_request_budget.reset(budget_token)
+            if tally_token is not None:
+                from app.services.agent.request_budget import current_request_tally
+                current_request_tally.reset(tally_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4860,6 +4975,7 @@ class AgentOrchestrator:
         register_run(session_id, this_task)
         pilot_token = None
         budget_token = None
+        tally_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
@@ -4870,6 +4986,12 @@ class AgentOrchestrator:
             )
             _resumed_budget = existing_budget(organization_id, session_id)
             budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
+            if _resumed_budget is None:
+                # Resumed run without a ceiling: keep counting into its tally.
+                from app.services.agent.request_budget import current_request_tally, existing_tally
+                _resumed_tally = existing_tally(organization_id, session_id)
+                if _resumed_tally is not None:
+                    tally_token = current_request_tally.set(_resumed_tally)
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -4913,6 +5035,9 @@ class AgentOrchestrator:
             if budget_token is not None:
                 from app.services.agent.request_budget import current_request_budget
                 current_request_budget.reset(budget_token)
+            if tally_token is not None:
+                from app.services.agent.request_budget import current_request_tally
+                current_request_tally.reset(tally_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4945,6 +5070,7 @@ class AgentOrchestrator:
         register_run(session_id, this_task)
         pilot_token = None
         budget_token = None
+        tally_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
@@ -4955,6 +5081,12 @@ class AgentOrchestrator:
             )
             _resumed_budget = existing_budget(organization_id, session_id)
             budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
+            if _resumed_budget is None:
+                # Resumed run without a ceiling: keep counting into its tally.
+                from app.services.agent.request_budget import current_request_tally, existing_tally
+                _resumed_tally = existing_tally(organization_id, session_id)
+                if _resumed_tally is not None:
+                    tally_token = current_request_tally.set(_resumed_tally)
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -4997,6 +5129,9 @@ class AgentOrchestrator:
             if budget_token is not None:
                 from app.services.agent.request_budget import current_request_budget
                 current_request_budget.reset(budget_token)
+            if tally_token is not None:
+                from app.services.agent.request_budget import current_request_tally
+                current_request_tally.reset(tally_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)

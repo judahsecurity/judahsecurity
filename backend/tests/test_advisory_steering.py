@@ -102,10 +102,10 @@ def test_specialist_finish_rule_follows_flag(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_HUNT_DISCIPLINE_PROMPT", True)
     rule = fireteam_service._specialist_finish_rule()
     assert "inconclusive, not killed" in rule
-    rendered = fireteam_service._SPECIALIST_SYSTEM_PROMPT.format(
+    rendered = "".join(fireteam_service.specialist_prompt_blocks(
         epithet="e", role="r", directive="d", mission="m", targets="t",
-        tool_list="x", memory="", max_iter=5, finish_rule=rule, suffix="",
-    )
+        tool_list="x", memory="", max_iter=5, finish_rule=rule,
+    ))
     assert "Do not exceed 5 iterations. Before finishing" in rendered
 
 
@@ -174,3 +174,35 @@ def test_think_node_advisory_forces_after_free_turns(monkeypatch):
     result, model_called = _think(monkeypatch, trace=_trace("forced", "model", "model"))
     assert not model_called
     assert result["_decision"]["tool_name"] == "fingerprint_api"
+
+
+def test_specialist_prompt_puts_the_run_wide_text_first():
+    """Specialists share the first block byte for byte, so siblings share a cache prefix."""
+    from app.services.agent import fireteam_service
+
+    common = dict(directive="d", mission="m", targets="t", memory="", max_iter=5,
+                  finish_rule="f", shared_suffix="PROOF RULES")
+    a = fireteam_service.specialist_prompt_blocks(
+        epithet="Sqli", role="sql injection", tool_list="  - a()", role_suffix="sqli notes",
+        **common)
+    b = fireteam_service.specialist_prompt_blocks(
+        epithet="Xss", role="xss", tool_list="  - b()", role_suffix="xss notes",
+        **{**common, "directive": "other", "targets": "u"})
+    assert a[0] == b[0]
+    assert "PROOF RULES" in a[0] and '"tool_calls"' in a[0]
+    for text in ("Sqli", "sql injection", "sqli notes"):
+        assert text not in a[0]
+    assert "Sqli" in a[1] and "sqli notes" in a[1] and "  - a()" in a[1]
+    assert a[2].startswith("OPERATION DIRECTIVE:\nd") and "Do not exceed 5 iterations. f" in a[2]
+
+
+def test_specialist_system_message_has_cache_blocks_only_for_anthropic():
+    from langchain_core.messages import SystemMessage
+
+    from app.services.agent.prompt_cache import system_message_for
+
+    class Plain:
+        pass
+
+    flat = system_message_for(Plain(), "shared", "role", "task")
+    assert isinstance(flat, SystemMessage) and flat.content == "shared\n\nrole\n\ntask"

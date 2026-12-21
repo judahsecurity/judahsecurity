@@ -108,3 +108,101 @@ def test_a_session_with_several_runs_is_exported_whole(monkeypatch, tmp_path, ca
     assert listing[1].startswith("gj-long") and "runs=2" in listing[1]
     assert "(confirmed 1)" in listing[1]
     assert export_agent_run.export_run(target="ginandjuice.shop")["snapshot_found"] is False
+
+
+def test_export_prices_the_run_and_counts_gates():
+    from scripts.export_agent_run import _cost_summary, _gate_summary
+
+    brain = {
+        "candidates": [
+            {"id": "c1", "status": "confirmed", "verified_at": "2026-12-01T10:12:00+00:00"},
+            {"id": "c2", "status": "confirmed", "verified_at": "2026-12-01T10:05:00Z"},
+            {"id": "c3", "status": "refuted"},
+        ],
+        "hypotheses": [
+            {"id": "h1", "status": "killed", "untested_dimensions": ["identity:admin"]},
+            {"id": "h2", "status": "killed", "untested_dimensions": []},
+            {"id": "h3", "status": "open", "source": "passive_signal"},
+            {"id": "h4", "status": "killed", "source": "passive_signal", "reopen_log": [{"at": "x"}]},
+        ],
+        "gate_events": {"reopen_refused": 2, "killed_variant_refused": 1},
+    }
+    cost = _cost_summary({"reported_cost_usd": "4.5"}, brain, {"started_at": "2026-12-01 10:00:00"})
+    assert cost == {"spend_usd": 4.5, "confirmed": 2, "usd_per_confirmed": 2.25,
+                    "seconds_to_first_confirmed": 300.0, "requests_used": None,
+                    "requests_counted": None, "requests_refused": None,
+                    "requests_per_confirmed": None, "cache_read_ratio_by_agent": {}}
+    counted = _cost_summary({"reported_cost_usd": "4.5",
+                             "target_requests": {"used": 300, "refused": 7, "limit": 500}},
+                            brain, {})
+    assert (counted["requests_used"], counted["requests_refused"],
+            counted["requests_per_confirmed"]) == (300, 7, 150.0)
+    assert _cost_summary({}, {}, {})["usd_per_confirmed"] is None
+    gates = _gate_summary(brain)
+    assert gates["events"] == {"killed_variant_refused": 1, "reopen_refused": 2}
+    assert gates["hypotheses"] == {"killed": 3, "open": 1}
+    assert gates["blindspots_open"] == 1 and gates["reopened"] == 1
+    assert gates["passive_leads"] == {"open": 1, "killed": 1}
+    assert gates["tool_gaps"] == {}
+    from app.services.agent.engagement_brain import count_tool_gap
+
+    for _ in range(3):
+        count_tool_gap(brain, "xss", "sandbox_browser")
+    count_tool_gap(brain, "sqli", "run_custom_probe")
+    count_tool_gap(None, "sqli", "x")  # no brain: ignored
+    assert _gate_summary(brain)["tool_gaps"] == {"xss:sandbox_browser": 3,
+                                                 "sqli:run_custom_probe": 1}
+
+
+def test_uncapped_runs_count_in_process_requests():
+    import asyncio
+    import urllib.request
+
+    from app.services.agent import request_budget as rb, run_snapshot
+    from scripts.export_agent_run import _cost_summary
+
+    tally = rb.tally_for_session(9, "uncapped")
+    token = rb.current_request_tally.set(tally)
+    try:
+        rb.acquire()
+        asyncio.run(rb.acquire_async())
+        hooks = rb.httpx_event_hooks()
+        asyncio.run(hooks["request"][0](None))
+        handler = rb.urllib_handler()
+        handler.http_request(urllib.request.Request("http://a.test/"))
+    finally:
+        rb.current_request_tally.reset(token)
+    assert tally.sent == 4
+    assert rb.httpx_event_hooks() == {} and rb.urllib_handler() is None
+    snap = run_snapshot._target_requests(9, "uncapped")
+    assert snap == {"used": 4, "lower_bound": 1}
+    cost = _cost_summary({"target_requests": snap}, {}, {})
+    assert cost["requests_used"] == 4 and cost["requests_counted"] == "lower_bound"
+
+
+def test_snapshot_carries_the_request_ceiling_counter(monkeypatch, tmp_path):
+    from app.services.agent import request_budget, run_snapshot
+
+    assert run_snapshot._target_requests(9, "no-ceiling") is None
+    budget = request_budget.budget_for_session(9, "with-ceiling", 50)
+    budget.acquire()
+    budget.acquire()
+    counted = run_snapshot._target_requests(9, "with-ceiling")
+    assert counted["used"] == 2 and counted["limit"] == 50
+
+
+def test_cache_read_ratio_per_specialist_flows_to_the_export():
+    from app.services.agent.observability import add_usage_records
+    from scripts.export_agent_run import _cost_summary
+
+    bucket = {}
+    add_usage_records(bucket, [
+        {"agent": "sqli", "input_tokens": 1000, "cache_read_tokens": 0},
+        {"agent": "sqli", "input_tokens": 1000, "cache_read_tokens": 800},
+        {"agent": "xss", "input_tokens": 500, "cache_read_tokens": 0},
+        {"input_tokens": 99},   # commander call, no agent
+    ])
+    by_agent = bucket["token_usage"]["cache_by_agent"]
+    assert by_agent["sqli"] == {"calls": 2, "input_tokens": 2000, "cache_read_tokens": 800}
+    ratios = _cost_summary({"cache_by_agent": by_agent}, {}, {})["cache_read_ratio_by_agent"]
+    assert ratios == {"sqli": 0.4, "xss": 0.0}

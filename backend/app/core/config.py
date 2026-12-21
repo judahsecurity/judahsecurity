@@ -189,12 +189,12 @@ class Settings(BaseSettings):
     # slot claims the next ready task-graph node at once instead of idling
     # until the slowest specialist ends. Scheduled autonomy runs keep fixed
     # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
-    AGENT_WORKER_POOL: bool = False
+    AGENT_WORKER_POOL: bool = True
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later
-    # waves still use the full map. Agent mode only; off by default.
-    AGENT_EARLY_ATTACK_WAVE: bool = False
+    # waves still use the full map. Agent mode only.
+    AGENT_EARLY_ATTACK_WAVE: bool = True
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.
@@ -211,9 +211,29 @@ class Settings(BaseSettings):
     AGENT_PROMPT_CACHE_TTL: str = "5m"
     # Assign each fireteam specialist the next provider from the org's keyed
     # cloud providers (A, B, A, B) instead of sending every parallel specialist
-    # to one provider's rate limit. Off = one model per task, as before.
+    # to one provider's rate limit. Off = one model per task. A single keyed
+    # provider makes this a no-op.
     # Pool: agent config task_models["rotation"], else every keyed cloud provider.
-    AGENT_PROVIDER_ROTATION: bool = False
+    AGENT_PROVIDER_ROTATION: bool = True
+    # Where provider breakers and rotation cursors persist across restarts:
+    # "auto" = Redis when AGENT_LLM_STATE_REDIS_URL or REDIS_URL is set, else
+    # memory; "redis"; "memory". An unreachable Redis silently means memory.
+    AGENT_LLM_STATE_STORE: str = "auto"
+    AGENT_LLM_STATE_REDIS_URL: Optional[str] = None
+    AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS: int = 86400
+    # Pending tool confirmations shared between backend workers
+    # (confirmation_shared.py), so an approval sent to any worker reaches the
+    # run waiting on another: "auto" = Redis when AGENT_CONFIRMATION_REDIS_URL,
+    # AGENT_LLM_STATE_REDIS_URL or REDIS_URL is set, else process memory;
+    # "redis"; "memory". An unreachable Redis means process memory.
+    AGENT_CONFIRMATION_STORE: str = "auto"
+    AGENT_CONFIRMATION_REDIS_URL: Optional[str] = None
+    # Local model server discovery (Settings > "Detect local models"). Only
+    # these operator-set hosts are probed, on the fixed ports of known
+    # OpenAI-compatible gateways; never a host supplied by the request.
+    LOCAL_MODEL_DISCOVERY_ENABLED: bool = True
+    LOCAL_MODEL_DISCOVERY_HOSTS: str = "127.0.0.1,localhost,host.docker.internal"
+    LOCAL_MODEL_DISCOVERY_TIMEOUT_SECONDS: float = 0.7
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
@@ -255,7 +275,10 @@ class Settings(BaseSettings):
     # Per-host egress governor shared by every specialist in a run
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
     # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
-    AGENT_EGRESS_PROFILE: str = "passthrough"
+    # The efficiency flags above and this profile default to what
+    # docker-compose.yml runs, so runs started elsewhere (harness, tests,
+    # other deploys) take the same path.
+    AGENT_EGRESS_PROFILE: str = "balanced"
     # Loop guard (loop_guard.py): a tool call with the same arguments that
     # fails with the same error AGENT_LOOP_GUARD_THRESHOLD times in a row, or
     # returns the identical result that often, is not sent again. Applies to
@@ -263,6 +286,41 @@ class Settings(BaseSettings):
     # as blocked).
     AGENT_LOOP_GUARD: bool = True
     AGENT_LOOP_GUARD_THRESHOLD: int = 3
+    # Sweep guard (loop_guard.py, after ARTEX's constant gate): once a tool
+    # has sent AGENT_SWEEP_GUARD_THRESHOLD calls to one route (method + host
+    # + path) with different query/body values and every normalized response
+    # was identical, further value-sweeps of that route are refused. Polling
+    # tools are exempt.
+    AGENT_SWEEP_GUARD: bool = True
+    AGENT_SWEEP_GUARD_THRESHOLD: int = 5
+    # Specialist transcript compaction (specialist_compaction.py): once a
+    # specialist's transcript passes AGENT_SPECIALIST_COMPACTION_CHARS, tool
+    # results older than the last AGENT_SPECIALIST_COMPACTION_KEEP_TURNS turns
+    # become short digests (tool, success, first ..._DIGEST_CHARS chars,
+    # evidence ids, a recall pointer). Compacts in batches so the cached
+    # prompt prefix stays stable between compactions.
+    AGENT_SPECIALIST_COMPACTION: bool = True
+    AGENT_SPECIALIST_COMPACTION_CHARS: int = 80000
+    AGENT_SPECIALIST_COMPACTION_KEEP_TURNS: int = 4
+    AGENT_SPECIALIST_COMPACTION_DIGEST_CHARS: int = 300
+    # Layered budgets (layered_budget.py, after ARTEX's budget.go): with a run
+    # cost cap (AGENT_RUN_COST_BUDGET_USD and/or AGENT_PRICE_LIMIT_USD) each
+    # specialist may spend at most min(its own cap, run remaining - wrap-up
+    # reserve). The worker pool stops claiming once the next specialist
+    # (at least AGENT_MIN_WORKER_BUDGET_USD, or the wave's average) is not
+    # affordable, and the run ends with one report round paid from the
+    # reserve = max(AGENT_BUDGET_WRAPUP_RESERVE_PCT of the cap, ..._MIN_USD).
+    # No run cap: unchanged.
+    AGENT_LAYERED_BUDGET: bool = True
+    AGENT_BUDGET_WRAPUP_RESERVE_PCT: float = 0.05
+    AGENT_BUDGET_WRAPUP_RESERVE_MIN_USD: float = 0.25
+    AGENT_MIN_WORKER_BUDGET_USD: float = 0.10
+    # Scoped worker context (worker_projection.py, after ARTEX's worker
+    # projection): a specialist's opening carries only the engagement-brain
+    # hosts and hypothesis lineage its directive touches, plus a local
+    # brain_overview tool to pull more on demand, instead of the first 6000
+    # characters of the whole brain.
+    AGENT_WORKER_PROJECTION: bool = True
     # Frame every target-content tool output (non-JSON) between nonce-tagged
     # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
     # Marker text inside the data is neutralised so it cannot close the frame.
@@ -282,6 +340,36 @@ class Settings(BaseSettings):
     # create_finding refuses a web finding of medium severity or higher with no
     # bound proof snapshot (finding_evidence.missing_required_proof).
     AGENT_REQUIRE_FINDING_PROOF: bool = True
+    # Cold-node digests for the engagement brain (cold_graph.py, ARTEX
+    # coldgraph/compaction): settled cards and old approaches that stay cold
+    # for AGENT_COLD_GRAPH_COLD_ROUNDS planner rounds are grouped (lineage,
+    # then host) and compressed by the cheap recon-tier model in a background
+    # task; the prompt shows the digest (with source and evidence ids)
+    # instead of their bodies. Open, proven and candidate-linked cards are
+    # never folded and the brain data is unchanged.
+    # off | autonomy (scheduled autonomy runs only) | on (every run).
+    AGENT_COLD_GRAPH_COMPACTION: str = "autonomy"
+    AGENT_COLD_GRAPH_COLD_ROUNDS: int = 6
+    AGENT_COLD_GRAPH_MIN_BLOCK: int = 2
+    AGENT_COLD_GRAPH_MAX_BLOCK: int = 24
+    AGENT_COLD_GRAPH_MIN_UNCOVERED: int = 8
+    AGENT_COLD_GRAPH_COOLDOWN_S: float = 60.0
+    # Cheap closed-list decisions (decision_triage.py, ARTEX triage.go): a
+    # tiny prompt to the cheapest model answers "which listed finding is this
+    # a duplicate of, if any?". Used as a second opinion in create_finding
+    # when the deterministic fingerprint finds no match.
+    # off | shadow (log the answer, change nothing) | enforce (a confident
+    # duplicate answer stops the filing, like a fingerprint duplicate).
+    AGENT_DECISION_TRIAGE: str = "shadow"
+    # Minimum confidence (label probability from logprobs) for enforce mode
+    # to act. Answers without logprobs never act.
+    AGENT_TRIAGE_MIN_CONFIDENCE: float = 0.7
+    AGENT_TRIAGE_TIMEOUT_S: float = 15.0
+    # Optional OpenAI-compatible endpoint (llama.cpp server, Ollama /v1) for
+    # triage, e.g. http://localhost:11434/v1. Empty = the org's recon-tier model.
+    AGENT_TRIAGE_BASE_URL: str = ""
+    AGENT_TRIAGE_MODEL: str = ""
+    AGENT_TRIAGE_API_KEY: str = ""
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model
@@ -331,6 +419,11 @@ class Settings(BaseSettings):
     # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
     # most this often, in seconds; 0 turns it off.
     AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30
+    # Queue leads from recorded traffic without sending requests
+    # (passive_signals.py): reflected CORS with credentials, weak JWT headers,
+    # secrets and stack traces in responses, reflected parameters. Each is an
+    # open hypothesis, never a finding. Runs on the same interval as above.
+    AGENT_PASSIVE_SIGNALS: bool = True
     # Idle planning turns go to the hunt engine (when it has something new to
     # plan) from this many in a row, at most AGENT_HUNT_IDLE_HANDOFFS per run.
     AGENT_HUNT_HANDOFF_AFTER_IDLE: int = 2
@@ -464,8 +557,10 @@ class Settings(BaseSettings):
     # tool binding fall back to the text format.
     AGENT_NATIVE_DECISION: bool = False
     # Read each tool's output in the planner's next decision instead of a
-    # separate analysis model call, so a tool step costs one call, not two.
-    AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
+    # separate analysis model call, so a tool step costs one call, not two
+    # (how ARTEX's planner works). On by default; pilot mode keeps its
+    # separate analysis. Set False to restore the extra analysis call.
+    AGENT_FOLD_OUTPUT_ANALYSIS: bool = True
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are
@@ -476,6 +571,36 @@ class Settings(BaseSettings):
     # Platform audit log (platform_audit.py): who did what. 0 keeps rows forever.
     AUDIT_ENABLED: bool = True
     AUDIT_RETENTION_DAYS: int = 365
+    # ---- Prowl governance (services/agent/governance, docs/PROWL_GOVERNANCE.md) ----
+    # Append-only, SHA-256 hash-chained audit records per organization
+    # (governance_audit_chain). Never pruned by AUDIT_RETENTION_DAYS.
+    AUDIT_HASH_CHAIN: bool = True
+    # Publish the signed chain head off-database every N appends (log line on
+    # "audit_chain.anchor", plus this JSON Lines file when set); 0 = off.
+    AUDIT_CHAIN_ANCHOR_EVERY: int = 100
+    AUDIT_CHAIN_ANCHOR_FILE: str = ""
+    # Explainable pre-tool risk score with prompt-injection taint: off | shadow | enforce.
+    # shadow records verdicts; enforce sends calls at/above the threshold to a human.
+    AGENT_RISK_SCORER: str = "shadow"
+    AGENT_RISK_APPROVAL_THRESHOLD: float = 0.65
+    # How long a prompt-injection taint escalates a run's later tool calls.
+    AGENT_RISK_TAINT_TTL_SECONDS: int = 1800
+    # Comma-separated indicator substrings/hosts (IOC list) that add a risk signal.
+    AGENT_RISK_INDICATORS: str = ""
+    # Risky action classes needing one human approval: off | shadow | enforce.
+    AGENT_RISKY_ACTION_APPROVAL: str = "shadow"
+    AGENT_APPROVAL_CLASSES: str = (
+        "state_change_production,credential_testing,destructive,oob_callback,high_risk_score"
+    )
+    # Hostname globs treated as non-production (staging/dev/lab hosts are
+    # recognised by name already), e.g. "*.qa.example.com,10.*".
+    AGENT_NONPRODUCTION_HOST_PATTERNS: str = ""
+    # When on, the approver of a governed action must be a different user than
+    # the run's initiator. Off: one approval from any Judah user with
+    # agent.approve_tools is enough.
+    AGENT_APPROVAL_SEPARATE_APPROVER: bool = False
+    # Governed approvals must say why.
+    AGENT_APPROVAL_REQUIRE_REASON: bool = True
     TELEGRAM_BOT_TOKEN: str = ""
     # Base URL of the web app, used for links in notifications (optional).
     PUBLIC_APP_URL: str = ""
@@ -493,9 +618,12 @@ class Settings(BaseSettings):
     # ---- Aegis Lictor / Censor / Augur (deterministic guard layer) ----
     # Lictor pre/post tool-execution hooks. Disabling skips ALL guards (not recommended).
     AGENT_LICTOR_ENABLED: bool = True
-    # Restrict tool targets to assets in the calling org. Off by default to keep
-    # ad-hoc recon usable; flip on for production multi-tenant deployments.
-    AGENT_ENFORCE_ORG_SCOPE: bool = False
+    # Restrict tool targets to assets in the calling org (Asset hosts, URL
+    # hosts, root domains, IP_RANGE assets and in-scope netblocks). On by
+    # default for multi-tenant safety: a target must be registered as an asset
+    # of the org before the agent attacks it. A failed scope lookup blocks the
+    # call. Set False only on single-tenant lab hosts doing ad-hoc recon.
+    AGENT_ENFORCE_ORG_SCOPE: bool = True
     # Per-(org, tool) token-bucket rate limit.
     AGENT_TOOL_RATE_CAPACITY: int = 30      # burst size
     AGENT_TOOL_RATE_PER_MINUTE: int = 30    # sustained refill

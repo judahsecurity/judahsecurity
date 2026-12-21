@@ -132,13 +132,22 @@ async def _record_write_response(response) -> None:
                      source="http_client")
 
 
-def assessment_httpx_options(*, governed: bool = True) -> dict:
+def assessment_httpx_options(*, governed: bool = True, verify_target: bool = True,
+                             budget_phase: str | None = None) -> dict:
     """Keyword arguments for an ``httpx.AsyncClient`` that sends target traffic.
 
     With an egress profile other than ``passthrough`` the client gets a
     governed transport (proxy and TLS settings move onto it). Pass
     ``governed=False`` only for a probe whose correctness needs requests to
     leave together (the race probe's bounded burst).
+
+    ``verify_target=False`` keeps a tool's old ``verify=False`` behaviour when
+    no assessment proxy is configured (self-signed lab targets). With a proxy,
+    the client always verifies the proxy's CA bundle; the proxy deals with the
+    target's certificate.
+
+    ``budget_phase`` is the request-ceiling share the client draws from
+    (``request_budget.DISCOVERY`` for crawls/JS inspection; testing otherwise).
 
     Either way the client carries the request-budget hooks, rejects the
     assessment proxy's own error pages, and records writes it sends.
@@ -148,10 +157,12 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
 
     proxy_url = assessment_proxy_url()
     verify = assessment_ca_bundle(proxy_url)
+    if not verify_target and not proxy_url:
+        verify = False
     options = {"verify": verify, "trust_env": False}
     import httpx
 
-    hooks = httpx_event_hooks()
+    hooks = httpx_event_hooks(budget_phase) if budget_phase else httpx_event_hooks()
     if proxy_url:
         hooks["response"] = [_reject_proxy_error_page]
     # Any write another tool sends through this client is recorded too
@@ -233,8 +244,21 @@ def assessment_governed_opener(opener):
 
 
 def assessment_browser_proxy() -> dict | None:
+    """Playwright ``proxy`` launch option for the assessment browser.
+
+    Under an egress profile other than ``passthrough`` (and inside an agent
+    run) this is the run's local governed forward proxy
+    (``egress_forward_proxy.py``), which chains to the assessment proxy when
+    one is configured. Otherwise it is the assessment proxy itself, or None.
+    """
     proxy_url = assessment_proxy_url()
     if proxy_url:
         assessment_ca_bundle(proxy_url)
+    from app.services.agent.egress_forward_proxy import browser_proxy_for_current_run
+
+    governed = browser_proxy_for_current_run()
+    if governed:
+        return governed
+    if proxy_url:
         return {"server": proxy_url}
     return None

@@ -420,6 +420,9 @@ from contextvars import ContextVar
 # The persistent probe-runner workspace for the current hunt task, set by the
 # hunt engine around each worker. Empty means each call starts fresh.
 current_sandbox_workspace: ContextVar[str] = ContextVar("current_sandbox_workspace", default="")
+# Requests already answered identically twice in this assessment; probe-egress
+# serves these without contacting the target (see egress.request_fingerprint).
+current_replay_cache: ContextVar[list] = ContextVar("current_replay_cache", default=[])
 
 
 def sandbox_workspace_id(session_id: str, hunt_nonce: str, task_id: str) -> str:
@@ -544,6 +547,18 @@ async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: flo
     return result
 
 
+def _apply_relay_backoffs(governor, events) -> None:
+    """Carry 429/503 cooldowns the relay saw back into the run's governor."""
+    from app.services.agent.egress_governor import record_backoff
+
+    for event in (events or [])[:50]:
+        if not isinstance(event, dict) or event.get("status") not in (429, 503):
+            continue
+        record_backoff(governor.note_backoff(str(event.get("host") or ""), event["status"],
+                                             event.get("delay_seconds") or 0,
+                                             source=f"relay:{event.get('source') or ''}"))
+
+
 async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec: float, *,
                               method_policy: dict | None = None,
                               oob_allowed: bool = True) -> dict[str, Any]:
@@ -558,6 +573,7 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
                 "(AGENT_PROBE_RUNNER_URL / AGENT_PROBE_RUNNER_TOKEN)"}
     payload = {
         **job,
+        **({"replay_cache": current_replay_cache.get()} if current_replay_cache.get() else {}),
         "allowed_hosts": hosts,
         "oob_suffixes": list(OOB_HOST_SUFFIXES) if oob_allowed else [],
         "timeout_sec": timeout_sec,
@@ -566,6 +582,13 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         # probe-egress enforces it on every decrypted request and closes the
         # raw-TCP lane, so the sandbox cannot send an unapproved write.
         payload["method_policy"] = method_policy
+    # Under AGENT_EGRESS_PROFILE != passthrough, probe-egress paces the job's
+    # requests with the run's governor profile and current host cooldowns.
+    from app.services.agent.egress_governor import current_governor
+
+    governor = current_governor()
+    if governor is not None:
+        payload["egress_pacing"] = governor.pacing_spec(max_wait_seconds=min(30.0, timeout_sec))
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(
@@ -582,6 +605,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         return {"ok": False, "error": "probe runner returned invalid JSON"}
     if not isinstance(result, dict):
         return {"ok": False, "error": "probe runner returned invalid JSON"}
+    if governor is not None:
+        await asyncio.to_thread(_apply_relay_backoffs, governor, result.get("egress_backoffs"))
     return {
         "ok": bool(result.get("ok")),
         "exit_code": result.get("exit_code"),
@@ -599,6 +624,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
         "requests_sent": result.get("requests_sent")
             if isinstance(result.get("requests_sent"), int) else None,
+        "requests_replayed": result.get("requests_replayed")
+            if isinstance(result.get("requests_replayed"), int) else 0,
         "workspace_bytes": result.get("workspace_bytes")
             if isinstance(result.get("workspace_bytes"), int) else None,
         "allowed_hosts": hosts,

@@ -106,6 +106,14 @@ func explain(c schema.OPESComponents, cfg Config) []string {
 	}
 	// Rank by distance from neutral contribution (~1.5 if all weights equal).
 	// This surfaces the most-influential factors regardless of direction.
+	// Unweighted components don't affect the score, so they never explain it.
+	weighted := contribs[:0]
+	for _, c := range contribs {
+		if weightOf(cfg, c.Code) != 0 {
+			weighted = append(weighted, c)
+		}
+	}
+	contribs = weighted
 	sort.Slice(contribs, func(i, j int) bool {
 		return math.Abs(contribs[i].Value-1.5) > math.Abs(contribs[j].Value-1.5)
 	})
@@ -117,4 +125,22 @@ func explain(c schema.OPESComponents, cfg Config) []string {
 		))
 	}
 	return out
+}
+
+func weightOf(cfg Config, code string) float64 {
+	switch code {
+	case "X":
+		return cfg.Weights.X
+	case "P":
+		return cfg.Weights.P
+	case "R":
+		return cfg.Weights.R
+	case "E":
+		return cfg.Weights.E
+	case "C":
+		return cfg.Weights.C
+	case "T":
+		return cfg.Weights.T
+	}
+	return 0
 }

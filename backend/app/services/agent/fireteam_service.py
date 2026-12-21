@@ -27,9 +27,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlsplit
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
-from app.services.agent.prompt_cache import conversation_breakpoints
+from app.services.agent.prompt_cache import conversation_breakpoints, system_message_for
 
 if TYPE_CHECKING:
     from app.services.agent.operation_directive import OperationDirective
@@ -88,6 +88,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_katana",
             "execute_gau",
             "execute_feroxbuster",
+            "run_bbot",  # optional; degrades to install instructions
         ],
         max_iterations=8,
         llm_task="recon",
@@ -1169,6 +1170,14 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
 
 _SPECIALISTS_BY_NAME: dict[str, SpecialistProfile] = {s.name: s for s in DEFAULT_SPECIALISTS}
 
+# GraphQL / WebSocket / gRPC tools (protocol_common.PROTOCOL_SPECIALIST_TOOLS).
+from app.services.agent.protocol_common import PROTOCOL_SPECIALIST_TOOLS as _PROTOCOL_GRANTS  # noqa: E402
+
+for _name, _granted in _PROTOCOL_GRANTS.items():
+    if _name in _SPECIALISTS_BY_NAME:
+        _SPECIALISTS_BY_NAME[_name].allowed_tools.extend(
+            t for t in _granted if t not in _SPECIALISTS_BY_NAME[_name].allowed_tools)
+
 # Tools through which a specialist sends its own HTTP to the target.
 SENDS_HTTP_TOOLS = frozenset({
     "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
@@ -1256,6 +1265,12 @@ class SpecialistReport:
     # Hunt-engine facts: one summarized conclusion each, positive or negative,
     # with the worker's confidence (observed | inferred). Raw, unvalidated.
     facts: list[dict] = field(default_factory=list)
+    # Planner steering notes this run received mid-flight (hunt engine).
+    steering_notes: list[str] = field(default_factory=list)
+    # True when this run continued an earlier attempt's transcript.
+    resumed: bool = False
+    # Kills downgraded to inconclusive because the claim was wider than the check.
+    negations_scoped: int = 0
 
 
 @dataclass
@@ -1266,6 +1281,9 @@ class FireteamResult:
     merged_summary: str = ""
     duration_seconds: float = 0.0
     total_tool_calls: int = 0
+    # Set when the run's layered spend budget stopped the pool; the commander
+    # is asked to go straight to its wrap-up report (layered_budget.py).
+    budget_note: str = ""
 
 
 def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
@@ -1308,6 +1326,34 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
     facts = payload.get("facts") or []
     if isinstance(facts, list):
         report.facts = [row for row in facts[:8] if isinstance(row, dict) and row.get("summary")]
+    _scope_overbroad_kills(report, payload)
+
+
+def _scope_overbroad_kills(report: SpecialistReport, payload: dict) -> None:
+    """A kill argued as "no SQLi anywhere" says more than one probe shows.
+
+    Such a kill becomes inconclusive (the check stays open for a retry) and
+    its evidence text carries the local-only note (negation_audit.py).
+    """
+    from app.services.agent.negation_audit import audit_negation, scoped_summary
+
+    for row in report.hypothesis_results:
+        if str(row.get("verdict") or "").lower() != "killed":
+            continue
+        if audit_negation(str(row.get("evidence") or "")).overbroad:
+            row["verdict"] = "inconclusive"
+            row["evidence"] = scoped_summary(str(row.get("evidence") or ""))[:2000]
+            row["negation_scoped"] = True
+            report.negations_scoped += 1
+    if report.verdict == "killed":
+        claim = " ".join(str(payload.get(k) or "") for k in ("summary", "evidence"))
+        if audit_negation(claim).overbroad:
+            report.verdict = "inconclusive"
+            report.evidence = scoped_summary(report.evidence)[:2000] if report.evidence else ""
+            report.rewrite_hint = (report.rewrite_hint or
+                                   "kill was argued for the whole class from a local check; "
+                                   "test the other inputs or variants before killing")
+            report.negations_scoped += 1
 
 
 _MAX_LEADS = 5
@@ -1329,13 +1375,22 @@ def _record_specialist_usage(
     bucket = {"token_usage": report.token_usage or None}
     usage = record_llm_usage(bucket, response, task=task, model=report.model)
     report.token_usage = bucket["token_usage"]
+    cost = float(usage.get("cost_usd") or 0.0)
+    try:
+        from app.services.agent.layered_budget import current_run_budget
+
+        run_budget = current_run_budget.get()
+        if run_budget is not None:
+            run_budget.charge(cost)
+    except Exception:
+        logger.debug("run budget charge skipped", exc_info=True)
     try:
         pending = getattr(tools_manager, "_pending_llm_usage", None)
         if isinstance(pending, list):
             pending.append({**report.token_usage["calls"][-1], "agent": report.specialist})
     except Exception:
         logger.debug("specialist usage queue skipped", exc_info=True)
-    return float(usage.get("cost_usd") or 0.0)
+    return cost
 
 
 def _scaled_turns(turns: int) -> int:
@@ -1357,7 +1412,9 @@ _OPENING_BRAIN_CHARS = 6000
 _OPENING_PEER_ROWS = 12
 
 
-def _specialist_opening(tools_manager: Any, specialist: str) -> str:
+def _specialist_opening(
+    tools_manager: Any, specialist: str, directive: Any = None, targets: Iterable[str] = (),
+) -> str:
     """First user turn for a specialist.
 
     Standard mode keeps the bare "Begin." so runs stay comparable. Deep mode
@@ -1365,6 +1422,10 @@ def _specialist_opening(tools_manager: Any, specialist: str) -> str:
     candidates, and recent peer results) so it does not rediscover the
     surface with a fraction of its budget. The text comes from the same
     engagement brain and peer board the orchestrator already trusts.
+
+    With ``AGENT_WORKER_PROJECTION`` the brain part is scoped to the hosts and
+    hypothesis lineage of the specialist's directive (worker_projection.py);
+    the rest is available through its ``brain_overview`` tool.
     """
     from app.services.agent.assessment_depth import assessment_depth
 
@@ -1373,12 +1434,20 @@ def _specialist_opening(tools_manager: Any, specialist: str) -> str:
     parts: list[str] = []
     try:
         from app.services.agent.engagement_brain import format_engagement_brain_for_prompt
+        from app.services.agent.worker_projection import projection_enabled, specialist_projection
 
         brain = getattr(tools_manager, "_engagement_brain", None)
         if isinstance(brain, dict) and brain:
-            text = format_engagement_brain_for_prompt(brain) or ""
-            if text.strip():
-                parts.append("## Shared engagement state\n" + text[:_OPENING_BRAIN_CHARS])
+            if projection_enabled():
+                text = specialist_projection(tools_manager, directive, targets)
+                if text.strip():
+                    parts.append("## Shared engagement state (scoped to your directive)\n" + text)
+            else:
+                from app.services.agent.worker_projection import session_cold_view
+
+                text = format_engagement_brain_for_prompt(brain, cold_view=session_cold_view()) or ""
+                if text.strip():
+                    parts.append("## Shared engagement state\n" + text[:_OPENING_BRAIN_CHARS])
     except Exception:
         logger.debug("specialist brain seed skipped", exc_info=True)
     try:
@@ -1445,27 +1514,17 @@ def _specialist_finish_rule() -> str:
     return _HUNT_FINISH_RULE if hunt_discipline_enabled() else _STRICT_FINISH_RULE
 
 
-_SPECIALIST_SYSTEM_PROMPT = """\
-You are {epithet}, a specialist sub-agent in Judah Security's Aegis fireteam.
+# The specialist system prompt is three blocks, most shared first, so
+# parallel specialists and hunt workers share one cached prefix (ARTEX's
+# static/dynamic worker prompt split, ARTEX_CACHE_PREFIX):
+#   shared - identical for every specialist in a run
+#   role   - identical for every run of one profile with the same tools
+#   task   - this run's directive, mission, targets, notes and limits
+_SPECIALIST_SHARED_PROMPT = """\
+You are a specialist sub-agent in Judah Security's Aegis fireteam.
 Other specialists run in parallel. Stay strictly in your lane.
 You MUST NOT call fireteam_dispatch or spawn sub-agents.
-
-EPITHET / ROLE: {epithet} — {role}
-
-OPERATION DIRECTIVE:
-{directive}
-
-SHARED MISSION CONTEXT:
-{mission}
-
-TARGETS: {targets}
-
-AVAILABLE TOOLS (allowlist -- you MAY NOT call anything else):
-{tool_list}
-Use only the argument names shown above. Names with ? are optional. For execute_* tools that take args, pass one CLI argument string in {{"args": "..."}}.
-
-PALACE / HUNT NOTES (compact — URL, param, hypothesis, next mutation):
-{memory}
+Your role, tools, directive and limits follow in the sections below.
 
 INSTRUCTIONS:
 1. Obey the operation directive (goal, PASS/KILL, hypothesis ids).
@@ -1506,13 +1565,54 @@ INSTRUCTIONS:
 6. Medium+ findings: call validate_finding first; submit_finding_candidate only on SUBMIT.
    Write demonstrated-compromise reports (description + impact + assets + remediation),
    not 'login worked' or template-match-only.
-7. Do not exceed {max_iter} iterations. {finish_rule}
+7. Obey the RUN LIMITS section (iteration limit and finish rule).
 8. Work only on the single leased hypothesis or exact parameter coverage cell in the directive. Return one hypothesis_results entry when a hypothesis ID is leased; sibling tests stay open. Pass hypothesis_id and coverage_cell_id to replay_http_request/compare_requests when available. A scoped_input_probe_assigned receipt belongs to its exact coverage cell and lease; a negative receipt for one technique is inconclusive for the whole input. Only independent verification marks proven.
 9. Imagining tool output is a failure (soliloquy). If you did not call a tool, verdict=retry.
 9. save_note(category='hunt') with URL/param/hypothesis/next mutation — not raw httpx.
 
-{suffix}
+{shared_suffix}
 """
+
+_SPECIALIST_ROLE_PROMPT = """\
+EPITHET / ROLE: {epithet} — {role}
+You are {epithet}.
+
+AVAILABLE TOOLS (allowlist -- you MAY NOT call anything else):
+{tool_list}
+Use only the argument names shown above. Names with ? are optional. For execute_* tools that take args, pass one CLI argument string in {{"args": "..."}}.
+
+{role_suffix}
+"""
+
+_SPECIALIST_TASK_PROMPT = """\
+OPERATION DIRECTIVE:
+{directive}
+
+SHARED MISSION CONTEXT:
+{mission}
+
+TARGETS: {targets}
+
+PALACE / HUNT NOTES (compact — URL, param, hypothesis, next mutation):
+{memory}
+
+RUN LIMITS: Do not exceed {max_iter} iterations. {finish_rule}
+"""
+
+
+def specialist_prompt_blocks(*, epithet: str, role: str, directive: str, mission: str,
+                             targets: str, tool_list: str, memory: str, max_iter: int,
+                             finish_rule: str, shared_suffix: str = "",
+                             role_suffix: str = "") -> tuple:
+    """(shared, role, task) system prompt blocks for one specialist run."""
+    return (
+        _SPECIALIST_SHARED_PROMPT.format(shared_suffix=shared_suffix).rstrip() + "\n",
+        _SPECIALIST_ROLE_PROMPT.format(epithet=epithet, role=role, tool_list=tool_list,
+                                       role_suffix=role_suffix).rstrip() + "\n",
+        _SPECIALIST_TASK_PROMPT.format(directive=directive, mission=mission, targets=targets,
+                                       memory=memory, max_iter=max_iter,
+                                       finish_rule=finish_rule).rstrip() + "\n",
+    )
 
 
 def _tool_contract(tools_manager: Any, tool_name: str) -> str:
@@ -1748,7 +1848,23 @@ async def _wrap_up_specialist(
         report.progress = f"Stopped by {exhausted_by.replace('_', ' ')}; last tools: {last}"
 
 
-async def _run_specialist(
+async def _run_specialist(profile: "SpecialistProfile", *args: Any, **kwargs: Any) -> "SpecialistReport":
+    """Run one specialist with its own governance taint key (see ``_run_specialist_body``).
+
+    An injection a specialist reads escalates that specialist's later calls,
+    not its teammates'. The key is reset on return because some callers await
+    a specialist in their own task.
+    """
+    from app.services.agent.governance.hooks import current_worker
+
+    token = current_worker.set(f"{profile.name}:{uuid.uuid4().hex[:8]}")
+    try:
+        return await _run_specialist_body(profile, *args, **kwargs)
+    finally:
+        current_worker.reset(token)
+
+
+async def _run_specialist_body(
     profile: SpecialistProfile,
     mission: str,
     targets: Iterable[str],
@@ -1758,10 +1874,19 @@ async def _run_specialist(
     execution_progress: Optional[Dict[str, Any]] = None,
     time_budget_seconds: float = 0.0,
     turn_budget: int = 0,
+    steering: Optional[Callable[[], list]] = None,
+    resume_key: str = "",
 ) -> SpecialistReport:
     """Run one specialist. Without a directive, ``time_budget_seconds`` sets the
     soft deadline that triggers the wrap-up turn (so a caller's hard timeout
-    does not discard the worker's leads) and ``turn_budget`` its turn limit."""
+    does not discard the worker's leads) and ``turn_budget`` its turn limit.
+
+    ``steering`` returns planner notes queued since the last turn (hunt engine
+    "steer"); they are shown before the next model call, so a running worker
+    is redirected without being restarted.
+
+    ``resume_key`` names the task for transcript resume (hunt routes); with a
+    directive the leased hypothesis and coverage cell name it instead."""
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
     from app.services.agent.model_router import resolved_model_label
@@ -1781,9 +1906,12 @@ async def _run_specialist(
     from app.services.agent.specialist_skills import skill_pack_for
 
     skill_pack = skill_pack_for(profile.name)
-    suffix_parts = [profile.system_prompt_suffix.strip()] if profile.system_prompt_suffix else []
+    role_parts = [profile.system_prompt_suffix.strip()] if profile.system_prompt_suffix else []
     if skill_pack:
-        suffix_parts.append(skill_pack)
+        role_parts.append(skill_pack)
+    # Everything below is the same for every specialist in this run, so it
+    # goes in the shared, cached prompt block.
+    suffix_parts: list = []
     from app.services.agent.proof_policy import PROOF_GUIDANCE
     suffix_parts.append(PROOF_GUIDANCE)
     from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE
@@ -1806,7 +1934,8 @@ async def _run_specialist(
             "This run has no operator authorization for out-of-band or third-party "
             "callbacks. Do not register callback services or embed callback URLs."
         )
-    suffix = "\n\n".join(suffix_parts)
+    shared_suffix = "\n\n".join(suffix_parts)
+    suffix = "\n\n".join(role_parts)
 
     if isinstance(directive, OperationDirective):
         directive_block = directive.to_prompt_block()
@@ -1935,6 +2064,20 @@ async def _run_specialist(
             "the shared request budget. Use only the listed tools."
         )
 
+    # Tools this engagement already knows cannot work here (missing binary,
+    # service down) are not offered at all (environment_block.py).
+    from app.services.agent.environment_block import (
+        block as _env_block, blocked_tools as _env_blocked, classify as _env_classify,
+        startup_blocks as _env_startup,
+    )
+
+    unusable = _env_startup(tools_manager)
+    hidden_env = [name for name in allowed_tools if name in unusable]
+    if hidden_env:
+        allowed_tools = [name for name in allowed_tools if name not in unusable]
+        suffix += ("\n\nNot available in this environment (do not call): "
+                   + ", ".join(sorted(hidden_env)[:12]) + ".")
+
     memory_block = "None."
     org_id = None
     session_id = None
@@ -1969,8 +2112,47 @@ async def _run_specialist(
     peer_board = _peer_board(tools_manager) if pilot is None else None
     run_key = uuid.uuid4().hex
     peer_searches_left = _PEER_SEARCH_MAX
+    # Local tools answered inside this loop (no tool budget, no network):
+    # recall of compacted tool output, and on-demand engagement-brain context.
+    from app.services.agent.specialist_compaction import (
+        RECALL_CONTRACT,
+        RECALL_TOOL,
+        TranscriptCompactor,
+        compaction_enabled,
+    )
+    from app.services.agent.worker_projection import (
+        OVERVIEW_CONTRACT,
+        OVERVIEW_TOOL,
+        BrainOverview,
+        projection_enabled,
+    )
 
-    sys_prompt = _SPECIALIST_SYSTEM_PROMPT.format(
+    # Operator steers sent from the UI while this specialist runs reach it
+    # before its next model call, alongside any hunt-planner notes.
+    try:
+        from app.services.agent.run_control import specialist_steering
+
+        operator_steering = specialist_steering(session_id)
+    except Exception:
+        operator_steering = None
+    planner_steering = steering
+    if operator_steering is not None:
+        def steering() -> list:  # noqa: F811 - wraps the caller's steering
+            notes = list(operator_steering() or [])
+            if planner_steering is not None:
+                notes += list(planner_steering() or [])
+            return notes
+
+    compactor = TranscriptCompactor() if compaction_enabled() else None
+    overview = BrainOverview(tools_manager) if projection_enabled() and pilot is None else None
+    if overview is not None and not overview.available():
+        overview = None
+    local_tools = {
+        **({RECALL_TOOL: compactor.recall} if compactor is not None else {}),
+        **({OVERVIEW_TOOL: overview} if overview is not None else {}),
+    }
+
+    shared_block, role_block, task_block = specialist_prompt_blocks(
         epithet=profile.epithet or profile.name,
         role=profile.role,
         directive=directive_block,
@@ -1979,15 +2161,42 @@ async def _run_specialist(
         tool_list="\n".join(
             [_tool_contract(tools_manager, t) for t in allowed_tools]
             + ([_PEER_CONTRACT] if peer_board is not None else [])
+            + ([RECALL_CONTRACT] if compactor is not None else [])
+            + ([OVERVIEW_CONTRACT] if overview is not None else [])
         ),
         memory=memory_block,
         max_iter=max_iter,
         finish_rule=_specialist_finish_rule(),
-        suffix=suffix,
+        shared_suffix=shared_suffix,
+        role_suffix=suffix,
     )
 
-    messages: list = [SystemMessage(content=sys_prompt)]
-    messages.append(HumanMessage(content=_specialist_opening(tools_manager, profile.name)))
+    messages: list = [system_message_for(llm, shared_block, role_block, task_block)]
+    opening = _specialist_opening(
+        tools_manager, profile.name,
+        directive=directive if isinstance(directive, OperationDirective) else None,
+        targets=target_list,
+    )
+    # An earlier run of this same task that ran out of budget (or hit the
+    # environment) left its transcript: continue it instead of starting over.
+    from app.services.agent import specialist_resume
+
+    task_resume_key = specialist_resume.task_key(
+        profile.name, route=resume_key,
+        directive=directive if isinstance(directive, OperationDirective) else None)
+    resumed = specialist_resume.take(tools_manager, task_resume_key)
+    if resumed and resumed.get("messages"):
+        earlier = list(resumed["messages"])
+        note = (f"{opening}\n\n"
+                + specialist_resume.CONTINUE_NOTE.format(reason=resumed.get("reason") or "budget"))
+        if isinstance(earlier[-1], HumanMessage) and isinstance(earlier[-1].content, str):
+            earlier[-1] = HumanMessage(content=f"{earlier[-1].content}\n\n{note}")
+        else:
+            earlier.append(HumanMessage(content=note))
+        messages.extend(earlier)
+        report.resumed = True
+    else:
+        messages.append(HumanMessage(content=opening))
 
     iteration = 0
     max_tool_calls = directive.max_tool_calls if isinstance(directive, OperationDirective) else 0
@@ -2008,12 +2217,40 @@ async def _run_specialist(
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
     looped_turns = 0
-    while iteration < max_iter:
-        if budget and directive.max_spend_usd and report.reported_spend_usd >= directive.max_spend_usd:
-            report.verdict = "inconclusive"
+    # Layered budget (layered_budget.py): with a run cap, this specialist may
+    # spend min(its own cap, what the run has left above the wrap-up reserve),
+    # and stops once the shared run budget has nothing left for workers.
+    from app.services.agent.layered_budget import current_run_budget
+
+    run_budget = current_run_budget.get()
+    own_cap = float(directive.max_spend_usd or 0) if budget else 0.0
+    spend_cap = run_budget.effective_cap(own_cap) if run_budget is not None else own_cap
+    track_spend = bool(own_cap or run_budget is not None)
+
+    def _spend_stop() -> str:
+        if own_cap and report.reported_spend_usd >= own_cap:
+            return "spend"
+        if run_budget is not None and (
+                run_budget.available() <= 0 or report.reported_spend_usd >= spend_cap):
+            return "run_budget"
+        return ""
+
+    def _mark_spend_stop(kind: str, after_call: bool) -> None:
+        report.verdict = "inconclusive"
+        if kind == "spend":
             report.rewrite_hint = "specialist reported spend budget exhausted"
-            report.summary = "Stopped at the specialist reported spend threshold."
-            exhausted_by = "spend"
+            report.summary = ("Stopped after the model call reached the reported spend threshold."
+                              if after_call else "Stopped at the specialist reported spend threshold.")
+        else:
+            report.rewrite_hint = "run spend budget exhausted"
+            report.summary = ("Stopped: the run's remaining spend is held for the wrap-up "
+                              "report; remaining checks are open.")
+
+    while iteration < max_iter:
+        stop = _spend_stop() if track_spend else ""
+        if stop:
+            _mark_spend_stop(stop, after_call=False)
+            exhausted_by = stop
             break
         if max_tool_calls and len(report.tool_calls) >= max_tool_calls:
             report.verdict = "inconclusive"
@@ -2028,6 +2265,24 @@ async def _run_specialist(
             exhausted_by = "time"
             break
         iteration += 1
+        if steering is not None:
+            try:
+                notes = [str(n)[:400] for n in (steering() or []) if str(n).strip()]
+            except Exception:
+                notes = []
+            if notes:
+                report.steering_notes.extend(notes)
+                messages.append(HumanMessage(content=(
+                    "Steering received while you worked (from the operator or the hunt "
+                    "planner); follow it unless it conflicts with your scope or directive:\n- "
+                    + "\n- ".join(notes))))
+        if compactor is not None:
+            try:
+                if compactor.maybe_compact(messages):
+                    logger.info("fireteam %s: compacted transcript (%d)", profile.name,
+                                compactor.compactions)
+            except Exception:
+                logger.debug("fireteam %s: compaction failed", profile.name, exc_info=True)
         try:
             from app.services.agent.orchestrator import _ledger_llm_call
 
@@ -2039,13 +2294,12 @@ async def _run_specialist(
             cost = _record_specialist_usage(
                 report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
             )
-            if budget and directive.max_spend_usd:
+            if track_spend:
                 report.reported_spend_usd += cost
-                if report.reported_spend_usd >= directive.max_spend_usd:
-                    report.verdict = "inconclusive"
-                    report.rewrite_hint = "specialist reported spend budget exhausted"
-                    report.summary = "Stopped after the model call reached the reported spend threshold."
-                    exhausted_by = "spend"
+                stop = _spend_stop()
+                if stop:
+                    _mark_spend_stop(stop, after_call=True)
+                    exhausted_by = stop
                     break
         except Exception as exc:
             logger.warning("fireteam %s: LLM failure: %s", profile.name, exc)
@@ -2074,6 +2328,13 @@ async def _run_specialist(
             report.summary = payload.get("reasoning") or text[:2000]
             break
 
+        # Local tools (recall, brain overview) are answered here and do not
+        # use the tool budget.
+        local_results = [
+            local_tools[tc["tool"]](tc.get("args") or {})
+            for tc in tool_calls
+            if isinstance(tc, dict) and tc.get("tool") in local_tools
+        ]
         # Peer searches are answered locally and do not use the tool budget.
         peer_results = []
         if peer_board is not None:
@@ -2090,7 +2351,22 @@ async def _run_specialist(
                     "matches": peer_board.search(query, exclude_run=run_key),
                 })
 
-        # Enforce allowlist + max parallelism per turn.
+        # Enforce allowlist + max parallelism per turn. A call to a tool the
+        # profile does not have is counted (tool_gaps), so profiles that keep
+        # missing a tool show up in the run export.
+        handled_locally = set(local_tools) | ({PEER_SEARCH_TOOL} if peer_board is not None else set())
+        missing = sorted({str(tc.get("tool")) for tc in tool_calls
+                          if isinstance(tc, dict) and tc.get("tool")
+                          and tc.get("tool") not in allowed_tools
+                          and tc.get("tool") not in handled_locally
+                          # Hidden because the environment cannot run it, not
+                          # because the profile lacks it.
+                          and tc.get("tool") not in _env_blocked(tools_manager)})
+        if missing:
+            from app.services.agent.engagement_brain import count_tool_gap
+
+            for name in missing:
+                count_tool_gap(getattr(tools_manager, "_engagement_brain", None), profile.name, name)
         tool_calls = [tc for tc in tool_calls if tc.get("tool") in allowed_tools][: profile.max_tools_per_iteration]
         if budget and directive.max_parallel_tool_calls:
             tool_calls = tool_calls[:directive.max_parallel_tool_calls]
@@ -2098,12 +2374,16 @@ async def _run_specialist(
             tool_calls = tool_calls[:max_tool_calls - len(report.tool_calls)]
 
         if not tool_calls:
-            if peer_results:
-                messages.append(HumanMessage(content=json.dumps({"peer_results": peer_results})))
+            if peer_results or local_results:
+                messages.append(HumanMessage(content=json.dumps({
+                    **({"peer_results": peer_results} if peer_results else {}),
+                    **({"local_results": local_results} if local_results else {}),
+                })))
                 continue
             messages.append(HumanMessage(
-                content="None of the tools you requested are allowed. "
-                        "Pick from the allowlist or finish with done=true."
+                content="None of the tools you requested are allowed"
+                        + (f" ({', '.join(missing[:6])})" if missing else "")
+                        + ". Pick from the allowlist or finish with done=true."
             ))
             continue
 
@@ -2112,16 +2392,28 @@ async def _run_specialist(
         # so they cannot reset the run they belong to.
         loop_refusals = []
         try:
-            from app.services.agent.loop_guard import Attempt, check_before_call
+            from app.services.agent.loop_guard import (
+                Attempt,
+                check_before_call,
+                engagement_history,
+            )
 
             history = [
                 Attempt(tool=t.tool, args=t.args or {}, success=t.success,
                         error=t.error or "", output=t.summary or "")
                 for t in report.tool_calls
             ]
+            # Earlier specialists of this engagement: a deterministic failure
+            # or a constant-gate sweep they already hit is not re-run by every
+            # new specialist round. Identical successes are only refused within
+            # one specialist, which has the answer in its context.
+            shared = engagement_history(tools_manager)
             sendable = []
             for tc in tool_calls:
-                verdict = check_before_call(tc.get("tool", ""), tc.get("args") or {}, history)
+                tc_tool, tc_args = tc.get("tool", ""), tc.get("args") or {}
+                verdict = check_before_call(tc_tool, tc_args, history)
+                if verdict is None and shared:
+                    verdict = check_before_call(tc_tool, tc_args, shared, no_progress=False)
                 if verdict is None:
                     sendable.append(tc)
                 else:
@@ -2133,20 +2425,39 @@ async def _run_specialist(
             tool_calls = sendable
         except Exception:
             logger.debug("fireteam %s: loop guard failed", profile.name, exc_info=True)
+        # A tool another specialist (or this one) found unusable in this
+        # environment is refused before it runs.
+        env_table = _env_blocked(tools_manager)
+        if env_table:
+            for tc in [tc for tc in tool_calls if tc.get("tool") in env_table]:
+                loop_refusals.append({
+                    "tool": tc["tool"], "success": False, "evidence_ids": [],
+                    "summary": f"{tc['tool']} cannot run in this environment "
+                               f"(operator: {env_table[tc['tool']]}). Use another tool.",
+                    "error": "environment_blocked",
+                })
+            tool_calls = [tc for tc in tool_calls if tc.get("tool") not in env_table]
         if loop_refusals and not tool_calls:
             looped_turns += 1
             if looped_turns >= 2:
                 report.verdict = "blocked"
                 report.stop_reason = "blocked"
-                report.rewrite_hint = (
-                    f"loop guard: {loop_refusals[0]['tool']} kept failing identically; "
-                    "needs a different technique or an operator fix"
-                )
+                if loop_refusals[0]["error"] == "loop_guard:sweep_loop":
+                    report.rewrite_hint = (
+                        f"sweep guard: {loop_refusals[0]['tool']} got the same answer for every "
+                        "value on one route; needs a structural change or an operator decision"
+                    )
+                else:
+                    report.rewrite_hint = (
+                        f"loop guard: {loop_refusals[0]['tool']} kept failing identically; "
+                        "needs a different technique or an operator fix"
+                    )
                 report.summary = report.summary or loop_refusals[0]["summary"]
                 break
             messages.append(HumanMessage(content=json.dumps({
                 "tool_results": loop_refusals,
                 **({"peer_results": peer_results} if peer_results else {}),
+                **({"local_results": local_results} if local_results else {}),
             })))
             continue
         looped_turns = 0
@@ -2169,6 +2480,36 @@ async def _run_specialist(
 
         for tc, tr in zip(tool_calls, tool_results):
             report.tool_calls.append(tr)
+        env_fixes = []
+        for tr in tool_results:
+            if tr.success:
+                continue
+            # Error text only: a summary may quote target output (an RCE probe
+            # echoing "command not found" is a result, not the environment).
+            fix = _env_classify(tr.tool, tr.error or "")
+            if fix:
+                _env_block(tools_manager, tr.tool, fix)
+                env_fixes.append((tr.tool, fix))
+        if tool_results and len(env_fixes) == len(tool_results):
+            # The whole turn failed on the environment, not the target: stop
+            # instead of spending turns, and say what the operator must fix.
+            report.verdict = "blocked"
+            report.stop_reason = "blocked"
+            tool, fix = env_fixes[0]
+            report.rewrite_hint = f"environment: {tool} cannot run here; operator: {fix}"
+            report.summary = report.summary or (
+                f"Stopped: {tool} failed for an environmental reason. Operator: {fix}.")
+            break
+        try:
+            from app.services.agent.loop_guard import Attempt, record_engagement_attempts
+
+            record_engagement_attempts(tools_manager, (
+                Attempt(tool=tr.tool, args=tc.get("args") or {}, success=tr.success,
+                        error=tr.error or "", output=tr.summary or "")
+                for tc, tr in zip(tool_calls, tool_results)
+            ))
+        except Exception:
+            logger.debug("fireteam %s: engagement loop history not recorded", profile.name, exc_info=True)
         if peer_board is not None:
             peer_board.record(run_key, profile.name, tool_results)
 
@@ -2188,6 +2529,8 @@ async def _run_specialist(
             feedback["tool_results"].extend(loop_refusals)
         if peer_results:
             feedback["peer_results"] = peer_results
+        if local_results:
+            feedback["local_results"] = local_results
         messages.append(HumanMessage(content=json.dumps(feedback)))
     else:
         # The loop condition ended the run: the turn budget ran out.
@@ -2195,9 +2538,13 @@ async def _run_specialist(
 
     if exhausted_by:
         report.stop_reason = "exhausted"
-        if exhausted_by != "spend":
+        if exhausted_by == "run_budget" and not report.tool_calls:
+            # Nothing to write back; do not spend the run's reserve on it.
+            report.summary = "Not started: the run's spend budget cannot afford another specialist."
+        elif exhausted_by != "spend":
             # A spend stop gets no further model call; every other budget stop
-            # gets a bounded wrap-up so evidenced leads are written back.
+            # (a run-budget stop included: the run's reserve pays for it) gets
+            # a bounded wrap-up so evidenced leads are written back.
             await _wrap_up_specialist(
                 profile, report, messages, llm=llm, tools_manager=tools_manager,
                 allowed_tools=allowed_tools, exhausted_by=exhausted_by,
@@ -2207,6 +2554,15 @@ async def _run_specialist(
     elif not report.stop_reason:
         report.stop_reason = "done"
 
+    if report.negations_scoped:
+        from app.services.agent.engagement_brain import count_gate_event
+
+        brain_dict = getattr(tools_manager, "_engagement_brain", None)
+        if isinstance(brain_dict, dict):
+            count_gate_event(brain_dict, "negations_scoped", report.negations_scoped)
+    resume_reason = specialist_resume.resumable(report)
+    if resume_reason and task_resume_key:
+        specialist_resume.save(tools_manager, task_resume_key, messages, resume_reason)
     report.duration_seconds = (datetime.utcnow() - start).total_seconds()
     if not report.summary and not report.error:
         report.summary = (
@@ -2338,6 +2694,10 @@ async def _safe_invoke(
         if denied:
             return denied_receipt(denied)
     started_at = time.time()
+    from app.services.agent.evidence_store import current_hypothesis_id
+
+    assigned = list(getattr(getattr(budget, "directive", None), "hypothesis_ids", None) or [])
+    hyp_token = current_hypothesis_id.set(assigned[0] if len(assigned) == 1 else "")
     try:
         result = await tools_manager.execute(tool_name, args or {})
         success = bool(result.get("success"))
@@ -2351,7 +2711,8 @@ async def _safe_invoke(
         ids = re.findall(r'"evidence_id"\s*:\s*"([a-f0-9]+)"', summary)
         store = evidence_store(tools_manager)
         ids = [i for i in ids if i in store.records and store.records[i]["kind"] == "http_exchange"
-               and store.records[i]["hypothesis_id"] == (args or {}).get("hypothesis_id", "")
+               and store.records[i]["hypothesis_id"] == ((args or {}).get("hypothesis_id")
+                                                         or current_hypothesis_id.get())
                and store.records[i]["payload"].get("response", {}).get("status", 500) < 500]
         if success and tool_name == "scoped_input_probe_assigned":
             # This tool receives a leased coverage cell, rather than a
@@ -2400,6 +2761,8 @@ async def _safe_invoke(
             error=str(exc),
             started_at=started_at,
         )
+    finally:
+        current_hypothesis_id.reset(hyp_token)
 
 
 def _stringify_tool_result(result: Any) -> str:
@@ -2454,6 +2817,7 @@ async def run_fireteam(
     refill: Optional[Callable[[], Awaitable[Optional[Tuple[SpecialistProfile, Any]]]]] = None,
     refill_min_seconds: float = 120.0,
     max_refills: int = 24,
+    parent_budget: Any = None,
 ) -> FireteamResult:
     """Run a bounded fireteam and return completed and interrupted receipts.
 
@@ -2469,7 +2833,58 @@ async def run_fireteam(
     asking once ``refill`` returns ``None``, ``max_refills`` members were added,
     or less than ``refill_min_seconds`` of the wave remains. Refilled members
     share the wave deadline and return receipts exactly like initial members.
+
+    ``parent_budget`` (a ``layered_budget.ParentBudget``; defaults to the one
+    the orchestrator set for this tool call) is what the run has left. With
+    it, every specialist's spend is charged to one shared run budget, each
+    specialist is capped at min(own cap, run remaining - wrap-up reserve), the
+    pool stops claiming once the next specialist is unaffordable, and the
+    commander is asked to wrap up. Without a run cap nothing changes.
     """
+    from app.services.agent.layered_budget import (
+        RunBudget,
+        current_parent_budget,
+        current_run_budget,
+        layered_budget_enabled,
+    )
+
+    parent = parent_budget if parent_budget is not None else current_parent_budget.get()
+    run_budget = (RunBudget.from_parent(parent)
+                  if parent is not None and layered_budget_enabled() else None)
+    budget_token = current_run_budget.set(run_budget)
+    try:
+        return await _run_fireteam(
+            mission, targets, specialists, llm, tools_manager,
+            max_parallel=max_parallel, progress_callback=progress_callback,
+            report_callback=report_callback, directives=directives,
+            llm_for_specialist=llm_for_specialist, member_timeout_sec=member_timeout_sec,
+            wave_timeout_sec=wave_timeout_sec, refill=refill,
+            refill_min_seconds=refill_min_seconds, max_refills=max_refills,
+            run_budget=run_budget,
+        )
+    finally:
+        current_run_budget.reset(budget_token)
+
+
+async def _run_fireteam(
+    mission: str,
+    targets: Iterable[str],
+    specialists: Iterable[str | SpecialistProfile],
+    llm: Any,
+    tools_manager: Any,
+    *,
+    max_parallel: int,
+    progress_callback: Optional[Callable[[str, str], Awaitable[None]]],
+    report_callback: Optional[Callable[[SpecialistReport], Awaitable[None]]],
+    directives: Optional[Dict[str, Any]],
+    llm_for_specialist: Optional[Callable[[SpecialistProfile], Any]],
+    member_timeout_sec: float,
+    wave_timeout_sec: float,
+    refill: Optional[Callable[[], Awaitable[Optional[Tuple[SpecialistProfile, Any]]]]],
+    refill_min_seconds: float,
+    max_refills: int,
+    run_budget: Any,
+) -> FireteamResult:
     start = datetime.utcnow()
     directives = directives or {}
 
@@ -2589,6 +3004,8 @@ async def run_fireteam(
                 f"specialist:{p.name}", target=targets_list[0] if targets_list else "",
                 detail=rep.error or rep.verdict or "",
             )
+            if run_budget is not None:
+                run_budget.note_finished(float((rep.token_usage or {}).get("cost_usd") or 0.0))
             if report_callback and not rep.error:
                 try:
                     await report_callback(rep)
@@ -2613,6 +3030,7 @@ async def run_fireteam(
     loop = asyncio.get_running_loop()
     wave_deadline = loop.time() + max(0.01, wave_timeout_sec)
     refills_left = max(0, int(max_refills)) if refill is not None else 0
+    budget_note = ""
     pending: set = set(tasks)
     try:
         while pending:
@@ -2630,6 +3048,15 @@ async def run_fireteam(
             while (refills_left > 0
                    and len(pending) < max(1, max_parallel)
                    and wave_deadline - loop.time() >= refill_min_seconds):
+                if run_budget is not None and not run_budget.can_afford_worker():
+                    # Do not claim (lease) work the run cannot pay for.
+                    budget_note = (
+                        f"run budget: ${run_budget.available():.2f} left above the "
+                        f"${run_budget.reserve_usd:.2f} wrap-up reserve, below one specialist "
+                        f"(~${run_budget.worker_estimate():.2f}); stopped claiming work"
+                    )
+                    refills_left = 0
+                    break
                 nxt = await refill()
                 if not nxt:
                     refills_left = 0
@@ -2674,7 +3101,28 @@ async def run_fireteam(
                     execution_progress=progress,
                 ))
 
+    if run_budget is not None and not budget_note and (
+            not run_budget.can_afford_worker()
+            or any(r.rewrite_hint == "run spend budget exhausted" for r in reports)):
+        budget_note = (
+            f"run budget: ${run_budget.available():.2f} left above the "
+            f"${run_budget.reserve_usd:.2f} wrap-up reserve; no further specialist is affordable"
+        )
+    if budget_note:
+        logger.info("Fireteam: %s", budget_note)
+        try:
+            from app.services.agent.layered_budget import request_wrapup
+            from app.services.agent.tools import current_session_id
+
+            # "spend cap" keeps the usual pre-stop verification (final_verification.py).
+            request_wrapup(current_session_id.get(), f"Spend cap reserve reached ({budget_note}); "
+                           "reporting partial coverage")
+        except Exception:
+            logger.debug("fireteam wrap-up request skipped", exc_info=True)
+
     merged = _merge_reports(mission, reports)
+    if budget_note:
+        merged += f"\n**Budget:** {budget_note}. Write the report now; do not dispatch again.\n"
 
     result = FireteamResult(
         mission=mission,
@@ -2683,6 +3131,7 @@ async def run_fireteam(
         merged_summary=merged,
         duration_seconds=(datetime.utcnow() - start).total_seconds(),
         total_tool_calls=sum(len(r.tool_calls) for r in reports),
+        budget_note=budget_note,
     )
     logger.info(
         "Fireteam complete: %d specialists, %d tool calls, %.2fs",

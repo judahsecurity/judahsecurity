@@ -63,7 +63,7 @@ def test_sync_pages_and_upserts(db, monkeypatch):
     monkeypatch.setattr(business_app_sync, "PAGE_SIZE", 2)
     calls = []
     pages = {0: [_rec(1), _rec(2, "3 - less critical")], 2: [_rec(3)]}
-    result = asyncio.run(sync_business_apps(db, 1, client=_client(pages, calls)))
+    result = asyncio.run(sync_business_apps(db, 1, client=_client(pages, calls), link_assets=False))
     db.commit()
     assert result["synced"] == 3
     assert [c["sysparm_offset"] for c in calls] == ["0", "2"]
@@ -73,7 +73,7 @@ def test_sync_pages_and_upserts(db, monkeypatch):
 
     # Re-sync updates in place instead of duplicating.
     pages = {0: [_rec(1, "2 - somewhat critical")]}
-    asyncio.run(sync_business_apps(db, 1, client=_client(pages, [])))
+    asyncio.run(sync_business_apps(db, 1, client=_client(pages, []), link_assets=False))
     db.commit()
     assert db.query(BusinessApplication).count() == 3
     assert db.query(BusinessApplication).filter_by(external_id="sys1").one().criticality_level == 2

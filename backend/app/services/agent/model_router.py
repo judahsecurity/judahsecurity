@@ -30,7 +30,7 @@ import threading
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
-from typing import Any, List, Optional
+from typing import Any, AsyncIterator, Iterator, List, Optional
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
@@ -39,8 +39,8 @@ from langchain_core.callbacks import (
     CallbackManagerForLLMRun,
 )
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage
-from langchain_core.outputs import ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, BaseMessageChunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from pydantic import ConfigDict, Field
 
 from app.core.config import settings
@@ -53,6 +53,10 @@ from app.services.agent.llm_factory import (
     DEFAULT_MODEL_BY_PROVIDER,
     build_chat_model,
     parse_model_spec,
+)
+from app.services.agent.llm_state_store import (
+    get_llm_state_store,
+    rotation_scope_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -360,21 +364,45 @@ class _ProviderBreakers:
     rediscovering the failure on its own call. Breakers are keyed by provider,
     model and a hash of the key, so one organization's bad key never affects
     another organization's chain.
+
+    State is also written to the shared LLM state store (Redis when
+    configured, see ``llm_state_store``) so a restart, or another worker
+    process, does not forget an open breaker. A key's persisted state is
+    re-read at most every ``SYNC_SECONDS``; without a store this is a no-op.
     """
 
     # Cooling-off per consecutive trip: 1 min, 5 min, then 30 min.
     LADDER = (60.0, 300.0, 1800.0)
+    SYNC_SECONDS = 10.0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._trips: dict[str, int] = {}
         self._open_until: dict[str, float] = {}
+        self._synced: dict[str, float] = {}
 
     def is_open(self, key: str) -> bool:
         if not key:
             return False
+        now = time.monotonic()
         with self._lock:
-            return self._open_until.get(key, 0.0) > time.monotonic()
+            if self._open_until.get(key, 0.0) > now:
+                return True
+            last = self._synced.get(key)
+            if last is not None and (now - last) < self.SYNC_SECONDS:
+                return False
+            self._synced[key] = now
+        persisted = get_llm_state_store().get_breaker(key)
+        if not persisted:
+            return False
+        trips, open_until_epoch = persisted
+        remaining = open_until_epoch - time.time()
+        with self._lock:
+            self._trips[key] = max(self._trips.get(key, 0), int(trips))
+            if remaining > 0:
+                self._open_until[key] = max(self._open_until.get(key, 0.0), now + remaining)
+                return True
+        return False
 
     def trip(self, key: str) -> None:
         if not key:
@@ -384,18 +412,26 @@ class _ProviderBreakers:
             self._trips[key] = trips + 1
             cool = self.LADDER[min(trips, len(self.LADDER) - 1)]
             self._open_until[key] = time.monotonic() + cool
+            self._synced[key] = time.monotonic()
+        # TTL equals the cooling-off window: the store forgets it when it closes.
+        get_llm_state_store().set_breaker(key, trips + 1, time.time() + cool, cool)
 
     def reset(self, key: str) -> None:
         if not key:
             return
         with self._lock:
+            known = key in self._trips or key in self._open_until
             self._trips.pop(key, None)
             self._open_until.pop(key, None)
+        if known:
+            get_llm_state_store().delete_breaker(key)
 
     def clear(self) -> None:
         with self._lock:
             self._trips.clear()
             self._open_until.clear()
+            self._synced.clear()
+        get_llm_state_store().clear("breaker")
 
 
 _PROVIDER_BREAKERS = _ProviderBreakers()
@@ -469,12 +505,32 @@ class _ProviderRotation:
         self._lock = threading.Lock()
         self._next: "OrderedDict[tuple, int]" = OrderedDict()
 
-    def pick(self, scope: tuple, available: List[bool]) -> Optional[int]:
-        """Return the next available pool index after this scope's cursor."""
+    def pick(
+        self, scope: tuple, available: List[bool], store_key: Optional[str] = None,
+    ) -> Optional[int]:
+        """Return the next available pool index after this scope's cursor.
+
+        With ``store_key``, a scope this process has not seen starts from the
+        persisted cursor (if any) and every pick writes the cursor back, so a
+        restart continues the A, B, A, B sequence instead of starting at A.
+        """
         n = len(available)
         if not n:
             return None
+        store = get_llm_state_store() if store_key else None
+        ttl = float(getattr(settings, "AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS", 86400) or 86400)
+        # Shared store: one atomic ticket per pick, so parallel workers in
+        # different processes alternate too (A, B, A, B across the fleet).
+        ticket = store.next_cursor(store_key, ttl) if store is not None else None
+        persisted = None
+        if ticket is None and store is not None and scope not in self._next:
+            persisted = store.get_cursor(store_key)
+        chosen: Optional[int] = None
         with self._lock:
+            if ticket is not None:
+                self._next[scope] = ticket - 1
+            elif persisted is not None and scope not in self._next:
+                self._next[scope] = persisted
             start = self._next.get(scope, 0) % n
             for step in range(n):
                 index = (start + step) % n
@@ -483,12 +539,16 @@ class _ProviderRotation:
                     self._next.move_to_end(scope)
                     while len(self._next) > self.MAX_SCOPES:
                         self._next.popitem(last=False)
-                    return index
-        return None
+                    chosen = index
+                    break
+        if chosen is not None and store is not None and ticket is None:
+            store.set_cursor(store_key, chosen + 1, ttl)
+        return chosen
 
     def clear(self) -> None:
         with self._lock:
             self._next.clear()
+        get_llm_state_store().clear("rot")
 
 
 _PROVIDER_ROTATION = _ProviderRotation()
@@ -588,7 +648,11 @@ def pick_rotation_candidate(
     if len(pool) < 2:
         return None
     available = [not _PROVIDER_BREAKERS.is_open(c.breaker_key) for c in pool]
-    index = _PROVIDER_ROTATION.pick((organization_id, scope or "", task), available)
+    index = _PROVIDER_ROTATION.pick(
+        (organization_id, scope or "", task),
+        available,
+        store_key=rotation_scope_key(organization_id, scope or "", task),
+    )
     return pool[index] if index is not None else None
 
 
@@ -650,6 +714,94 @@ def per_model_kwargs(llm, kwargs: dict) -> dict:
     return out
 
 
+# ── Mid-stream-safe failover helpers ───────────────────────────────────────
+# A streaming member may only be abandoned before any of its output reached
+# the caller. Opening events that carry no output (Anthropic's message_start,
+# an empty text/thinking block start, usage-only chunks) are held back until
+# the first content chunk, so a provider that accepts the request and then
+# errors still lands in the safe window. Idea from ARTEX llmpool.Pool.Stream
+# (github.com/BaaRai/ARTEX, llmpool/pool.go); independent implementation.
+
+_EMPTY_WHEN_BLANK_BLOCKS = {"text": "text", "thinking": "thinking", "reasoning": "reasoning"}
+
+
+def _block_has_content(block: Any) -> bool:
+    if isinstance(block, str):
+        return bool(block)
+    if not isinstance(block, dict):
+        return block is not None
+    field = _EMPTY_WHEN_BLANK_BLOCKS.get(str(block.get("type") or ""))
+    if field is not None:
+        return bool(block.get(field))
+    return True
+
+
+def stream_chunk_has_content(chunk: Any) -> bool:
+    """True once a chunk carries output the caller would see (text or a tool call)."""
+    message = getattr(chunk, "message", chunk)
+    content = getattr(message, "content", None)
+    if isinstance(content, str) and content:
+        return True
+    if isinstance(content, list) and any(_block_has_content(b) for b in content):
+        return True
+    if getattr(message, "tool_call_chunks", None) or getattr(message, "tool_calls", None):
+        return True
+    extra = getattr(message, "additional_kwargs", None) or {}
+    return bool(extra.get("function_call") or extra.get("tool_calls"))
+
+
+def _overrides(llm: Any, name: str) -> bool:
+    return getattr(type(llm), name, None) is not getattr(BaseChatModel, name)
+
+
+def _as_message_chunk(message: BaseMessage) -> BaseMessageChunk:
+    if isinstance(message, BaseMessageChunk):
+        return message
+    if isinstance(message, AIMessage):
+        return AIMessageChunk(
+            content=message.content,
+            additional_kwargs=dict(message.additional_kwargs or {}),
+            response_metadata=dict(message.response_metadata or {}),
+            tool_calls=list(message.tool_calls or []),
+            usage_metadata=message.usage_metadata,
+            id=message.id,
+        )
+    return AIMessageChunk(content=message.content, id=getattr(message, "id", None))
+
+
+def _result_chunks(result: ChatResult) -> Iterator[ChatGenerationChunk]:
+    for generation in result.generations:
+        yield ChatGenerationChunk(
+            message=_as_message_chunk(generation.message),
+            generation_info=generation.generation_info,
+        )
+
+
+def _member_stream(llm: Any, messages, stop, kwargs: dict) -> Iterator[ChatGenerationChunk]:
+    """Stream one chain member; a member without streaming yields one chunk.
+
+    ``run_manager`` is not passed down: the outer ``stream()`` already reports
+    each chunk this wrapper yields, so passing it would double every token.
+    """
+    if _overrides(llm, "_stream") and getattr(llm, "disable_streaming", False) is not True:
+        yield from llm._stream(messages, stop=stop, run_manager=None, **kwargs)
+        return
+    yield from _result_chunks(llm._generate(messages, stop=stop, run_manager=None, **kwargs))
+
+
+async def _amember_stream(llm: Any, messages, stop, kwargs: dict) -> AsyncIterator[ChatGenerationChunk]:
+    streams = (_overrides(llm, "_astream") or _overrides(llm, "_stream")) and (
+        getattr(llm, "disable_streaming", False) is not True
+    )
+    if streams:
+        async for chunk in llm._astream(messages, stop=stop, run_manager=None, **kwargs):
+            yield chunk
+        return
+    result = await llm._agenerate(messages, stop=stop, run_manager=None, **kwargs)
+    for chunk in _result_chunks(result):
+        yield chunk
+
+
 class ResilientFallbackChatModel(BaseChatModel):
     """Try ``primary``, then each ``fallbacks`` entry on credit/quota/auth errors.
 
@@ -658,6 +810,12 @@ class ResilientFallbackChatModel(BaseChatModel):
 
     If no fallbacks were attached at construction time (Ollama was still starting),
     we re-probe and lazily attach Ollama on the first credit/auth failure.
+
+    ``stream``/``astream`` fail over the same way, but only before any output
+    reached the caller: opening events without content are held until the
+    first content chunk. Once text or a tool call has been yielded, a failure
+    is raised as-is rather than splicing a second provider's answer onto the
+    first. ``invoke`` is atomic and keeps the full chain.
     """
 
     primary: Any = Field(exclude=True)
@@ -860,6 +1018,177 @@ class ResilientFallbackChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         return await self._run_chain_async(messages, stop, run_manager, **kwargs)
+
+    # ── Streaming ─────────────────────────────────────────────────────────
+    def _should_stream(self, *, async_api: bool, run_manager=None, **kwargs: Any) -> bool:
+        """Stream only for explicit ``stream``/``astream`` calls.
+
+        ``invoke`` keeps the atomic ``_generate`` path (full failover) even when
+        a streaming callback handler is attached.
+        """
+        if not kwargs.get("stream"):
+            return False
+        return super()._should_stream(async_api=async_api, run_manager=run_manager, **kwargs)
+
+    def _should_use_protocol_streaming(self, *, async_api: bool, run_manager=None, **kwargs: Any) -> bool:
+        return False
+
+    def _stream_failure(
+        self,
+        exc: BaseException,
+        *,
+        pos: int,
+        order: List[int],
+        index: int,
+        chain_len: int,
+        labels: List[str],
+        keys: List[str],
+        attempted_lazy: bool,
+    ) -> str:
+        """Decide what to do after a member failed before emitting output.
+
+        Returns "next" (try the next member), "restart" (Ollama was attached
+        lazily; rebuild the order) or "raise".
+        """
+        if not is_llm_credit_or_quota_error(exc):
+            return "raise"
+        _PROVIDER_BREAKERS.trip(keys[index])
+        if pos >= len(order) - 1:
+            if not attempted_lazy:
+                self._ensure_lazy_ollama()
+                if len(self._chain()) > chain_len:
+                    note_llm_degraded(
+                        _customer_friendly_degrade_message(labels[index], self._labels()[-1])
+                    )
+                    return "restart"
+            return "raise"
+        next_label = labels[order[pos + 1]]
+        logger.warning(
+            "LLM provider %s failed before streaming output (%s); continuing with %s",
+            labels[index], exc, next_label,
+        )
+        note_llm_degraded(_customer_friendly_degrade_message(labels[index], next_label))
+        return "next"
+
+    def _mid_stream_failure(self, exc: BaseException, label: str, key: str) -> None:
+        """Output already reached the caller: record the failure, never splice."""
+        if is_llm_credit_or_quota_error(exc):
+            _PROVIDER_BREAKERS.trip(key)
+        logger.warning(
+            "LLM provider %s failed mid-stream after output was delivered (%s); "
+            "not failing over so another provider's output is not spliced in",
+            label, exc,
+        )
+
+    def _stream(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        last_exc: Optional[BaseException] = None
+        attempted_lazy = False
+        while True:
+            chain = self._chain()
+            labels = self._labels()
+            keys = self._breaker_keys()
+            order = self._eligible()
+            restart = False
+            for pos, i in enumerate(order):
+                llm = chain[i]
+                held: List[ChatGenerationChunk] = []
+                emitted = False
+                try:
+                    for chunk in _member_stream(
+                        llm, adapt_messages(llm, messages), stop, per_model_kwargs(llm, kwargs),
+                    ):
+                        if not emitted and not stream_chunk_has_content(chunk):
+                            held.append(chunk)
+                            continue
+                        if not emitted:
+                            emitted = True
+                            yield from held
+                            held = []
+                        yield chunk
+                except Exception as exc:
+                    if emitted:
+                        self._mid_stream_failure(exc, labels[i], keys[i])
+                        raise
+                    last_exc = exc
+                    action = self._stream_failure(
+                        exc, pos=pos, order=order, index=i, chain_len=len(chain),
+                        labels=labels, keys=keys, attempted_lazy=attempted_lazy,
+                    )
+                    if action == "raise":
+                        raise
+                    if action == "restart":
+                        attempted_lazy = restart = True
+                        break
+                    continue
+                yield from held
+                _PROVIDER_BREAKERS.reset(keys[i])
+                return
+            if not restart:
+                break
+        assert last_exc is not None
+        raise last_exc
+
+    async def _astream(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        last_exc: Optional[BaseException] = None
+        attempted_lazy = False
+        while True:
+            chain = self._chain()
+            labels = self._labels()
+            keys = self._breaker_keys()
+            order = self._eligible()
+            restart = False
+            for pos, i in enumerate(order):
+                llm = chain[i]
+                held: List[ChatGenerationChunk] = []
+                emitted = False
+                try:
+                    async for chunk in _amember_stream(
+                        llm, adapt_messages(llm, messages), stop, per_model_kwargs(llm, kwargs),
+                    ):
+                        if not emitted and not stream_chunk_has_content(chunk):
+                            held.append(chunk)
+                            continue
+                        if not emitted:
+                            emitted = True
+                            for pending in held:
+                                yield pending
+                            held = []
+                        yield chunk
+                except Exception as exc:
+                    if emitted:
+                        self._mid_stream_failure(exc, labels[i], keys[i])
+                        raise
+                    last_exc = exc
+                    action = self._stream_failure(
+                        exc, pos=pos, order=order, index=i, chain_len=len(chain),
+                        labels=labels, keys=keys, attempted_lazy=attempted_lazy,
+                    )
+                    if action == "raise":
+                        raise
+                    if action == "restart":
+                        attempted_lazy = restart = True
+                        break
+                    continue
+                for pending in held:
+                    yield pending
+                _PROVIDER_BREAKERS.reset(keys[i])
+                return
+            if not restart:
+                break
+        assert last_exc is not None
+        raise last_exc
 
 
 # Back-compat alias for earlier import sites.

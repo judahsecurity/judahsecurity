@@ -437,12 +437,12 @@ export default function DashboardPage() {
       href: '/assets',
     },
     {
-      title: 'Findings',
+      title: 'Vulnerabilities',
       value: stats?.total_vulnerabilities || 0,
       icon: Shield,
       color: 'text-red-500',
       bgColor: 'bg-red-500/10',
-      href: '/findings',
+      href: '/vulnerabilities',
     },
     {
       title: 'Critical Issues',
@@ -450,7 +450,7 @@ export default function DashboardPage() {
       icon: AlertTriangle,
       color: 'text-red-600',
       bgColor: 'bg-red-600/10',
-      href: '/findings?severity=critical',
+      href: '/vulnerabilities?severity=critical',
     },
     {
       title: 'Organizations',
@@ -576,8 +576,8 @@ export default function DashboardPage() {
                     )}
                     <div className="flex items-center justify-between gap-3">
                       <p className="text-sm font-medium">Largest score drivers</p>
-                      <Link href="/findings" className="text-xs text-primary hover:underline">
-                        View findings
+                      <Link href="/vulnerabilities" className="text-xs text-primary hover:underline">
+                        View vulnerabilities
                       </Link>
                     </div>
                     {postureGrade.top_drivers.length > 0 ? (
@@ -585,7 +585,7 @@ export default function DashboardPage() {
                         {postureGrade.top_drivers.map((driver) => (
                           <Link
                             key={driver.finding_id}
-                            href="/findings"
+                            href={`/vulnerabilities?id=${driver.finding_id}`}
                             className="flex items-center justify-between gap-3 rounded-lg bg-muted/50 p-3 hover:bg-muted transition-colors"
                           >
                             <div className="min-w-0">
@@ -642,7 +642,7 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-3">
-              <CardTitle className="text-lg">Findings Breakdown</CardTitle>
+              <CardTitle className="text-lg">Vulnerabilities Breakdown</CardTitle>
               <div className="flex items-center gap-2">
                 <Select
                   value={findingsGroupBy}
@@ -710,8 +710,8 @@ export default function DashboardPage() {
 
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle className="text-lg">Recent Findings</CardTitle>
-              <Link href="/findings">
+              <CardTitle className="text-lg">Recent Vulnerabilities</CardTitle>
+              <Link href="/vulnerabilities">
                 <Button variant="ghost" size="sm">
                   View All <ArrowRight className="ml-2 h-4 w-4" />
                 </Button>
@@ -721,7 +721,7 @@ export default function DashboardPage() {
               <div className="space-y-3">
                 {recentVulns.length === 0 ? (
                   <p className="text-muted-foreground text-sm text-center py-8">
-                    No findings found. Run a scan to discover issues.
+                    No vulnerabilities found. Run a scan to discover issues.
                   </p>
                 ) : (
                   recentVulns.slice(0, 5).map((vuln: any, index: number) => (
@@ -776,9 +776,9 @@ export default function DashboardPage() {
                 )}
               </p>
             </div>
-            <Link href="/findings">
+            <Link href="/vulnerabilities">
               <Button variant="ghost" size="sm">
-                Open Findings <ArrowRight className="ml-2 h-4 w-4" />
+                Open Vulnerabilities <ArrowRight className="ml-2 h-4 w-4" />
               </Button>
             </Link>
           </CardHeader>
@@ -800,7 +800,7 @@ export default function DashboardPage() {
                 {delphiPriorities.slice(0, 8).map((p) => (
                   <Link
                     key={p.vulnerability_id}
-                    href={`/findings`}
+                    href={`/vulnerabilities`}
                     className="flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/40 hover:bg-muted transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -883,7 +883,7 @@ export default function DashboardPage() {
                 <div className="p-4 bg-muted/50 rounded-lg">
                   <div className="flex items-center gap-2 mb-1">
                     <AlertCircle className="h-4 w-4 text-orange-500" />
-                    <span className="text-sm text-muted-foreground">New Findings</span>
+                    <span className="text-sm text-muted-foreground">New Vulnerabilities</span>
                   </div>
                   <p className="text-2xl font-bold">{remediationStats?.new_findings || 0}</p>
                 </div>

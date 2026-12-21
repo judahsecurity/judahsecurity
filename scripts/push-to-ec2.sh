@@ -39,6 +39,19 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+# docker compose with the optional Ghidra overlay when .env configures it (both
+# GHIDRA_RUNNER_TOKEN and a 64-hex GHIDRA_SHA256) and the checkout has the file.
+# Evaluated per call so a rollback to an older revision uses that revision's files.
+dc() {
+  local files=(-f docker-compose.yml)
+  if [ -f docker-compose.ghidra.yml ] \
+    && grep -Eq '^GHIDRA_RUNNER_TOKEN=.+' .env 2>/dev/null \
+    && grep -Eq '^GHIDRA_SHA256=[0-9a-fA-F]{64}$' .env 2>/dev/null; then
+    files+=(-f docker-compose.ghidra.yml)
+  fi
+  sudo docker compose "${files[@]}" "$@"
+}
+
 previous_ref="$(git rev-parse HEAD)"
 previous_branch="$(git branch --show-current)"
 deployment_started=0
@@ -52,15 +65,15 @@ rollback() {
   echo "Deployment failed; restoring $previous_ref" >&2
   git switch "$previous_branch"
   git reset --hard "$previous_ref"
-  mapfile -t available < <(sudo docker compose config --services)
+  mapfile -t available < <(dc config --services)
   build_services=()
   run_services=()
-  for service in backend scanner intel-refresher severity-worker frontend aegis-oracle probe-egress probe-runner; do
+  for service in backend scanner intel-refresher severity-worker frontend aegis-oracle probe-egress probe-runner ghidra-runner; do
     if printf '%s\n' "${available[@]}" | grep -qx "$service"; then
       build_services+=("$service")
     fi
   done
-  for service in probe-egress probe-runner oast-worker backend scanner scheduler autonomy-worker intel-refresher severity-worker frontend aegis-oracle neo4j nginx; do
+  for service in probe-egress probe-runner oast-worker backend scanner scheduler autonomy-worker intel-refresher severity-worker frontend aegis-oracle neo4j nginx ghidra-runner; do
     if printf '%s\n' "${available[@]}" | grep -qx "$service"; then
       run_services+=("$service")
     fi
@@ -68,13 +81,13 @@ rollback() {
   if ! printf '%s\n' "${available[@]}" | grep -qx severity-worker; then
     sudo docker rm -f asm_severity_worker 2>/dev/null || true
   fi
-  sudo docker compose build "${build_services[@]}"
-  sudo docker compose up -d "${run_services[@]}"
+  dc build "${build_services[@]}"
+  dc up -d "${run_services[@]}"
   # Nginx resolves Compose service names when its configuration is loaded.
   # Reload it after upstream containers are replaced so it does not retain a
   # stale backend/frontend address during rollback.
   if printf '%s\n' "${available[@]}" | grep -qx nginx; then
-    sudo docker compose restart nginx
+    dc restart nginx
   fi
   if sudo systemctl list-unit-files asm-interceptor-worker.service --no-legend 2>/dev/null | grep -q asm-interceptor-worker; then
     sudo systemctl restart asm-interceptor-browser.service asm-interceptor-worker.service
@@ -107,7 +120,7 @@ ensure_secret AGENT_PROBE_RUNNER_TOKEN
 ensure_secret PROBE_RUNNER_TOKEN
 
 echo "[2/7] Validating Compose"
-sudo docker compose config --quiet
+dc config --quiet
 
 echo "[3/7] Backing up Postgres"
 mkdir -p backups
@@ -117,13 +130,18 @@ find backups -type f -name 'pre-deploy-*.sql.gz' -mtime +14 -delete
 
 echo "[4/7] Building images"
 # scanner, scheduler and autonomy-worker share SCANNER_IMAGE; build it once.
-sudo docker compose build backend scanner intel-refresher severity-worker frontend aegis-oracle probe-egress probe-runner
+optional_services=()
+if grep -qx ghidra-runner <<<"$(dc config --services)"; then
+  optional_services+=(ghidra-runner)
+  echo "Ghidra overlay enabled"
+fi
+dc build backend scanner intel-refresher severity-worker frontend aegis-oracle probe-egress probe-runner "${optional_services[@]}"
 
 echo "[5/7] Starting services"
-sudo docker compose stop autonomy-worker
-sudo docker compose up -d probe-egress probe-runner oast-worker backend scanner scheduler intel-refresher severity-worker frontend aegis-oracle neo4j nginx
+dc stop autonomy-worker
+dc up -d probe-egress probe-runner oast-worker backend scanner scheduler intel-refresher severity-worker frontend aegis-oracle neo4j nginx "${optional_services[@]}"
 # Re-resolve backend and frontend service names after Compose recreates them.
-sudo docker compose restart nginx
+dc restart nginx
 
 echo "[6/7] Running additive migrations"
 sudo docker exec -e PYTHONPATH=/app asm_backend python /app/scripts/apply_agent_ledger_migration.py
@@ -133,7 +151,7 @@ sudo docker exec asm_backend python scripts/migrate_commoncrawl_enum.py
 # Strip NUL characters from finding metadata; a single \u0000 stalls every
 # JSON query on Postgres 15 (it blocked the severity worker). Idempotent.
 sudo docker exec asm_backend python scripts/scrub_nul_metadata.py
-sudo docker compose up -d autonomy-worker
+dc up -d autonomy-worker
 
 # A host Interceptor worker imports the checked-out backend package. Restart it
 # after the checkout changes so its runtime contract matches the API revision.
@@ -142,7 +160,7 @@ if sudo systemctl list-unit-files asm-interceptor-worker.service --no-legend 2>/
 fi
 
 echo "[7/7] Running production gates"
-if ! sudo docker compose ps --status running --services | grep -qx autonomy-worker; then
+if ! dc ps --status running --services | grep -qx autonomy-worker; then
   echo "Autonomy worker did not start after the database migration" >&2
   exit 1
 fi
@@ -171,7 +189,7 @@ if sudo systemctl list-unit-files asm-interceptor-worker.service --no-legend 2>/
     sleep 2
   done
 fi
-unhealthy="$(sudo docker compose ps --format json | python3 -c '
+unhealthy="$(dc ps --format json | python3 -c '
 import json, sys
 bad=[]
 for line in sys.stdin:
