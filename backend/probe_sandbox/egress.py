@@ -56,6 +56,10 @@ ALLOW_PRIVATE = os.environ.get("PROBE_ALLOW_PRIVATE_TARGETS", "").lower() in ("1
 # Lab only: accept self-signed or mismatched upstream certificates.
 UPSTREAM_VERIFY = os.environ.get("PROBE_UPSTREAM_VERIFY_TLS", "true").lower() not in ("0", "false", "no")
 MAX_REQUESTS_PER_JOB = int(os.environ.get("PROBE_MAX_REQUESTS_PER_JOB", "300"))
+# Scanner jobs (the backend's AGENT_SCANNER_SANDBOX: nuclei, ffuf, ...) send
+# far more requests and run longer than a probe script.
+MAX_SCANNER_REQUESTS = int(os.environ.get("PROBE_MAX_SCANNER_REQUESTS", "5000"))
+MAX_SCANNER_TIMEOUT = float(os.environ.get("PROBE_MAX_SCANNER_TIMEOUT", "600"))
 SOCKS_PORT = int(os.environ.get("PROBE_SOCKS_PORT", "1080"))
 # Raw TCP connections (port scans) per job, logged but counted separately.
 MAX_TCP_PER_JOB = int(os.environ.get("PROBE_MAX_TCP_PER_JOB", "4000"))
@@ -755,7 +759,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         entry = {"method": self.command, "host": _norm_host(host), "port": port,
                  "at": round(time.time(), 3)}
         with _jobs_lock:
-            over = len(job["log"]) >= MAX_REQUESTS_PER_JOB
+            over = len(job["log"]) >= job.get("log_cap", MAX_REQUESTS_PER_JOB)
             job["log"].append(entry)
         if over:
             entry.update(allowed=False, reason="request budget exhausted")
@@ -1149,9 +1153,11 @@ class RelayHandler(BaseHTTPRequestHandler):
             policy = parse_method_policy(req.get("method_policy"))
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
+            scanner = bool(req.get("scanner")) and bool(command)
+            per_job = MAX_SCANNER_REQUESTS if scanner else MAX_REQUESTS_PER_JOB
             max_requests = req.get("max_requests")
-            max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
-                            else max(0, min(int(max_requests), MAX_REQUESTS_PER_JOB)))
+            max_requests = (per_job if max_requests is None
+                            else max(0, min(int(max_requests), per_job)))
             # A hunt task's persistent workspace (validated again by the runner).
             workspace = str(req.get("workspace") or "")
             if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
@@ -1159,7 +1165,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             pacer = parse_pacing(req.get("egress_pacing"))
             replay = parse_replay_cache(req.get("replay_cache"))
             browser = bool(req.get("browser")) and not command
-            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
+            ceiling = (MAX_SCANNER_TIMEOUT if scanner
+                       else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
@@ -1171,7 +1178,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
                "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer,
-               "replay": replay, "replayed": 0}
+               "replay": replay, "replayed": 0, "log_cap": per_job}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -1179,7 +1186,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
-                workspace=workspace, browser=browser,
+                workspace=workspace, browser=browser, scanner=scanner,
             ), job)
         finally:
             with _jobs_lock:
@@ -1217,10 +1224,11 @@ def run_with_crash_retry(run, job: dict) -> dict:
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
-                   browser: bool = False) -> dict:
+                   browser: bool = False, scanner: bool = False) -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
-                          "workspace": workspace, "browser": browser}).encode()
+                          "workspace": workspace, "browser": browser,
+                          "scanner": scanner}).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},

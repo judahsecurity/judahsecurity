@@ -160,6 +160,8 @@ services:
       # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
       - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
+      # Scanners in probe-runner during agent runs: off | prefer | isolated.
+      - AGENT_SCANNER_SANDBOX=${AGENT_SCANNER_SANDBOX:-off}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
       - AGENT_PROBE_RUNNER_FINGERPRINT=${AGENT_PROBE_RUNNER_FINGERPRINT:-}
       - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
@@ -384,6 +386,8 @@ services:
       - PROBE_RUNNER_TOKEN=${PROBE_RUNNER_TOKEN:-}
       - PROBE_RUNNER_URL=http://probe-runner:8000
       - PROBE_PROXY_HOST=probe-egress
+      - PROBE_MAX_SCANNER_REQUESTS=${PROBE_MAX_SCANNER_REQUESTS:-5000}
+      - PROBE_MAX_SCANNER_TIMEOUT=${PROBE_MAX_SCANNER_TIMEOUT:-600}
     networks:
       - asm_network
       - probe_net
@@ -415,6 +419,7 @@ services:
     environment:
       - PROBE_RUNNER_TOKEN=${PROBE_RUNNER_TOKEN:-}
       - PROBE_MAX_BROWSER_JOBS=${PROBE_MAX_BROWSER_JOBS:-1}
+      - PROBE_MAX_SCANNER_TIMEOUT=${PROBE_MAX_SCANNER_TIMEOUT:-600}
       # Recorded in each job's provenance receipt as the toolbox the job ran
       # against. Set to the pinned image digest in production.
       - PROBE_IMAGE_REF=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
@@ -624,6 +629,8 @@ services:
       # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
       - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
+      # Scanners in probe-runner during agent runs: off | prefer | isolated.
+      - AGENT_SCANNER_SANDBOX=${AGENT_SCANNER_SANDBOX:-off}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
       - AGENT_PROBE_RUNNER_FINGERPRINT=${AGENT_PROBE_RUNNER_FINGERPRINT:-}
       - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}

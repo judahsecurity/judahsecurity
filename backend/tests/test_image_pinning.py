@@ -16,6 +16,7 @@ ARCH_VALUES = {
     "FX_ARCH": ("x86_64", "aarch64"), "GL_ARCH": ("x64", "arm64"),
     "KR_ARCH": ("amd64", "arm64"), "TH_ARCH": ("amd64", "arm64"),
     "TV_ARCH": ("64bit", "ARM64"), "DARCH": ("x86_64", "aarch64"),
+    "FFUF_ARCH": ("amd64", "arm64"),
 }
 # Releases with no build for one architecture: the Dockerfile skips them there.
 MISSING_ARCH = {"naabu_2.3.3_linux_arm64.zip"}
@@ -74,7 +75,8 @@ def test_compose_pulls_only_pinned_images():
 def test_every_verified_download_has_checksums_for_both_architectures():
     known = _checksums()
     seen = 0
-    for path in (BACKEND / "Dockerfile", BACKEND / "Dockerfile.scanner"):
+    for path in (BACKEND / "Dockerfile", BACKEND / "Dockerfile.scanner",
+                 BACKEND / "probe_sandbox" / "Dockerfile"):
         text = path.read_text()
         args = _args(text)
         for match in re.finditer(r'fetch-verified\s+\\?\s*"([^"]+)"\s+\\?\s*(\S+)(?:\s+"([^"]+)")?',
@@ -88,7 +90,8 @@ def test_every_verified_download_has_checksums_for_both_architectures():
 
 
 def test_no_unverified_fetches_remain():
-    for path in (BACKEND / "Dockerfile", BACKEND / "Dockerfile.scanner"):
+    for path in (BACKEND / "Dockerfile", BACKEND / "Dockerfile.scanner",
+                 BACKEND / "probe_sandbox" / "Dockerfile"):
         text = path.read_text()
         assert not re.search(r"\|\s*sh\b", text), f"{path.name}: piped install script"
         assert not re.search(r"(?:curl|wget)[^\n]*github\.com/[^\n]*releases/download", text), \

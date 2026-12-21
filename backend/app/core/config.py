@@ -492,6 +492,16 @@ class Settings(BaseSettings):
     # the ARTEX + DeepSeek V4 run. Applied where the provider takes a switch
     # (DeepSeek V4); "provider" sends nothing.
     AGENT_MODEL_THINKING: str = "off"
+    # Run target-facing scanners (nuclei, httpx, katana, ffuf, sqlmap, nmap,
+    # naabu) in probe-runner during agent runs, so their only way out is
+    # probe-egress (scanner_sandbox.py, after ARTEX's per-task worker):
+    # off | prefer (fall back to the backend when a command cannot be
+    # sandboxed) | isolated (refuse it instead).
+    AGENT_SCANNER_SANDBOX: str = "off"
+    AGENT_SCANNER_SANDBOX_TIMEOUT: float = 600.0
+    # Requests reserved per scanner job from the run's ceiling; unused ones
+    # are refunded. probe-egress caps a job at PROBE_MAX_SCANNER_REQUESTS.
+    AGENT_SCANNER_SANDBOX_REQUESTS: int = 2000
     AGENT_EGRESS_AUDIT_MAX: int = 20000
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets

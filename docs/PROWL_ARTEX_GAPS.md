@@ -445,7 +445,7 @@ with Prowl:
 | # | ARTEX | Prowl | State |
 |---|---|---|---|
 | A1 | Task goals from a template; the task is done when every goal is met by proof | One objective sentence restated in prompts | **done**: `run_goals.py` |
-| A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | open |
+| A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | **built, off by default**: `AGENT_SCANNER_SANDBOX` |
 | A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | **done**: `egress_audit.py` |
 | A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | open |
 | A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | **done** for images and downloads; pip/npm installs open |
@@ -535,3 +535,38 @@ with Prowl:
   - apt packages are not pinned.
   - Images were not built end to end here: the sandbox can't reach the Debian mirror. The
     checksum helper was run against real downloads (match, mismatch, missing entry).
+
+### A2: scanners in probe-runner (`backend/app/services/agent/scanner_sandbox.py`)
+
+- With `AGENT_SCANNER_SANDBOX` on, during an agent run `MCPServer._run_command` sends nuclei,
+  httpx, katana, ffuf, sqlmap, nmap and naabu to probe-runner as a shell job through the
+  sandbox_shell relay. Those jobs sit on `probe_net` (no route out) and exit only through
+  probe-egress. Scope, method policy, the request ceiling, pacing, exchange recording, the
+  write ledger and the egress audit all apply.
+- Each HTTP tool gets its own proxy flag pointing at the job's `$HTTPS_PROXY`, and any
+  proxy flag the agent passed is dropped. nmap runs as `proxychains4 nmap -sT -Pn` and naabu
+  as `-s c`. nuclei uses the image's templates (`-ud /opt/nuclei-templates -duc`).
+- Modes:
+  - `off` (default): unchanged.
+  - `prefer`: sandbox what can be sandboxed. A command with a local file argument (other than
+    `/opt/wordlists`), a raw-packet scan type, no scope or no runner runs in the backend as
+    before, and is logged.
+  - `isolated`: inside an agent run, refuse every target-facing tool that cannot be sandboxed:
+    the toolbox, plus every tool in `SCANNER_PROXY_FLAGS` and `RAW_TCP_RATE_FLAGS`. That
+    includes dalfox, nikto, wpscan, masscan and hydra, which the runner does not carry yet.
+    Every `execute_browser` session, scoped or not, launches through the run's forward
+    proxy, or is refused when there is none.
+- Scanner jobs get their own limits: probe-egress `PROBE_MAX_SCANNER_REQUESTS` (5000) and
+  `PROBE_MAX_SCANNER_TIMEOUT` (600 s) in probe-egress and probe-runner. The backend reserves
+  `AGENT_SCANNER_SANDBOX_REQUESTS` (2000) per job from the run ceiling and refunds what is
+  unused. A script job cannot claim scanner limits.
+- The runner image now carries nuclei 3.7.0, httpx 1.8.1, katana 1.4.0 and naabu 2.4.0, each
+  checksummed, plus nuclei-templates v10.5.4 at a fixed commit, beside ffuf, nmap and sqlmap.
+- Not done:
+  - The default is `off` until the runner image is built and a run is checked end to end.
+    The sandbox here cannot reach the Debian mirror to build it.
+  - Scanners that write output files the backend parses fall back (`prefer`) or are refused
+    (`isolated`). Each needs its wrapper changed to read stdout.
+  - `execute_deep_crawl` is not routed.
+  - Recon tools that need public DNS or third-party APIs (subfinder, dnsx, amass, gau) stay
+    in the backend by design.
