@@ -13289,6 +13289,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             from app.services.agent.fireteam_service import _run_specialist, get_specialist
 
             pending_before = set(_pending_ids())
+            brain_before = getattr(self, "_engagement_brain", None) or {}
+            all_before = {str(c.get("id")) for c in (brain_before.get("candidates") or [])
+                          if isinstance(c, dict) and c.get("id")}
 
             profile = get_specialist(intent.specialist)
             if profile is None:
@@ -13333,8 +13336,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 verify_scheduled.update(fresh)
                 if fresh:
                     verify_tasks.append(asyncio.create_task(_verify_inline(fresh)))
+            brain_after_worker = getattr(self, "_engagement_brain", None) or {}
+            submitted = [str(c.get("id")) for c in (brain_after_worker.get("candidates") or [])
+                         if isinstance(c, dict) and c.get("id")
+                         and str(c.get("id")) not in all_before]
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
+                    # Candidates this task's worker submitted (exploration graph).
+                    "candidates": submitted,
                     "key_findings": list(getattr(report, "key_findings", []) or []),
                     "facts": list(getattr(report, "facts", []) or []),
                     "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
@@ -13454,6 +13463,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
+            from app.services.agent import exploration_graph
+
+            # Goal -> task -> fact -> finding lineage of this hunt (ARTEX graph).
+            brain_after["exploration"] = exploration_graph.merge_hunt(
+                brain_after.get("exploration"), hunt_nonce,
+                [f.brief() for f in engine.facts], [i.brief() for i in engine.intents])
             from app.services.agent.engagement_brain import count_gate_event
 
             count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))

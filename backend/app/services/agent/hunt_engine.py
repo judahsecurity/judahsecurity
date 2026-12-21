@@ -87,6 +87,7 @@ Rules:
   {next_id}, so a chain can be sent in one round. Independent inputs run in parallel.
 - Run goals marked [x] are proven: spend tasks on the open ones. Code closes a goal when
   the verifier confirms a finding with recorded evidence; you cannot close one.
+- Name the open run goal each task serves in "goal" (e.g. "G2"), or "" if none.
 - At most {max_intents} new tasks. Zero tasks is valid when every direction is covered or
   the next step waits on a running task. Set "done": true only when the remaining facts
   are exhausted.
@@ -101,7 +102,7 @@ Return ONLY JSON:
 {{"done": false, "cancel": [], "steer": [], "todo": [{{"step": str, "done": false}}],
   "intents": [{{"title": str, "specialist": str, "target": "in-scope URL", "parameter": str,
   "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": "",
-  "after": ""}}]}}
+  "after": "", "goal": ""}}]}}
 
 Facts (id, summary, confidence, negative, source, from_task):
 {facts}
@@ -175,6 +176,8 @@ class Intent:
     after: str = ""            # a task that must yield a positive fact first (chains)
     steering: List[str] = field(default_factory=list)   # planner notes not yet read
     steered: int = 0           # notes delivered to the worker
+    goal: str = ""             # run goal (run_goals.py) the task serves
+    candidates: List[str] = field(default_factory=list)  # finding candidates it submitted
 
     def take_steering(self) -> List[str]:
         """Pending planner notes for the running worker (each read once)."""
@@ -202,6 +205,10 @@ class Intent:
             row["verdict"] = self.verdict
         if self.summary:
             row["result"] = self.summary[:300]
+        if self.goal:
+            row["goal"] = self.goal
+        if self.candidates:
+            row["candidates"] = list(self.candidates)[:12]
         return row
 
 
@@ -790,6 +797,9 @@ class HuntEngine:
                 status=str(row["status"]), verdict=str(row.get("verdict") or ""),
                 summary=str(row.get("result") or "")[:300],
                 yields=[ids[y] for y in row.get("yields") or [] if y in ids],
+                parents=[ids[p] for p in row.get("parents") or [] if p in ids],
+                goal=str(row.get("goal") or ""),
+                candidates=[str(c) for c in row.get("candidates") or []][:12],
                 # Every earlier fact predates this hunt: a retry needs a new one.
                 fact_seq=len(self.facts)))
         self.todo = [dict(t) for t in prior.get("todo") or []
@@ -887,6 +897,12 @@ class HuntEngine:
             rejected=self._rejected_view(), goals=self._goals_view(),
         )
 
+    def _goal_id(self, value: Any) -> str:
+        """A goal id the run actually has; anything else is dropped, not refused."""
+        wanted = str(value or "").strip().upper()
+        goals = ((self.goal_state.get("progress") or {}).get("goals") or [])
+        return wanted if any(str(g.get("id") or "").upper() == wanted for g in goals) else ""
+
     def _poll_goals(self) -> Dict[str, Any]:
         if self._goals is None:
             return {}
@@ -953,7 +969,7 @@ class HuntEngine:
         intent = Intent(id=f"T{len(self.intents) + 1}", title=title, specialist=specialist,
                         target=target, parameter=parameter, objective=objective,
                         round=self.rounds, parents=parents, differs_by=differs_by,
-                        fact_seq=len(self.facts))
+                        fact_seq=len(self.facts), goal=self._goal_id(row.get("goal")))
         same = [i for i in self.prior_routes + self.intents if i.key() == intent.key()]
         if any(i.status in ("waiting", "queued", "running") for i in same):
             self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
@@ -1239,6 +1255,7 @@ class HuntEngine:
             intent.verdict = str(report.get("verdict") or "")
             intent.summary = str(report.get("summary") or "")
             intent.key_findings = [str(x) for x in report.get("key_findings") or []][:8]
+            intent.candidates = [str(x) for x in report.get("candidates") or [] if str(x)][:12]
             self._record_worker_facts(intent, report)
         except asyncio.CancelledError:
             intent.status = "cancelled"

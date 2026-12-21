@@ -447,7 +447,7 @@ with Prowl:
 | A1 | Task goals from a template; the task is done when every goal is met by proof | One objective sentence restated in prompts | **done**: `run_goals.py` |
 | A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | **built, off by default**: `AGENT_SCANNER_SANDBOX` |
 | A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | **done**: `egress_audit.py` |
-| A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | open |
+| A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | **done**: `exploration_graph.py` |
 | A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | **done** for images and downloads; pip/npm installs open |
 | A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | **done**: `AGENT_MODEL_THINKING` |
 
@@ -570,3 +570,19 @@ with Prowl:
   - `execute_deep_crawl` is not routed.
   - Recon tools that need public DNS or third-party APIs (subfinder, dnsx, amass, gau) stay
     in the backend by design.
+
+### A4: exploration graph (`backend/app/services/agent/exploration_graph.py`)
+
+- Nodes: goals, hunt tasks, facts, findings and assets. Edges: goal -spawns-> task, fact
+  -spawns-> task, task -yields-> fact, task -yields-> finding, finding -proves-> goal, finding
+  -touches-> asset.
+- The planner now names the open run goal each task serves (`"goal"`). Unknown ids are
+  dropped, not refused. Each task records the candidates its worker submitted. Routes carried
+  into a later hunt keep their parent facts, goal and candidates.
+- After each hunt its tasks and facts are merged into `engagement_brain["exploration"]`.
+  Facts are keyed by content, so one fact carried across hunts stays one node. Goals and
+  findings are read live from the brain when the graph is built, and edges whose ends are
+  gone are dropped.
+- The run export carries the graph and a summary (counts by node and edge type; for each
+  goal, how many tasks it spawned and which finding proved it).
+- Not done: a UI view, and links from fireteam (non-hunt) work into the graph.

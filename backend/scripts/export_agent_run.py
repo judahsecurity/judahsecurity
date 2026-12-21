@@ -207,6 +207,13 @@ def _gate_summary(brain: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _exploration(brain: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.agent import exploration_graph
+
+    graph = exploration_graph.build(brain)
+    return {"summary": exploration_graph.summary(graph), "graph": graph}
+
+
 def _egress_summary(actions: list) -> Dict[str, Any]:
     from app.services.agent import egress_audit
 
@@ -327,6 +334,8 @@ def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -
         "egress": _egress_summary(actions),
         # Run goals closed by verified, in-run proof (run_goals.py).
         "run_goals": brain.get("run_goals") or {},
+        # Goal -> task -> fact -> finding lineage (exploration_graph.py).
+        "exploration_graph": _exploration(brain),
     }
 
 
