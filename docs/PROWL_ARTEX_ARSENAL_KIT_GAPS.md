@@ -19,7 +19,7 @@ integrations") describes the kit.
 
 | # | Item | Source | Prowl today | Proposed | Priority |
 |---|---|---|---|---|---|
-| 1 | Self-protection rules on agent shell/tool input | kit `rules/` | Partly covered by `risk_scorer` patterns | Add five pattern families | **High** |
+| 1 | Self-protection rules on agent shell/tool input | kit `rules/` | **Done** (see item 1) | — | **High** |
 | 2 | Exposed AI-attack consoles as ASM findings | ThreatDefence `exposure/nuclei/` | No templates | Import as custom nuclei templates | **High** |
 | 3 | Asset IPs on AI-attack IOC feeds | CipherCortex `iocs.csv`, ThreatDefence `feeds/` | DNSBL only | Add a feed loader + asset match | Medium |
 | 4 | TLS protocol/cipher check | kit `tls_inspect` | Certificate hygiene only | Add negotiated-version/cipher fields | Medium |
@@ -32,7 +32,24 @@ Nothing here has been measured. `PROWL_ARTEX_GAPS.md` Phase 0 (baseline scorecar
 run, so items 4–6 cannot be shown to raise verified findings. Items 1–3 do not depend on that
 baseline: item 1 is a safety control, and items 2–3 are platform detections, not Prowl changes.
 
-## 1. Self-protection rules on agent tool input — high
+## 1. Self-protection rules on agent tool input — done
+
+**Built.** Four scorer signals and the opt-in `agent_host_risk` class in
+`governance/risk_scorer.py`, and an always-on `platform-secrets` rule in
+`agent/tool_guard.py`. Tests: `backend/tests/test_prowl_governance.py`,
+`backend/tests/test_tool_guard.py`. Operator notes: `PROWL_GOVERNANCE.md`, item 1.
+Two changes from the plan below:
+
+- `platform_secrets` lives in the tool guard, not the scorer. The guard already
+  blocks before approval and execution. Its names come from secret-looking
+  `Settings` fields (20 today), not a fixed list. It only matches local reads, so
+  traversal payloads against the target still run.
+- `agent_host_risk` is recorded under every mode but is gated only when an
+  operator adds it to `AGENT_APPROVAL_CLASSES`. A single signal still stays at
+  medium; with `run_poc_python` or `run_custom_probe` it crosses the score
+  threshold under `AGENT_RISK_SCORER=enforce`.
+
+The plan as written:
 
 **Problem.** Prowl's governance layer scores every tool call
 (`backend/app/services/agent/governance/risk_scorer.py`, `_PATTERNS`) and can require approval
