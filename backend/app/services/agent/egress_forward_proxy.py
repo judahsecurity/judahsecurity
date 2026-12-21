@@ -274,7 +274,7 @@ class ForwardProxy:
             self._writers.discard(writer)
             writer.close()
 
-    def _audit(self, host: str, port: Any, method: str, allowed: bool, reason: str = "") -> None:
+    def _audit(self, host: str, port: int | str, method: str, allowed: bool, reason: str = "") -> None:
         from app.services.agent import egress_audit
 
         run_id = self.key[3] if isinstance(self.key, tuple) and len(self.key) > 3 else None
