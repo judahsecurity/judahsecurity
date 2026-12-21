@@ -1,0 +1,352 @@
+//! The only way David reaches a target.
+//!
+//! Every request is checked against the scope, paced per host, recorded in the
+//! traffic ledger, and never follows redirects on its own: a redirect comes
+//! back to the model with its `Location`, and following it is a new request
+//! that is checked again. Names are resolved by a resolver that refuses
+//! loopback, private, link-local and metadata addresses unless the operator
+//! allowed them, so an in-scope name that points inside the network cannot be
+//! used to reach it.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use david_core::{Exchange, Scope};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use tokio::sync::Mutex;
+
+/// Bytes of a response body that are stored.
+pub const BODY_STORE_MAX: usize = 512 * 1024;
+
+pub fn is_internal(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1])) // CGNAT
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_internal(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00 // unique local
+                || (s[0] & 0xffc0) == 0xfe80 // link local
+        }
+    }
+}
+
+/// Resolver that drops internal addresses.
+struct GuardedResolver {
+    allow_internal: bool,
+}
+
+impl Resolve for GuardedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let allow_internal = self.allow_internal;
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|a| allow_internal || !is_internal(a.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!(
+                    "{host} resolves only to internal addresses, which are not allowed"
+                )
+                .into());
+            }
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpCall {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
+pub struct Net {
+    client: reqwest::Client,
+    scope: Arc<Scope>,
+    allow_internal: bool,
+    min_interval: Duration,
+    last_hit: Mutex<HashMap<String, Instant>>,
+}
+
+impl Net {
+    pub fn new(
+        scope: Arc<Scope>,
+        allow_internal: bool,
+        min_interval: Duration,
+    ) -> anyhow::Result<Self> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .dns_resolver(Arc::new(GuardedResolver { allow_internal }))
+            .user_agent(concat!(
+                "Mozilla/5.0 (compatible; JudahDavid/",
+                env!("CARGO_PKG_VERSION"),
+                "; authorized security test)"
+            ))
+            .build()?;
+        Ok(Self {
+            client,
+            scope,
+            allow_internal,
+            min_interval,
+            last_hit: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Validates the URL against scope and returns its host.
+    pub fn check_url(&self, raw: &str) -> Result<(url::Url, String), String> {
+        let url = url::Url::parse(raw).map_err(|e| format!("invalid URL {raw:?}: {e}"))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!(
+                "only http and https URLs are allowed, not {}",
+                url.scheme()
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(
+                "URLs with embedded credentials are not allowed; send an Authorization header"
+                    .into(),
+            );
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(|| format!("URL {raw:?} has no host"))?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        self.scope.check(&host).map_err(|e| e.to_string())?;
+        if let Ok(ip) = host.parse::<IpAddr>()
+            && !self.allow_internal
+            && is_internal(ip)
+        {
+            return Err(format!("{ip} is an internal address, which is not allowed"));
+        }
+        Ok((url, host))
+    }
+
+    async fn pace(&self, host: &str) {
+        if self.min_interval.is_zero() {
+            return;
+        }
+        let wait = {
+            let mut map = self.last_hit.lock().await;
+            let now = Instant::now();
+            let next = map
+                .get(host)
+                .map(|t| *t + self.min_interval)
+                .filter(|n| *n > now)
+                .unwrap_or(now);
+            map.insert(host.to_string(), next);
+            next - now
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Sends the request. Out-of-scope requests return `Err` without any
+    /// network traffic; network failures still produce an `Exchange`.
+    pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
+        let (url, host) = self.check_url(&call.url)?;
+        let method =
+            reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
+                .map_err(|_| format!("invalid HTTP method {:?}", call.method))?;
+
+        let mut req = self.client.request(method.clone(), url.clone());
+        let mut raw_headers = String::new();
+        for (name, value) in &call.headers {
+            if name.eq_ignore_ascii_case("host") {
+                return Err("overriding the Host header is not allowed".into());
+            }
+            req = req.header(name.as_str(), value.as_str());
+            raw_headers.push_str(&format!("{name}: {value}\n"));
+        }
+        if let Some(b) = &call.body {
+            req = req.body(b.clone());
+        }
+
+        let path = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_string(),
+        };
+        let request_raw = format!(
+            "{method} {path} HTTP/1.1\nhost: {}\n{raw_headers}\n{}",
+            url.host_str().unwrap_or_default(),
+            call.body.as_deref().unwrap_or("")
+        );
+
+        self.pace(&host).await;
+        let started = Instant::now();
+        let mut ex = Exchange {
+            id: String::new(),
+            intent,
+            method: method.to_string(),
+            url: url.to_string(),
+            host,
+            request_raw,
+            status: None,
+            response_head: String::new(),
+            response_body: String::new(),
+            body_truncated: false,
+            error: None,
+            elapsed_ms: 0,
+            at: Utc::now(),
+        };
+
+        match req.send().await {
+            Ok(mut resp) => {
+                let status = resp.status();
+                let mut head = format!("{:?} {}\n", resp.version(), status);
+                for (k, v) in resp.headers() {
+                    head.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
+                }
+                let mut body = Vec::new();
+                let mut truncated = false;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            let room = BODY_STORE_MAX.saturating_sub(body.len());
+                            if chunk.len() > room {
+                                body.extend_from_slice(&chunk[..room]);
+                                truncated = true;
+                                break;
+                            }
+                            body.extend_from_slice(&chunk);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            ex.error = Some(format!("body read failed: {e}"));
+                            break;
+                        }
+                    }
+                }
+                ex.status = Some(status.as_u16());
+                ex.response_head = head;
+                ex.response_body = String::from_utf8_lossy(&body).into_owned();
+                ex.body_truncated = truncated;
+            }
+            Err(e) => {
+                ex.error = Some(error_chain(&e));
+            }
+        }
+        ex.elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(ex)
+    }
+
+    /// Resolves an in-scope name. Returns every address with a note on the
+    /// internal ones; it does not refuse them, because knowing that a public
+    /// name points inside is itself useful.
+    pub async fn resolve(&self, host: &str) -> Result<Vec<(IpAddr, bool)>, String> {
+        self.scope.check(host).map_err(|e| e.to_string())?;
+        let addrs = tokio::net::lookup_host((host, 0))
+            .await
+            .map_err(|e| format!("lookup of {host} failed: {e}"))?;
+        let mut ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+        ips.sort();
+        ips.dedup();
+        Ok(ips.into_iter().map(|ip| (ip, is_internal(ip))).collect())
+    }
+}
+
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut s = e.to_string();
+    let mut src = e.source();
+    while let Some(inner) = src {
+        s.push_str(": ");
+        s.push_str(&inner.to_string());
+        src = inner.source();
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net() -> Net {
+        let scope = Scope::new(
+            ["*.example.com", "example.com", "10.1.2.3"],
+            ["admin.example.com"],
+        )
+        .unwrap();
+        Net::new(Arc::new(scope), false, Duration::ZERO).unwrap()
+    }
+
+    #[test]
+    fn internal_ranges() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+        ] {
+            assert!(is_internal(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "93.184.216.34", "2606:4700::1111"] {
+            assert!(!is_internal(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn url_checks() {
+        let n = net();
+        assert!(n.check_url("https://app.example.com/x?y=1").is_ok());
+        assert!(n.check_url("https://APP.example.com./").is_ok());
+        assert!(n.check_url("https://evil.com/").is_err());
+        assert!(n.check_url("https://admin.example.com/").is_err());
+        assert!(n.check_url("https://user:pw@app.example.com/").is_err());
+        assert!(n.check_url("ftp://app.example.com/").is_err());
+        assert!(n.check_url("file:///etc/passwd").is_err());
+        assert!(n.check_url("https://app.example.com.evil.com/").is_err());
+        // In scope by rule, refused as internal.
+        assert!(n.check_url("http://10.1.2.3/").is_err());
+    }
+
+    #[tokio::test]
+    async fn out_of_scope_sends_nothing() {
+        let n = net();
+        let call = HttpCall {
+            method: "GET".into(),
+            url: "https://evil.com/".into(),
+            headers: vec![],
+            body: None,
+        };
+        assert!(n.send(&call, None).await.is_err());
+        let call = HttpCall {
+            method: "GET".into(),
+            url: "https://app.example.com/".into(),
+            headers: vec![("Host".into(), "evil.com".into())],
+            body: None,
+        };
+        assert!(n.send(&call, None).await.is_err());
+    }
+}

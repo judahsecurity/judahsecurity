@@ -1,0 +1,184 @@
+//! Every request David sends, and the response it got, kept so a finding can
+//! point at the exact exchange that proves it.
+//!
+//! A finding cites request ids and quotes. It counts as verified only when
+//! every quote appears verbatim in a response that it cites; the model's
+//! description of the response is never enough on its own.
+
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::finding::Verification;
+use crate::graph::NodeId;
+
+/// Shortest quote that counts as evidence. Shorter strings match too easily.
+pub const MIN_QUOTE_LEN: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Exchange {
+    pub id: String,
+    pub intent: Option<NodeId>,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    /// The request as sent: request line, headers, body.
+    pub request_raw: String,
+    pub status: Option<u16>,
+    /// Status line and response headers.
+    pub response_head: String,
+    /// Response body as text (lossy UTF-8), capped when stored.
+    pub response_body: String,
+    pub body_truncated: bool,
+    pub error: Option<String>,
+    pub elapsed_ms: u64,
+    pub at: DateTime<Utc>,
+}
+
+impl Exchange {
+    fn contains(&self, quote: &str) -> bool {
+        self.response_head.contains(quote) || self.response_body.contains(quote)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct TrafficLedger {
+    inner: Mutex<Vec<Exchange>>,
+}
+
+impl TrafficLedger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stores an exchange and returns its id (`r1`, `r2`, ...). Any id already
+    /// set on `exchange` is replaced.
+    pub fn record(&self, mut exchange: Exchange) -> String {
+        let mut v = self.inner.lock().expect("ledger poisoned");
+        exchange.id = format!("r{}", v.len() + 1);
+        let id = exchange.id.clone();
+        v.push(exchange);
+        id
+    }
+
+    pub fn get(&self, id: &str) -> Option<Exchange> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().find(|e| e.id == id).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().expect("ledger poisoned").len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn all(&self) -> Vec<Exchange> {
+        self.inner.lock().expect("ledger poisoned").clone()
+    }
+
+    /// Checks a finding's citations against the stored traffic.
+    pub fn verify(&self, request_ids: &[String], quotes: &[String]) -> Verification {
+        if request_ids.is_empty() {
+            return Verification::Unverified("no request cited".into());
+        }
+        let mut cited = Vec::new();
+        for id in request_ids {
+            match self.get(id) {
+                Some(e) if e.status.is_some() => cited.push(e),
+                Some(_) => {
+                    return Verification::Unverified(format!("request {id} got no response"));
+                }
+                None => return Verification::Unverified(format!("request {id} does not exist")),
+            }
+        }
+        let quotes: Vec<&str> = quotes
+            .iter()
+            .map(|q| q.as_str())
+            .filter(|q| !q.trim().is_empty())
+            .collect();
+        if quotes.is_empty() {
+            return Verification::Unverified("no quote from a cited response".into());
+        }
+        for q in &quotes {
+            if q.len() < MIN_QUOTE_LEN {
+                return Verification::Unverified(format!(
+                    "quote {q:?} is shorter than {MIN_QUOTE_LEN} characters"
+                ));
+            }
+            if !cited.iter().any(|e| e.contains(q)) {
+                return Verification::Unverified(format!(
+                    "quote {q:?} does not appear in any cited response"
+                ));
+            }
+        }
+        Verification::Verified
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exchange(body: &str, status: Option<u16>) -> Exchange {
+        Exchange {
+            id: String::new(),
+            intent: None,
+            method: "GET".into(),
+            url: "https://app.example.com/".into(),
+            host: "app.example.com".into(),
+            request_raw: "GET / HTTP/1.1".into(),
+            status,
+            response_head: "HTTP/1.1 200 OK\nserver: nginx/1.18.0".into(),
+            response_body: body.into(),
+            body_truncated: false,
+            error: None,
+            elapsed_ms: 1,
+            at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn verified_only_with_real_quotes() {
+        let l = TrafficLedger::new();
+        let id = l.record(exchange(
+            "You have an error in your SQL syntax near '''",
+            Some(500),
+        ));
+        assert_eq!(id, "r1");
+        let ids = vec![id];
+        assert_eq!(
+            l.verify(&ids, &["error in your SQL syntax".into()]),
+            Verification::Verified
+        );
+        assert_eq!(
+            l.verify(&ids, &["nginx/1.18.0".into()]),
+            Verification::Verified
+        );
+        assert!(matches!(
+            l.verify(&ids, &["ORA-00933: SQL command".into()]),
+            Verification::Unverified(_)
+        ));
+        assert!(matches!(l.verify(&ids, &[]), Verification::Unverified(_)));
+        assert!(matches!(
+            l.verify(&ids, &["SQL".into()]),
+            Verification::Unverified(_)
+        ));
+        assert!(matches!(
+            l.verify(&["r9".into()], &["error in your SQL syntax".into()]),
+            Verification::Unverified(_)
+        ));
+    }
+
+    #[test]
+    fn failed_request_is_not_evidence() {
+        let l = TrafficLedger::new();
+        let id = l.record(exchange("", None));
+        assert!(matches!(
+            l.verify(&[id], &["anything at all".into()]),
+            Verification::Unverified(_)
+        ));
+    }
+}

@@ -520,6 +520,32 @@ services:
     networks:
       - asm_network
 
+  # David: autonomous, evidence-bound pentest agent (Rust). Runs one engagement
+  # per invocation and reports findings to the backend's ingest API; it never
+  # starts on `up`. Example:
+  #   docker compose --profile david run --rm david run \
+  #     --target app.example.com --scope app.example.com --scope '*.example.com' \
+  #     --authorized-by "ENG-1234" --writes deny
+  # Create its key once as an admin (POST /api/v1/ingest/api-keys with
+  # {"name": "david", "agent_type": "david"}) and set DAVID_JUDAH_API_KEY.
+  david:
+    build:
+      context: ./david
+      dockerfile: Dockerfile
+    profiles:
+      - david
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
+      - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
+      - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
+      - DAVID_AGENT_ID=${DAVID_AGENT_ID:-david}
+      - RUST_LOG=${DAVID_LOG:-info}
+    volumes:
+      - ./data/david-runs:/work/david-runs
+    networks:
+      - asm_network
+
   # Schedule Worker for recurring scans
   scheduler:
     image: ${SCANNER_IMAGE:-asm-scanner:latest}

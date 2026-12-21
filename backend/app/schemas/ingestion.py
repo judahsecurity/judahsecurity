@@ -16,6 +16,7 @@ from app.schemas.unified_results import UnifiedFinding, Severity, ResultType, Co
 
 class AgentType(str, Enum):
     AEGIS_VANGUARD = "aegis_vanguard"
+    DAVID = "david"
     EXTERNAL_SCANNER = "external_scanner"
     CI_CD = "ci_cd"
     CUSTOM = "custom"

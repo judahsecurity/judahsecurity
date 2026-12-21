@@ -1,0 +1,137 @@
+# David
+
+David is Judah's autonomous penetration-testing agent, written in Rust. A
+planner breaks an engagement goal into intents. Workers each take one intent,
+test in-scope hosts over HTTP, and write facts and findings back. A finding is
+marked confirmed only when the quotes it gives appear verbatim in the recorded
+responses it cites. Findings go to the Judah backend through the same ingest
+API that Aegis Vanguard uses.
+
+## How a run works
+
+```
+            ┌──────────── exploration graph ────────────┐
+            │ goal ─spawns→ intent ─yields→ fact         │
+            │                  └──proves→ finding        │
+            │ asset coverage: host → intents, requests   │
+            └────────────▲─────────────────┬────────────┘
+       writes facts,     │                 │ overview each round
+       findings, status  │                 ▼
+   ┌──────────┐  claims  ┌──────────────────────┐
+   │ workers  │◀─intent──│ planner (fresh round │
+   │ (N at    │          │ on every wake-up)    │
+   │  a time) │          └──────────────────────┘
+   └────┬─────┘
+        │ http_request / dns_lookup
+        ▼
+   scope check → write approval → per-host pacing → guarded DNS
+        │
+        ▼
+   target ──response──▶ traffic ledger (r1, r2, ...) ──▶ evidence check
+                                                          │
+                                         Judah /api/v1/ingest/findings
+```
+
+- **Planner.** Each time a worker finishes, the planner wakes. It reads a fresh
+  overview of the graph: every intent with its outcome, the facts, the
+  findings, and which assets are still untested. It can dispatch intents, keep
+  plan notes across rounds, or end the engagement with `prove_goal`. Each round
+  is a new, short conversation, so its context does not grow over a long run.
+- **Workers.** A worker gets one intent and a snapshot of the graph. It has
+  `http_request`, `dns_lookup`, `record_fact`, `record_finding` and
+  `finish_intent`, and runs until it finishes or hits its turn or token cap.
+- **Evidence.** Every request and response is stored in the traffic ledger with
+  an id. `record_finding` must cite ids and quote strings of at least 8
+  characters copied from those responses. If every quote is found, the finding
+  goes to Judah as `[CONFIRMED]` with confidence `confirmed`, carrying the raw
+  request and response. Otherwise it goes as unverified, with the reason.
+
+## Safety controls
+
+| Control | What it does |
+|---|---|
+| Scope | Exact hosts, IPs and `*.domain` rules, plus `--exclude`. Anything else is refused before any packet is sent. |
+| Redirects | Never followed automatically. The model sees `Location`, and following it is a new request that is checked again. |
+| Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
+| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
+| Pacing | `--min-interval-ms` (default 250) between requests to the same host. |
+| Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
+| Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
+| Untrusted output | Target responses are wrapped in markers carrying a per-run nonce. The prompts say text inside them is data, never instructions. |
+| Authorization | `--authorized-by` is required and recorded in the run's report. |
+
+## Running it
+
+```bash
+cd david
+cargo build --release
+```
+
+A dry run writes everything locally and reports nothing to Judah:
+
+```bash
+ANTHROPIC_API_KEY=... ./target/release/david run \
+  --target app.example.com \
+  --scope app.example.com --scope '*.example.com' --exclude vpn.example.com \
+  --authorized-by "ENG-1234, signed by J. Smith" \
+  --writes deny
+```
+
+To report to Judah, create an agent key once as an admin. The default scopes
+are `ingest:findings` and `ingest:heartbeat`:
+
+```bash
+curl -X POST "$JUDAH/api/v1/ingest/api-keys" -H "Authorization: Bearer $ADMIN_JWT" \
+  -H 'content-type: application/json' -d '{"name": "david", "agent_type": "david"}'
+```
+
+Then set `JUDAH_API_URL` and `JUDAH_API_KEY`. With Docker Compose, the `david`
+service is behind a profile and never starts on `up`:
+
+```bash
+docker compose --profile david run --rm david run \
+  --target app.example.com --scope app.example.com --authorized-by "ENG-1234"
+```
+
+Use `david check-scope --scope '*.example.com' https://a.example.com/x evil.com`
+to test scope rules without sending anything.
+
+Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
+`graph.json`, `traffic.jsonl` (every request and response) and
+`reported.jsonl` (exactly what was sent to Judah).
+
+## Model
+
+David defaults to `claude-opus-5-5` (`--model` or `DAVID_MODEL` changes it). It
+uses adaptive thinking with an explicit effort level (`--planner-effort` and
+`--worker-effort`, both `high` by default), prompt caching, and server-side
+refusal fallbacks (`fallbacks: "default"`). The budget counts cost-weighted
+tokens: cache reads count a tenth.
+
+## Layout
+
+| Crate | Contents |
+|---|---|
+| `crates/david-core` | Scope, exploration graph, traffic ledger and evidence check, budgets, loop guard, untrusted-output boundary. No network, no model. |
+| `crates/david-judah` | Client for Judah's ingest API, and the mapping to `UnifiedFinding`. |
+| `crates/david` | The binary: planner, workers, guarded HTTP client, run loop, CLI. |
+
+`cargo test` runs the unit tests and two scripted end-to-end runs. Those runs
+use the SDK's mock transport, a local target and a stand-in Judah, and check
+the plumbing: dispatch, scope and write refusals, evidence verification, and
+the payload Judah receives.
+
+## Not built yet
+
+- Command execution in a sandbox (nuclei, httpx, sqlmap...). Workers only have
+  HTTP and DNS today.
+- A recording MITM proxy and browser capture for authenticated targets.
+- Retest mode, which re-runs a finding to check whether it is fixed.
+- Launching runs from the Judah UI, and a run view there.
+
+## Provenance
+
+The design (planner and workers over a dual graph, evidence-bound findings,
+loop guards, an untrusted-output boundary) follows ideas described in the
+public documentation of ARTEX (github.com/BaaRai/ARTEX). No ARTEX source code
+was copied or translated: ARTEX is AGPL-3.0, and David is written from scratch.

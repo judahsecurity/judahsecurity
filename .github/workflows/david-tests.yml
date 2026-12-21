@@ -1,0 +1,47 @@
+name: david tests
+
+# Test-gate for David, the Rust pentest agent: formatting, lints and the full
+# test suite (including the scripted end-to-end runs) on every change to it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "david/**"
+      - ".github/workflows/david-tests.yml"
+  pull_request:
+    paths:
+      - "david/**"
+      - ".github/workflows/david-tests.yml"
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: david
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy
+          rustup default 1.97
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            david/target
+          key: david-${{ runner.os }}-${{ hashFiles('david/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked

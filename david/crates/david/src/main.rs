@@ -1,0 +1,260 @@
+//! David: Judah's autonomous, evidence-bound penetration testing agent.
+//!
+//! A planner reads the exploration graph and dispatches intents; workers each
+//! take one intent, test it against in-scope hosts, and write facts and
+//! findings back. Findings are confirmed only when their quotes appear in the
+//! recorded traffic they cite, and are reported to Judah as they appear.
+
+#[cfg(test)]
+mod e2e_tests;
+mod engine;
+mod llm;
+mod net;
+mod planner;
+mod prompts;
+mod run;
+mod tools;
+mod worker;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use david_core::{Boundary, Budget, BudgetLimits, ExplorationGraph, Scope, TrafficLedger};
+use david_judah::{JudahClient, JudahConfig};
+
+use crate::llm::{DEFAULT_MODEL, Llm, effort_from_str};
+use crate::net::Net;
+use crate::run::{Approver, Run, RunConfig, WritePolicy};
+
+#[derive(Parser)]
+#[command(name = "david", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run an engagement against one target.
+    Run(Box<RunArgs>),
+    /// Check a scope against hosts or URLs without sending anything.
+    CheckScope {
+        #[arg(long = "scope", required = true)]
+        scope: Vec<String>,
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+        hosts: Vec<String>,
+    },
+}
+
+#[derive(Parser)]
+struct RunArgs {
+    /// Primary target host, such as app.example.com. Must be in scope.
+    #[arg(long)]
+    target: String,
+    /// In-scope host, IP, or *.domain. Repeat for more.
+    #[arg(long = "scope", required = true)]
+    scope: Vec<String>,
+    /// Host, IP, or *.domain that is out of scope even if matched by --scope.
+    #[arg(long = "exclude")]
+    exclude: Vec<String>,
+    /// Who authorized this test (name, ticket, or engagement id). Recorded with every run.
+    #[arg(long, env = "DAVID_AUTHORIZED_BY")]
+    authorized_by: String,
+    /// What the engagement should establish.
+    #[arg(long)]
+    goal: Option<String>,
+
+    #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
+    model: String,
+    /// low, medium, high, xhigh or max.
+    #[arg(long, default_value = "high")]
+    planner_effort: String,
+    #[arg(long, default_value = "high")]
+    worker_effort: String,
+
+    /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
+    #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
+    writes: WritePolicy,
+    /// Workers running at the same time.
+    #[arg(long, default_value_t = 2)]
+    max_workers: usize,
+    #[arg(long, default_value_t = 30)]
+    max_planner_rounds: u32,
+    /// Minimum time between two requests to the same host.
+    #[arg(long, default_value_t = 250)]
+    min_interval_ms: u64,
+    /// Allow requests to loopback, private and link-local addresses (for lab targets).
+    #[arg(long)]
+    allow_internal: bool,
+
+    /// Cost-weighted token budget for the whole run.
+    #[arg(long, default_value_t = BudgetLimits::default().run_tokens)]
+    run_tokens: u64,
+    #[arg(long, default_value_t = BudgetLimits::default().run_turns)]
+    run_turns: u64,
+    #[arg(long, default_value_t = BudgetLimits::default().intent_tokens)]
+    intent_tokens: u64,
+    #[arg(long, default_value_t = BudgetLimits::default().intent_turns)]
+    intent_turns: u64,
+
+    /// Judah backend base URL, such as http://backend:8000. Without it the run is dry.
+    #[arg(long, env = "JUDAH_API_URL")]
+    judah_url: Option<String>,
+    /// Agent API key with ingest:findings and ingest:heartbeat scopes.
+    #[arg(long, env = "JUDAH_API_KEY", hide_env_values = true)]
+    judah_key: Option<String>,
+    #[arg(long, env = "DAVID_AGENT_ID", default_value = "david")]
+    agent_id: String,
+
+    /// Directory for run artifacts; a subdirectory per run is created.
+    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
+    out: PathBuf,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,david=info".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    match Cli::parse().command {
+        Command::CheckScope {
+            scope,
+            exclude,
+            hosts,
+        } => {
+            let s = Scope::new(&scope, &exclude)?;
+            for h in hosts {
+                let host = url::Url::parse(&h)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or(h.clone());
+                println!("{} {h}", if s.allows(&host) { "IN " } else { "OUT" });
+            }
+            Ok(())
+        }
+        Command::Run(args) => run(*args).await,
+    }
+}
+
+async fn run(args: RunArgs) -> Result<()> {
+    if args.authorized_by.trim().is_empty() {
+        bail!("--authorized-by must name who authorized this test");
+    }
+    let scope = Arc::new(Scope::new(&args.scope, &args.exclude)?);
+    let target = args.target.trim().to_ascii_lowercase();
+    if !scope.allows(&target) {
+        bail!(
+            "target {target} is not inside the scope ({})",
+            scope.describe()
+        );
+    }
+    let planner_effort = effort_from_str(&args.planner_effort).context("bad --planner-effort")?;
+    let worker_effort = effort_from_str(&args.worker_effort).context("bad --worker-effort")?;
+    if args.max_workers == 0 {
+        bail!("--max-workers must be at least 1");
+    }
+
+    let run_id = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let out_dir = args.out.join(format!("{run_id}-{target}"));
+    tokio::fs::create_dir_all(&out_dir).await?;
+
+    let goal = args.goal.unwrap_or_else(|| {
+        format!("Find and prove exploitable vulnerabilities on {target} and the rest of the scope.")
+    });
+    let mut graph = ExplorationGraph::new(&goal);
+    graph.discover_asset(&target);
+
+    let boundary = Boundary::new();
+    let judah = JudahClient::new(JudahConfig {
+        base_url: args.judah_url,
+        api_key: args.judah_key,
+        agent_id: args.agent_id,
+        sink: Some(out_dir.join("reported.jsonl")),
+    })?;
+    if judah.is_dry_run() {
+        tracing::warn!(
+            "JUDAH_API_URL is not set: findings are written to {} only",
+            out_dir.display()
+        );
+    }
+
+    let run = Arc::new(Run {
+        id: run_id.clone(),
+        target: target.clone(),
+        authorized_by: args.authorized_by,
+        scope_text: scope.describe(),
+        boundary_text: boundary.instruction(),
+        boundary,
+        budget: Budget::new(BudgetLimits {
+            run_tokens: args.run_tokens,
+            run_turns: args.run_turns,
+            intent_tokens: args.intent_tokens,
+            intent_turns: args.intent_turns,
+            ..BudgetLimits::default()
+        }),
+        graph: Mutex::new(graph),
+        ledger: TrafficLedger::new(),
+        findings: Mutex::new(Vec::new()),
+        outbox: Mutex::new(Vec::new()),
+        net: Net::new(
+            scope.clone(),
+            args.allow_internal,
+            Duration::from_millis(args.min_interval_ms),
+        )?,
+        llm: Llm::from_env(args.model)?,
+        judah,
+        approver: Approver::new(args.writes),
+        cfg: RunConfig {
+            max_workers: args.max_workers,
+            max_planner_rounds: args.max_planner_rounds,
+            planner_effort,
+            worker_effort,
+            out_dir: out_dir.clone(),
+        },
+        scope,
+    });
+
+    tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, model = run.llm.model(), "David starting");
+
+    let heartbeat = {
+        let run = run.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = run.judah.heartbeat("running").await {
+                    tracing::warn!("heartbeat failed: {e:#}");
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        })
+    };
+
+    let result = tokio::select! {
+        r = engine::execute(run.clone()) => r,
+        _ = tokio::signal::ctrl_c() => {
+            tracing::warn!("interrupted; reporting what was found so far");
+            engine::flush(&run).await;
+            Ok(())
+        }
+    };
+    heartbeat.abort();
+    let _ = run.judah.heartbeat("idle").await;
+
+    engine::write_artifacts(&run).await?;
+    let findings = run.findings.lock().expect("findings poisoned").len();
+    tracing::info!(
+        "done: {findings} findings, {} requests, {}; artifacts in {}",
+        run.ledger.len(),
+        run.budget.summary(),
+        out_dir.display()
+    );
+    result
+}

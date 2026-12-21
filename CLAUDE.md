@@ -1,6 +1,7 @@
 # Judah Security ASM
 
 Platform app: `frontend/`, `backend/`. Offensive harness: `aegis-vanguard/`.
+Rust pentest agent: `david/` (`cargo test` there; see `david/README.md`).
 
 Claude Code playbook skills live with the harness. From this repo:
 

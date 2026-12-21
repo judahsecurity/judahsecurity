@@ -1,0 +1,135 @@
+//! State shared by the planner and all workers during one engagement.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anthropic::types::beta::messages::BetaEffortLevel;
+use david_core::{Boundary, Budget, ExplorationGraph, Finding, Scope, TrafficLedger};
+use david_judah::JudahClient;
+
+use crate::llm::Llm;
+use crate::net::Net;
+
+/// What a worker may do with requests that can change state on the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum WritePolicy {
+    /// Only GET, HEAD and OPTIONS.
+    Deny,
+    /// Ask the operator on the terminal for every other method.
+    Ask,
+    /// Allow every method.
+    Allow,
+}
+
+impl WritePolicy {
+    pub fn describe(self) -> &'static str {
+        match self {
+            WritePolicy::Deny => {
+                "only GET, HEAD and OPTIONS requests are allowed; other methods are refused"
+            }
+            WritePolicy::Ask => {
+                "GET, HEAD and OPTIONS run freely; every other method waits for the operator's \
+                 approval and may be declined"
+            }
+            WritePolicy::Allow => {
+                "all HTTP methods are allowed, but avoid changing or deleting data you did not create"
+            }
+        }
+    }
+}
+
+pub fn is_safe_method(m: &str) -> bool {
+    matches!(
+        m.trim().to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "OPTIONS"
+    )
+}
+
+pub struct Approver {
+    policy: WritePolicy,
+    lock: tokio::sync::Mutex<()>,
+}
+
+impl Approver {
+    pub fn new(policy: WritePolicy) -> Self {
+        Self {
+            policy,
+            lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn policy(&self) -> WritePolicy {
+        self.policy
+    }
+
+    /// Decides a state-changing request. Returns `Err` with the reason when refused.
+    pub async fn approve(&self, what: String) -> Result<(), String> {
+        match self.policy {
+            WritePolicy::Allow => Ok(()),
+            WritePolicy::Deny => Err("state-changing requests are disabled for this run".into()),
+            WritePolicy::Ask => {
+                if !std::io::stdin().is_terminal() {
+                    return Err("this run has no operator terminal to approve the request".into());
+                }
+                let _one_at_a_time = self.lock.lock().await;
+                let answer = tokio::task::spawn_blocking(move || {
+                    let mut err = std::io::stderr();
+                    let _ = write!(err, "\n[approval] {what}\nAllow? [y/N] ");
+                    let _ = err.flush();
+                    let mut line = String::new();
+                    std::io::stdin().lock().read_line(&mut line).map(|_| line)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    Ok(())
+                } else {
+                    Err("the operator declined this request".into())
+                }
+            }
+        }
+    }
+}
+
+pub struct RunConfig {
+    pub max_workers: usize,
+    pub max_planner_rounds: u32,
+    pub planner_effort: BetaEffortLevel,
+    pub worker_effort: BetaEffortLevel,
+    pub out_dir: PathBuf,
+}
+
+pub struct Run {
+    pub id: String,
+    pub target: String,
+    pub authorized_by: String,
+    pub scope: Arc<Scope>,
+    pub scope_text: String,
+    pub boundary: Boundary,
+    pub boundary_text: String,
+    pub budget: Budget,
+    pub graph: Mutex<ExplorationGraph>,
+    pub ledger: TrafficLedger,
+    pub findings: Mutex<Vec<Finding>>,
+    /// Findings not yet sent to Judah.
+    pub outbox: Mutex<Vec<Finding>>,
+    pub net: Net,
+    pub llm: Llm,
+    pub judah: JudahClient,
+    pub approver: Approver,
+    pub cfg: RunConfig,
+}
+
+impl Run {
+    pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
+        crate::prompts::PromptContext {
+            target: &self.target,
+            scope: &self.scope_text,
+            authorized_by: &self.authorized_by,
+            boundary_rule: &self.boundary_text,
+            writes_policy: self.approver.policy().describe(),
+        }
+    }
+}
