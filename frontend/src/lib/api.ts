@@ -3117,6 +3117,20 @@ class ApiClient {
     return response.data as { asset_id: number; host: string; value: string };
   }
 
+  async getAgentRunState(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/run-state`);
+    return response.data as AgentRunState;
+  }
+
+  async setAgentRunGoals(sessionId: string, goals: AgentRunGoalInput[]) {
+    const response = await this.client.put(`/agent/sessions/${sessionId}/run-goals`, { goals });
+    return response.data as { goals: AgentRunGoalInput[]; version: string };
+  }
+
+  async clearAgentRunGoals(sessionId: string) {
+    await this.client.delete(`/agent/sessions/${sessionId}/run-goals`);
+  }
+
   async getAgentRunLedger(sessionId: string) {
     const response = await this.client.get(`/agent/conversations/${sessionId}/ledger`);
     return response.data;
@@ -4310,3 +4324,39 @@ export interface VerificationTask {
   result?: { value?: string | null; evidence?: string; source?: string };
   approval?: { approver?: string; reason?: string; approved_at?: string };
 }
+
+
+// Run goals, exploration graph and egress audit of an agent session
+// (backend: GET /agent/sessions/{id}/run-state).
+export type AgentRunGoalInput = { id?: string; title: string; classes: string[]; pattern?: string };
+
+export type AgentRunGoal = {
+  id: string;
+  title: string;
+  classes: string[];
+  pattern?: string;
+  status: "open" | "met";
+  met_by?: string;
+  met_title?: string;
+  evidence_ids?: string[];
+  unbound?: string[];
+};
+
+export type AgentRunState = {
+  mode: "off" | "track" | "enforce";
+  goals: { met: number; total: number; all_met: boolean; goals: AgentRunGoal[] };
+  goal_spec: { goals: AgentRunGoalInput[]; version: string } | null;
+  exploration: {
+    summary: {
+      nodes: Record<string, number>;
+      edges: Record<string, number>;
+      goals: Array<{ id: string; status: string; tasks: number; proved_by: string[] }>;
+    };
+    graph: {
+      nodes: Array<{ id: string; type: string; label?: string; status?: string }>;
+      edges: Array<{ from: string; to: string; type: string }>;
+    };
+  };
+  egress: { rows: number; allowed: number; denied: number; intact: boolean; problems: string[] } | null;
+  run_in_progress: boolean;
+};

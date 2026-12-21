@@ -13406,7 +13406,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             brain_live = getattr(self, "_engagement_brain", None)
             goals = run_goals.update_brain(
                 brain_live, _known_evidence,
-                str(getattr(settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"))
+                str(getattr(settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"),
+                session_id=str(session_id or ""))
             return {"text": run_goals.progress_text(goals), "all_met": run_goals.all_met(goals),
                     "progress": run_goals.progress(goals)}
 

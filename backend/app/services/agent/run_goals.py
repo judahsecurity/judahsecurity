@@ -26,10 +26,17 @@ methodology gate, as ARTEX's run ends when its goals are met).
 from __future__ import annotations
 
 import re
+import threading
+import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 MODES = ("off", "track", "enforce")
+MAX_GOALS = 10
+SPEC_CACHE_SECONDS = 10.0
+_spec_cache: Dict[str, tuple] = {}
+_spec_lock = threading.Lock()
 
 
 @dataclass
@@ -190,10 +197,128 @@ def progress_text(goals: List[Goal]) -> str:
 
 
 def update_brain(brain: Any, known_evidence: Optional[Callable[[str], bool]] = None,
-                 template_name: str = "web") -> List[Goal]:
-    """Evaluate the goals saved in ``brain`` and save them back. Returns them."""
+                 template_name: str = "web", session_id: Optional[str] = None) -> List[Goal]:
+    """Evaluate the goals saved in ``brain`` and save them back. Returns them.
+
+    An operator spec for the session (PUT /agent/sessions/{id}/run-goals)
+    replaces the goals whenever its version differs from the one the brain
+    was built from; met goals then start over against the new list.
+    """
     if not isinstance(brain, dict):
         return []
-    goals = evaluate(load(brain.get("run_goals"), template_name), brain, known_evidence)
+    spec = operator_spec(session_id if session_id is not None else _current_session())
+    current = brain.get("run_goals") if isinstance(brain.get("run_goals"), dict) else {}
+    if spec and current.get("spec_version") != spec["version"]:
+        goals = goals_from_spec(spec["goals"])
+    elif not spec and current.get("spec_version"):
+        goals = template(template_name)  # the operator spec was removed
+    else:
+        goals = load(current, template_name)
+    goals = evaluate(goals, brain, known_evidence)
     brain["run_goals"] = progress(goals)
+    if spec:
+        brain["run_goals"]["spec_version"] = spec["version"]
     return goals
+
+
+# -- operator goals per session -------------------------------------------------
+def validate_spec(rows: Any) -> List[Dict[str, Any]]:
+    """Check an operator goal list; raise ValueError with a reason when it is wrong."""
+    from app.services.agent.proof_policy import PROOFS_BY_CLASS
+
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("goals must be a non-empty list")
+    if len(rows) > MAX_GOALS:
+        raise ValueError(f"at most {MAX_GOALS} goals")
+    clean: List[Dict[str, Any]] = []
+    seen = set()
+    for i, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"goal {i + 1} is not an object")
+        title = str(row.get("title") or "").strip()
+        classes = [str(c).strip().lower() for c in row.get("classes") or [] if str(c).strip()]
+        if not title or len(title) > 200:
+            raise ValueError(f"goal {i + 1}: title is required (at most 200 characters)")
+        unknown = [c for c in classes if c not in PROOFS_BY_CLASS]
+        if not classes or unknown:
+            raise ValueError(f"goal {i + 1}: classes must name proof classes"
+                             + (f" (unknown: {', '.join(unknown)})" if unknown else ""))
+        pattern = str(row.get("pattern") or "")
+        if pattern:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"goal {i + 1}: bad pattern ({exc})") from exc
+        goal_id = str(row.get("id") or f"G{i + 1}").strip().upper()[:16]
+        if goal_id in seen:
+            raise ValueError(f"goal id {goal_id} is used twice")
+        seen.add(goal_id)
+        clean.append({"id": goal_id, "title": title, "classes": classes, "pattern": pattern})
+    return clean
+
+
+def _current_session() -> str:
+    try:
+        from app.services.agent.tools import current_session_id
+
+        return str(current_session_id.get() or "")
+    except Exception:
+        return ""
+
+
+def operator_spec(session_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """{"goals", "version"} saved for the session, or None. Cached briefly."""
+    if not session_id:
+        return None
+    now = time.monotonic()
+    with _spec_lock:
+        hit = _spec_cache.get(session_id)
+        if hit and now - hit[0] < SPEC_CACHE_SECONDS:
+            return hit[1]
+    spec = None
+    try:
+        from app.db.database import SessionLocal
+        from app.models.agent_run_ledger import AgentRunGoalSpec
+
+        with SessionLocal() as db:
+            row = db.get(AgentRunGoalSpec, str(session_id))
+            if row is not None and row.goals:
+                spec = {"goals": list(row.goals), "version": row.version}
+    except Exception:
+        return None
+    with _spec_lock:
+        _spec_cache[session_id] = (now, spec)
+    return spec
+
+
+def save_spec(session_id: str, organization_id: int, rows: Any) -> Dict[str, Any]:
+    from datetime import datetime
+
+    from app.db.database import SessionLocal
+    from app.models.agent_run_ledger import AgentRunGoalSpec
+
+    goals = validate_spec(rows)
+    version = uuid.uuid4().hex[:16]
+    with SessionLocal() as db:
+        row = db.get(AgentRunGoalSpec, session_id)
+        if row is None:
+            row = AgentRunGoalSpec(session_id=session_id, organization_id=organization_id)
+            db.add(row)
+        row.goals, row.version, row.updated_at = goals, version, datetime.utcnow()
+        db.commit()
+    with _spec_lock:
+        _spec_cache.pop(session_id, None)
+    return {"goals": goals, "version": version}
+
+
+def clear_spec(session_id: str) -> None:
+    from app.db.database import SessionLocal
+    from app.models.agent_run_ledger import AgentRunGoalSpec
+
+    with SessionLocal() as db:
+        row = db.get(AgentRunGoalSpec, session_id)
+        if row is not None:
+            db.delete(row)
+            db.commit()
+    with _spec_lock:
+        _spec_cache.pop(session_id, None)

@@ -469,8 +469,15 @@ with Prowl:
   - `enforce`: also lets `complete` pass the tester-loop and methodology gates when every goal
     is met. The background-execution block still applies.
 - `AGENT_RUN_GOAL_TEMPLATE` selects the template (`web`).
-- Not done: operator-supplied goals per run (API/UI), and showing goal progress in the UI.
-  Unmeasured, like everything else here, until Phase 0 runs.
+- Operator goals per session: `PUT /agent/sessions/{id}/run-goals` (refused while a run is
+  in progress) stores up to 10 goals in `agent_run_goal_specs`. Each goal has a title, proof
+  classes from `PROOFS_BY_CLASS`, and an optional title pattern. `DELETE` returns to the
+  template. A new spec version starts the goals over the next time they are evaluated.
+- `GET /agent/sessions/{id}/run-state` returns the goals, the exploration graph and its
+  summary, and the latest run's egress audit check. The agent page's Details tab shows it as
+  "Run goals": met/total, what proved each goal, confirmed findings missing in-run traffic,
+  egress allowed/denied with whether the log is intact, graph counts, and a goal editor.
+- Unmeasured, like everything else here, until Phase 0 runs.
 
 ### A3: egress audit (`backend/app/services/agent/egress_audit.py`)
 

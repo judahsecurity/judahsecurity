@@ -34,6 +34,7 @@ import { AppGraphView } from '@/components/assets/AppGraphView';
 import { AttackScenarioPanel, ChainData } from '@/components/agent/AttackScenarioPanel';
 import { EngagementReplay, ReplayStep, TokenUsage } from '@/components/agent/EngagementReplay';
 import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPanel';
+import { RunGoalsPanel } from '@/components/agent/RunGoalsPanel';
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
@@ -2755,6 +2756,10 @@ function AgentPageContent() {
                     )}
                   </TabsContent>
                   <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+                    {sessionId && (runLedger?.run_id || capabilityMap) && (
+                      <RunGoalsPanel sessionId={sessionId}
+                        refreshKey={`${runLedger?.status || ''}:${runLedger?.coverage?.published_findings ?? 0}`} />
+                    )}
                     {runLedger?.run_id && <RunLedgerPanel run={runLedger} />}
                     {ledgerError && loading && (
                       <p className="text-xs text-amber-400" role="status">
