@@ -390,3 +390,20 @@ def test_urllib_on_event_loop_is_not_paced(profile):
         return time.monotonic() - started
 
     assert asyncio.run(on_loop()) < 0.5
+
+
+def test_in_process_requests_reach_the_egress_audit(profile, monkeypatch):
+    from app.services.agent import egress_audit
+
+    profile(TEST_PROFILE)
+    recorded = []
+    monkeypatch.setattr(egress_audit, "record", lambda **kw: recorded.append(kw))
+    transport = GovernedAsyncTransport(httpx.MockTransport(_Recorder()))
+
+    async def run():
+        async with httpx.AsyncClient(transport=transport) as client:
+            await client.post("https://app.test:8443/login", content=b"x")
+
+    asyncio.run(run())
+    assert [(r["source"], r["host"], r["port"], r["method"], r["allowed"]) for r in recorded] == [
+        ("in_process", "app.test", 8443, "POST", True)]

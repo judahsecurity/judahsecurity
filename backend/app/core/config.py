@@ -480,6 +480,11 @@ class Settings(BaseSettings):
     # methodology gate).
     AGENT_RUN_GOALS: str = "track"
     AGENT_RUN_GOAL_TEMPLATE: str = "web"
+    # Hash-chained log of every egress allow/deny decision per run, in the
+    # action ledger (egress_audit.py, after ARTEX's egress audit). Past
+    # AGENT_EGRESS_AUDIT_MAX rows, allowed decisions are only counted.
+    AGENT_EGRESS_AUDIT: bool = True
+    AGENT_EGRESS_AUDIT_MAX: int = 20000
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets
     # its turn (it also yields after two batches); batches resume afterwards.

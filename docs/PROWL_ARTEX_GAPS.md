@@ -446,7 +446,7 @@ with Prowl:
 |---|---|---|---|
 | A1 | Task goals from a template; the task is done when every goal is met by proof | One objective sentence restated in prompts | **done**: `run_goals.py` |
 | A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | open |
-| A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | open |
+| A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | **done**: `egress_audit.py` |
 | A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | open |
 | A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | open |
 | A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | open |
@@ -471,3 +471,20 @@ with Prowl:
 - `AGENT_RUN_GOAL_TEMPLATE` selects the template (`web`).
 - Not done: operator-supplied goals per run (API/UI), and showing goal progress in the UI.
   Unmeasured, like everything else here, until Phase 0 runs.
+
+### A3: egress audit (`backend/app/services/agent/egress_audit.py`)
+
+- Every egress decision is a row in the run's action ledger: event `egress_allow` or
+  `egress_deny`, phase `egress`, with source, method, host, port and reason. No new table.
+- Sources: `forward_proxy` (scanners and the browser), `probe_egress` (model-written probes,
+  chained from the relay's per-job log) and `in_process` (Prowl's governed httpx client).
+- The rows form a hash chain per run (`fingerprint = sha256(previous + record)`). `verify`
+  and `verify_run` report edited, deleted or reordered rows. The chain continues across
+  restarts from the last row in the ledger.
+- One background writer keeps rows in decision order and off the event loop. Past
+  `AGENT_EGRESS_AUDIT_MAX` rows (20000) allowed decisions are only counted; denials are
+  always written. `AGENT_EGRESS_AUDIT=false` turns it off.
+- `scripts/export_agent_run.py` adds `egress` (allowed, denied, by source, top denied
+  targets, `chain_intact`) and `run_goals`.
+- Not done: the run's UI card. Raw-TCP scanners still bypass every proxy (A2), so their
+  connections are not in the log.

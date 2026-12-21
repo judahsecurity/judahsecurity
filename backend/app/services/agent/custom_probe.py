@@ -607,6 +607,12 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         return {"ok": False, "error": "probe runner returned invalid JSON"}
     if governor is not None:
         await asyncio.to_thread(_apply_relay_backoffs, governor, result.get("egress_backoffs"))
+    try:
+        from app.services.agent import egress_audit
+
+        egress_audit.record_relay_log(result.get("egress") or [])
+    except Exception:  # the audit never fails a probe job
+        pass
     return {
         "ok": bool(result.get("ok")),
         "exit_code": result.get("exit_code"),
