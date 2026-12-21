@@ -1,7 +1,7 @@
 # probe-egress (relay + recording scope proxy) and probe-runner (script and
 # shell executor). Build context: backend/. Neither image gets backend code,
 # secrets or volumes.
-FROM python:3.11-slim AS base
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY probe_sandbox/egress.py probe_sandbox/runner.py /app/

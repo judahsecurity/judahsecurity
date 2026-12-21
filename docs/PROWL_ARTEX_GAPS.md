@@ -448,7 +448,7 @@ with Prowl:
 | A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | open |
 | A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | **done**: `egress_audit.py` |
 | A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | open |
-| A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | open |
+| A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | **done** for images and downloads; pip/npm installs open |
 | A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | **done**: `AGENT_MODEL_THINKING` |
 
 ### A1: run goals (`backend/app/services/agent/run_goals.py`)
@@ -506,3 +506,32 @@ with Prowl:
   input, not the 50% assumed for other providers). The write-up's run, 6.65M input (6.34M
   cached) and 78k output on V4 Pro, prices at about $1.00 peak and $0.50 off-peak; the
   write-up reports $0.49 off-peak.
+
+### A5: pinned images and verified downloads
+
+- Every external `FROM` in the seven Dockerfiles, every image docker-compose pulls, and the
+  Go toolchain copied into the scanner builder are pinned by multi-arch index digest
+  (`image:tag@sha256:…`). All 18 digests resolved on 2026-12-21. The probe images stay
+  `:latest` because compose builds them from this repo.
+- Every release archive both backend images download goes through
+  `scripts/fetch_verified.sh`. It checks the file against `backend/tool-checksums.sha256` (48
+  entries, amd64 and arm64) and deletes it on a mismatch or a missing line. Most hashes come
+  from each release's published checksum file. naabu, katana, feroxbuster, ZAP, the Docker
+  CLI and ASTF publish none, so they were hashed from the download on 2026-12-21 and are
+  marked as trust-on-first-use.
+- The two `curl | sh` installers from `main` are gone: trivy (both images, now v0.77.0) and
+  trufflehog (scanner image, now v3.100.2) install from checksummed release archives. The
+  scanner image's Go comes from the pinned `golang` image instead of go.dev.
+- `git clone` of masscan, massdns, EyeWitness, jwt_tool, WhatWeb and testssl.sh, and the
+  ParamSpider pip install, fetch a fixed commit. puredns' resolver list is read at a fixed
+  commit.
+- `tests/test_image_pinning.py` fails on an unpinned `FROM` or compose image, a download
+  without checksums for both architectures, a piped installer, a release download outside
+  `fetch-verified`, a bare clone, or an unpinned `git+` install.
+- Not done:
+  - Unpinned `pip install` of single tools (knockpy, schemathesis, sqlmap, sslyze, semgrep,
+    prowler, …) and `npm install -g retire`. They need version pins plus hashes (`pip
+    --require-hashes`).
+  - apt packages are not pinned.
+  - Images were not built end to end here: the sandbox can't reach the Debian mirror. The
+    checksum helper was run against real downloads (match, mismatch, missing entry).

@@ -1,7 +1,7 @@
 services:
   # PostgreSQL Database
   db:
-    image: postgres:15-alpine
+    image: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     container_name: asm_database
     restart: unless-stopped
     environment:
@@ -24,7 +24,7 @@ services:
 
   # Redis for caching and async tasks
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: asm_redis
     restart: unless-stopped
     ports:
@@ -299,7 +299,7 @@ services:
 
   # nginx reverse proxy + TLS termination (Let's Encrypt)
   nginx:
-    image: nginx:1.30-alpine
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     container_name: asm_nginx
     restart: unless-stopped
     environment:
@@ -332,7 +332,7 @@ services:
   # then runs in the background renewing every 12h. Nginx is reloaded
   # automatically via signal sharing through the shared network.
   certbot:
-    image: certbot/certbot:latest
+    image: certbot/certbot:latest@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc
     container_name: asm_certbot
     restart: unless-stopped
     volumes:
@@ -728,7 +728,7 @@ services:
 
   # Database Admin Interface (optional, for development)
   adminer:
-    image: adminer:latest
+    image: adminer:latest@sha256:73bc65fbb4867417a71ff7e731aa4d40c390e63aa16b1c978542c0304d2ec92d
     container_name: asm_adminer
     restart: unless-stopped
     ports:
@@ -742,7 +742,7 @@ services:
 
   # Neo4j Graph Database (for asset relationship modeling)
   neo4j:
-    image: neo4j:5-community
+    image: neo4j:5-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5
     container_name: asm_neo4j
     restart: unless-stopped
     environment:
@@ -771,7 +771,7 @@ services:
   # Needs ~12–16 GB RAM for qwen2.5:14b (use qwen2.5:7b on smaller instances).
   # Not published on a public interface — backend reaches it as http://ollama:11434/v1
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:latest@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
     container_name: asm_ollama
     restart: unless-stopped
     volumes:
@@ -792,7 +792,7 @@ services:
 
   # One-shot model pull after Ollama is up (re-runs safely if model already present).
   ollama-init:
-    image: ollama/ollama:latest
+    image: ollama/ollama:latest@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
     container_name: asm_ollama_init
     depends_on:
       ollama:
@@ -828,7 +828,7 @@ services:
   #   OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006/v1/traces
   # Bound to loopback so pentest spans never hit a public interface.
   phoenix:
-    image: arizephoenix/phoenix:latest
+    image: arizephoenix/phoenix:latest@sha256:1da28a01ffc354d504210ba015c8feed2830691ba3b7d7142c55fd803e13aa21
     container_name: asm_phoenix
     restart: unless-stopped
     ports:
