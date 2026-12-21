@@ -13464,12 +13464,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
-            from app.services.agent import exploration_graph
-
             # Goal -> task -> fact -> finding lineage of this hunt (ARTEX graph).
-            brain_after["exploration"] = exploration_graph.merge_hunt(
-                brain_after.get("exploration"), hunt_nonce,
-                [f.brief() for f in engine.facts], [i.brief() for i in engine.intents])
+            # Bookkeeping only: it never fails the hunt.
+            try:
+                from app.services.agent import exploration_graph
+
+                brain_after["exploration"] = exploration_graph.merge_hunt(
+                    brain_after.get("exploration"), hunt_nonce,
+                    [f.brief() for f in getattr(engine, "facts", None) or []],
+                    [i.brief() for i in getattr(engine, "intents", None) or []])
+            except Exception:
+                logger.warning("exploration graph merge failed", exc_info=True)
             from app.services.agent.engagement_brain import count_gate_event
 
             count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
