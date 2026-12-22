@@ -119,6 +119,23 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
+## Remembered failures
+
+Some failures are the environment's, not the worker's, and every worker would
+hit them again. David remembers them for the whole run:
+
+- **Broken tools.** When the sandbox relay fails `run_command` or `browse`
+  twice in a row (unreachable, refusing jobs, answering nonsense), the tool is
+  turned off for the rest of the run: later calls are refused at once with
+  the reason, new workers are not offered it, and the planner sees it under
+  "tools off for this run". The operator is told once.
+- **Hosts that stop answering.** Three requests in a row to a host with no
+  response at all (refused connections, timeouts) pause that host for every
+  worker: 2 minutes, doubling up to 15, with a refusal that says why. Any
+  answer clears it.
+- **Hosts that answer everything alike** are flagged by the
+  `constant-response` signal (see passive signals).
+
 ## Specialists
 
 Each intent is worked by a specialist: a methodology for one family of
@@ -246,6 +263,10 @@ rules at no extra request:
 - session cookies without HttpOnly (or Secure over HTTPS);
 - HTML pages without HSTS or framing protection (once per host);
 - query parameters with markup that come back unencoded in HTML.
+- a host that answered 8 different requests in a row with the same status
+  and body (digits and long tokens ignored; not-found pages excluded): a
+  catch-all page, a WAF block page or a login wall, where a probe's result
+  proves nothing until the answer changes.
 
 Each signal names the request, host and endpoint and, where there is
 something to quote, the exact text, so a worker can confirm it and cite the

@@ -154,11 +154,24 @@ pub struct Run {
     pub control: Control,
     /// Skill packs for specialist workers.
     pub specialists: Arc<crate::specialists::Specialists>,
+    /// Tools whose environment failed (the sandbox relay), by name.
+    pub tool_health: Mutex<std::collections::BTreeMap<String, ToolHealth>>,
     /// Planner rounds run so far, across restarts.
     pub planner_rounds: std::sync::atomic::AtomicU32,
     /// What a checkpoint needs to rebuild this run.
     pub saved: Mutex<crate::checkpoint::SavedParams>,
 }
+
+/// Environmental failures of a tool, remembered for the whole run.
+#[derive(Debug, Default, Clone)]
+pub struct ToolHealth {
+    pub failures: u32,
+    /// Set once the tool is off for the rest of the run.
+    pub down: Option<String>,
+}
+
+/// Failures of a tool's environment in a row before it is turned off.
+pub const TOOL_FAILURES_TO_DISABLE: u32 = 2;
 
 pub struct RetestContext {
     pub finding: crate::retest::RetestFinding,
@@ -233,6 +246,37 @@ impl Control {
 }
 
 impl Run {
+    /// Why a tool is off for the rest of the run, if it is.
+    pub fn tool_down(&self, tool: &str) -> Option<String> {
+        self.tool_health
+            .lock()
+            .expect("tool health poisoned")
+            .get(tool)
+            .and_then(|h| h.down.clone())
+    }
+
+    /// Records how a tool's environment did. After `TOOL_FAILURES_TO_DISABLE`
+    /// failures in a row the tool is turned off for every worker, and the
+    /// operator is told once.
+    pub fn note_tool(&self, tool: &str, outcome: Result<(), &str>) {
+        let mut all = self.tool_health.lock().expect("tool health poisoned");
+        let h = all.entry(tool.to_string()).or_default();
+        match outcome {
+            Ok(()) => h.failures = 0,
+            Err(why) => {
+                h.failures += 1;
+                if h.failures >= TOOL_FAILURES_TO_DISABLE && h.down.is_none() {
+                    h.down = Some(why.chars().take(300).collect());
+                    tracing::warn!("{tool} is off for the rest of the run: {why}");
+                    self.control.events.thinking(
+                        "testing",
+                        &format!("{tool} is off for the rest of this run: {why}"),
+                    );
+                }
+            }
+        }
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,

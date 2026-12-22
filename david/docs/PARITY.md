@@ -40,8 +40,8 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
-| Constant-response detection | Wasted turns | missing |
-| Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
+| Constant-response detection | Wasted turns | **done**: a `constant-response` signal when a host answers 8 different requests in a row with the same status and body (digits and tokens ignored, not-found pages excluded), shown to workers and the planner |
+| Stop at environmental failure, remember it per engagement | Fighting a broken tool | **done**: a worker stops after 6 failures in a row; a sandbox tool whose relay fails twice is off for the rest of the run (refused at once, not offered to new workers, shown to the planner); a host with 3 requests in a row unanswered is paused for every worker |
 | Resume a worker's transcript; operator steering | Lost work, slow correction | partial: steering done; runs resume after a restart from a checkpoint (`david resume`, and the service on start), but an interrupted intent starts over rather than continuing its transcript |
 
 ## Network and evidence

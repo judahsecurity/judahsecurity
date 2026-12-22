@@ -141,6 +141,8 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
                 !run.identities.is_empty(),
                 run.identities.any_login(),
             );
+            // Tools whose environment failed are not offered.
+            tools.retain(|t| run.tool_down(&t.name).is_none());
             if let Some(sp) = specialist {
                 system.push_str(&format!(
                     "\n\nYou are the {} specialist. Your methodology (it applies within every \
@@ -709,6 +711,11 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
         .sandbox
         .as_ref()
         .ok_or("the sandbox is not configured for this run")?;
+    if let Some(why) = run.tool_down("run_command") {
+        return Err(format!(
+            "run_command is off for the rest of this run ({why}); use http_request instead"
+        ));
+    }
     let violations = crate::sandbox::command_violations(&i.command);
     if !violations.is_empty() {
         return Err(format!("command refused: {}", violations.join("; ")));
@@ -779,7 +786,12 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
         workspace: &workspace,
     };
-    let res = sandbox.run(&job).await?;
+    let res = sandbox.run(&job).await;
+    run.note_tool(
+        "run_command",
+        res.as_ref().map(|_| ()).map_err(String::as_str),
+    );
+    let res = res?;
 
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
@@ -954,6 +966,11 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
         .sandbox
         .as_ref()
         .ok_or("the browser runs in the sandbox, which is not configured for this run")?;
+    if let Some(why) = run.tool_down("browse") {
+        return Err(format!(
+            "browse is off for the rest of this run ({why}); use http_request instead"
+        ));
+    }
     if i.actions.len() > crate::browser::MAX_ACTIONS {
         return Err(format!(
             "at most {} actions per call",
@@ -1042,7 +1059,9 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
             .clamp(10.0, crate::sandbox::MAX_TIMEOUT_SECS),
         workspace: "",
     };
-    let res = sandbox.run(&job).await?;
+    let res = sandbox.run(&job).await;
+    run.note_tool("browse", res.as_ref().map(|_| ()).map_err(String::as_str));
+    let res = res?;
     let secrets = run.identities.secrets();
 
     // Every request the page made becomes citable evidence.

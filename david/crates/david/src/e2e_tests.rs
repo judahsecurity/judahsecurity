@@ -249,6 +249,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         retest: None,
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
+        tool_health: Default::default(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
@@ -5114,5 +5115,120 @@ async fn intents_go_to_specialists_with_their_methods_and_tools() {
     assert!(
         tools(&general).contains(&"race_requests".to_string()),
         "the general worker has every tool"
+    );
+}
+
+// ---------- remembered environmental failures ----------
+
+#[tokio::test]
+async fn a_broken_sandbox_is_turned_off_for_the_whole_run() {
+    let (relay, seen) = serve_relay(
+        502,
+        "{\"error\":\"runner down\"}".into(),
+        &["scope_rules", "session"],
+    )
+    .await;
+    let mock = MockHttpClient::new();
+    let cmd = |id: &str| {
+        reply(tool_use(
+            id,
+            "run_command",
+            json!({ "command": format!("curl -s http://127.0.0.1/{id}") }),
+        ))
+    };
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    reply(tool_use(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(end_turn("p2", "ok")),
+                    reply(tool_use(
+                        "p3",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "second", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(end_turn("p4", "ok")),
+                    reply(tool_use("p5", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            (
+                "Your intent [n1]",
+                vec![
+                    cmd("a1"),
+                    cmd("a2"),
+                    cmd("a3"),
+                    reply(tool_use(
+                        "a4",
+                        "finish_intent",
+                        json!({ "summary": "sandbox broken", "status": "done" }),
+                    )),
+                ],
+            ),
+            (
+                "Your intent [n2]",
+                vec![reply(tool_use(
+                    "b1",
+                    "finish_intent",
+                    json!({ "summary": "ok", "status": "done" }),
+                ))],
+            ),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let jobs = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _, _)| p == "/run")
+        .count();
+    assert_eq!(jobs, 2, "the third call never reached the relay");
+    let first: Vec<Value> = mock
+        .requests()
+        .iter()
+        .map(|r| r.json())
+        .filter(|j| {
+            j["messages"][0]["content"]
+                .to_string()
+                .contains("Your intent [n1]")
+        })
+        .collect();
+    let third = first[3]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(
+        third.contains("run_command is off for the rest of this run"),
+        "{third}"
+    );
+    assert!(run.tool_down("run_command").is_some());
+    let planner = requests_of(&mock, "You are the planner");
+    let round2 = planner[2].to_string();
+    assert!(round2.contains("TOOLS OFF FOR THIS RUN"), "{round2}");
+    let second = mock
+        .requests()
+        .iter()
+        .map(|r| r.json())
+        .find(|j| {
+            j["messages"][0]["content"]
+                .to_string()
+                .contains("Your intent [n2]")
+        })
+        .unwrap();
+    assert!(
+        !second["tools"].to_string().contains("\"run_command\""),
+        "a new worker is not offered it"
     );
 }

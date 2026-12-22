@@ -51,18 +51,37 @@ impl Signal {
     }
 }
 
+/// Distinct requests in a row that must get the same answer before a host
+/// is reported as answering everything alike.
+pub const CONSTANT_AFTER: usize = 8;
+
 /// Signals seen so far, each kind once per place.
 #[derive(Debug, Default)]
 pub struct SignalBook {
     pub signals: Vec<Signal>,
     keys: HashSet<String>,
+    /// Per host: the last distinct requests and the shape of their answers.
+    recent: std::collections::HashMap<String, Vec<(String, Option<u16>, String)>>,
+}
+
+/// A response's shape with what varies per request (digits, long hex or
+/// base64 runs such as tokens) taken out.
+fn shape(body: &str) -> String {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| Regex::new(r"[0-9]+|[A-Za-z0-9+/_-]{16,}").expect("valid"));
+    let cut: String = body.chars().take(4_000).collect();
+    r.replace_all(&cut, "#").into_owned()
 }
 
 impl SignalBook {
     /// Scans one exchange; returns the signals that are new.
     pub fn scan(&mut self, ex: &Exchange) -> Vec<Signal> {
         let mut fresh = Vec::new();
-        for (key, s) in scan(ex) {
+        let mut found = scan(ex);
+        if let Some(s) = self.constant(ex) {
+            found.push((format!("constant-response|{}", ex.host), s));
+        }
+        for (key, s) in found {
             if self.keys.insert(key) {
                 self.signals.push(s.clone());
                 fresh.push(s);
@@ -74,6 +93,57 @@ impl SignalBook {
     pub fn clear(&mut self) {
         self.signals.clear();
         self.keys.clear();
+        self.recent.clear();
+    }
+
+    /// A host that has answered `CONSTANT_AFTER` different requests in a
+    /// row with the same status and body: a catch-all page, a WAF block page
+    /// or a login wall, where probing proves nothing.
+    fn constant(&mut self, ex: &Exchange) -> Option<Signal> {
+        // The same "not found" page for paths that do not exist is normal
+        // (content discovery), not a catch-all.
+        if matches!(ex.status, None | Some(404)) {
+            return None;
+        }
+        let body_at = ex
+            .request_raw
+            .find("\n\n")
+            .map(|i| &ex.request_raw[i..])
+            .unwrap_or("");
+        let key = format!("{} {} {}", ex.method, ex.url, body_at);
+        let window = self.recent.entry(ex.host.clone()).or_default();
+        window.retain(|(k, _, _)| *k != key);
+        window.push((key, ex.status, shape(&ex.response_body)));
+        if window.len() > CONSTANT_AFTER {
+            window.remove(0);
+        }
+        let (_, status, body) = &window[0];
+        let same = window.len() == CONSTANT_AFTER
+            && window.iter().all(|(_, s, b)| s == status && b == body);
+        if !same {
+            return None;
+        }
+        let first_line = ex
+            .response_head
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        Some(Signal {
+            kind: "constant-response".into(),
+            weight: "medium".into(),
+            title: format!(
+                "{CONSTANT_AFTER} different requests in a row got the same answer ({} bytes): \
+                 probably a catch-all page, a WAF block page or a login wall; a probe's result \
+                 here proves nothing until the answer changes",
+                ex.response_body.len()
+            ),
+            request_id: ex.id.clone(),
+            host: ex.host.clone(),
+            endpoint: "*".into(),
+            quote: first_line,
+        })
     }
 }
 
@@ -566,5 +636,74 @@ mod tests {
         assert_eq!(book.scan(&b).len(), 0, "same endpoint");
         assert_eq!(book.scan(&c).len(), 1, "another endpoint");
         assert_eq!(book.signals.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod constant_tests {
+    use super::*;
+
+    fn ex(id: usize, path: &str, status: u16, body: &str) -> Exchange {
+        Exchange {
+            id: format!("r{id}"),
+            intent: None,
+            method: "GET".into(),
+            url: format!("https://shop.example.com{path}"),
+            host: "shop.example.com".into(),
+            request_raw: format!("GET {path} HTTP/1.1\n\n"),
+            status: Some(status),
+            response_head: format!("HTTP/1.1 {status} OK\ncontent-type: text/plain"),
+            response_body: body.into(),
+            body_truncated: false,
+            error: None,
+            elapsed_ms: 1,
+            identity: None,
+            at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_host_answering_everything_alike_is_flagged_once() {
+        let mut book = SignalBook::default();
+        let mut flagged = Vec::new();
+        for i in 1..=10 {
+            // A per-request id and timestamp do not make answers differ.
+            let body = format!("Access denied. Request id {i}{i}{i}, at 12:00:0{i}");
+            let page = format!("/probe{i}?q=%27");
+            flagged.extend(
+                book.scan(&ex(i, &page, 403, &body))
+                    .into_iter()
+                    .filter(|s| s.kind == "constant-response"),
+            );
+        }
+        assert_eq!(flagged.len(), 1, "once per host");
+        assert_eq!(flagged[0].request_id, "r8");
+        assert_eq!(flagged[0].quote, "HTTP/1.1 403 OK");
+    }
+
+    #[test]
+    fn varied_answers_or_repeats_are_not_constant() {
+        let mut book = SignalBook::default();
+        for i in 1..=12 {
+            let s = book.scan(&ex(
+                i,
+                &format!("/item/{i}"),
+                200,
+                &format!("Item named {}", ["mug", "pen", "cap"][i % 3]),
+            ));
+            assert!(s.iter().all(|x| x.kind != "constant-response"));
+        }
+        // Not-found pages for paths that do not exist are expected.
+        let mut book = SignalBook::default();
+        for i in 1..=12 {
+            let s = book.scan(&ex(i, &format!("/guess{i}"), 404, "Not Found"));
+            assert!(s.iter().all(|x| x.kind != "constant-response"));
+        }
+        // The same request twelve times is one distinct request, not eight.
+        let mut book = SignalBook::default();
+        for i in 1..=12 {
+            let s = book.scan(&ex(i, "/same", 403, "denied"));
+            assert!(s.iter().all(|x| x.kind != "constant-response"));
+        }
     }
 }

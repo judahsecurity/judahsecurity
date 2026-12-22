@@ -118,6 +118,7 @@ pub async fn build_run(
         control: Control::with_events(events),
         planner_rounds: std::sync::atomic::AtomicU32::new(0),
         specialists: p.specialists,
+        tool_health: Default::default(),
         saved: Mutex::new(saved),
         scope,
     }))
