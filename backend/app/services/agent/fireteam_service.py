@@ -1999,7 +1999,8 @@ async def _run_specialist_body(
     if getattr(tools_manager, "_source_dir", ""):
         # Source-aware run: every specialist can read the code behind the
         # surface it is testing; code_sast also turns scans into live leads.
-        allowed_tools.extend(t for t in ("read_source_file", "grep_source") if t not in allowed_tools)
+        allowed_tools.extend(t for t in ("read_source_file", "grep_source", "list_source_routes")
+                             if t not in allowed_tools)
         if profile.name == "code_sast" and "scan_source_leads" not in allowed_tools:
             allowed_tools.append("scan_source_leads")
     from app.services.agent.custom_probe import custom_probe_mode

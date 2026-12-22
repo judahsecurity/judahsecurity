@@ -893,6 +893,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "scan_source_leads": self.scan_source_leads,
             "read_source_file": self.read_source_file,
             "grep_source": self.grep_source,
+            "list_source_routes": self.list_source_routes,
             "read_evidence": self.read_evidence,
             "search_evidence": self.search_evidence,
             "run_assessment_workflow": self.run_assessment_workflow,
@@ -14232,6 +14233,45 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         except (source_leads.SourceAccessError, OSError, ValueError) as exc:
             out = {"error": str(exc)}
         return json.dumps(out, indent=2)[:_tool_output_max_chars()]
+
+    async def list_source_routes(self, limit: int = 100, queue_hypotheses: bool = True) -> str:
+        """Every route this run's source checkout declares, unguarded ones first.
+
+        Returns method, path, file:line and an auth hint (auth, public or
+        unknown: no guard next to the declaration) for Flask/FastAPI/Django,
+        Express/Next.js, Spring, Go, Laravel and Rails routes. With
+        queue_hypotheses, up to 10 unguarded routes that take parameters or
+        change state become open hypotheses for the api_authz specialist."""
+        import asyncio as _asyncio
+
+        from app.services.agent import source_leads
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+        source_dir = self._run_source_dir()
+        if not source_dir:
+            return json.dumps({"error": "This run has no source checkout (source_ref)."})
+        routes = await _asyncio.to_thread(source_leads.extract_routes, source_dir)
+        ranked = source_leads.rank_routes(routes)
+        added = []
+        if queue_hypotheses and ranked:
+            brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            base_url = brain.target or (current_seed_target.get() or "")
+            added = source_leads.ingest_route_hypotheses(brain, ranked, base_url=base_url)
+            if added:
+                try:
+                    from app.services.agent.penetration_task_graph import sync_graph_from_brain
+
+                    sync_graph_from_brain(brain)
+                except Exception:
+                    logger.debug("task graph sync after source routes failed", exc_info=True)
+                self._engagement_brain = brain.to_dict()
+        by_auth: Dict[str, int] = {}
+        for row in routes:
+            by_auth[row["auth"]] = by_auth.get(row["auth"], 0) + 1
+        return json.dumps({
+            "routes": len(routes), "by_auth": by_auth, "hypotheses_added": len(added),
+            "top_routes": ranked[:max(1, min(int(limit or 100), 300))],
+        }, indent=2)[:_tool_output_max_chars()]
 
     async def grep_source(self, pattern: str, max_results: int = 40) -> str:
         """Regex search across this run's source checkout (handlers, guards, sinks)."""

@@ -238,6 +238,180 @@ def route_hint(source_dir: str, path: str, line: int, *, window: int = 80) -> st
     return ""
 
 
+# -- route inventory -------------------------------------------------------------
+# Every route the code declares, with its method and an authentication hint,
+# so unauthenticated-looking routes can be tested first (ARTEX
+# sourceintel/extract.go). Regex extraction, no execution of the code.
+_ROUTE_DECLS = (
+    # Flask / FastAPI / Starlette: @app.get("/x"), @router.post("/x"), @app.route("/x", methods=[..])
+    (re.compile(r"""@\w+(?:\.\w+)*\.(route|get|post|put|patch|delete|api_route)\(\s*['"]([^'"]+)['"]([^)]*)"""), "py"),
+    # Express / Koa / Fastify / Hono: app.get('/x', ...)
+    (re.compile(r"""\b(?:app|router|api|server|routes)\.(get|post|put|patch|delete|all)\(\s*['"`]([^'"`]+)['"`]"""), "js"),
+    # Spring: @GetMapping("/x"), @RequestMapping(value="/x", method=..)
+    (re.compile(r"""@(Get|Post|Put|Patch|Delete|Request)Mapping\(\s*(?:value\s*=\s*|path\s*=\s*)?['"]([^'"]+)['"]"""), "java"),
+    # Go net/http, gin, echo, chi: r.GET("/x"), mux.HandleFunc("/x")
+    (re.compile(r"""\.(HandleFunc|Handle|GET|POST|PUT|PATCH|DELETE)\(\s*"([^"]+)\""""), "go"),
+    # Laravel: Route::get('/x', ...)
+    (re.compile(r"""Route::(get|post|put|patch|delete|any|match)\(\s*['"]([^'"]+)['"]"""), "php"),
+    # Django: path("x/", view)
+    (re.compile(r"""\b(path|re_path)\(\s*r?['"]([^'"]*)['"]"""), "django"),
+    # Rails: get "/x", to: ...
+    (re.compile(r"""^\s*(get|post|put|patch|delete)\s+['"]([^'"]+)['"]"""), "rb"),
+)
+_AUTH_MARKERS = re.compile(
+    r"""login_required|jwt_required|auth_required|requires_auth|permission_required|"""
+    r"""Depends\(\s*(?:get_current_\w*user|require_\w+|verify_\w*token)|@auth\b|authenticate[d]?\(|"""
+    r"""isAuthenticated|requireAuth|ensureAuth|passport\.authenticate|verifyToken|"""
+    r"""@PreAuthorize|@Secured|@RolesAllowed|\[Authorize|middleware\(\s*['"]auth|"""
+    r"""->middleware\(\s*['"]auth|before_action\s*:authenticate""", re.I)
+_PUBLIC_MARKERS = re.compile(r"""AllowAnonymous|permitAll|@PermitAll|skip_before_action\s*:authenticate|"""
+                             r"""public_route|no_auth|@public\b""", re.I)
+_SOURCE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".go", ".java", ".kt", ".php", ".rb"}
+_SKIP_DIRS = {"node_modules", "vendor", ".git", "dist", "build", "__pycache__", ".venv", "venv",
+              "test", "tests", "spec", "__tests__", "migrations", "target"}
+MAX_ROUTE_FILES = 3000
+MAX_ROUTES = 2000
+
+
+def _next_routes(relative: str) -> Optional[str]:
+    """Next.js file routes: pages/api/x.ts -> /api/x; app/x/route.ts -> /x."""
+    parts = relative.replace("\\", "/").split("/")
+    if "pages" in parts and "api" in parts:
+        tail = parts[parts.index("pages") + 1:]
+        path = "/" + "/".join(tail)
+        path = re.sub(r"\.(t|j)sx?$", "", path)
+        return re.sub(r"/index$", "", path) or "/"
+    if parts and re.match(r"route\.(t|j)s$", parts[-1]) and "app" in parts:
+        tail = parts[parts.index("app") + 1:-1]
+        tail = [seg for seg in tail if not (seg.startswith("(") and seg.endswith(")"))]
+        return "/" + "/".join(tail)
+    return None
+
+
+def extract_routes(source_dir: str) -> List[Dict[str, Any]]:
+    """Routes declared in the checkout: method, path, file, line, auth hint
+    ("auth" when a guard is near the declaration, "public" when marked
+    public, else "unknown")."""
+    root = Path(source_dir)
+    routes: List[Dict[str, Any]] = []
+    files = 0
+    for path in sorted(root.rglob("*")):
+        if files >= MAX_ROUTE_FILES or len(routes) >= MAX_ROUTES:
+            break
+        if not path.is_file() or path.suffix not in _SOURCE_EXT:
+            continue
+        rel_parts = path.relative_to(root).parts
+        if any(part in _SKIP_DIRS for part in rel_parts[:-1]):
+            continue
+        files += 1
+        relative = "/".join(rel_parts)
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        file_text = "\n".join(lines[:4000])
+        nxt = _next_routes(relative)
+        if nxt is not None:
+            methods = re.findall(r"export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)",
+                                 file_text) or ["ANY"]
+            for method in methods:
+                routes.append(_route_row(method, nxt, relative, 1, file_text[:2000], file_text))
+        last_decl = 0  # a guard above the previous route belongs to that route
+        for number, line in enumerate(lines[:4000], start=1):
+            for pattern, _lang in _ROUTE_DECLS:
+                match = pattern.search(line)
+                if not match:
+                    continue
+                verb, route = match.group(1), match.group(2)
+                if not route or route.startswith(("http:", "https:")) or len(route) > 200:
+                    continue
+                method = verb.upper()
+                if method in ("ROUTE", "API_ROUTE", "REQUEST", "HANDLEFUNC", "HANDLE", "ALL",
+                              "ANY", "MATCH", "PATH", "RE_PATH"):
+                    extra = match.group(3) if match.lastindex and match.lastindex >= 3 else line
+                    found = re.findall(r"['\"](GET|POST|PUT|PATCH|DELETE)['\"]", extra or "", re.I)
+                    method = found[0].upper() if found else "ANY"
+                if not route.startswith("/"):
+                    route = "/" + route
+                window = "\n".join(lines[max(last_decl, number - 7):number + 2])
+                routes.append(_route_row(method, route, relative, number, window, file_text))
+                last_decl = number
+                break
+    seen, unique = set(), []
+    for row in routes:
+        key = (row["method"], row["path"], row["file"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(row)
+    return unique
+
+
+def _route_row(method: str, route: str, relative: str, line: int, window: str,
+               file_text: str) -> Dict[str, Any]:
+    if _PUBLIC_MARKERS.search(window):
+        auth = "public"
+    elif _AUTH_MARKERS.search(window):
+        auth = "auth"
+    else:
+        auth = "unknown"
+    params = re.findall(r"[:{<\[]([A-Za-z_][\w]*)", route)
+    return {"method": method, "path": route, "file": relative, "line": line, "auth": auth,
+            "params": params[:8]}
+
+
+def rank_routes(routes: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Unauthenticated-looking, parameterised and state-changing routes first."""
+    def score(row: Dict[str, Any]) -> tuple:
+        return (
+            {"public": 0, "unknown": 1, "auth": 2}.get(row.get("auth"), 1),
+            0 if row.get("params") else 1,
+            0 if row.get("method") in ("POST", "PUT", "PATCH", "DELETE") else 1,
+            row.get("path", ""),
+        )
+    return sorted(routes, key=score)
+
+
+def ingest_route_hypotheses(brain: Any, routes: Sequence[Dict[str, Any]], *, base_url: str,
+                            limit: int = 10) -> List[Any]:
+    """Open hypotheses for unguarded-looking routes with parameters or writes."""
+    from urllib.parse import urljoin
+
+    from app.services.agent.engagement_brain import Hypothesis, _hyp_id, add_hypothesis
+
+    added: List[Any] = []
+    existing = {h.id for h in brain.hypotheses}
+    for row in rank_routes(routes):
+        if len(added) >= limit:
+            break
+        if row.get("auth") == "auth":
+            continue
+        if not (row.get("params") or row.get("method") in ("POST", "PUT", "PATCH", "DELETE")):
+            continue
+        concrete = re.sub(r"[:{<\[][A-Za-z_][\w]*[}>\]]?", "1", row["path"])
+        target = urljoin(base_url.rstrip("/") + "/", concrete.lstrip("/")) if base_url else concrete
+        hid = _hyp_id(brain.target, "source_route", row["method"], row["path"], row["file"])
+        hyp = Hypothesis(
+            id=hid,
+            title=f"{row['method']} {row['path']} declares no visible auth guard ({row['auth']})",
+            assumption=(f"Route declared at {row['file']}:{row['line']} has no authentication "
+                        "decorator or middleware next to it; it may be reachable without a "
+                        "session or by another user."),
+            test=("Request it anonymously and as a second identity; compare with the owner's "
+                  "response. Read the handler with read_source_file for guards applied elsewhere."),
+            pass_criteria="Another identity or no session reaches data or actions it should not.",
+            kill_criteria="Every unauthorised request is refused (401/403) or returns no protected data.",
+            specialist="api_authz", priority="high" if row["auth"] == "public" else "medium",
+            target=target, evidence=f"source {row['file']}:{row['line']}", source="source_route",
+            parameter=",".join(row.get("params") or []),
+        )
+        if hid in existing:
+            continue
+        existing.add(hid)
+        if add_hypothesis(brain, hyp):
+            added.append(hyp)
+    return added
+
+
 def changed_files(source_dir: str, base: str, *, head: str = "HEAD") -> List[str]:
     """Files added or modified between ``base`` and ``head`` (merge-base diff)."""
     proc = subprocess.run(
