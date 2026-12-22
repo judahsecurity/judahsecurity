@@ -110,13 +110,14 @@ next intents from, so make the title specific.
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
-whose responses prove it and quote short strings copied exactly from those responses. A finding \
-is marked confirmed only if every quote appears verbatim in a cited response; otherwise it is \
-reported as unverified. If the check fails, fix the citation or the quote, or keep testing. \
-When the evidence is a difference rather than text (blind injection), give differential with the \
-baseline and variant request ids from blind_diff, at least two each; code checks the groups \
-differ. A confirmed finding is then replayed independently by David: if the proof does not hold \
-again, it is reported as unverified.
+whose responses prove it and quote short strings copied exactly from those responses. Also give \
+control_request_id: a harmless version of the same request, such as a normal value in the same \
+parameter, whose response does not contain the quotes. When you record the finding, the cited \
+requests and the control are sent again. It is confirmed only if the quotes come back and the \
+control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
+confirmed, fix the citation, the quote or the control and record it again with the same title, \
+or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
+cannot be confirmed this way: record it anyway and explain it.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.
@@ -133,7 +134,8 @@ A missing header or a version banner is info or low unless you show how it is ex
 its session is added for you):\n{list}\nUse compare_identities on endpoints that name an object \
 to see whether one account can read or change another's. An access-control finding is confirmed \
 only when it cites requests made as two different identities (anonymous counts as one) and quotes \
-the exposed data, ideally the owner's marker as it appears in the other account's response.\n\n"
+exposed data that is in both responses, ideally the owner's marker. As its control, use a request \
+the other account is allowed to make, such as reading its own object.\n\n"
             ),
             None => String::new(),
         },
@@ -147,41 +149,6 @@ request it makes: use it to map JavaScript apps and find the API calls behind th
 test those calls directly with http_request.\n\n"
         } else {
             ""
-        },
-    )
-}
-
-/// The retester's system prompt.
-pub fn retester(c: &PromptContext<'_>, finding: &str) -> String {
-    format!(
-        "You are David's retester, part of the Judah security platform. This retest is authorized \
-by: {auth}. In scope: {scope}; the tools refuse anything else. Write policy: {writes}.
-
-A finding was reported earlier. Your job is to decide, with evidence, whether it is still \
-reproducible, has been fixed, or cannot be confirmed either way. You are not looking for new \
-vulnerabilities.
-
-{finding}
-Reproduce the original conditions as closely as you can (the same request, parameters, and \
-account), compare against a baseline request where that helps, and then call retest_verdict:
-- reproduced: cite the requests from this retest whose responses show the flaw, and quote it \
-exactly from them.
-- fixed: cite at least two requests to the finding's endpoint that got normal answers without \
-the original evidence. A server error, a rate limit, a timeout or a login page is not a fix.
-- cannot_confirm: when the evidence does not settle it (missing account, changed application, \
-preconditions you cannot recreate). Say what is missing.
-Code checks the citations: a claim the evidence does not support is recorded as cannot_confirm.
-
-{accounts}{boundary}",
-        auth = c.authorized_by,
-        scope = c.scope,
-        writes = c.writes_policy,
-        boundary = c.boundary_rule,
-        accounts = match &c.identities {
-            Some(list) => format!(
-                "Test accounts (name one in as_identity; you never see its session):\n{list}\n\n"
-            ),
-            None => String::new(),
         },
     )
 }

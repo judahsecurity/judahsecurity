@@ -185,7 +185,8 @@ func (s *Store) GetCVE(ctx context.Context, cveID string) (*schema.CVE, error) {
 	q := fmt.Sprintf(`SELECT cve_id, published_at, modified_at, description,
 		cwes, cpes, cvss_vectors, in_kev, kev_added_on,
 		nuclei_template, poc_count, primary_source,
-		COALESCE(epss_score, 0), COALESCE(epss_percentile, 0)
+		COALESCE(epss_score, 0), COALESCE(epss_percentile, 0),
+		affected_packages, affected_checked_at
 		FROM %s.cves WHERE cve_id = $1`, s.cfg.OracleSchema)
 	row := s.pool.QueryRow(ctx, q, cveID)
 	return scanCVE(row)
@@ -200,12 +201,14 @@ func scanCVE(row pgx.Row) (*schema.CVE, error) {
 		nuclei     *string
 		epss       float64
 		epssPerc   float64
+		affected   []byte
 	)
 	err := row.Scan(
 		&c.ID, &c.PublishedAt, &c.ModifiedAt, &c.Description,
 		&c.CWEs, &cpesRaw, &vectorsRaw, &c.InKEV, &kevAdded,
 		&nuclei, &c.POCCount, &c.PrimarySource,
 		&epss, &epssPerc,
+		&affected, &c.AffectedCheckedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -228,7 +231,27 @@ func scanCVE(row pgx.Row) (*schema.CVE, error) {
 	if len(vectorsRaw) > 0 {
 		_ = json.Unmarshal(vectorsRaw, &c.CVSSVectors)
 	}
+	if len(affected) > 0 {
+		_ = json.Unmarshal(affected, &c.AffectedPackages)
+	}
 	return &c, nil
+}
+
+// SetAffectedPackages records what OSV says about affected packages and
+// fixes, and when it was asked. Separate from UpsertCVE so a periodic OSV
+// refresh never rewrites the rest of the record.
+func (s *Store) SetAffectedPackages(ctx context.Context, cveID string, pkgs []schema.AffectedPackage, checkedAt time.Time) error {
+	if pkgs == nil {
+		pkgs = []schema.AffectedPackage{}
+	}
+	raw, err := json.Marshal(pkgs)
+	if err != nil {
+		return fmt.Errorf("marshal affected_packages: %w", err)
+	}
+	q := fmt.Sprintf(`UPDATE %s.cves SET affected_packages = $2, affected_checked_at = $3 WHERE cve_id = $1`,
+		s.cfg.OracleSchema)
+	_, err = s.pool.Exec(ctx, q, cveID, raw, checkedAt)
+	return err
 }
 
 // UpsertCVE writes a canonical CVE record into the oracle.cves table. Used by

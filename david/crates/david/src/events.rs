@@ -12,10 +12,12 @@
 //! deleted), the run is told to stop: nobody is watching it any more.
 //! Outside service mode events go nowhere.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use david_core::NodeId;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
@@ -42,7 +44,12 @@ fn clip(s: &str, max: usize) -> String {
 pub struct Events {
     tx: Option<mpsc::UnboundedSender<Value>>,
     seq: Arc<AtomicU64>,
+    /// Finding nodes sent to the backend and not yet accepted by it, by event
+    /// number. A resumed run sends these again.
+    unaccepted: Unaccepted,
 }
+
+type Unaccepted = Arc<Mutex<BTreeMap<u64, Vec<NodeId>>>>;
 
 impl Events {
     pub fn none() -> Self {
@@ -58,6 +65,24 @@ impl Events {
             v["seq"] = json!(self.seq.fetch_add(1, Ordering::Relaxed));
             let _ = tx.send(v);
         }
+    }
+
+    /// Sends findings to be filed, remembering `nodes` until the backend
+    /// accepts them.
+    pub fn findings(&self, nodes: Vec<NodeId>, findings: Vec<Value>) {
+        if let Some(tx) = &self.tx {
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+            self.unaccepted
+                .lock()
+                .expect("unaccepted poisoned")
+                .insert(seq, nodes);
+            let _ = tx.send(json!({ "type": "findings", "findings": findings, "seq": seq }));
+        }
+    }
+
+    pub fn unaccepted_findings(&self) -> Vec<NodeId> {
+        let map = self.unaccepted.lock().expect("unaccepted poisoned");
+        map.values().flatten().copied().collect()
     }
 
     /// `phase` is "planning" for the planner, "testing" for workers.
@@ -137,6 +162,8 @@ pub fn start(cb: Callback, http: reqwest::Client) -> Stream {
     let close_tx = tx.clone();
     let rejected = Arc::new(AtomicBool::new(false));
     let rejected_notify = Arc::new(Notify::new());
+    let unaccepted = Unaccepted::default();
+    let waiting = unaccepted.clone();
     let (rej, rej_n) = (rejected.clone(), rejected_notify.clone());
     let task = tokio::spawn(async move {
         let mut open = true;
@@ -183,7 +210,13 @@ pub fn start(cb: Callback, http: reqwest::Client) -> Stream {
                     .send()
                     .await
                 {
-                    Ok(r) if r.status().is_success() => break,
+                    Ok(r) if r.status().is_success() => {
+                        let mut w = waiting.lock().expect("unaccepted poisoned");
+                        for seq in batch.iter().filter_map(|e| e["seq"].as_u64()) {
+                            w.remove(&seq);
+                        }
+                        break;
+                    }
                     Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 404) => {
                         tracing::error!(
                             "the backend rejected this run's events ({}); stopping the run",
@@ -203,6 +236,7 @@ pub fn start(cb: Callback, http: reqwest::Client) -> Stream {
         events: Events {
             tx: Some(tx),
             seq: Arc::new(AtomicU64::new(0)),
+            unaccepted,
         },
         rejected,
         rejected_notify,

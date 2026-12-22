@@ -2,8 +2,9 @@
 //! point at the exact exchange that proves it.
 //!
 //! A finding cites request ids and quotes. It counts as verified only when
-//! every quote appears verbatim in a response that it cites; the model's
-//! description of the response is never enough on its own.
+//! every quote appears verbatim in a response that it cites, and the cited
+//! requests give the same result when they are sent again (see `proof`); the
+//! model's description of the response is never enough on its own.
 
 use std::sync::Mutex;
 
@@ -36,18 +37,35 @@ pub struct Exchange {
     /// The test account the request was sent as; `None` is anonymous.
     #[serde(default)]
     pub identity: Option<String>,
+    /// What to send to make this request again; `None` if that is not possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<Replayable>,
     pub at: DateTime<Utc>,
 }
 
+/// The parts of a request that `method`, `url` and `identity` do not hold. The
+/// account's own session is not in it: a repeat takes the current one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replayable {
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
 impl Exchange {
-    fn contains(&self, quote: &str) -> bool {
+    pub fn contains(&self, quote: &str) -> bool {
         self.response_head.contains(quote) || self.response_body.contains(quote)
     }
 }
 
-#[derive(Debug, Default)]
+/// Called with each exchange as it is recorded, in id order.
+pub type Journal = Box<dyn Fn(&Exchange) + Send + Sync>;
+
+#[derive(Default)]
 pub struct TrafficLedger {
     inner: Mutex<Vec<Exchange>>,
+    journal: Option<Journal>,
+    /// Put before `r1`, `r2`, ... so ids of a retest differ from the run's.
+    prefix: String,
     /// Passive signals found in the recorded traffic.
     signals: Mutex<crate::signals::SignalBook>,
 }
@@ -57,12 +75,43 @@ impl TrafficLedger {
         Self::default()
     }
 
+    /// A ledger over exchanges that were recorded earlier.
+    pub fn from_exchanges(exchanges: Vec<Exchange>) -> Self {
+        Self {
+            signals: Mutex::new(crate::signals::SignalBook::over(&exchanges)),
+            inner: Mutex::new(exchanges),
+            ..Self::default()
+        }
+    }
+
+    /// A ledger whose ids start with `prefix`, such as `t1r1`.
+    pub fn prefixed(prefix: &str) -> Self {
+        Self {
+            prefix: prefix.into(),
+            ..Self::default()
+        }
+    }
+
+    /// A ledger that starts from the exchanges of an earlier part of the run
+    /// and passes every new one to `journal` before its id is handed out.
+    pub fn journaled(exchanges: Vec<Exchange>, journal: Journal) -> Self {
+        Self {
+            signals: Mutex::new(crate::signals::SignalBook::over(&exchanges)),
+            inner: Mutex::new(exchanges),
+            journal: Some(journal),
+            prefix: String::new(),
+        }
+    }
+
     /// Stores an exchange and returns its id (`r1`, `r2`, ...). Any id already
     /// set on `exchange` is replaced.
     pub fn record(&self, mut exchange: Exchange) -> String {
         let mut v = self.inner.lock().expect("ledger poisoned");
-        exchange.id = format!("r{}", v.len() + 1);
+        exchange.id = format!("{}r{}", self.prefix, v.len() + 1);
         let id = exchange.id.clone();
+        if let Some(journal) = &self.journal {
+            journal(&exchange);
+        }
         self.signals
             .lock()
             .expect("signals poisoned")
@@ -92,19 +141,11 @@ impl TrafficLedger {
             .clone()
     }
 
-    /// Replaces the contents with exchanges saved by an earlier process,
-    /// keeping their ids. New exchanges continue the numbering.
-    pub fn restore(&self, exchanges: Vec<Exchange>) {
-        let mut v = self.inner.lock().expect("ledger poisoned");
-        *v = exchanges;
-        let mut book = self.signals.lock().expect("signals poisoned");
-        book.clear();
-        for (i, e) in v.iter_mut().enumerate() {
-            e.id = format!("r{}", i + 1);
-            book.scan(e);
-        }
+    /// Ids and intents of the exchanges recorded after the first `n`.
+    pub fn recorded_after(&self, n: usize) -> Vec<(String, Option<usize>)> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().skip(n).map(|e| (e.id.clone(), e.intent)).collect()
     }
-
     pub fn get(&self, id: &str) -> Option<Exchange> {
         let v = self.inner.lock().expect("ledger poisoned");
         v.iter().find(|e| e.id == id).cloned()
@@ -146,7 +187,8 @@ impl TrafficLedger {
         }
     }
 
-    /// Checks a finding's citations against the stored traffic.
+    /// Checks a finding's citations against the stored traffic. `Verified` here
+    /// means the quotes are real; a confirmed finding also needs a `Receipt`.
     pub fn verify(&self, request_ids: &[String], quotes: &[String]) -> Verification {
         if request_ids.is_empty() {
             return Verification::Unverified("no request cited".into());
@@ -204,6 +246,7 @@ mod tests {
             error: None,
             elapsed_ms: 1,
             identity: None,
+            replay: None,
             at: Utc::now(),
         }
     }
@@ -268,258 +311,5 @@ mod tests {
         let e = l.verify_identities(&[ra, ra2]).unwrap_err();
         assert!(e.contains("all made as alice"), "{e}");
         assert!(l.verify_identities(&[]).is_err());
-    }
-}
-
-/// Token-set similarity of two bodies (alphanumeric words of 3+ characters).
-pub fn similarity(a: &str, b: &str) -> f64 {
-    let tokens = |s: &str| -> std::collections::BTreeSet<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() >= 3)
-            .map(str::to_ascii_lowercase)
-            .collect()
-    };
-    let (ta, tb) = (tokens(a), tokens(b));
-    if ta.is_empty() && tb.is_empty() {
-        return if a.trim() == b.trim() { 1.0 } else { 0.0 };
-    }
-    let inter = ta.intersection(&tb).count() as f64;
-    let union = ta.union(&tb).count() as f64;
-    inter / union
-}
-
-/// Extra time, in ms, the slowest-responding group must take to count as slower.
-const DIFF_SLOW_MS: u64 = 1_500;
-/// How far apart the groups must be below their own consistency.
-const DIFF_MARGIN: f64 = 0.05;
-
-impl TrafficLedger {
-    /// SHA-256 receipts of the given exchanges.
-    pub fn receipts(&self, ids: &[String]) -> Vec<crate::finding::Receipt> {
-        use sha2::{Digest, Sha256};
-        ids.iter()
-            .filter_map(|id| self.get(id))
-            .map(|e| {
-                let mut h = Sha256::new();
-                h.update(e.request_raw.as_bytes());
-                h.update(b"\n\n");
-                h.update(e.response_head.as_bytes());
-                h.update(b"\n\n");
-                h.update(e.response_body.as_bytes());
-                crate::finding::Receipt {
-                    request_id: e.id.clone(),
-                    sha256: h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-                }
-            })
-            .collect()
-    }
-
-    /// Whether the receipts still match the ledger.
-    pub fn receipts_hold(&self, receipts: &[crate::finding::Receipt]) -> bool {
-        let ids: Vec<String> = receipts.iter().map(|r| r.request_id.clone()).collect();
-        self.receipts(&ids) == receipts
-    }
-
-    /// Checks a differential proof: each group answered consistently, the
-    /// two groups differently (content beyond their own variation, status,
-    /// or time), same host and path. Ok carries what differed.
-    pub fn verify_differential(
-        &self,
-        baseline: &[String],
-        variant: &[String],
-    ) -> Result<String, String> {
-        if baseline.len() < 2 || variant.len() < 2 {
-            return Err(
-                "a differential proof needs at least two requests in each group, so a \
-                        one-off answer cannot pass for a difference"
-                    .into(),
-            );
-        }
-        let get = |ids: &[String]| -> Result<Vec<Exchange>, String> {
-            ids.iter()
-                .map(|id| match self.get(id) {
-                    Some(e) if e.status.is_some() => Ok(e),
-                    Some(_) => Err(format!("request {id} got no response")),
-                    None => Err(format!("request {id} does not exist")),
-                })
-                .collect()
-        };
-        let (a, b) = (get(baseline)?, get(variant)?);
-        let place = |e: &Exchange| {
-            (
-                e.host.clone(),
-                crate::dedup::normalize_endpoint(&e.url).unwrap_or_default(),
-            )
-        };
-        let p0 = place(&a[0]);
-        if a.iter().chain(b.iter()).any(|e| place(e) != p0) {
-            return Err("the requests of a differential proof must go to one host and path".into());
-        }
-        let within = |g: &[Exchange]| -> f64 {
-            let mut m: f64 = 1.0;
-            for (i, x) in g.iter().enumerate() {
-                for y in &g[i + 1..] {
-                    m = m.min(similarity(&x.response_body, &y.response_body));
-                }
-            }
-            m
-        };
-        let (wa, wb) = (within(&a), within(&b));
-        let mut across: f64 = 0.0;
-        for x in &a {
-            for y in &b {
-                across = across.max(similarity(&x.response_body, &y.response_body));
-            }
-        }
-        let sa: std::collections::BTreeSet<u16> = a.iter().filter_map(|e| e.status).collect();
-        let sb: std::collections::BTreeSet<u16> = b.iter().filter_map(|e| e.status).collect();
-        let slow_a = a.iter().map(|e| e.elapsed_ms).max().unwrap_or(0);
-        let fast_b = b.iter().map(|e| e.elapsed_ms).min().unwrap_or(0);
-        let slow_b = b.iter().map(|e| e.elapsed_ms).max().unwrap_or(0);
-        let fast_a = a.iter().map(|e| e.elapsed_ms).min().unwrap_or(0);
-        let mut why = Vec::new();
-        if sa.is_disjoint(&sb) {
-            why.push(format!("status {sa:?} vs {sb:?}"));
-        }
-        if across < wa.min(wb) - DIFF_MARGIN {
-            why.push(format!(
-                "content: similarity across the groups at most {across:.2}, within them at least {:.2}",
-                wa.min(wb)
-            ));
-        }
-        if fast_b >= slow_a + DIFF_SLOW_MS || fast_a >= slow_b + DIFF_SLOW_MS {
-            why.push(format!(
-                "time: {}-{} ms vs {}-{} ms",
-                fast_a, slow_a, fast_b, slow_b
-            ));
-        }
-        if why.is_empty() {
-            return Err(format!(
-                "the two groups are not answered differently enough (status {sa:?} vs {sb:?}, \
-                 similarity across {across:.2} vs within {:.2}, {fast_a}-{slow_a} ms vs \
-                 {fast_b}-{slow_b} ms)",
-                wa.min(wb)
-            ));
-        }
-        Ok(why.join("; "))
-    }
-}
-
-#[cfg(test)]
-mod verifier_tests {
-    use super::*;
-
-    fn ex(path: &str, status: u16, body: &str, ms: u64) -> Exchange {
-        Exchange {
-            id: String::new(),
-            intent: None,
-            method: "GET".into(),
-            url: format!("https://shop.example.com{path}"),
-            host: "shop.example.com".into(),
-            request_raw: format!("GET {path} HTTP/1.1\n\n"),
-            status: Some(status),
-            response_head: format!("HTTP/1.1 {status} X"),
-            response_body: body.into(),
-            body_truncated: false,
-            error: None,
-            elapsed_ms: ms,
-            identity: None,
-            at: chrono::Utc::now(),
-        }
-    }
-
-    const ITEM: &str = "Blue mug ceramic holds 350 ml dishwasher safe ships tomorrow";
-    const NONE: &str = "No products match your search try another word";
-
-    fn ids(l: &TrafficLedger, v: Vec<Exchange>) -> Vec<String> {
-        v.into_iter().map(|e| l.record(e)).collect()
-    }
-
-    #[test]
-    fn differential_proofs() {
-        let l = TrafficLedger::new();
-        let t = ids(
-            &l,
-            vec![
-                ex("/item?id=1", 200, ITEM, 40),
-                ex("/item?id=1", 200, ITEM, 50),
-            ],
-        );
-        let f = ids(
-            &l,
-            vec![
-                ex("/item?id=2", 200, NONE, 45),
-                ex("/item?id=3", 200, NONE, 42),
-            ],
-        );
-        let ok = l.verify_differential(&t, &f).unwrap();
-        assert!(ok.starts_with("content"), "{ok}");
-
-        let same = ids(
-            &l,
-            vec![
-                ex("/item?id=4", 200, ITEM, 40),
-                ex("/item?id=5", 200, ITEM, 40),
-            ],
-        );
-        assert!(
-            l.verify_differential(&t, &same)
-                .unwrap_err()
-                .contains("not answered differently")
-        );
-        assert!(
-            l.verify_differential(&t[..1], &f)
-                .unwrap_err()
-                .contains("at least two")
-        );
-        let elsewhere = ids(
-            &l,
-            vec![
-                ex("/search?q=1", 200, NONE, 1),
-                ex("/search?q=2", 200, NONE, 1),
-            ],
-        );
-        assert!(
-            l.verify_differential(&t, &elsewhere)
-                .unwrap_err()
-                .contains("one host and path")
-        );
-
-        let slow = ids(
-            &l,
-            vec![
-                ex("/item?id=6", 200, ITEM, 5_100),
-                ex("/item?id=7", 200, ITEM, 5_050),
-            ],
-        );
-        assert!(
-            l.verify_differential(&t, &slow)
-                .unwrap()
-                .starts_with("time")
-        );
-        let err = ids(
-            &l,
-            vec![
-                ex("/item?id=8", 500, ITEM, 40),
-                ex("/item?id=9", 500, ITEM, 40),
-            ],
-        );
-        assert!(
-            l.verify_differential(&t, &err)
-                .unwrap()
-                .starts_with("status")
-        );
-    }
-
-    #[test]
-    fn receipts_show_tampering() {
-        let l = TrafficLedger::new();
-        let id = l.record(ex("/item?id=1", 200, ITEM, 1));
-        let r = l.receipts(std::slice::from_ref(&id));
-        assert_eq!(r[0].sha256.len(), 64);
-        assert!(l.receipts_hold(&r));
-        let mut forged = r.clone();
-        forged[0].sha256.replace_range(0..2, "00");
-        assert!(!l.receipts_hold(&forged));
     }
 }

@@ -21,7 +21,7 @@
 //! response is the clearest sign of exposed data, and the model may see them.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -236,9 +236,10 @@ fn build_login(name: &str, l: &LoginSpec, markers: &[String], allow_env: bool) -
     })
 }
 
-#[derive(Debug, Default)]
+/// Clones share the accounts and their cookie jars.
+#[derive(Clone, Debug, Default)]
 pub struct Identities {
-    list: Vec<Identity>,
+    list: Arc<Vec<Identity>>,
 }
 
 fn valid_name(n: &str) -> bool {
@@ -342,7 +343,9 @@ impl Identities {
                 login_lock: tokio::sync::Mutex::new(0),
             });
         }
-        Ok(Self { list })
+        Ok(Self {
+            list: Arc::new(list),
+        })
     }
 
     /// Reads identities from a JSON file (a list of identities).
@@ -417,7 +420,7 @@ impl Identities {
     /// Every secret value with the label that replaces it, longest first.
     pub fn secrets(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for i in &self.list {
+        for i in self.list.iter() {
             if let Some(l) = &i.login {
                 out.push((l.password.clone(), format!("[{}: password]", i.name)));
                 // Form posts and JSON bodies carry it encoded.
@@ -560,7 +563,19 @@ pub fn scrub(text: &str, secrets: &[(String, String)]) -> String {
 
 /// Token-set similarity of two bodies (alphanumeric words of 3+ characters).
 pub fn similarity(a: &str, b: &str) -> f64 {
-    david_core::evidence::similarity(a, b)
+    let tokens = |s: &str| -> std::collections::BTreeSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 3)
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    let (ta, tb) = (tokens(a), tokens(b));
+    if ta.is_empty() && tb.is_empty() {
+        return if a.trim() == b.trim() { 1.0 } else { 0.0 };
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    inter / union
 }
 
 #[cfg(test)]

@@ -14,7 +14,10 @@ use crate::llm::Llm;
 use crate::net::Net;
 
 /// What a worker may do with requests that can change state on the target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum WritePolicy {
     /// Only GET, HEAD and OPTIONS.
     Deny,
@@ -120,7 +123,6 @@ pub struct Approver {
 }
 
 impl Approver {
-    #[cfg(test)]
     pub fn new(policy: WritePolicy) -> Self {
         Self::with_limits(policy, WriteLimits::default())
     }
@@ -432,21 +434,17 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
-    /// Set for a retest run: the finding, and the retester's checked verdict.
-    pub retest: Option<RetestContext>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
+    /// Saves the run's progress so it can be resumed; `None` in unit tests.
+    pub checkpoint: Option<crate::checkpoint::Checkpoint>,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
     /// Skill packs for specialist workers.
     pub specialists: Arc<crate::specialists::Specialists>,
     /// Tools whose environment failed (the sandbox relay), by name.
     pub tool_health: Mutex<std::collections::BTreeMap<String, ToolHealth>>,
-    /// Planner rounds run so far, across restarts.
-    pub planner_rounds: std::sync::atomic::AtomicU32,
-    /// What a checkpoint needs to rebuild this run.
-    pub saved: Mutex<crate::checkpoint::SavedParams>,
 }
 
 /// Environmental failures of a tool, remembered for the whole run.
@@ -459,11 +457,6 @@ pub struct ToolHealth {
 
 /// Failures of a tool's environment in a row before it is turned off.
 pub const TOOL_FAILURES_TO_DISABLE: u32 = 2;
-
-pub struct RetestContext {
-    pub finding: crate::retest::RetestFinding,
-    pub outcome: Mutex<Option<crate::retest::Outcome>>,
-}
 
 /// How a run is watched and steered while it runs.
 #[derive(Default)]

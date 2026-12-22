@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -284,6 +285,24 @@ def apply_assessment(vulnerability: Vulnerability, assessment: dict[str, Any], *
     return action
 
 
+async def refresh_graph(organization_id: int, asset_values: list[str]) -> dict[str, Any]:
+    """Re-project the assessed assets so the graph carries the new verdicts.
+
+    PostgreSQL keeps the assessment; the graph is a projection of it. A graph
+    failure never fails the NetBrain run: the next organization sync catches up.
+    """
+    if not asset_values:
+        return {"synced": 0, "error": None}
+    try:
+        from app.services.graph_service import sync_organization_background
+
+        result = await asyncio.to_thread(sync_organization_background, organization_id, asset_values)
+        return {"synced": result.get("synced", 0), "error": result.get("error")}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("NetBrain graph refresh failed (org %s): %s", organization_id, exc)
+        return {"synced": 0, "error": str(exc)[:300]}
+
+
 async def test_connection(integration: NetBrainIntegration) -> dict[str, Any]:
     try:
         async with _client_for(integration) as client:
@@ -373,7 +392,10 @@ async def sync_integration(db: Session, integration: NetBrainIntegration) -> dic
         integration.last_sync_stats = stats
         integration.last_error = None
         db.commit()
-        return {"ok": True, "message": f"Assessed {stats['findings_assessed']} supported finding(s).", **stats}
+        asset_values = sorted({f.asset.value for f in findings if f.asset is not None and f.asset.value})
+        graph = await refresh_graph(integration.organization_id, asset_values)
+        return {"ok": True, "message": f"Assessed {stats['findings_assessed']} supported finding(s).",
+                **stats, "graph": graph}
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         integration.last_sync_at = datetime.utcnow()

@@ -15,9 +15,15 @@ Flow for one run:
 3. ``wait`` returns the ``done`` payload to the WebSocket handler, which saves
    the answer and sends the page its ``response``.
 
-Runs are held in memory, like the agent page's other run state: the backend
-runs as one process. If it restarts, David's next post is rejected with 404 and
-David stops the run.
+The backend holds the runs it is waiting for in memory: it runs as one process.
+David saves each run's progress on its own volume, so either side can restart:
+
+- David restarts: ``wait`` notices that the run was interrupted and resumes it.
+- The backend restarts: David's next post is rejected with 404 and David stops
+  the run. The page then offers to resume it (``resume``).
+
+A resumed run keeps the target, scope, write policy and budget David saved.
+Who owns the session is still decided here, from the conversation record.
 """
 
 from __future__ import annotations
@@ -41,6 +47,10 @@ logger = logging.getLogger(__name__)
 PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "approval_request"}
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
+# How often ``wait`` asks David whether the run is still in progress, and how
+# many times in one ``wait`` it resumes a run that David's restart cut off.
+STATUS_POLL_S = 15.0
+MAX_AUTO_RESUMES = 3
 
 
 class DavidError(Exception):
@@ -144,6 +154,9 @@ class DavidRun:
     done: Optional[Dict[str, Any]] = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     findings_ingested: int = 0
+    # Test accounts, with session secrets: only in memory while the run lasts,
+    # to give them back to David if it restarts. Never logged or stored.
+    identities: List[Dict[str, Any]] = field(default_factory=list, repr=False)
 
 
 _runs: Dict[str, DavidRun] = {}
@@ -223,6 +236,7 @@ async def start(
     }
     if accounts:
         body["identities"] = accounts
+        run.identities = accounts
     own_client = client is None
     c = client or httpx.AsyncClient(timeout=30)
     try:
@@ -243,15 +257,132 @@ async def start(
     return run
 
 
+async def status(session_id: str) -> Optional[Dict[str, Any]]:
+    """What David says about a run, in progress or saved. ``None`` if David
+    does not know it or cannot be reached."""
+    if not enabled():
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(_service_url(f"/v1/runs/{session_id}"), headers=_headers())
+        body = r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("David status for %s failed: %s", session_id, exc)
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def resumable(session_id: str) -> Optional[List[str]]:
+    """The names of the test accounts needed to resume this session's run (often
+    none), or ``None`` if it cannot be resumed, such as while in progress."""
+    s = await status(session_id)
+    if not s or s.get("resumable") is not True:
+        return None
+    names = s.get("identities") or []
+    return [str(n) for n in names] if isinstance(names, list) else []
+
+
+async def resume(
+    *,
+    session_id: str,
+    organization_id: int,
+    user_id: int,
+    resumed_by: str,
+    identities: Any = None,
+) -> DavidRun:
+    """Asks David to go on with a saved run. The caller has checked that the
+    session belongs to this user and organization, and that it is not waiting
+    for the run already. David itself refuses to resume a run in progress."""
+    if not enabled():
+        raise DavidError("David is not configured on this server (DAVID_SERVICE_URL)")
+    accounts = clean_identities(identities)
+    # Left behind if the run was stopped but David never reported its end.
+    previous = _runs.get(session_id)
+    run = DavidRun(
+        session_id=session_id,
+        organization_id=organization_id,
+        user_id=user_id,
+        token=secrets.token_urlsafe(32),
+        identities=accounts,
+    )
+    _runs[session_id] = run
+    try:
+        await _request_resume(run, resumed_by)
+    except BaseException:
+        if previous is not None:
+            _runs[session_id] = previous
+        else:
+            _runs.pop(session_id, None)
+        raise
+    return run
+
+
+async def _request_resume(run: DavidRun, resumed_by: str) -> None:
+    body: Dict[str, Any] = {"resumed_by": resumed_by, "callback_token": run.token}
+    if run.identities:
+        body["identities"] = run.identities
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(
+                _service_url(f"/v1/runs/{run.session_id}/resume"), json=body, headers=_headers()
+            )
+    except httpx.HTTPError as exc:
+        raise DavidError(f"David service unreachable: {exc}") from exc
+    if r.status_code != 202:
+        try:
+            detail = r.json().get("error") or r.text
+        except Exception:
+            detail = r.text
+        raise DavidError(f"David did not resume the run ({r.status_code}): {detail}")
+
+
+async def _recover(run: DavidRun, resumes: int) -> int:
+    """One check on a run nothing has been heard to finish. Takes over the
+    answer of a run that ended while the backend could not be reached, and
+    resumes one that David's restart cut off. Returns the resumes so far."""
+    s = await status(run.session_id)
+    if s is None or run.finished.is_set():
+        return resumes
+    if isinstance(s.get("done"), dict):
+        run.done = s["done"]
+        run.finished.set()
+    elif s.get("status") == "interrupted":
+        if resumes >= MAX_AUTO_RESUMES:
+            raise DavidError(
+                f"David was interrupted {resumes + 1} times during this run. "
+                "Its progress is saved: resume it from the page."
+            )
+        resumes += 1
+        await _request_resume(run, "Judah, after David restarted during the run")
+        logger.info("David run %s resumed after a restart (%s)", run.session_id, resumes)
+    elif s.get("status") in ("stopped", "failed", "finished"):
+        raise DavidError("David's run ended without an answer. Its files are in its run directory.")
+    return resumes
+
+
 async def wait(session_id: str, timeout_s: float) -> Dict[str, Any]:
     run = _runs.get(session_id)
     if run is None:
         raise DavidError("No David run for this session")
+    deadline = time.monotonic() + timeout_s
+    resumes = 0
     try:
-        await asyncio.wait_for(run.finished.wait(), timeout=timeout_s)
-    except asyncio.TimeoutError:
-        await stop(session_id)
-        raise DavidError(f"David run timed out after {int(timeout_s)}s and was stopped")
+        while not run.finished.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                await stop(session_id)
+                raise DavidError(
+                    f"David run timed out after {int(timeout_s)}s and was stopped. "
+                    "Its progress is saved: resume it from the page."
+                )
+            try:
+                await asyncio.wait_for(run.finished.wait(), timeout=min(left, STATUS_POLL_S))
+            except asyncio.TimeoutError:
+                try:
+                    resumes = await _recover(run, resumes)
+                except DavidError:
+                    _runs.pop(session_id, None)
+                    raise
     finally:
         if run.finished.is_set():
             _runs.pop(session_id, None)
@@ -380,78 +511,3 @@ def response_payload(done: Dict[str, Any]) -> Dict[str, Any]:
         "cost_usd": done.get("cost_usd"),
         "price_limit_usd": None,
     }
-
-
-RETEST_TIMEOUT_S = 900
-
-
-def retest_available() -> bool:
-    return enabled()
-
-
-def retest_finding_body(finding: Dict[str, Any], proof: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """The finding as David's retest expects it, from the validator payload."""
-    title = str(finding.get("title") or "Untitled finding")
-    if title.startswith("[CONFIRMED] "):
-        title = title[len("[CONFIRMED] "):]
-    body: Dict[str, Any] = {
-        "id": finding.get("id"),
-        "title": title,
-        "target": str(finding.get("target") or finding.get("asset") or ""),
-    }
-    for key in ("description", "steps_to_reproduce", "proof_of_concept", "evidence", "cwe_id"):
-        value = finding.get(key)
-        if isinstance(value, str) and value.strip():
-            body[key] = value
-    if isinstance(proof, dict) and proof.get("url"):
-        body["david_proof"] = {
-            "method": str(proof.get("method") or "GET"),
-            "url": str(proof["url"]),
-            "request_raw": proof.get("request_raw") if isinstance(proof.get("request_raw"), str) else None,
-            "quotes": [q for q in proof.get("quotes") or [] if isinstance(q, str)],
-        }
-        if isinstance(proof.get("vuln_type"), str):
-            body["vuln_type"] = proof["vuln_type"]
-        # The proof's URL is the most exact target there is.
-        if not body["target"] or "://" not in body["target"]:
-            body["target"] = str(proof["url"])
-    return body
-
-
-async def retest(
-    *,
-    validation_id: int,
-    finding: Dict[str, Any],
-    proof: Optional[Dict[str, Any]],
-    authorized_by: str,
-    client: Optional[httpx.AsyncClient] = None,
-) -> Dict[str, Any]:
-    """Asks David to retest one finding; returns a validator verdict dict.
-
-    David replays its recorded proof when it can and otherwise retests from
-    the write-up; the answer is in the validator's format
-    (confirmed / needs_more_evidence, with a ``retest`` block).
-    """
-    if not enabled():
-        raise DavidError("the David service is not configured")
-    body = {
-        "retest_id": f"validation-{validation_id}",
-        "finding": retest_finding_body(finding, proof),
-        "authorized_by": authorized_by,
-        "writes": "deny",
-        "timeout_secs": RETEST_TIMEOUT_S,
-    }
-    c = client or httpx.AsyncClient(timeout=RETEST_TIMEOUT_S + 60)
-    try:
-        resp = await c.post(_service_url("/v1/retests"), json=body, headers=_headers())
-    except httpx.HTTPError as exc:
-        raise DavidError(f"David is not reachable: {exc}") from exc
-    finally:
-        if client is None:
-            await c.aclose()
-    if resp.status_code != 200:
-        raise DavidError(f"David refused the retest ({resp.status_code}): {resp.text[:300]}")
-    verdict = resp.json()
-    if not isinstance(verdict, dict) or "verdict" not in verdict:
-        raise DavidError("David answered without a verdict")
-    return verdict

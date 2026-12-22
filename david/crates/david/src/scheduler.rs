@@ -50,12 +50,33 @@ impl Scheduler {
         }
     }
 
-    /// Carries on a resumed run: its rounds so far count toward the limit,
-    /// and a run whose goal was already proved does not plan again.
-    pub fn resumed(mut self, rounds_done: u32, concluded: bool) -> Self {
-        self.rounds = rounds_done;
-        self.concluded = concluded;
-        self
+    /// Picks up a run that was interrupted after `rounds` planner rounds. The
+    /// planner looks at the graph at once, unless it had already concluded.
+    pub fn resumed(
+        debounce: Duration,
+        max_rounds: u32,
+        now: Instant,
+        rounds: u32,
+        concluded: bool,
+    ) -> Self {
+        Self {
+            rounds,
+            concluded,
+            wake_at: (!concluded && rounds < max_rounds).then_some(now),
+            ..Self::new(debounce, max_rounds, now)
+        }
+    }
+
+    /// Rounds to carry over if the run is resumed: a round still in progress
+    /// and the latest failed ones run again.
+    pub fn rounds_to_keep(&self) -> u32 {
+        self.rounds
+            .saturating_sub(self.failures + u32::from(self.planner_running))
+    }
+
+    /// True when planning stopped because the model kept failing.
+    pub fn gave_up(&self) -> bool {
+        self.failures >= MAX_PLANNER_FAILURES
     }
 
     pub fn rounds(&self) -> u32 {

@@ -30,16 +30,17 @@ use crate::run::{Approver, Run, RunConfig, WritePolicy};
 
 /// Serves HTTP/1.1 on 127.0.0.1. Every request body is saved; every reply is `reply(path)`.
 async fn serve(
-    reply: fn(&str) -> (u16, &'static str, String),
+    reply: impl Fn(&str) -> (u16, &'static str, String) + Send + Sync + 'static,
 ) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen2 = seen.clone();
+    let reply = Arc::new(reply);
     tokio::spawn(async move {
         loop {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let seen = seen2.clone();
+            let (seen, reply) = (seen2.clone(), reply.clone());
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
@@ -247,7 +248,6 @@ fn make_run(s: Setup) -> Arc<Run> {
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
-        retest: None,
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
         tool_health: Default::default(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
@@ -269,6 +269,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         })
         .unwrap(),
         approver: Approver::new(s.writes),
+        checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
             max_workers: s.max_workers,
@@ -280,8 +281,6 @@ fn make_run(s: Setup) -> Arc<Run> {
             worker_effort: effort_from_str("medium").unwrap(),
             out_dir: s.out_dir,
         },
-        planner_rounds: Default::default(),
-        saved: Mutex::new(Default::default()),
         scope,
     })
 }
@@ -289,7 +288,7 @@ fn make_run(s: Setup) -> Arc<Run> {
 #[tokio::test]
 async fn planner_worker_evidence_and_report() {
     let (target_url, target_seen) = serve(|path| {
-        if path.starts_with("/item") {
+        if path.starts_with("/item") && path.contains("%27") {
             (
                 500,
                 "text/html",
@@ -340,6 +339,11 @@ async fn planner_worker_evidence_and_report() {
                 json!({ "method": "GET", "url": format!("{target_url}/item?id=1'") }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_finding",
                 json!({
@@ -352,7 +356,8 @@ async fn planner_worker_evidence_and_report() {
                     "description": "A single quote in id produces a database syntax error.",
                     "reproduction": "Request r1: GET /item?id=1'",
                     "request_ids": ["r1"],
-                    "quotes": ["error in your SQL syntax"]
+                    "quotes": ["error in your SQL syntax"],
+                    "control_request_id": "r2"
                 }),
             )),
             reply(tool_use(
@@ -382,20 +387,25 @@ async fn planner_worker_evidence_and_report() {
     // Every scripted reply was used.
     assert_eq!(mock.remaining(), 0);
 
-    // The worker reached the target, once, at the path it asked for.
-    let hits = target_seen.lock().unwrap().clone();
-    assert_eq!(hits.len(), 2, "the request and its independent replay");
-    assert_eq!(hits[0].0, "/item?id=1%27");
-    assert_eq!(hits[1].0, "/item?id=1%27");
-    let replay = run.findings.lock().unwrap()[0].replay.clone().unwrap();
-    assert_eq!(replay.outcome, "reproduced");
-    assert_eq!(replay.request_ids, ["r2"]);
-    assert_eq!(run.findings.lock().unwrap()[0].receipts.len(), 1);
+    // The proof and its control reached the target, and again to confirm it.
+    let hits: Vec<String> = target_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|h| h.0.clone())
+        .collect();
+    let (bad, good) = ("/item?id=1%27", "/item?id=1");
+    assert_eq!(hits, [bad, good, bad, good]);
 
     // The finding was checked against the recorded response.
     let findings = run.findings.lock().unwrap().clone();
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].verification, Verification::Verified);
+    let receipt = findings[0].proof.as_ref().unwrap();
+    assert_eq!(receipt.checks[0].repeat.as_deref(), Some("r3"));
+    assert_eq!(receipt.checks[1].repeat.as_deref(), Some("r4"));
+    let repeat = run.ledger.get("r3").unwrap();
+    assert!(repeat.replay.is_some(), "a repeat can be cited in turn");
 
     // The graph has the intent done, and the planner's conclusion.
     {
@@ -431,7 +441,7 @@ async fn planner_worker_evidence_and_report() {
     let planner_reqs = requests_of(&mock, "You are the planner");
     let worker_reqs = requests_of(&mock, "You are a worker");
     assert_eq!(planner_reqs.len(), 3);
-    assert_eq!(worker_reqs.len(), 3);
+    assert_eq!(worker_reqs.len(), 4);
     let first = &planner_reqs[0];
     assert_eq!(first["model"], "claude-opus-5-5");
     assert_eq!(first["thinking"]["type"], "adaptive");
@@ -1572,18 +1582,24 @@ async fn decision_model_settles_borderline_duplicate() {
     );
 }
 
-/// A second finding judged the same vulnerability is merged into the first;
-/// an unconfirmed duplicate of a confirmed finding is not recorded.
-#[tokio::test]
-async fn decision_model_merges_duplicate_findings() {
-    let (url, _) = serve(|_| {
+/// Error-based SQL injection: only a quote in the URL breaks the page.
+fn quote_breaks_sql(path: &str) -> (u16, &'static str, String) {
+    if path.contains("%27") {
         (
             500,
             "text/plain",
             "You have an error in your SQL syntax".into(),
         )
-    })
-    .await;
+    } else {
+        (200, "text/plain", "a lamp".into())
+    }
+}
+
+/// A second finding judged the same vulnerability is merged into the first;
+/// an unconfirmed duplicate of a confirmed finding is not recorded.
+#[tokio::test]
+async fn decision_model_merges_duplicate_findings() {
+    let (url, _) = serve(quote_breaks_sql).await;
     let finding = |id: &str, title: &str, quote: &str| {
         reply(tool_use(
             id,
@@ -1592,7 +1608,7 @@ async fn decision_model_merges_duplicate_findings() {
                 "title": title, "severity": "high", "vuln_type": "sqli",
                 "host": "127.0.0.1", "url": format!("{url}/item"),
                 "description": "id reaches SQL", "reproduction": "r1",
-                "request_ids": ["r1"], "quotes": [quote]
+                "request_ids": ["r1"], "quotes": [quote], "control_request_id": "r2"
             }),
         ))
     };
@@ -1626,6 +1642,11 @@ async fn decision_model_merges_duplicate_findings() {
                         "w1",
                         "http_request",
                         json!({ "method": "GET", "url": format!("{url}/item?id='") }),
+                    )),
+                    reply(tool_use(
+                        "w1b",
+                        "http_request",
+                        json!({ "method": "GET", "url": format!("{url}/item?id=1") }),
                     )),
                     finding("w2", "SQL injection in id", "error in your SQL syntax"),
                     finding(
@@ -1664,9 +1685,9 @@ async fn decision_model_merges_duplicate_findings() {
     );
     assert_eq!(findings[0].verification, Verification::Verified);
     let worker_reqs = requests_of(&mock, "You are a worker");
-    assert!(worker_reqs[3].to_string().contains("merged into n2"));
+    assert!(worker_reqs[4].to_string().contains("merged into n2"));
     assert!(
-        worker_reqs[4]
+        worker_reqs[5]
             .to_string()
             .contains("not recorded: judged the same vulnerability as finding n2")
     );
@@ -1952,7 +1973,8 @@ async fn service_run_streams_events_to_the_backend() {
             .send()
             .await
             .unwrap();
-        if r.status() == 404 {
+        let body: Value = r.json().await.unwrap();
+        if body["status"] == "finished" {
             gone = true;
             break;
         }
@@ -2196,7 +2218,8 @@ async fn service_run_stops_when_the_backend_rejects_it() {
             .send()
             .await
             .unwrap();
-        if r.status() == 404 {
+        let body: Value = r.json().await.unwrap();
+        if body["status"] == "stopped" {
             gone = true;
             break;
         }
@@ -2246,16 +2269,16 @@ async fn service_refuses_bad_requests() {
 const RELAY_TOKEN: &str = "relay-token-0123456789-abcdef";
 
 /// What probe-egress returns for a sqlmap run that hit a SQL error.
-fn relay_reply() -> String {
+fn relay_reply(target: &str) -> String {
     json!({
         "ok": true,
         "exit_code": 0,
         "stdout": "[INFO] GET parameter 'id' appears to be injectable",
         "stderr": "",
         "exchanges": [{
-            "request": {"method": "GET", "url": "http://127.0.0.1/item?id=1'",
+            "request": {"method": "GET", "url": format!("{target}/item?id=1'"),
                         "headers": {"User-Agent": "sqlmap/1.8"}, "body": "", "length": 0},
-            "response": {"status": 500, "url": "http://127.0.0.1/item?id=1'",
+            "response": {"status": 500, "url": format!("{target}/item?id=1'"),
                          "headers": {"Content-Type": "text/html"}, "elapsed_s": 0.05,
                          "body": "You have an error in your SQL syntax near '1''", "length": 46,
                          "truncated": false}
@@ -2268,7 +2291,8 @@ fn relay_reply() -> String {
 
 #[tokio::test]
 async fn sandboxed_tool_traffic_becomes_evidence() {
-    let (relay, seen) = serve_full_with(200, relay_reply()).await;
+    let (target, target_seen) = serve(quote_breaks_sql).await;
+    let (relay, seen) = serve_full_with(200, relay_reply(&target)).await;
     let mock = MockHttpClient::new();
     script(
         &mock,
@@ -2288,12 +2312,18 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
                 json!({ "command": "sqlmap -u 'http://127.0.0.1/item?id=1' --batch", "timeout_sec": 90 }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_finding",
                 json!({
                     "title": "SQL injection in item id (sqlmap)", "severity": "high", "vuln_type": "sqli",
                     "host": "127.0.0.1", "description": "sqlmap confirmed an error-based injection",
-                    "reproduction": "r1", "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                    "reproduction": "r1", "request_ids": ["r1"], "quotes": ["error in your SQL syntax"],
+                    "control_request_id": "r2"
                 }),
             )),
             reply(tool_use(
@@ -2340,28 +2370,18 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     assert_eq!(job["workspace"], "dv-0123456789abcdef-1");
     assert_eq!(job["timeout_sec"], 90.0);
 
-    // The recorded exchange is r1 and proves the finding. The replay, sent
-    // by David itself, found nothing listening (the fake relay's target), so
-    // it was skipped and the finding stands.
-    assert_eq!(run.ledger.len(), 2);
-    assert_eq!(
-        run.findings.lock().unwrap()[0]
-            .replay
-            .as_ref()
-            .unwrap()
-            .outcome,
-        "skipped"
-    );
+    // The recorded exchange is r1; David sent it again itself to confirm the
+    // finding, and then the control.
+    assert_eq!(run.ledger.len(), 4);
+    let repeat = run.ledger.get("r3").unwrap();
+    assert!(repeat.request_raw.contains("User-Agent: sqlmap/1.8"));
+    assert_eq!(target_seen.lock().unwrap().len(), 3);
     let ex = run.ledger.get("r1").unwrap();
     assert_eq!(ex.status, Some(500));
     assert!(ex.request_raw.contains("User-Agent: sqlmap/1.8"));
     let findings = run.findings.lock().unwrap().clone();
     assert_eq!(findings[0].verification, Verification::Verified);
-    assert_eq!(
-        run.net.governor().all_stats()[0].1.sent,
-        2,
-        "the tool's request and the replay attempt"
-    );
+    assert_eq!(run.net.governor().all_stats()[0].1.sent, 4);
 
     let worker_reqs = requests_of(&mock, "You are a worker");
     // The tool is offered, and the prompt explains it.
@@ -2381,10 +2401,10 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     assert!(after_run.contains("exit code 0"));
     assert!(after_run.contains("appears to be injectable"));
     assert!(after_run.contains("1 HTTP request(s) recorded"));
-    assert!(after_run.contains("r1: GET http://127.0.0.1/item?id=1%27 -> 500"));
+    assert!(after_run.contains(&format!("r1: GET {target}/item?id=1%27 -> 500")));
     assert!(after_run.contains(&format!("untrusted-{}", run.boundary.nonce())));
     assert!(
-        worker_reqs[3]
+        worker_reqs[4]
             .to_string()
             .contains("command refused: blocked flag or tool: --os-shell")
     );
@@ -2597,6 +2617,11 @@ async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
                         format!("set-cookie: sid={BOB_NEW_SESSION}; Path=/; HttpOnly\r\n"),
                         format!("your token: {t}"),
                     ),
+                    ("/orders/2002", Some(_)) => (
+                        "200 OK",
+                        String::new(),
+                        "Order 2002 for bob, total 7.00".to_string(),
+                    ),
                     // The bug: no ownership check.
                     (_, Some(_)) => (
                         "200 OK",
@@ -2637,7 +2662,8 @@ async fn identities_expose_idor_without_leaking_sessions() {
                 "title": "IDOR: any customer can read order 1001", "severity": "high",
                 "vuln_type": "idor", "host": "127.0.0.1", "url": format!("{url}/orders/1001"),
                 "description": "bob reads alice's order", "reproduction": "r1 vs r2",
-                "request_ids": ids, "quotes": ["alice@example.com"]
+                "request_ids": ids, "quotes": ["alice@example.com"],
+                "control_request_id": "r4"
             }),
         ))
     };
@@ -2668,6 +2694,12 @@ async fn identities_expose_idor_without_leaking_sessions() {
                     "method": "GET", "url": format!("{url}/orders/1001"),
                     "identities": ["alice", "bob", "anonymous"], "owner": "alice"
                 }),
+            )),
+            // bob's own order, the control.
+            reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/orders/2002"), "as_identity": "bob" }),
             )),
             // Only bob's request: one identity, not enough.
             finding("w2", json!(["r2"])),
@@ -2717,19 +2749,13 @@ async fn identities_expose_idor_without_leaking_sessions() {
         Some(format!("bearer {BOB_TOKEN}").as_str())
     );
     assert_eq!(auth_of(&heads[2]), None, "anonymous");
+    // The repeat of alice's, bob's and the control request.
+    for (h, token) in heads[4..7].iter().zip([ALICE_TOKEN, BOB_TOKEN, BOB_TOKEN]) {
+        assert_eq!(auth_of(h), Some(format!("bearer {token}")));
+    }
     // bob's new session cookie from /me was used on his next request.
-    // heads[3] and [4] are the independent replay of the confirmed finding
-    // (alice's and bob's requests, each with their own session).
-    assert_eq!(
-        auth_of(&heads[3]).as_deref(),
-        Some(format!("bearer {ALICE_TOKEN}").as_str())
-    );
-    assert_eq!(
-        auth_of(&heads[4]).as_deref(),
-        Some(format!("bearer {BOB_TOKEN}").as_str())
-    );
     assert!(
-        heads[6]
+        heads[8]
             .to_ascii_lowercase()
             .contains(&format!("cookie: sid={BOB_NEW_SESSION}"))
     );
@@ -2742,11 +2768,11 @@ async fn identities_expose_idor_without_leaking_sessions() {
     );
     assert!(compare.contains("DENIED: anonymous was refused (401"));
     assert!(
-        worker_reqs[2]
+        worker_reqs[3]
             .to_string()
             .contains("must cite requests made as two different identities")
     );
-    assert!(worker_reqs[3].to_string().contains("CONFIRMED"));
+    assert!(worker_reqs[4].to_string().contains("CONFIRMED"));
     let f = run.findings.lock().unwrap().clone();
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].verification, Verification::Verified);
@@ -2790,12 +2816,12 @@ async fn identities_expose_idor_without_leaking_sessions() {
         Some("bob")
     );
     assert!(
-        worker_reqs[4]
+        worker_reqs[5]
             .to_string()
             .contains("your token: [bob: Authorization]")
     );
     assert!(
-        worker_reqs[6]
+        worker_reqs[7]
             .to_string()
             .contains("debug dump: [alice: Authorization]")
     );
@@ -2848,914 +2874,11 @@ async fn unknown_identity_and_bad_specs_are_refused() {
     assert!(r.text().await.unwrap().contains("identities"));
 }
 
-// ---------- retest mode ----------
+#[path = "resume_tests.rs"]
+mod resume;
 
-async fn retest_run(mock: &MockHttpClient, finding: crate::retest::RetestFinding) -> Arc<Run> {
-    let params = crate::setup::retest_params(
-        format!("rt-{}", rand::random::<u32>()),
-        finding,
-        "unit test".into(),
-        WritePolicy::Deny,
-        Default::default(),
-        None,
-        true,
-        std::env::temp_dir().join("david-retests"),
-    )
-    .unwrap();
-    let llm = Llm::new(
-        "claude-opus-5-5",
-        vec![Profile::new("t", mock.client(), None)],
-    )
-    .unwrap();
-    let judah = JudahClient::new(JudahConfig {
-        base_url: None,
-        api_key: None,
-        agent_id: "t".into(),
-        sink: None,
-    })
-    .unwrap();
-    crate::setup::build_run(params, llm, None, judah, crate::events::Events::none())
-        .await
-        .unwrap()
-}
-
-fn sqli_finding(url: &str) -> crate::retest::RetestFinding {
-    crate::retest::RetestFinding {
-        title: "SQL injection in item id".into(),
-        target: format!("{url}/item?id=1"),
-        vuln_type: Some("sqli".into()),
-        david_proof: Some(crate::retest::DavidProof {
-            method: "GET".into(),
-            url: format!("{url}/item?id=1%27"),
-            request_raw: Some("GET /item?id=1%27 HTTP/1.1\nhost: 127.0.0.1\n\n".into()),
-            quotes: vec!["error in your SQL syntax".into()],
-        }),
-        ..Default::default()
-    }
-}
-
-#[tokio::test]
-async fn retest_replay_reproduces_without_the_model() {
-    let (url, hits) = serve(|_| {
-        (
-            500,
-            "text/plain",
-            "You have an error in your SQL syntax".into(),
-        )
-    })
-    .await;
-    let mock = MockHttpClient::new();
-    let run = retest_run(&mock, sqli_finding(&url)).await;
-    let o = crate::retest::execute(run.clone()).await;
-    assert_eq!(o.verdict, "reproduced");
-    assert_eq!(o.by, "replay");
-    assert_eq!(
-        hits.lock().unwrap().len(),
-        1,
-        "one replay is enough to reproduce"
-    );
-    assert!(mock.requests().is_empty(), "no model call");
-    let v = crate::retest::to_validation(&run.retest.as_ref().unwrap().finding, &o, &run);
-    assert_eq!(v["verdict"], "confirmed");
-    assert_eq!(v["still_open"], true);
-    assert_eq!(v["retest"]["verdict"], "reproduced");
-    assert_eq!(v["method"], "david_retest");
-}
-
-#[tokio::test]
-async fn retest_replay_calls_fixed_after_two_agreeing_replies() {
-    let (url, hits) = serve(|_| (200, "text/plain", "item 1: a blue mug".into())).await;
-    let mock = MockHttpClient::new();
-    let run = retest_run(&mock, sqli_finding(&url)).await;
-    let o = crate::retest::execute(run.clone()).await;
-    assert_eq!(o.verdict, "fixed");
-    assert_eq!(hits.lock().unwrap().len(), 2);
-    assert!(mock.requests().is_empty());
-    let v = crate::retest::to_validation(&run.retest.as_ref().unwrap().finding, &o, &run);
-    assert_eq!(v["verdict"], "confirmed");
-    assert_eq!(v["still_open"], false);
-    assert_eq!(v["confidence"], "high");
-}
-
-/// A server error cannot tell fixed from broken: the retester takes over, and
-/// its "fixed" with one cited request is overruled.
-#[tokio::test]
-async fn retest_inconclusive_replay_goes_to_the_retester_whose_claims_are_checked() {
-    let (url, _) = serve(|_| (503, "text/plain", "maintenance".into())).await;
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![
-            reply(tool_use(
-                "w1",
-                "http_request",
-                json!({ "method": "GET", "url": format!("{url}/item?id=1%27") }),
-            )),
-            reply(tool_use(
-                "w2",
-                "retest_verdict",
-                json!({ "verdict": "fixed", "request_ids": ["r2"], "reason": "no error shown" }),
-            )),
-        ],
-    );
-    let run = retest_run(&mock, sqli_finding(&url)).await;
-    let o = crate::retest::execute(run.clone()).await;
-    assert_eq!(o.verdict, "inconclusive", "{o:?}");
-    assert!(o.reason.contains("two are needed"), "{}", o.reason);
-    assert!(o.reason.contains("replay: status 503"), "{}", o.reason);
-    let first = mock.requests()[0].json();
-    assert!(
-        first["system"]
-            .to_string()
-            .contains("You are David's retester")
-    );
-    let names = first["tools"].to_string();
-    assert!(names.contains("retest_verdict"));
-    assert!(!names.contains("record_finding") && !names.contains("finish_intent"));
-    assert!(
-        first["system"]
-            .to_string()
-            .contains("Original evidence quotes: error in your SQL syntax")
-    );
-}
-
-/// Without a recorded proof the retester decides, and "reproduced" needs
-/// verified evidence from this retest.
-#[tokio::test]
-async fn retest_without_proof_accepts_only_verified_reproduction() {
-    let (url, _) = serve(|_| {
-        (
-            500,
-            "text/plain",
-            "You have an error in your SQL syntax".into(),
-        )
-    })
-    .await;
-    let mut f = sqli_finding(&url);
-    f.david_proof = None;
-    f.steps_to_reproduce = Some("Add a quote to the id parameter.".into());
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![
-            reply(tool_use(
-                "w1",
-                "http_request",
-                json!({ "method": "GET", "url": format!("{url}/item?id=1'") }),
-            )),
-            reply(tool_use(
-                "w2",
-                "retest_verdict",
-                json!({
-                    "verdict": "reproduced", "request_ids": ["r1"],
-                    "quotes": ["error in your SQL syntax"], "reason": "same error"
-                }),
-            )),
-        ],
-    );
-    let run = retest_run(&mock, f).await;
-    let o = crate::retest::execute(run.clone()).await;
-    assert_eq!(
-        (o.verdict.as_str(), o.by.as_str()),
-        ("reproduced", "retester")
-    );
-
-    // The same claim with a quote the response does not contain is overruled.
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![
-            reply(tool_use(
-                "w1",
-                "http_request",
-                json!({ "method": "GET", "url": format!("{url}/item?id=1'") }),
-            )),
-            reply(tool_use(
-                "w2",
-                "retest_verdict",
-                json!({
-                    "verdict": "reproduced", "request_ids": ["r1"],
-                    "quotes": ["ORA-00933: SQL command not properly ended"], "reason": "x"
-                }),
-            )),
-        ],
-    );
-    let mut f = sqli_finding(&url);
-    f.david_proof = None;
-    let run = retest_run(&mock, f).await;
-    let o = crate::retest::execute(run).await;
-    assert_eq!(o.verdict, "inconclusive");
-    assert!(o.reason.contains("does not appear"), "{}", o.reason);
-}
-
-/// A proof that needed a test account's session is not replayed without it.
-#[tokio::test]
-async fn retest_does_not_replay_a_proof_that_needed_an_account() {
-    let (url, hits) = serve(|_| (200, "text/plain", "ok".into())).await;
-    let mut f = sqli_finding(&url);
-    f.david_proof.as_mut().unwrap().request_raw =
-        Some("GET /orders/1001 HTTP/1.1\nAuthorization: [bob: Authorization]\n\n".into());
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![reply(tool_use(
-            "w1",
-            "retest_verdict",
-            json!({ "verdict": "cannot_confirm", "request_ids": [], "reason": "needs bob's account" }),
-        ))],
-    );
-    let run = retest_run(&mock, f).await;
-    let o = crate::retest::execute(run).await;
-    assert_eq!(o.verdict, "inconclusive");
-    assert!(o.reason.contains("test account"), "{}", o.reason);
-    assert!(hits.lock().unwrap().is_empty(), "nothing was replayed");
-}
-
-#[tokio::test]
-async fn service_retest_answers_with_the_verdict() {
-    let (backend, _) = serve_full(200).await;
-    let (target, target_hits) = serve(|_| {
-        (
-            500,
-            "text/plain",
-            "You have an error in your SQL syntax".into(),
-        )
-    })
-    .await;
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![reply(tool_use(
-            "w1",
-            "retest_verdict",
-            json!({ "verdict": "cannot_confirm", "request_ids": [], "reason": "target unreachable" }),
-        ))],
-    );
-    let svc = start_service(&mock, &backend).await;
-    let http = reqwest::Client::new();
-    let body = json!({
-        "retest_id": "vuln-42",
-        "finding": sqli_finding(&target),
-        "authorized_by": "Judah validation 42",
-    });
-    let r = http
-        .post(format!("{svc}/v1/retests"))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 401);
-    let r = http
-        .post(format!("{svc}/v1/retests"))
-        .bearer_auth(SERVICE_TOKEN)
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    // The service never tests internal addresses, so this local target is
-    // refused before anything is sent: the replay cannot run, the retester
-    // cannot confirm, and the answer says so.
-    let status = r.status();
-    let v: Value = r.json().await.unwrap();
-    assert_eq!(status, 200, "{v}");
-    assert_eq!(v["method"], "david_retest");
-    assert_eq!(v["verdict"], "needs_more_evidence");
-    assert_eq!(v["retest"]["verdict"], "inconclusive");
-    assert!(
-        target_hits.lock().unwrap().is_empty(),
-        "internal target was not contacted"
-    );
-    assert_eq!(mock.remaining(), 0);
-    let mut bad = body.clone();
-    bad["writes"] = json!("ask");
-    let r = http
-        .post(format!("{svc}/v1/retests"))
-        .bearer_auth(SERVICE_TOKEN)
-        .json(&bad)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 400);
-}
-
-/// Replies that disagree are not a fix: the first replay looks clean, the
-/// second shows the error again.
-#[tokio::test]
-async fn retest_disagreeing_replays_are_not_a_fix() {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let (url, hits) = serve(|_| {
-        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            (200, "text/plain", "item 1: a blue mug".into())
-        } else {
-            (
-                500,
-                "text/plain",
-                "You have an error in your SQL syntax".into(),
-            )
-        }
-    })
-    .await;
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![reply(tool_use(
-            "w1",
-            "retest_verdict",
-            json!({ "verdict": "cannot_confirm", "request_ids": [], "reason": "flaky" }),
-        ))],
-    );
-    let run = retest_run(&mock, sqli_finding(&url)).await;
-    let o = crate::retest::execute(run).await;
-    assert_eq!(hits.lock().unwrap().len(), 2);
-    assert_eq!(o.verdict, "inconclusive", "{o:?}");
-    assert_eq!(o.replays.len(), 2);
-}
-
-/// The retester's "fixed" needs two distinct normal, clean requests to the
-/// finding's path: one request cited twice is refused.
-#[tokio::test]
-async fn retest_fixed_needs_two_distinct_clean_requests() {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let (url, _) = serve(|_| {
-        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            (503, "text/plain", "maintenance".into())
-        } else {
-            (200, "text/plain", "item 1: a blue mug".into())
-        }
-    })
-    .await;
-    let get = |id: &str| {
-        reply(tool_use(
-            id,
-            "http_request",
-            json!({ "method": "GET", "url": format!("{url}/item?id=1%27") }),
-        ))
-    };
-    let claim = |id: &str, ids: Value| {
-        reply(tool_use(
-            id,
-            "retest_verdict",
-            json!({ "verdict": "fixed", "request_ids": ids, "reason": "the error is gone" }),
-        ))
-    };
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![get("w1"), claim("w2", json!(["r2", "r2"]))],
-    );
-    let run = retest_run(&mock, sqli_finding(&url)).await;
-    let o = crate::retest::execute(run).await;
-    assert_eq!(o.verdict, "inconclusive", "{o:?}");
-    assert!(o.reason.contains("only 1 cited request"), "{}", o.reason);
-
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![],
-        vec![get("w1"), get("w2"), claim("w3", json!(["r1", "r2"]))],
-    );
-    // r1 is this run's first request now (the replay is skipped: no proof).
-    let mut f = sqli_finding(&url);
-    f.david_proof.as_mut().unwrap().request_raw = None;
-    f.david_proof.as_mut().unwrap().quotes = vec![];
-    let run = retest_run(&mock, f).await;
-    let o = crate::retest::execute(run.clone()).await;
-    assert_eq!(
-        (o.verdict.as_str(), o.by.as_str()),
-        ("fixed", "retester"),
-        "{o:?}"
-    );
-    let v = crate::retest::to_validation(&run.retest.as_ref().unwrap().finding, &o, &run);
-    assert_eq!(
-        v["confidence"], "medium",
-        "a retester's fix is weaker than a replay's"
-    );
-}
-
-// ---------- resume after restart ----------
-
-fn crash_params(id: &str, dir: PathBuf) -> crate::setup::RunParams {
-    crate::setup::RunParams {
-        id: id.into(),
-        target: "127.0.0.1".into(),
-        scope: vec!["127.0.0.1".into()],
-        exclude: vec![],
-        authorized_by: "unit test".into(),
-        goal: Some("Find SQL injection".into()),
-        writes: WritePolicy::Deny,
-        noise: crate::governor::NoiseProfile::Aggressive,
-        allow_internal: true,
-        max_workers: 2,
-        max_planner_rounds: 5,
-        planner_debounce: Duration::from_millis(10),
-        lease_wait: Duration::from_millis(50),
-        get_cache_ttl: Duration::from_secs(0),
-        planner_effort: effort_from_str("high").unwrap(),
-        worker_effort: effort_from_str("medium").unwrap(),
-        limits: BudgetLimits::default(),
-        out_dir: dir,
-        sandbox: None,
-        identities: Default::default(),
-        retest: None,
-        specialists: Arc::new(crate::specialists::Specialists::builtin()),
-        write_limits: Default::default(),
-    }
-}
-
-async fn build(params: crate::setup::RunParams, mock: &MockHttpClient) -> Arc<Run> {
-    let sink = params.out_dir.join("reported.jsonl");
-    let llm = Llm::new(
-        "claude-opus-5-5",
-        vec![Profile::new("t", real_timer_client(mock), None)],
-    )
-    .unwrap();
-    let judah = JudahClient::new(JudahConfig {
-        base_url: None,
-        api_key: None,
-        agent_id: "t".into(),
-        sink: Some(sink),
-    })
-    .unwrap();
-    crate::setup::build_run(params, llm, None, judah, crate::events::Events::none())
-        .await
-        .unwrap()
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("david-{name}-{:08x}", rand::random::<u32>()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn held(body: Value) -> Reply {
-    Reply {
-        body,
-        signal: None,
-        // Never signalled: the reply never comes, like a process that died.
-        wait_for: Some(Arc::new(Notify::new())),
-    }
-}
-
-/// A run dies with one intent finished (a finding reported) and one in
-/// flight. Resumed from its checkpoint, it keeps the traffic, the finding,
-/// the budget and the planner's rounds, queues the interrupted intent again,
-/// and does not report the finding twice.
-#[tokio::test]
-async fn resume_carries_on_after_a_crash() {
-    let (url, _) = serve(|path| {
-        if path.contains("%27") || path.contains('\'') {
-            (
-                500,
-                "text/plain",
-                "You have an error in your SQL syntax".into(),
-            )
-        } else {
-            (200, "text/plain", "ok".into())
-        }
-    })
-    .await;
-    let dir = temp_dir("crash");
-    let dispatch = |id: &str, title: &str, endpoint: &str| {
-        reply(tool_use(
-            id,
-            "dispatch_intent",
-            json!({ "from_node": 0, "title": title, "rationale": "", "host": "127.0.0.1",
-                    "vuln_class": "sqli", "endpoint": endpoint }),
-        ))
-    };
-    let mock = MockHttpClient::new();
-    script_routes(
-        &mock,
-        vec![
-            (
-                "You are the planner",
-                vec![
-                    dispatch("p1", "SQLi in item", "/item"),
-                    dispatch("p2", "SQLi in search", "/search"),
-                    reply(end_turn("p3", "two intents out")),
-                    held(end_turn("p4", "never")),
-                ],
-            ),
-            (
-                "Your intent [n1]",
-                vec![
-                    reply(tool_use(
-                        "a1",
-                        "http_request",
-                        json!({ "method": "GET", "url": format!("{url}/item?id=1%27") }),
-                    )),
-                    reply(tool_use(
-                        "a2",
-                        "record_finding",
-                        json!({
-                            "title": "SQL injection in item id", "severity": "high",
-                            "vuln_type": "sqli", "host": "127.0.0.1",
-                            "url": format!("{url}/item?id=1"), "description": "error",
-                            "reproduction": "quote", "request_ids": ["r1"],
-                            "quotes": ["error in your SQL syntax"]
-                        }),
-                    )),
-                    reply(tool_use(
-                        "a3",
-                        "finish_intent",
-                        json!({ "summary": "found it", "status": "done" }),
-                    )),
-                ],
-            ),
-            ("Your intent [n2]", vec![held(end_turn("b1", "never"))]),
-        ],
-    );
-    let run = build(crash_params("crash-1", dir.clone()), &mock).await;
-    let engine = tokio::spawn(crate::engine::execute(run.clone()));
-
-    // Wait for the checkpoint written after n1 finished, then "crash".
-    let mut cp = None;
-    for _ in 0..400 {
-        if let Ok(c) = crate::checkpoint::load(&dir)
-            && c.findings.len() == 1
-            && c.planner_rounds == 1
-            && c.graph.nodes[1].status == Some(IntentStatus::Done)
-        {
-            cp = Some(c);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    engine.abort();
-    let cp = cp.expect("no checkpoint after the first intent finished");
-    assert_eq!(cp.state, crate::checkpoint::State::Running);
-    assert_eq!(cp.graph.nodes[2].status, Some(IntentStatus::Running));
-    assert_eq!(cp.exchanges.len(), 2, "the request and its replay");
-    assert!(
-        cp.outbox.is_empty(),
-        "the finding was reported before the checkpoint"
-    );
-    assert!(cp.tokens_used > 0);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(crate::checkpoint::path(&dir))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(
-            mode & 0o777,
-            0o600,
-            "the checkpoint is readable by its owner only"
-        );
-    }
-    let reported = || {
-        std::fs::read_to_string(dir.join("reported.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .count()
-    };
-    assert_eq!(reported(), 1);
-
-    // A new process.
-    let mock2 = MockHttpClient::new();
-    script_routes(
-        &mock2,
-        vec![
-            (
-                "You are the planner",
-                vec![reply(tool_use(
-                    "q1",
-                    "prove_goal",
-                    json!({ "summary": "SQLi proved" }),
-                ))],
-            ),
-            (
-                "Your intent [n2]",
-                vec![
-                    reply(tool_use(
-                        "c1",
-                        "http_request",
-                        json!({ "method": "GET", "url": format!("{url}/search?q=x") }),
-                    )),
-                    reply(tool_use(
-                        "c2",
-                        "finish_intent",
-                        json!({ "summary": "nothing here", "status": "done" }),
-                    )),
-                ],
-            ),
-        ],
-    );
-    let tokens_before = cp.tokens_used;
-    let params = crate::checkpoint::params(
-        &cp,
-        dir.clone(),
-        None,
-        Default::default(),
-        Arc::new(crate::specialists::Specialists::builtin()),
-    )
-    .unwrap();
-    let run2 = build(params, &mock2).await;
-    assert_eq!(crate::checkpoint::apply(&run2, cp), 1, "n2 is queued again");
-    assert_eq!(
-        run2.ledger.signals_for("r1")[0].kind,
-        "sql-error",
-        "restored traffic is scanned again"
-    );
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        crate::engine::execute(run2.clone()),
-    )
-    .await
-    .expect("the resumed run did not finish")
-    .unwrap();
-    assert_eq!(mock2.remaining(), 0);
-
-    // The new request continues the numbering; old evidence is still there.
-    assert_eq!(run2.ledger.len(), 3);
-    assert!(
-        run2.ledger
-            .get("r1")
-            .unwrap()
-            .response_body
-            .contains("SQL syntax")
-    );
-    assert!(run2.ledger.get("r3").unwrap().url.contains("/search"));
-    let tool_result = requests_of(&mock2, "You are a worker")[1].to_string();
-    assert!(tool_result.contains("r3"), "{tool_result}");
-    // The worker started over with the interrupted note; the planner continued its count.
-    let brief = requests_of(&mock2, "You are a worker")[0].to_string();
-    assert!(brief.contains("Your intent [n2]"));
-    let plan = requests_of(&mock2, "You are the planner")[0].to_string();
-    assert!(plan.contains("Planner round 2"), "{plan}");
-    assert!(run2.budget.tokens_used() > tokens_before);
-    assert_eq!(run2.findings.lock().unwrap().len(), 1);
-    assert_eq!(reported(), 1, "the finding was not reported again");
-    let done = crate::checkpoint::load(&dir).unwrap();
-    assert_eq!(done.state, crate::checkpoint::State::Finished);
-    assert_eq!(done.params.resumes, 1);
-    assert_eq!(done.graph.goal_proved.as_deref(), Some("SQLi proved"));
-}
-
-/// Sessions are never saved, so a run with test accounts resumes only with
-/// the same accounts given again; and a run is not resumed forever.
-#[tokio::test]
-async fn resume_needs_the_same_accounts_and_has_a_limit() {
-    let dir = temp_dir("refuse");
-    let mut p = crash_params("refuse-1", dir.clone());
-    p.identities = crate::identities::Identities::from_specs(
-        vec![crate::identities::IdentitySpec {
-            name: "alice".into(),
-            headers: [(
-                "Authorization".to_string(),
-                "Bearer alice-secret-0001".to_string(),
-            )]
-            .into(),
-            cookies: Default::default(),
-            notes: String::new(),
-            markers: vec![],
-            login: None,
-        }],
-        false,
-    )
-    .unwrap();
-    let run = build(p, &MockHttpClient::new()).await;
-    crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
-    let text = std::fs::read_to_string(crate::checkpoint::path(&dir)).unwrap();
-    assert!(
-        !text.contains("alice-secret-0001"),
-        "sessions are never saved"
-    );
-    let cp = crate::checkpoint::load(&dir).unwrap();
-    assert_eq!(cp.params.identities, vec!["alice".to_string()]);
-
-    let e = crate::checkpoint::params(
-        &cp,
-        dir.clone(),
-        None,
-        Default::default(),
-        Arc::new(crate::specialists::Specialists::builtin()),
-    )
-    .err()
-    .expect("refused");
-    assert!(
-        e.to_string().contains("give the same accounts again"),
-        "{e}"
-    );
-    let alice = crate::identities::Identities::from_specs(
-        vec![crate::identities::IdentitySpec {
-            name: "alice".into(),
-            headers: [(
-                "Authorization".to_string(),
-                "Bearer alice-new-0002".to_string(),
-            )]
-            .into(),
-            cookies: Default::default(),
-            notes: String::new(),
-            markers: vec![],
-            login: None,
-        }],
-        false,
-    )
-    .unwrap();
-    assert!(
-        crate::checkpoint::params(
-            &cp,
-            dir.clone(),
-            None,
-            alice,
-            Arc::new(crate::specialists::Specialists::builtin())
-        )
-        .is_ok()
-    );
-
-    let mut worn = cp.clone();
-    worn.params.identities.clear();
-    worn.params.resumes = crate::checkpoint::MAX_RESUMES;
-    let e = crate::checkpoint::params(
-        &worn,
-        dir,
-        None,
-        Default::default(),
-        Arc::new(crate::specialists::Specialists::builtin()),
-    )
-    .err()
-    .expect("refused");
-    assert!(e.to_string().contains("not resumed again"), "{e}");
-}
-
-/// A restarted service carries on its unfinished runs, reporting to the
-/// same callback with the same token, and abandons one it cannot resume.
-#[tokio::test]
-async fn service_resumes_unfinished_runs_on_start() {
-    let (backend, seen) = serve_full(200).await;
-    let root = temp_dir("svc-root");
-    let base = backend.trim_end_matches('/');
-
-    // An interrupted run: one queued intent.
-    let ok_dir = root.join("page-session-1");
-    let mut p = crash_params("page-session-1", ok_dir.clone());
-    p.allow_internal = false;
-    let run = build(p, &MockHttpClient::new()).await;
-    {
-        let mut g = run.graph.lock().unwrap();
-        let n = g
-            .add_intent(
-                ExplorationGraph::GOAL,
-                "SQLi in item",
-                "",
-                Some("127.0.0.1".into()),
-            )
-            .unwrap();
-        g.set_status(n, IntentStatus::Running);
-    }
-    run.saved.lock().unwrap().callback = Some(crate::checkpoint::SavedCallback {
-        url: format!("{base}/api/v1/agent/david/callback/page-session-1"),
-        token: "per-run-callback-token-one".into(),
-    });
-    crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
-
-    // One with test accounts: cannot be resumed by the service.
-    let acct_dir = root.join("page-session-2");
-    let mut p = crash_params("page-session-2", acct_dir.clone());
-    p.identities = crate::identities::Identities::from_specs(
-        vec![crate::identities::IdentitySpec {
-            name: "bob".into(),
-            headers: [(
-                "Authorization".to_string(),
-                "Bearer bob-secret-0003".to_string(),
-            )]
-            .into(),
-            cookies: Default::default(),
-            notes: String::new(),
-            markers: vec![],
-            login: None,
-        }],
-        false,
-    )
-    .unwrap();
-    let run = build(p, &MockHttpClient::new()).await;
-    run.saved.lock().unwrap().callback = Some(crate::checkpoint::SavedCallback {
-        url: format!("{base}/api/v1/agent/david/callback/page-session-2"),
-        token: "per-run-callback-token-two".into(),
-    });
-    crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
-
-    // A finished run is left alone.
-    let done_dir = root.join("page-session-3");
-    let run = build(
-        crash_params("page-session-3", done_dir.clone()),
-        &MockHttpClient::new(),
-    )
-    .await;
-    crate::checkpoint::save(&run, crate::checkpoint::State::Finished).await;
-
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![reply(tool_use(
-            "p1",
-            "prove_goal",
-            json!({ "summary": "nothing found" }),
-        ))],
-        vec![reply(tool_use(
-            "w1",
-            "finish_intent",
-            json!({ "summary": "item looks safe", "status": "done" }),
-        ))],
-    );
-    let m = mock.clone();
-    let (_router, state) = crate::server::app(crate::server::ServiceConfig {
-        token: SERVICE_TOKEN.into(),
-        callback_base: "http://unused.invalid".into(),
-        out_root: root.clone(),
-        max_runs: 4,
-        llm: Arc::new(move || {
-            Llm::new(
-                "claude-opus-5-5",
-                vec![Profile::new("t", real_timer_client(&m), None)],
-            )
-        }),
-        decision_model: None,
-        planner_debounce: Duration::from_millis(10),
-        sandbox: None,
-        specialists: Arc::new(crate::specialists::Specialists::builtin()),
-    });
-    let resumed = crate::server::resume_interrupted(&state).await;
-    assert_eq!(resumed, vec!["page-session-1".to_string()]);
-
-    let events_for = |session: &str| -> Vec<Value> {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .filter(|(path, _, _)| path.ends_with(session))
-            .filter_map(|(_, _, b)| serde_json::from_str::<Value>(b).ok())
-            .flat_map(|v| v["events"].as_array().cloned().unwrap_or_default())
-            .collect()
-    };
-    let mut finished = false;
-    for _ in 0..400 {
-        if crate::checkpoint::load(&ok_dir).unwrap().state == crate::checkpoint::State::Finished
-            && events_for("page-session-1")
-                .iter()
-                .any(|e| e["type"] == "done")
-        {
-            finished = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(
-        finished,
-        "the resumed run did not finish: {:?}",
-        events_for("page-session-1")
-    );
-    assert_eq!(mock.remaining(), 0);
-    let ev = events_for("page-session-1");
-    assert!(
-        ev.iter().any(|e| e["thought"].as_str().is_some_and(|t| t
-            .contains("Resumed after a restart")
-            && t.contains("1 interrupted intent"))),
-        "{ev:?}"
-    );
-    let heads: Vec<String> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(p, _, _)| p.ends_with("page-session-1"))
-        .map(|(_, h, _)| h.to_ascii_lowercase())
-        .collect();
-    assert!(
-        heads
-            .iter()
-            .all(|h| h.contains("per-run-callback-token-one"))
-    );
-
-    let ev2 = events_for("page-session-2");
-    let done = ev2
-        .iter()
-        .find(|e| e["type"] == "done")
-        .expect("the page is told");
-    assert!(
-        done["answer"].as_str().unwrap().contains("test accounts"),
-        "{done}"
-    );
-    assert_eq!(done["task_complete"], false);
-    assert_eq!(
-        crate::checkpoint::load(&acct_dir).unwrap().state,
-        crate::checkpoint::State::Abandoned
-    );
-    assert!(events_for("page-session-3").is_empty());
-    assert_eq!(
-        crate::checkpoint::load(&done_dir).unwrap().state,
-        crate::checkpoint::State::Finished
-    );
-    // A second start does not resume it again.
-    assert!(crate::server::resume_interrupted(&state).await.is_empty());
-}
+#[path = "proof_tests.rs"]
+mod proof;
 
 // ---------- browser capture ----------
 
@@ -4360,6 +3483,12 @@ async fn browser_login_keeps_the_browsers_cookies() {
 
 // ---------- passive signals and blind diffs ----------
 
+fn temp_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("david-{name}-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
 #[tokio::test]
 async fn passive_signals_reach_the_worker_the_planner_and_the_report() {
     let (url, _) = serve(|path| {
@@ -4866,10 +3995,11 @@ async fn an_engagement_runs_on_an_openai_compatible_model() {
         ],
         vec![
             chat_call("http_request", json!({ "method": "GET", "url": format!("{target}/item?id=1'") })),
+            chat_call("http_request", json!({ "method": "GET", "url": format!("{target}/item?id=1") })),
             chat_call("record_finding", json!({
                 "title": "SQL injection in item id", "severity": "high", "vuln_type": "sqli",
                 "host": "127.0.0.1", "description": "error-based", "reproduction": "r1",
-                "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                "request_ids": ["r1"], "quotes": ["error in your SQL syntax"], "control_request_id": "r2"
             })),
             chat_call("finish_intent", json!({ "summary": "proved", "status": "done" })),
         ],
@@ -4889,7 +4019,7 @@ async fn an_engagement_runs_on_an_openai_compatible_model() {
     );
 
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len(), 7);
     for (head, body) in &seen {
         assert!(head.starts_with("POST /v1/chat/completions"), "{head}");
         assert!(
@@ -4944,7 +4074,7 @@ async fn an_engagement_runs_on_an_openai_compatible_model() {
     // Usage is counted against the model (no price known for it).
     let costs = run.llm.costs.lock().unwrap();
     let total_calls: u64 = costs.by_model.values().map(|u| u.calls).sum();
-    assert_eq!(total_calls, 6);
+    assert_eq!(total_calls, 7);
     assert_eq!(costs.total_usd(), None);
 }
 
@@ -5392,214 +4522,6 @@ async fn service_writes_wait_for_the_pages_approval() {
     let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
     assert!(report.contains("## Writes") && report.contains("declined by Judah user 7"));
 }
-
-// ---------- independent verifier: differential proofs, replay ----------
-
-#[tokio::test]
-async fn blind_findings_are_proved_by_difference_and_replayed() {
-    let (url, hits) = serve(|path| {
-        if path.contains("1%3D2") {
-            (
-                200,
-                "text/html",
-                "No products match your search, try another word".into(),
-            )
-        } else {
-            (
-                200,
-                "text/html",
-                "Blue mug, ceramic, holds 350 ml, dishwasher safe".into(),
-            )
-        }
-    })
-    .await;
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![
-            reply(tool_use(
-                "p1",
-                "dispatch_intent",
-                json!({ "from_node": 0, "title": "blind sqli in id", "rationale": "", "host": "127.0.0.1" }),
-            )),
-            reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
-        ],
-        vec![
-            reply(tool_use(
-                "w1",
-                "blind_diff",
-                json!({ "method": "GET", "url": format!("{url}/item?id={{{{p}}}}"), "baseline": "1",
-                        "variants": [{ "label": "true", "payload": "1%20AND%201%3D1" },
-                                     { "label": "false", "payload": "1%20AND%201%3D2" }] }),
-            )),
-            // Baseline r1 r4 r7, true r2 r5, false r3 r6: true vs false.
-            reply(tool_use(
-                "w2",
-                "record_finding",
-                json!({
-                    "title": "Boolean blind SQL injection in id", "severity": "high", "vuln_type": "sqli",
-                    "host": "127.0.0.1", "description": "true and false conditions answer differently",
-                    "reproduction": "r2/r5 vs r3/r6", "request_ids": [], "quotes": [],
-                    "differential": { "baseline_request_ids": ["r2", "r5"], "variant_request_ids": ["r3", "r6"] }
-                }),
-            )),
-            reply(tool_use(
-                "w3",
-                "finish_intent",
-                json!({ "summary": "proved", "status": "done" }),
-            )),
-        ],
-    );
-    let run = make_run(Setup::new(mock.client()));
-    crate::engine::execute(run.clone()).await.unwrap();
-    assert_eq!(mock.remaining(), 0);
-    let f = run.findings.lock().unwrap()[0].clone();
-    assert_eq!(f.verification, Verification::Verified);
-    assert!(
-        f.differential
-            .as_ref()
-            .unwrap()
-            .summary
-            .starts_with("content")
-    );
-    assert_eq!(f.receipts.len(), 4);
-    assert!(run.ledger.receipts_hold(&f.receipts));
-    let r = f.replay.unwrap();
-    assert_eq!(r.outcome, "reproduced", "{}", r.reason);
-    assert_eq!(r.request_ids, ["r8", "r9", "r10", "r11"]);
-    assert_eq!(hits.lock().unwrap().len(), 11);
-    let msg = requests_of(&mock, "You are a worker")[2].to_string();
-    assert!(
-        msg.contains("CONFIRMED: the requests differ (content"),
-        "{msg}"
-    );
-    assert!(msg.contains("reproduced by an independent replay (r8, r9, r10, r11)"));
-}
-
-/// An error that shows once and never again is confirmed by its quote, but
-/// the independent replay does not reproduce it, so it is not confirmed.
-#[tokio::test]
-async fn a_proof_that_does_not_replay_is_not_confirmed() {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let (url, _) = serve(|_| {
-        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            (
-                500,
-                "text/plain",
-                "You have an error in your SQL syntax".into(),
-            )
-        } else {
-            (200, "text/plain", "item 1".into())
-        }
-    })
-    .await;
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![
-            reply(tool_use(
-                "p1",
-                "dispatch_intent",
-                json!({ "from_node": 0, "title": "sqli", "rationale": "", "host": "127.0.0.1" }),
-            )),
-            reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
-        ],
-        vec![
-            reply(tool_use(
-                "w1",
-                "http_request",
-                json!({ "method": "GET", "url": format!("{url}/item?id=1'") }),
-            )),
-            reply(tool_use(
-                "w2",
-                "record_finding",
-                json!({
-                    "title": "SQL injection in id", "severity": "high", "vuln_type": "sqli",
-                    "host": "127.0.0.1", "description": "error", "reproduction": "r1",
-                    "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
-                }),
-            )),
-            reply(tool_use(
-                "w3",
-                "finish_intent",
-                json!({ "summary": "flaky", "status": "done" }),
-            )),
-        ],
-    );
-    let run = make_run(Setup::new(mock.client()));
-    crate::engine::execute(run.clone()).await.unwrap();
-    let f = run.findings.lock().unwrap()[0].clone();
-    assert_eq!(f.replay.as_ref().unwrap().outcome, "not_reproduced");
-    match &f.verification {
-        Verification::Unverified(why) => assert!(
-            why.contains("independent replay did not reproduce"),
-            "{why}"
-        ),
-        v => panic!("{v:?}"),
-    }
-    let msg = requests_of(&mock, "You are a worker")[2].to_string();
-    assert!(msg.contains("did NOT reproduce it"), "{msg}");
-}
-
-/// A proof made with a state-changing request is not sent again.
-#[tokio::test]
-async fn a_state_changing_proof_is_not_replayed() {
-    let (url, hits) = serve(|_| {
-        (
-            500,
-            "text/plain",
-            "You have an error in your SQL syntax".into(),
-        )
-    })
-    .await;
-    let mock = MockHttpClient::new();
-    script(
-        &mock,
-        vec![
-            reply(tool_use(
-                "p1",
-                "dispatch_intent",
-                json!({ "from_node": 0, "title": "sqli in cart", "rationale": "", "host": "127.0.0.1" }),
-            )),
-            reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
-        ],
-        vec![
-            reply(tool_use(
-                "w1",
-                "http_request",
-                json!({ "method": "POST", "url": format!("{url}/cart"), "body": "item=1'" }),
-            )),
-            reply(tool_use(
-                "w2",
-                "record_finding",
-                json!({
-                    "title": "SQL injection in cart item", "severity": "high", "vuln_type": "sqli",
-                    "host": "127.0.0.1", "description": "error", "reproduction": "r1",
-                    "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
-                }),
-            )),
-            reply(tool_use(
-                "w3",
-                "finish_intent",
-                json!({ "summary": "ok", "status": "done" }),
-            )),
-        ],
-    );
-    let mut setup = Setup::new(mock.client());
-    setup.writes = WritePolicy::Allow;
-    let run = make_run(setup);
-    crate::engine::execute(run.clone()).await.unwrap();
-    let f = run.findings.lock().unwrap()[0].clone();
-    assert_eq!(f.verification, Verification::Verified);
-    let r = f.replay.unwrap();
-    assert_eq!(r.outcome, "skipped");
-    assert!(r.reason.contains("POST request"), "{}", r.reason);
-    assert_eq!(hits.lock().unwrap().len(), 1, "the POST was sent once");
-}
-
 // ---------- race probe: canaries and readback ----------
 
 /// A coupon that records a note per redemption. Buggy: check, pause, act.

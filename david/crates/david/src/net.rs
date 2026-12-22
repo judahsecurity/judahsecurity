@@ -201,6 +201,7 @@ impl Net {
             error: None,
             elapsed_ms: 0,
             identity: None,
+            replay: None,
             at: Utc::now(),
         };
 

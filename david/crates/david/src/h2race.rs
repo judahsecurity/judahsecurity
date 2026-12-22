@@ -426,6 +426,8 @@ pub async fn race_h2(
                 elapsed_ms: st.done.unwrap_or_default().as_millis() as u64,
                 identity: None,
                 at: sent_at,
+                // A race copy is not repeated on its own (as over HTTP/1.1).
+                replay: None,
             }
         });
     }

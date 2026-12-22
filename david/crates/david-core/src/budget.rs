@@ -6,7 +6,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BudgetLimits {
     /// Input + output tokens for the whole run.
     pub run_tokens: u64,
@@ -48,14 +50,17 @@ impl Budget {
         }
     }
 
-    pub fn limits(&self) -> BudgetLimits {
-        self.limits
+    /// A budget that has already been partly spent, for a resumed run.
+    pub fn restored(limits: BudgetLimits, tokens: u64, turns: u64) -> Self {
+        Self {
+            limits,
+            tokens: AtomicU64::new(tokens),
+            turns: AtomicU64::new(turns),
+        }
     }
 
-    /// Sets what an earlier process had used, when a run resumes.
-    pub fn restore(&self, tokens: u64, turns: u64) {
-        self.tokens.store(tokens, Ordering::Relaxed);
-        self.turns.store(turns, Ordering::Relaxed);
+    pub fn limits(&self) -> BudgetLimits {
+        self.limits
     }
 
     /// Records one model turn that used `tokens`.

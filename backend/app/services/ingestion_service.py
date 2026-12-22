@@ -20,6 +20,7 @@ from app.models.asset import Asset, AssetType, AssetStatus
 from app.models.port_service import PortService, Protocol, PortState
 from app.models.vulnerability import Vulnerability, Severity as VulnSeverity, VulnerabilityStatus
 from app.models.agent_api_key import AgentAPIKey
+from app.services import david_findings
 from app.schemas.unified_results import UnifiedFinding, ResultType, Severity
 from app.schemas.ingestion import (
     IngestionBatchRequest,
@@ -169,24 +170,6 @@ def _upsert_port_service(
     return ps, "created"
 
 
-def _keep_david_proof(vuln: Vulnerability, finding: UnifiedFinding) -> None:
-    """Keeps David's latest proof request on the finding, for retests.
-
-    Only the request (secrets already replaced by labels), the quotes that
-    proved it and the class: enough for David to replay it.
-    """
-    if finding.source != "david" or not isinstance(finding.raw_data, dict):
-        return
-    proof = finding.raw_data.get("david_proof")
-    if not isinstance(proof, dict) or not proof.get("url"):
-        return
-    keep = {k: proof.get(k) for k in ("method", "url", "request_raw", "quotes", "identity", "vuln_type")}
-    if isinstance(keep.get("request_raw"), str):
-        keep["request_raw"] = keep["request_raw"][:16384]
-    keep["quotes"] = [q for q in (keep.get("quotes") or []) if isinstance(q, str)][:10]
-    vuln.metadata_ = {**(vuln.metadata_ or {}), "david_proof": keep}
-
-
 def _upsert_vulnerability(
     db: Session,
     asset: Asset,
@@ -196,23 +179,39 @@ def _upsert_vulnerability(
     Create or update a vulnerability record.
 
     Returns (vuln, status, old_status_value_if_reactivated).
-    Possible status values: "skipped", "duplicate", "reactivated", "created".
+    Possible status values: "skipped", "duplicate", "updated", "reactivated", "created".
     old_status_value is only set when status == "reactivated".
     """
     if finding.type != ResultType.VULNERABILITY:
         return None, "skipped", None
 
+    from_david = david_findings.is_david(finding)
     filters = [Vulnerability.asset_id == asset.id]
     if finding.template_id:
         filters.append(Vulnerability.template_id == finding.template_id)
     elif finding.cve_id:
         filters.append(Vulnerability.cve_id == finding.cve_id)
+    elif from_david:
+        filters.append(Vulnerability.title.in_(david_findings.titles(finding.title)))
     else:
         filters.append(Vulnerability.title == (finding.title or "Unknown"))
 
     existing = db.query(Vulnerability).filter(and_(*filters)).first()
+    # A retest reports on a finding again without having detected it anew, so
+    # it must not reopen one: it may just have been found fixed.
+    retest = david_findings.retest_of(finding) if from_david else None
+    if retest and existing:
+        if retest["verdict"] == "reproduced":
+            existing.last_detected = datetime.utcnow()
+        david_findings.apply_details(existing, finding)
+        david_findings.record_retest(existing, retest)
+        return existing, "updated", None
+    if retest and retest["verdict"] != "reproduced":
+        return None, "skipped", None
+
     if existing:
-        _keep_david_proof(existing, finding)
+        if from_david:
+            david_findings.apply_details(existing, finding)
         old_status = existing.status
         existing.last_detected = datetime.utcnow()
         from app.services.reactivation_service import reactivate_if_closed
@@ -237,7 +236,8 @@ def _upsert_vulnerability(
         first_detected=datetime.utcnow(),
         last_detected=datetime.utcnow(),
     )
-    _keep_david_proof(vuln, finding)
+    if from_david:
+        david_findings.apply_details(vuln, finding)
     db.add(vuln)
     db.flush()
 

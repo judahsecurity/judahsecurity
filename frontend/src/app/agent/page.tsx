@@ -735,6 +735,8 @@ function AgentPageContent() {
   const [davidWrites, setDavidWrites] = useState<'deny' | 'ask' | 'allow'>('deny');
   // David's pending write approvals (writes = ask).
   const [davidApprovals, setDavidApprovals] = useState<{ approval_id: string; what: string; timeout_s?: number }[]>([]);
+  // Session whose David run was cut off or stopped and can be resumed.
+  const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
   const [davidAccounts, setDavidAccounts] = useState('');
@@ -1150,6 +1152,8 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'david_resumable') {
+      setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || 'Unknown error';
@@ -1464,6 +1468,7 @@ function AgentPageContent() {
     setMessages((prev) => [...prev, { id: `user-${Date.now()}`, role: 'user', content: displayContent }]);
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
+    setDavidResumable(null);
     stopRequestedRef.current = false;
 
     try {
@@ -1611,6 +1616,34 @@ function AgentPageContent() {
     }
     setPendingLoadSessionId(sourceSessionId);
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
+  };
+
+  const handleDavidResume = () => {
+    const message: Record<string, unknown> = { type: 'david_resume' };
+    const needed = davidResumable?.accounts ?? [];
+    if (needed.length) {
+      // Account sessions are never saved, so a resume needs them again.
+      setMode('david');
+      try {
+        const accounts = parseDavidAccounts(davidAccounts);
+        const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
+        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
+        message.identities = accounts;
+      } catch (error) {
+        toast({ variant: 'destructive', title: 'Test accounts',
+          description: error instanceof Error ? error.message : 'Check the test accounts.' });
+        return;
+      }
+    }
+    if (loading || !sendViaWs(message)) {
+      toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
+      return;
+    }
+    stopRequestedRef.current = false;
+    lastAgentActivityRef.current = Date.now();
+    setDavidResumable(null);
+    setLiveSteps([]);
+    setLoading(true);
   };
 
   const handleStop = async () => {
@@ -2557,6 +2590,18 @@ function AgentPageContent() {
           </label>
         )}
 
+        {davidResumable?.sessionId === sessionId && !loading && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={handleDavidResume}
+            title="Go on from the saved progress, with the same target, scope, write setting and budget"
+          >
+            Resume David run
+          </Button>
+        )}
         {mode === 'david' && (
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>

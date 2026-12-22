@@ -7,17 +7,23 @@ use std::time::Duration;
 use anthropic::types::beta::messages::BetaEffortLevel;
 use anyhow::{Result, bail};
 use david_core::{
-    Boundary, Budget, BudgetLimits, ExplorationGraph, MutationLeases, Scope, TrafficLedger,
+    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases, Scope,
+    TrafficLedger,
 };
 use david_judah::JudahClient;
 
+use crate::checkpoint::{Checkpoint, Saved};
 use crate::decide::Decider;
 use crate::events::Events;
 use crate::governor::NoiseProfile;
+use crate::identities::Identities;
 use crate::llm::Llm;
 use crate::net::Net;
 use crate::run::{Approver, Control, Run, RunConfig, WritePolicy};
 
+/// Saved with the run, so a resumed run keeps the scope, write policy and
+/// budget it was authorized with. Secrets do not belong here.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RunParams {
     pub id: String,
     pub target: String,
@@ -36,18 +42,23 @@ pub struct RunParams {
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub limits: BudgetLimits,
+    #[serde(skip)]
     pub out_dir: PathBuf,
+    #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// The session values are never saved; a resume has to supply them again.
+    #[serde(skip)]
     pub identities: crate::identities::Identities,
-    /// Makes this a retest of one finding instead of an engagement.
-    pub retest: Option<crate::retest::RetestFinding>,
-    /// Skill packs for specialist workers.
+    /// Skill packs for specialist workers. Not saved: a resume supplies them
+    /// again (the specialist of each intent is saved with the graph).
+    #[serde(skip, default = "crate::specialists::Specialists::builtin_arc")]
     pub specialists: Arc<crate::specialists::Specialists>,
-    /// Autonomy limits on writes.
+    /// Autonomy limits on writes (default for runs saved before they existed).
+    #[serde(default)]
     pub write_limits: crate::run::WriteLimits,
 }
 
-/// Validates the parameters and assembles the run. `out_dir` is created.
+/// Validates the parameters and assembles a new run. `out_dir` is created.
 pub async fn build_run(
     p: RunParams,
     llm: Llm,
@@ -55,6 +66,133 @@ pub async fn build_run(
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
+    let scope = check(&p)?;
+    let checkpoint = Checkpoint::create(&p)?;
+    let goal = p
+        .goal
+        .clone()
+        .filter(|g| !g.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "Find and prove exploitable vulnerabilities on {} and the rest of the scope.",
+                p.target.trim().to_ascii_lowercase()
+            )
+        });
+    let mut graph = ExplorationGraph::new(&goal);
+    graph.discover_asset(&p.target.trim().to_ascii_lowercase());
+    let start = Start {
+        boundary: Boundary::new(),
+        sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
+        budget: Budget::new(p.limits),
+        ledger: TrafficLedger::journaled(Vec::new(), checkpoint.journal()),
+        graph,
+        findings: Vec::new(),
+        outbox: Vec::new(),
+        leases: MutationLeases::default(),
+        steering: Vec::new(),
+    };
+    assemble(p, scope, checkpoint, start, llm, decider, judah, events)
+}
+
+/// Puts an interrupted run back together from its directory. The scope, write
+/// policy and budget are the ones it was started with.
+#[allow(clippy::too_many_arguments)]
+pub fn resume_run(
+    checkpoint: Checkpoint,
+    saved: Saved,
+    resumed_by: &str,
+    sandbox: Option<crate::sandbox::SandboxClient>,
+    identities: Identities,
+    specialists: Arc<crate::specialists::Specialists>,
+    llm: Llm,
+    decider: Option<Decider>,
+    judah: JudahClient,
+    events: Events,
+) -> Result<Arc<Run>> {
+    if resumed_by.trim().is_empty() {
+        bail!("the run must record who resumed it");
+    }
+    let Saved { state, exchanges } = saved;
+    let mut p = state.params;
+    p.sandbox = sandbox;
+    p.specialists = specialists;
+    // The run's plan and findings refer to these accounts, so it goes on with
+    // the same ones: not without them, and not with others added.
+    let (mut need, mut have) = (state.identities, identities.names());
+    need.sort();
+    have.sort();
+    if need != have {
+        let list = |names: &[String]| match names {
+            [] => "none".to_string(),
+            _ => names.join(", "),
+        };
+        bail!(
+            "the run used these test accounts: {}; given now: {}. Their sessions are never saved, \
+             so give the same accounts again",
+            list(&need),
+            list(&have)
+        );
+    }
+    p.identities = identities;
+    let scope = check(&p)?;
+    checkpoint
+        .progress
+        .lock()
+        .expect("progress poisoned")
+        .resumes
+        .push(crate::checkpoint::Resume {
+            at: chrono::Utc::now(),
+            by: resumed_by.trim().to_string(),
+        });
+    *llm.costs.lock().expect("costs poisoned") = state.costs;
+    let sent: Vec<_> = exchanges
+        .iter()
+        .map(|e| (e.host.clone(), e.status))
+        .collect();
+    let mut leases = state.leases;
+    leases.retain(|i| {
+        state
+            .graph
+            .node(i)
+            .is_some_and(|n| n.status == Some(IntentStatus::Running))
+    });
+    let start = Start {
+        boundary: Boundary::with_nonce(&state.boundary_nonce),
+        sandbox_nonce: state.sandbox_nonce,
+        budget: Budget::restored(p.limits, state.tokens_used, state.turns_used),
+        ledger: TrafficLedger::journaled(exchanges, checkpoint.journal()),
+        outbox: state
+            .findings
+            .iter()
+            .filter(|f| state.unsent.contains(&f.node))
+            .cloned()
+            .collect(),
+        findings: state.findings,
+        graph: state.graph,
+        leases,
+        steering: state.steering,
+    };
+    let run = assemble(p, scope, checkpoint, start, llm, decider, judah, events)?;
+    for (host, status) in sent {
+        run.net.governor().restore(&host, status);
+    }
+    Ok(run)
+}
+
+/// What a run starts with: nothing yet, or what an earlier part of it left.
+struct Start {
+    boundary: Boundary,
+    sandbox_nonce: String,
+    budget: Budget,
+    graph: ExplorationGraph,
+    ledger: TrafficLedger,
+    findings: Vec<Finding>,
+    outbox: Vec<Finding>,
+    leases: MutationLeases,
+    steering: Vec<String>,
+}
+
+fn check(p: &RunParams) -> Result<Arc<Scope>> {
     if p.authorized_by.trim().is_empty() {
         bail!("the run must record who authorized it");
     }
@@ -69,30 +207,36 @@ pub async fn build_run(
             scope.describe()
         );
     }
-    tokio::fs::create_dir_all(&p.out_dir).await?;
-    let saved = crate::checkpoint::SavedParams::from_params(&p);
+    Ok(scope)
+}
 
-    let goal = p.goal.filter(|g| !g.trim().is_empty()).unwrap_or_else(|| {
-        format!("Find and prove exploitable vulnerabilities on {target} and the rest of the scope.")
-    });
-    let mut graph = ExplorationGraph::new(&goal);
-    graph.discover_asset(&target);
-    let boundary = Boundary::new();
-
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    p: RunParams,
+    scope: Arc<Scope>,
+    checkpoint: Checkpoint,
+    start: Start,
+    llm: Llm,
+    decider: Option<Decider>,
+    judah: JudahClient,
+    events: Events,
+) -> Result<Arc<Run>> {
+    let control = Control::with_events(events);
+    *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
         id: p.id,
-        target,
+        target: p.target.trim().to_ascii_lowercase(),
         authorized_by: p.authorized_by,
         scope_text: scope.describe(),
-        boundary_text: boundary.instruction(),
-        boundary,
-        budget: Budget::new(p.limits),
-        graph: Mutex::new(graph),
-        ledger: TrafficLedger::new(),
-        findings: Mutex::new(Vec::new()),
-        outbox: Mutex::new(Vec::new()),
+        boundary_text: start.boundary.instruction(),
+        boundary: start.boundary,
+        budget: start.budget,
+        graph: Mutex::new(start.graph),
+        ledger: start.ledger,
+        findings: Mutex::new(start.findings),
+        outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),
-        leases: Mutex::new(MutationLeases::default()),
+        leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
         net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
@@ -100,17 +244,13 @@ pub async fn build_run(
         decider,
         sandbox: p.sandbox,
         identities: p.identities,
-        retest: p.retest.map(|finding| crate::run::RetestContext {
-            finding,
-            outcome: Mutex::new(None),
-        }),
-        sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
+        sandbox_nonce: start.sandbox_nonce,
         judah,
         approver: {
             let a = Approver::with_limits(p.writes, p.write_limits);
             // In service mode `ask` goes to the /agent page.
-            if p.writes == WritePolicy::Ask && events.is_live() {
-                a.with_page(events.clone(), std::time::Duration::from_secs(300))
+            if p.writes == WritePolicy::Ask && control.events.is_live() {
+                a.with_page(control.events.clone(), std::time::Duration::from_secs(300))
             } else {
                 a
             }
@@ -125,11 +265,10 @@ pub async fn build_run(
             worker_effort: p.worker_effort,
             out_dir: p.out_dir,
         },
-        control: Control::with_events(events),
-        planner_rounds: std::sync::atomic::AtomicU32::new(0),
-        specialists: p.specialists,
+        checkpoint: Some(checkpoint),
+        control,
+        specialists: p.specialists.clone(),
         tool_health: Default::default(),
-        saved: Mutex::new(saved),
         scope,
     }))
 }
@@ -191,53 +330,4 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }
-}
-
-/// Parameters for a retest of one finding: the finding's host is the whole
-/// scope, one worker, a smaller budget.
-#[allow(clippy::too_many_arguments)]
-pub fn retest_params(
-    id: String,
-    finding: crate::retest::RetestFinding,
-    authorized_by: String,
-    writes: WritePolicy,
-    identities: crate::identities::Identities,
-    sandbox: Option<crate::sandbox::SandboxClient>,
-    allow_internal: bool,
-    out_dir: PathBuf,
-) -> Result<RunParams> {
-    let Some(host) = finding.host() else {
-        bail!("the finding's target {:?} has no host", finding.target);
-    };
-    Ok(RunParams {
-        id,
-        target: host.clone(),
-        scope: vec![host],
-        exclude: vec![],
-        authorized_by,
-        goal: Some(format!("Retest: {}", finding.title)),
-        writes,
-        noise: NoiseProfile::Balanced,
-        allow_internal,
-        max_workers: 1,
-        max_planner_rounds: 1,
-        planner_debounce: Duration::from_millis(0),
-        lease_wait: Duration::from_secs(30),
-        get_cache_ttl: Duration::from_secs(0),
-        planner_effort: crate::llm::effort_from_str("high").expect("valid"),
-        worker_effort: crate::llm::effort_from_str("high").expect("valid"),
-        limits: BudgetLimits {
-            run_tokens: 600_000,
-            run_turns: 40,
-            intent_tokens: 500_000,
-            intent_turns: 30,
-            reserve_tokens: 20_000,
-        },
-        out_dir,
-        sandbox,
-        identities,
-        retest: Some(finding),
-        specialists: Arc::new(crate::specialists::Specialists::builtin()),
-        write_limits: Default::default(),
-    })
 }

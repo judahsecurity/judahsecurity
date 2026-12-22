@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
+use david_core::proof::Role;
 use david_core::{Exchange, Finding, Verification};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -175,6 +176,94 @@ fn clip(s: &str) -> String {
     format!("{}\n[... truncated]", &s[..end])
 }
 
+/// Headers whose value is a credential. They are not sent to Judah.
+const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-api-key",
+    "x-auth-token",
+];
+
+/// Judah replays only requests sent without an account, so a request with a
+/// credential the model put on it must not look like one.
+const MANUAL_CREDENTIALS: &str = "manual-credentials";
+
+/// The part of a long body around `quote`, so the quote is never cut off.
+fn window<'a>(body: &'a str, quote: &str) -> &'a str {
+    if body.len() <= EVIDENCE_MAX {
+        return body;
+    }
+    let at = body.find(quote).unwrap_or(0);
+    let mut start = at.saturating_sub(EVIDENCE_MAX / 2);
+    while !body.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (start + EVIDENCE_MAX.max(quote.len() + EVIDENCE_MAX / 2)).min(body.len());
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    &body[start..end]
+}
+
+/// One request of a confirmed proof, in the form Judah needs to send it again.
+fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
+    let replay = ex.replay.as_ref()?;
+    let secret = |k: &str| {
+        CREDENTIAL_HEADERS
+            .iter()
+            .any(|h| k.trim().eq_ignore_ascii_case(h))
+    };
+    let own_credentials = replay.headers.iter().any(|(k, _)| secret(k));
+    let identity = match &ex.identity {
+        Some(name) => name.as_str(),
+        None if own_credentials => MANUAL_CREDENTIALS,
+        None => "anonymous",
+    };
+    let quote = f
+        .quotes
+        .iter()
+        .find(|q| role == Role::Proof && !q.trim().is_empty() && ex.response_body.contains(*q))
+        .map(String::as_str)
+        .unwrap_or_default();
+    let body = window(&ex.response_body, quote);
+    let request_headers: serde_json::Map<String, Value> = replay
+        .headers
+        .iter()
+        .filter(|(k, _)| !secret(k))
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    let response_headers: serde_json::Map<String, Value> = ex
+        .response_head
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| !k.trim().eq_ignore_ascii_case("set-cookie"))
+        .map(|(k, v)| (k.trim().to_string(), json!(v.trim())))
+        .collect();
+    Some(json!({
+        "id": ex.id,
+        "role": match role { Role::Proof => "proof", Role::Control => "baseline" },
+        "identity": identity,
+        "indicator": quote,
+        "captured_at": ex.at.timestamp(),
+        "truncated": ex.body_truncated || body.len() < ex.response_body.len(),
+        "request": {
+            "method": ex.method,
+            "url": ex.url,
+            "headers": request_headers,
+            "body": replay.body.clone().unwrap_or_default(),
+        },
+        "response": {
+            "status": ex.status,
+            "url": ex.url,
+            "headers": response_headers,
+            "body": body,
+            "length": ex.response_body.len(),
+        },
+    }))
+}
+
 /// Maps a finding to Judah's `UnifiedFinding`.
 pub fn to_unified(
     f: &Finding,
@@ -185,15 +274,6 @@ pub fn to_unified(
     let exchanges: Vec<Exchange> = f.request_ids.iter().filter_map(|id| traffic(id)).collect();
     let primary = exchanges.first();
     let verified = f.verification == Verification::Verified;
-    // The request to replay in a retest: the first cited response that holds
-    // every quote. Its secrets were already replaced by labels when recorded.
-    let proof = exchanges
-        .iter()
-        .find(|e| {
-            let text = format!("{}\n{}", e.response_head, e.response_body);
-            !f.quotes.is_empty() && f.quotes.iter().all(|q| text.contains(q.as_str()))
-        })
-        .or(primary);
 
     let poc = json!({
         "vuln_type": f.vuln_type,
@@ -211,9 +291,6 @@ pub fn to_unified(
     if verified {
         tags.push("confirmed".into());
         tags.push("evidence-verified".into());
-        if f.replay.as_ref().is_some_and(|r| r.outcome == "reproduced") {
-            tags.push("replayed".into());
-        }
     } else {
         tags.push("unverified".into());
     }
@@ -239,6 +316,15 @@ pub fn to_unified(
         f.title.clone()
     };
 
+    let evidence: Vec<Value> = match &f.proof {
+        Some(r) if verified => r
+            .checks
+            .iter()
+            .filter_map(|c| evidence(f, c.role, &traffic(&c.request)?))
+            .collect(),
+        _ => Vec::new(),
+    };
+
     let mut v = json!({
         "id": format!("david-{run_id}-{}", f.node),
         "type": "vulnerability",
@@ -258,6 +344,12 @@ pub fn to_unified(
             "evidence_complete": verified,
             "verification": verification,
             "quotes": f.quotes,
+            "summary": f.description,
+            "reproduction": f.reproduction,
+            "remediation": f.remediation,
+            "proof": f.proof,
+            "retest": f.retests.last(),
+            "evidence": evidence,
             "exchanges": exchanges.iter().map(|e| json!({
                 "id": e.id,
                 "method": e.method,
@@ -268,17 +360,6 @@ pub fn to_unified(
             })).collect::<Vec<_>>(),
             "run_id": run_id,
             "intent_node": f.intent,
-            "receipts": f.receipts,
-            "replay": f.replay,
-            "differential": f.differential,
-            "david_proof": proof.map(|e| json!({
-                "method": e.method,
-                "url": e.url,
-                "request_raw": clip(&e.request_raw),
-                "quotes": f.quotes,
-                "identity": e.identity,
-                "vuln_type": f.vuln_type,
-            })),
         },
     });
     if let Some(url) = &f.url {
@@ -312,6 +393,7 @@ mod tests {
             error: None,
             elapsed_ms: 3,
             identity: None,
+            replay: Some(david_core::Replayable::default()),
             at: Utc::now(),
         });
         let f = Finding {
@@ -328,19 +410,11 @@ mod tests {
             remediation: None,
             request_ids: vec![id.clone()],
             quotes: vec!["error in your SQL syntax".into()],
+            control_id: Some("r2".into()),
             verification: Verification::Verified,
+            proof: None,
+            retests: Vec::new(),
             at: Utc::now(),
-            differential: None,
-            receipts: vec![david_core::Receipt {
-                request_id: id.clone(),
-                sha256: "ab".repeat(32),
-            }],
-            replay: Some(david_core::Replay {
-                outcome: "reproduced".into(),
-                reason: "every quote is back".into(),
-                request_ids: vec!["r9".into()],
-                at: Utc::now(),
-            }),
         };
         let v = to_unified(&f, "app.example.com", &|i| ledger.get(i), "run1");
         assert_eq!(v["type"], "vulnerability");
@@ -357,24 +431,90 @@ mod tests {
                 .contains("SQL syntax")
         );
         assert_eq!(v["raw_data"]["exchanges"][0]["id"], id);
-        assert_eq!(v["raw_data"]["receipts"][0]["sha256"], "ab".repeat(32));
-        assert_eq!(v["raw_data"]["replay"]["outcome"], "reproduced");
-        assert!(
-            v["tags"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t == "replayed")
+        assert_eq!(v["raw_data"]["evidence"], json!([]), "no proof, no replay");
+    }
+
+    #[test]
+    fn evidence_keeps_the_quote_and_drops_credentials() {
+        let long = format!(
+            "{}error in your SQL syntax{}",
+            "é".repeat(40_000),
+            "x".repeat(40_000)
         );
-        assert_eq!(
-            v["raw_data"]["david_proof"]["quotes"][0],
-            "error in your SQL syntax"
-        );
-        assert!(
-            v["raw_data"]["david_proof"]["request_raw"]
-                .as_str()
-                .unwrap()
-                .starts_with("GET ")
-        );
+        let exchange = |url: &str, status, body: &str, headers: &[(&str, &str)]| Exchange {
+            id: String::new(),
+            intent: None,
+            method: "GET".into(),
+            url: url.into(),
+            host: "app.example.com".into(),
+            request_raw: String::new(),
+            status: Some(status),
+            response_head: "HTTP/1.1 500\nserver: nginx\nset-cookie: sid=abc".into(),
+            response_body: body.into(),
+            body_truncated: false,
+            error: None,
+            elapsed_ms: 1,
+            identity: None,
+            replay: Some(david_core::Replayable {
+                headers: headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: None,
+            }),
+            at: Utc::now(),
+        };
+        let ledger = TrafficLedger::new();
+        ledger.record(exchange(
+            "https://app.example.com/item?id='",
+            500,
+            &long,
+            &[("Authorization", "Bearer forged-token"), ("X-Test", "1")],
+        ));
+        ledger.record(exchange(
+            "https://app.example.com/item?id=1",
+            200,
+            "a lamp",
+            &[],
+        ));
+        let quotes = vec!["error in your SQL syntax".to_string()];
+        let ids = vec!["r1".to_string()];
+        let plan = david_core::Plan::new(&ledger, &ids, &quotes, Some("r2"), false).unwrap();
+        let again = [ledger.get("r1").unwrap(), ledger.get("r2").unwrap()].map(Ok);
+        let f = Finding {
+            node: 4,
+            intent: None,
+            title: "SQL injection in id".into(),
+            severity: Severity::High,
+            vuln_type: "sqli".into(),
+            cwe_id: None,
+            host: "app.example.com".into(),
+            url: None,
+            description: String::new(),
+            reproduction: String::new(),
+            remediation: None,
+            request_ids: ids,
+            quotes: quotes.clone(),
+            control_id: Some("r2".into()),
+            verification: Verification::Verified,
+            proof: Some(plan.judge(&again)),
+            retests: Vec::new(),
+            at: Utc::now(),
+        };
+        let v = to_unified(&f, "app.example.com", &|i| ledger.get(i), "run1");
+        let e = &v["raw_data"]["evidence"];
+        assert_eq!(e.as_array().unwrap().len(), 2);
+        assert_eq!(e[0]["role"], "proof");
+        assert_eq!(e[0]["indicator"], quotes[0]);
+        let body = e[0]["response"]["body"].as_str().unwrap();
+        assert!(body.contains(&quotes[0]) && body.len() <= EVIDENCE_MAX);
+        assert_eq!(e[0]["truncated"], true);
+        assert_eq!(e[0]["identity"], MANUAL_CREDENTIALS);
+        assert_eq!(e[0]["request"]["headers"], json!({ "X-Test": "1" }));
+        assert_eq!(e[0]["response"]["headers"], json!({ "server": "nginx" }));
+        assert_eq!(e[1]["role"], "baseline");
+        assert_eq!(e[1]["indicator"], "");
+        assert_eq!(e[1]["identity"], "anonymous");
+        assert_eq!(v["raw_data"]["proof"]["verdict"], "reproduced");
     }
 }

@@ -1767,6 +1767,37 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
         await websocket.send_json({"type": "authenticated", "user_id": user_id})
         await websocket.send_json({"type": "run_status", "run_in_progress": run_in_progress()})
 
+        async def finish_david():
+            """Waits for the session's David run, saves its answer and shows it."""
+            from app.services import david_bridge
+
+            done = await david_bridge.wait(session_id, timeout_s=_run_timeout_s())
+            payload = david_bridge.response_payload(done)
+            _save_conversation(None, session_id, user_id, org_id, "agent",
+                               payload["answer"], mode="david")
+            await ws_manager.send_message(session_id, payload)
+            await offer_david_resume()
+
+        async def offer_david_resume(wait_s: int = 0):
+            """Tells the page if this session's David run can be resumed. A run
+            that was just stopped needs up to ``wait_s`` seconds to settle."""
+            from app.services import david_bridge
+
+            for attempt in range(wait_s + 1):
+                if attempt:
+                    await asyncio.sleep(1)
+                if run_in_progress() and wait_s:
+                    return
+                accounts = await david_bridge.resumable(session_id)
+                if accounts is not None:
+                    await ws_manager.send_message(session_id, {
+                        "type": "david_resumable", "accounts": accounts,
+                    })
+                    return
+
+        if getattr(existing, "mode", None) == "david" and not run_in_progress():
+            await offer_david_resume()
+
         while True:
             data = await websocket.receive_json()
             msg_type = data.get("type")
@@ -1864,16 +1895,14 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 "phase": "planning",
                                 "thought": f"David started on {david_bridge.target_host(tgt)}",
                             })
-                            done = await david_bridge.wait(session_id, timeout_s=_run_timeout_s())
-                            payload = david_bridge.response_payload(done)
-                            _save_conversation(None, session_id, user_id, org_id, "agent",
-                                               payload["answer"], mode="david")
-                            await ws_manager.send_message(session_id, payload)
+                            await finish_david()
                         except asyncio.CancelledError:
                             await asyncio.shield(david_bridge.stop(session_id))
+                            run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
                             raise
                         except david_bridge.DavidError as exc:
                             await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
+                            await offer_david_resume()
 
                     spawn_run(_run_david())
                     continue
@@ -2123,6 +2152,64 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     "queued": True,
                     "run_in_progress": in_flight or has_running_task(session_id),
                 })
+
+            elif msg_type == "david_resume":
+                if run_in_progress():
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "A run is already in progress. Stop it first.",
+                    })
+                    continue
+                from app.services import david_bridge as _david
+                try:
+                    resume_accounts = _david.clean_identities(data.get("identities"))
+                except _david.DavidError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    continue
+                # Only a session with a David conversation of this user and
+                # organization; a run id alone is not enough.
+                db_check = SessionLocal()
+                try:
+                    conv = db_check.query(AgentConversation).filter_by(session_id=session_id).first()
+                    owned = (
+                        conv is not None
+                        and conv.user_id == user_id
+                        and conv.organization_id == org_id
+                        and conv.mode == "david"
+                    )
+                finally:
+                    db_check.close()
+                if not owned:
+                    await websocket.send_json({"type": "error", "message": "This session has no David run to resume"})
+                    continue
+                resumed_by = (
+                    f"Judah user {getattr(user, 'email', '') or user_id} (user id {user_id}), "
+                    f"organization id {org_id}, resumed from /agent"
+                )
+
+                async def _resume_david(who=resumed_by, accts=resume_accounts):
+                    from app.services import david_bridge
+
+                    try:
+                        await david_bridge.resume(
+                            session_id=session_id, organization_id=org_id,
+                            user_id=user_id, resumed_by=who, identities=accts,
+                        )
+                        await ws_manager.send_message(session_id, {
+                            "type": "thinking",
+                            "phase": "planning",
+                            "thought": "David resumed the run from its saved progress",
+                        })
+                        await finish_david()
+                    except asyncio.CancelledError:
+                        await asyncio.shield(david_bridge.stop(session_id))
+                        run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
+                        raise
+                    except david_bridge.DavidError as exc:
+                        await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
+                        await offer_david_resume()
+
+                spawn_run(_resume_david())
 
             elif msg_type == "compact":
                 if not user_id:

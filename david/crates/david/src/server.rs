@@ -9,9 +9,11 @@
 //!
 //! Endpoints (all but /healthz need `Authorization: Bearer <service token>`):
 //! - `POST /v1/runs` starts a run
+//! - `POST /v1/runs/{id}/resume` goes on with a run that was cut off or stopped
 //! - `POST /v1/runs/{id}/stop` stops it
 //! - `POST /v1/runs/{id}/steer` adds an operator note for the planner
-//! - `GET /v1/runs/{id}` reports its status
+//! - `GET /v1/runs/{id}` reports its status, from the saved state if it is not
+//!   in progress
 //! - `GET /healthz`
 
 use std::collections::HashMap;
@@ -31,12 +33,13 @@ use david_judah::{JudahClient, JudahConfig};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::checkpoint::{self, Checkpoint, Status};
 use crate::decide::Decider;
 use crate::events::{self, Callback};
 use crate::governor::NoiseProfile;
 use crate::llm::{Llm, effort_from_str};
 use crate::run::{Run, WritePolicy};
-use crate::setup::{RunParams, build_run, final_answer, write_policy};
+use crate::setup::{self, RunParams, build_run, final_answer, write_policy};
 
 pub type LlmFactory = Arc<dyn Fn() -> Result<Llm> + Send + Sync>;
 
@@ -64,13 +67,7 @@ struct Inner {
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
-#[cfg(test)]
 pub fn router(cfg: ServiceConfig) -> Router {
-    app(cfg).0
-}
-
-/// The service's routes and its state, for resuming runs and shutting down.
-pub fn app(cfg: ServiceConfig) -> (Router, AppState) {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -80,34 +77,45 @@ pub fn app(cfg: ServiceConfig) -> (Router, AppState) {
         http,
         runs: Mutex::new(HashMap::new()),
     }));
-    let router = Router::new()
+    Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/runs", post(start_run))
         .route("/v1/runs/{id}", get(run_status))
+        .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
         .route("/v1/runs/{id}/approvals/{approval}", post(answer_approval))
-        .route("/v1/retests", post(retest_finding))
-        .with_state(state.clone());
-    (router, state)
+        .with_state(state)
 }
 
 pub async fn serve(listen: SocketAddr, cfg: ServiceConfig) -> Result<()> {
     if cfg.token.len() < 24 {
         anyhow::bail!("the service token must be at least 24 characters");
     }
-    let (app, state) = app(cfg);
+    let app = router(cfg);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("David service listening on {listen}");
-    resume_interrupted(&state).await;
-    let on_shutdown = state.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            save_all(&on_shutdown).await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Resolves on Ctrl-C, or on SIGTERM as `docker stop` sends it. Runs in
+/// progress are saved as they go, so nothing else has to happen first.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -244,52 +252,13 @@ async fn start_run(
         req.scope.clone()
     };
 
-    {
-        let runs = state.0.runs.lock().expect("runs poisoned");
-        if runs.contains_key(&req.run_id) {
-            return err(
-                StatusCode::CONFLICT,
-                "a run with this id is already in progress",
-            );
-        }
-        if runs.len() >= state.0.cfg.max_runs {
-            return err(
-                StatusCode::TOO_MANY_REQUESTS,
-                "the service is running as many runs as it allows",
-            );
-        }
+    if let Some(refusal) = refuse_to_begin(&state, &req.run_id) {
+        return refusal;
     }
-
-    let llm = match (state.0.cfg.llm)() {
-        Ok(l) => l,
-        Err(e) => {
-            return err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("model client: {e:#}"),
-            );
-        }
+    let parts = match parts(&state, &req.run_id, &req.callback_token) {
+        Ok(p) => p,
+        Err(refusal) => return *refusal,
     };
-    let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);
-    let out_dir = state.0.cfg.out_root.join(&req.run_id);
-    let judah = match JudahClient::new(JudahConfig {
-        base_url: None,
-        api_key: None,
-        agent_id: "david-service".into(),
-        sink: Some(out_dir.join("reported.jsonl")),
-    }) {
-        Ok(j) => j,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let callback_url = format!(
-        "{}/api/v1/agent/david/callback/{}",
-        state.0.cfg.callback_base.trim_end_matches('/'),
-        req.run_id
-    );
-    let callback = Callback {
-        url: callback_url.clone(),
-        token: req.callback_token.clone(),
-    };
-    let stream = events::start(callback, state.0.http.clone());
 
     let params = RunParams {
         id: req.run_id.clone(),
@@ -312,50 +281,96 @@ async fn start_run(
             run_tokens: req.run_tokens.unwrap_or(BudgetLimits::default().run_tokens),
             ..BudgetLimits::default()
         },
-        out_dir,
+        out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
         identities,
-        retest: None,
         specialists: state.0.cfg.specialists.clone(),
         write_limits,
     };
-    let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
-        Ok(r) => r,
+    let events = parts.stream.events.clone();
+    match build_run(params, parts.llm, parts.decider, parts.judah, events).await {
+        Ok(run) => launch(&state, run, parts.stream, "started"),
         Err(e) => {
-            stream.finish().await;
-            return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
+            parts.stream.finish().await;
+            err(StatusCode::BAD_REQUEST, format!("{e:#}"))
         }
-    };
+    }
+}
 
+/// Why no run with this id may begin now, if so.
+fn refuse_to_begin(state: &AppState, id: &str) -> Option<Response> {
+    let runs = state.0.runs.lock().expect("runs poisoned");
+    if runs.contains_key(id) {
+        return Some(err(
+            StatusCode::CONFLICT,
+            "a run with this id is already in progress",
+        ));
+    }
+    (runs.len() >= state.0.cfg.max_runs).then(|| {
+        err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "the service is running as many runs as it allows",
+        )
+    })
+}
+
+/// What a new and a resumed run both need from the service.
+struct Parts {
+    out_dir: PathBuf,
+    llm: Llm,
+    decider: Option<Decider>,
+    judah: JudahClient,
+    stream: events::Stream,
+}
+
+fn parts(state: &AppState, id: &str, callback_token: &str) -> Result<Parts, Box<Response>> {
+    let llm = (state.0.cfg.llm)().map_err(|e| {
+        Box::new(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("model client: {e:#}"),
+        ))
+    })?;
+    let out_dir = state.0.cfg.out_root.join(id);
+    let judah = JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "david-service".into(),
+        sink: Some(out_dir.join("reported.jsonl")),
+    })
+    .map_err(|e| Box::new(err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?;
+    let callback = Callback {
+        url: format!(
+            "{}/api/v1/agent/david/callback/{id}",
+            state.0.cfg.callback_base.trim_end_matches('/'),
+        ),
+        token: callback_token.to_string(),
+    };
+    let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);
+    Ok(Parts {
+        out_dir,
+        llm,
+        decider,
+        judah,
+        stream: events::start(callback, state.0.http.clone()),
+    })
+}
+
+/// Registers the run and drives it to its end in the background.
+fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) -> Response {
+    let run_id = run.id.clone();
     {
         let mut runs = state.0.runs.lock().expect("runs poisoned");
-        if runs.contains_key(&req.run_id) {
+        if runs.contains_key(&run_id) {
             return err(
                 StatusCode::CONFLICT,
                 "a run with this id is already in progress",
             );
         }
-        runs.insert(req.run_id.clone(), run.clone());
+        runs.insert(run_id.clone(), run.clone());
     }
-    run.saved.lock().expect("saved poisoned").callback = Some(crate::checkpoint::SavedCallback {
-        url: callback_url.clone(),
-        token: req.callback_token.clone(),
-    });
-    tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, "service run started");
+    tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, "service run {how}");
 
-    launch(state, run, stream);
-
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({ "run_id": req.run_id, "status": "started" })),
-    )
-        .into_response()
-}
-
-/// Drives a service run to the end: stops it if the backend rejects its
-/// events, writes its artifacts, sends `done`, and forgets it.
-fn launch(state: AppState, run: Arc<Run>, stream: events::Stream) {
-    let st = state;
+    let st = state.clone();
     tokio::spawn(async move {
         // A backend that no longer accepts this run's events stops it.
         let watcher = {
@@ -401,7 +416,7 @@ fn launch(state: AppState, run: Arc<Run>, stream: events::Stream) {
                 .into();
             (usage, costs.total_usd())
         };
-        run.control.events.emit(json!({
+        let done = json!({
             "type": "done",
             "answer": final_answer(&run),
             "task_complete": proved && !run.control.stopping(),
@@ -411,11 +426,112 @@ fn launch(state: AppState, run: Arc<Run>, stream: events::Stream) {
             "writes": run.approver.writes_used(),
             "token_usage": usage,
             "cost_usd": total,
-        }));
+        });
+        if let Some(cp) = &run.checkpoint {
+            cp.progress.lock().expect("progress poisoned").done = Some(done.clone());
+        }
+        // Saved before it is sent, in case the backend is away, and again
+        // after, when it is known which findings the backend accepted.
+        checkpoint::save(&run).await;
+        run.control.events.emit(done);
         stream.finish().await;
+        checkpoint::save(&run).await;
         st.0.runs.lock().expect("runs poisoned").remove(&run.id);
         tracing::info!(run = %run.id, "service run finished");
     });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "run_id": run_id, "status": how })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeRun {
+    /// Who asked for it, as the backend records it.
+    resumed_by: String,
+    /// A new token for this part of the run's callbacks.
+    callback_token: String,
+    /// The run's test accounts again, as when it was started.
+    #[serde(default)]
+    identities: Vec<crate::identities::IdentitySpec>,
+}
+
+/// Goes on with a saved run. Target, scope, write policy and budget come from
+/// the saved run and cannot be changed here.
+async fn resume_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ResumeRun>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    if req.callback_token.len() < 16 {
+        return err(StatusCode::BAD_REQUEST, "callback_token is too short");
+    }
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
+    if let Some(refusal) = refuse_to_begin(&state, &id) {
+        return refusal;
+    }
+    let dir = state.0.cfg.out_root.join(&id);
+    match read_saved(&dir).await {
+        Ok(None) => return err(StatusCode::NOT_FOUND, "no such run"),
+        Ok(Some(s)) if s.progress.status == Status::Finished => {
+            return err(StatusCode::CONFLICT, "the run already finished");
+        }
+        Ok(Some(s)) if s.params.allow_internal || s.params.writes == WritePolicy::Ask => {
+            return err(
+                StatusCode::CONFLICT,
+                "the run was started from the command line; resume it there",
+            );
+        }
+        Ok(Some(_)) => {}
+        Err(e) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+    let opened = tokio::task::spawn_blocking(move || Checkpoint::open(&dir)).await;
+    let (checkpoint, saved) = match opened {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let parts = match parts(&state, &id, &req.callback_token) {
+        Ok(p) => p,
+        Err(refusal) => return *refusal,
+    };
+    let run = setup::resume_run(
+        checkpoint,
+        saved,
+        &req.resumed_by,
+        state.0.cfg.sandbox.clone(),
+        identities,
+        state.0.cfg.specialists.clone(),
+        parts.llm,
+        parts.decider,
+        parts.judah,
+        parts.stream.events.clone(),
+    );
+    match run {
+        Ok(run) => launch(&state, run, parts.stream, "resumed"),
+        Err(e) => {
+            parts.stream.finish().await;
+            err(StatusCode::CONFLICT, format!("{e:#}"))
+        }
+    }
+}
+
+async fn read_saved(dir: &std::path::Path) -> Result<Option<checkpoint::State>> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || checkpoint::peek(&dir)).await?
 }
 
 fn find(state: &AppState, id: &str) -> Option<Arc<Run>> {
@@ -465,6 +581,7 @@ async fn steer_run(
     match find(&state, &id) {
         Some(run) => {
             run.control.steer(msg);
+            checkpoint::save(&run).await;
             (
                 StatusCode::ACCEPTED,
                 Json(json!({ "run_id": id, "status": "steered" })),
@@ -493,291 +610,40 @@ async fn run_status(
             "budget": run.budget.summary(),
         }))
         .into_response(),
-        None => err(StatusCode::NOT_FOUND, "no such run in progress"),
+        None => saved_status(&state, &id).await,
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartRetest {
-    pub retest_id: String,
-    pub finding: crate::retest::RetestFinding,
-    pub authorized_by: String,
-    /// "deny" (default) or "allow".
-    #[serde(default)]
-    pub writes: Option<String>,
-    #[serde(default)]
-    pub identities: Vec<crate::identities::IdentitySpec>,
-    /// Longest the retest may take, 60 to 1800 seconds. Default 900.
-    #[serde(default)]
-    pub timeout_secs: Option<u64>,
-}
-
-/// Retests one finding and answers with the verdict when it is done, in the
-/// backend's validation format. A retest counts toward the run limit and can
-/// be stopped like a run (`POST /v1/runs/{retest_id}/stop`).
-async fn retest_finding(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<StartRetest>,
-) -> Response {
-    if !authorized(&state, &headers) {
-        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+/// Status of a run that is not in progress here. One saved as running was cut
+/// off: the service or its host went down.
+async fn saved_status(state: &AppState, id: &str) -> Response {
+    if !valid_id(id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
     }
-    if !valid_id(&req.retest_id) {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "retest_id must be 1-128 letters, digits, - or _",
-        );
-    }
-    let writes = match req.writes.as_deref().map(write_policy) {
-        None => WritePolicy::Deny,
-        Some(Some(w @ (WritePolicy::Deny | WritePolicy::Allow))) => w,
-        _ => return err(StatusCode::BAD_REQUEST, "writes must be deny or allow"),
-    };
-    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
-        Ok(i) => i,
-        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
-    };
-    {
-        let runs = state.0.runs.lock().expect("runs poisoned");
-        if runs.contains_key(&req.retest_id) {
-            return err(
-                StatusCode::CONFLICT,
-                "a run with this id is already in progress",
-            );
+    match read_saved(&state.0.cfg.out_root.join(id)).await {
+        Ok(Some(s)) => {
+            let status = match s.progress.status {
+                Status::Running => "interrupted",
+                Status::Stopped => "stopped",
+                Status::Failed => "failed",
+                Status::Finished => "finished",
+            };
+            Json(json!({
+                "run_id": id,
+                "status": status,
+                "resumable": s.progress.status != Status::Finished,
+                "target": s.params.target,
+                "findings": s.findings.len(),
+                "saved_at": s.saved_at,
+                "identities": s.identities,
+                "resumes": s.progress.resumes.len(),
+                "done": s.progress.done,
+            }))
+            .into_response()
         }
-        if runs.len() >= state.0.cfg.max_runs {
-            return err(
-                StatusCode::TOO_MANY_REQUESTS,
-                "the service is running as many runs as it allows",
-            );
-        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "no such run"),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
     }
-    let params = match crate::setup::retest_params(
-        req.retest_id.clone(),
-        req.finding,
-        req.authorized_by,
-        writes,
-        identities,
-        state.0.cfg.sandbox.clone(),
-        false,
-        state.0.cfg.out_root.join(&req.retest_id),
-    ) {
-        Ok(p) => p,
-        Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
-    };
-    let llm = match (state.0.cfg.llm)() {
-        Ok(l) => l,
-        Err(e) => {
-            return err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("model client: {e:#}"),
-            );
-        }
-    };
-    let judah = match JudahClient::new(JudahConfig {
-        base_url: None,
-        api_key: None,
-        agent_id: "david-retest".into(),
-        sink: None,
-    }) {
-        Ok(j) => j,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let run = match build_run(params, llm, None, judah, crate::events::Events::none()).await {
-        Ok(r) => r,
-        Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
-    };
-    {
-        let mut runs = state.0.runs.lock().expect("runs poisoned");
-        if runs.contains_key(&req.retest_id) {
-            return err(
-                StatusCode::CONFLICT,
-                "a run with this id is already in progress",
-            );
-        }
-        runs.insert(req.retest_id.clone(), run.clone());
-    }
-    let limit = Duration::from_secs(req.timeout_secs.unwrap_or(900).clamp(60, 1800));
-    let outcome = match tokio::time::timeout(limit, crate::retest::execute(run.clone())).await {
-        Ok(o) => o,
-        Err(_) => {
-            run.control.request_stop();
-            crate::retest::Outcome {
-                verdict: "inconclusive".into(),
-                reason: format!("the retest did not finish within {}s", limit.as_secs()),
-                by: "retester".into(),
-                request_ids: vec![],
-                replays: vec![],
-            }
-        }
-    };
-    if let Err(e) = crate::engine::write_artifacts(&run).await {
-        tracing::warn!(retest = %run.id, "writing artifacts failed: {e:#}");
-    }
-    state
-        .0
-        .runs
-        .lock()
-        .expect("runs poisoned")
-        .remove(&req.retest_id);
-    let finding = &run.retest.as_ref().expect("retest run").finding;
-    (
-        StatusCode::OK,
-        Json(crate::retest::to_validation(finding, &outcome, &run)),
-    )
-        .into_response()
-}
-
-/// Ctrl-C, or SIGTERM (what `docker stop` sends).
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
-
-/// Saves every active run as unfinished, so the next start resumes it.
-pub async fn save_all(state: &AppState) {
-    let runs: Vec<Arc<Run>> = state
-        .0
-        .runs
-        .lock()
-        .expect("runs poisoned")
-        .values()
-        .cloned()
-        .collect();
-    for run in runs {
-        crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
-        tracing::info!(run = %run.id, "saved for resuming after the restart");
-    }
-}
-
-/// Resumes the runs a previous process left unfinished. Returns their ids.
-/// A run that cannot be resumed is marked abandoned, and its page is told.
-pub async fn resume_interrupted(state: &AppState) -> Vec<String> {
-    let mut resumed = Vec::new();
-    for (dir, loaded) in crate::checkpoint::unfinished(&state.0.cfg.out_root) {
-        let cp = match loaded {
-            Ok(cp) => cp,
-            Err(e) => {
-                tracing::error!("cannot read the checkpoint in {}: {e:#}", dir.display());
-                continue;
-            }
-        };
-        let Some(cb) = cp.params.callback.clone() else {
-            // Not a service run (a CLI run under the same directory).
-            continue;
-        };
-        let id = cp.params.id.clone();
-        if state
-            .0
-            .runs
-            .lock()
-            .expect("runs poisoned")
-            .contains_key(&id)
-        {
-            continue;
-        }
-        match resume_one(state, &dir, cp.clone(), &cb).await {
-            Ok(()) => resumed.push(id),
-            Err(why) => {
-                tracing::warn!(run = %id, "not resuming: {why:#}");
-                let stream = events::start(
-                    Callback {
-                        url: cb.url.clone(),
-                        token: cb.token.clone(),
-                    },
-                    state.0.http.clone(),
-                );
-                let msg = format!("David restarted and could not resume this run: {why:#}");
-                stream.events.thinking("planning", &msg);
-                stream.events.emit(json!({
-                    "type": "done",
-                    "answer": format!("**Interrupted.** {msg}. Start the run again."),
-                    "task_complete": false,
-                    "stopped": true,
-                    "findings": cp.findings.len(),
-                    "requests": cp.exchanges.len(),
-                }));
-                stream.finish().await;
-                crate::checkpoint::abandon(&dir, cp).await;
-            }
-        }
-    }
-    resumed
-}
-
-async fn resume_one(
-    state: &AppState,
-    dir: &std::path::Path,
-    cp: crate::checkpoint::Checkpoint,
-    cb: &crate::checkpoint::SavedCallback,
-) -> Result<()> {
-    if !cp.params.identities.is_empty() {
-        anyhow::bail!(
-            "it used test accounts ({}), and their sessions are never saved",
-            cp.params.identities.join(", ")
-        );
-    }
-    let params = crate::checkpoint::params(
-        &cp,
-        dir.to_path_buf(),
-        state.0.cfg.sandbox.clone(),
-        crate::identities::Identities::default(),
-        state.0.cfg.specialists.clone(),
-    )?;
-    let llm = (state.0.cfg.llm)().map_err(|e| anyhow::anyhow!("model client: {e:#}"))?;
-    let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);
-    let judah = JudahClient::new(JudahConfig {
-        base_url: None,
-        api_key: None,
-        agent_id: "david-service".into(),
-        sink: Some(dir.join("reported.jsonl")),
-    })?;
-    let stream = events::start(
-        Callback {
-            url: cb.url.clone(),
-            token: cb.token.clone(),
-        },
-        state.0.http.clone(),
-    );
-    let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
-        Ok(r) => r,
-        Err(e) => {
-            stream.finish().await;
-            return Err(e);
-        }
-    };
-    let requeued = crate::checkpoint::apply(&run, cp);
-    run.control.events.thinking(
-        "planning",
-        &format!(
-            "Resumed after a restart: {} requests and {} findings kept, {requeued} interrupted \
-             intent(s) queued again.",
-            run.ledger.len(),
-            run.findings.lock().expect("findings poisoned").len()
-        ),
-    );
-    state
-        .0
-        .runs
-        .lock()
-        .expect("runs poisoned")
-        .insert(run.id.clone(), run.clone());
-    tracing::info!(run = %run.id, requeued, "service run resumed");
-    launch(state.clone(), run, stream);
-    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

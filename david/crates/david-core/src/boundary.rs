@@ -26,8 +26,9 @@ impl Boundary {
         }
     }
 
-    #[cfg(test)]
-    fn with_nonce(nonce: &str) -> Self {
+    /// The boundary of a run being resumed: its saved transcripts carry this
+    /// nonce, so the system prompt must name the same one.
+    pub fn with_nonce(nonce: &str) -> Self {
         Self {
             nonce: nonce.into(),
         }

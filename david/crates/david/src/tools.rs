@@ -252,19 +252,13 @@ pub struct RecordFindingInput {
     pub remediation: Option<String>,
     /// Ids of the requests whose responses prove the finding, such as ["r4", "r5"].
     pub request_ids: Vec<String>,
-    /// Short strings (8+ characters) copied exactly from the cited responses that show the vulnerability.
+    /// Short strings (8+ characters) copied exactly from the cited responses that show the
+    /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
     pub quotes: Vec<String>,
-    /// For evidence that is a difference rather than a quote (blind
-    /// injection): the baseline requests and the variant requests, at least
-    /// two each, as blind_diff sent them. Code checks the groups differ.
+    /// Id of a harmless version of the request, sent to the same endpoint as the same account,
+    /// whose normal response does not contain the quotes. Without it a finding stays unverified.
     #[serde(default)]
-    pub differential: Option<DifferentialInput>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DifferentialInput {
-    pub baseline_request_ids: Vec<String>,
-    pub variant_request_ids: Vec<String>,
+    pub control_request_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -286,20 +280,6 @@ pub struct RecordDeadEndInput {
     /// The test account it was disproved as, if one: other accounts stay open.
     #[serde(default)]
     pub identity: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RetestVerdictInput {
-    /// reproduced, fixed, or cannot_confirm.
-    pub verdict: String,
-    /// Ids of this retest's requests that support the verdict (r3, r4).
-    pub request_ids: Vec<String>,
-    /// For reproduced: short strings copied exactly from the cited responses
-    /// that show the flaw.
-    #[serde(default)]
-    pub quotes: Vec<String>,
-    /// Why, in two or three sentences.
-    pub reason: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -352,8 +332,9 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
         BetaTool::for_type::<RecordFactInput>("record_fact")
             .description("Record something learned that later intents can build on."),
         BetaTool::for_type::<RecordFindingInput>("record_finding").description(
-            "Record a vulnerability you demonstrated, citing the requests that prove it. \
-             Returns whether the evidence checked out.",
+            "Record a vulnerability you demonstrated, citing the requests that prove it and a \
+             harmless control request. Both are sent again to check it. Returns whether the \
+             finding is confirmed, and if not, why.",
         ),
         BetaTool::for_type::<RecordDeadEndInput>("record_dead_end").description(
             "Record an idea you disproved by testing, so no worker repeats it. Name the class, \
@@ -466,25 +447,4 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<ProveGoalInput>("prove_goal")
             .description("End the engagement with a final summary."),
     ]
-}
-
-/// Tools for the retester: testing tools, plus retest_verdict instead of the
-/// record and finish tools.
-pub fn retest_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTool> {
-    let mut tools: Vec<BetaTool> = worker_tools(sandbox, identities, logins)
-        .into_iter()
-        .filter(|t| {
-            !matches!(
-                t.name.as_str(),
-                "record_fact" | "record_dead_end" | "record_finding" | "finish_intent"
-            )
-        })
-        .collect();
-    tools.push(BetaTool::for_type::<RetestVerdictInput>("retest_verdict").description(
-        "End the retest with a verdict. reproduced must cite this retest's requests and quote the \
-         flaw from their responses; fixed must cite at least two requests to the finding's \
-         endpoint that answered normally without the original evidence. Anything else is \
-         recorded as cannot_confirm.",
-    ));
-    tools
 }

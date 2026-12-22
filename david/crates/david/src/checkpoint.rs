@@ -1,372 +1,554 @@
-//! Saving a run so it can carry on after David restarts.
+//! Saved progress, so a run survives a restart.
 //!
-//! After every finished intent and planner round the engine writes the run's
-//! whole state to `checkpoint.json` in its directory: the graph, the recorded
-//! traffic, the findings (and those not yet sent), budget and planner rounds
-//! used, operator notes and costs. The write is atomic (a temporary file, then
-//! a rename) and the file is readable by its owner only.
+//! A run's directory holds everything needed to pick it up again:
 //!
-//! What is not saved:
-//! - test accounts' sessions. Only their names are kept; a resumed run needs
-//!   the accounts given again (`david resume --identities`). The service
-//!   cannot be given them again, so it does not resume such a run and tells
-//!   the page to start it again;
-//! - workers' conversations. An intent that was running when the process
-//!   stopped is queued again and starts over, with everything the graph
-//!   already knows. Requests it made after the last checkpoint are made again.
+//! - `state.json`: the run's parameters, graph, findings, budget, cost, write
+//!   locks and operator notes. Replaced as a whole.
+//! - `traffic.jsonl`: every exchange, appended as it is recorded.
+//! - `workers/n<intent>.json`: the conversation of each running worker. Replaced
+//!   as a whole.
+//! - `run.lock`: locked while a process is running the run.
 //!
-//! A run that keeps failing is not resumed forever: after `MAX_RESUMES` it is
-//! abandoned.
+//! **Order.** A crash can fall between any two writes, so they are ordered to
+//! leave something usable each time. Traffic is flushed before the state that
+//! cites it. A worker's conversation is saved once with the model's tool calls
+//! *before* they run, and again with their results after the state is saved.
+//! If the first is found without the second, the calls may or may not have
+//! taken effect. They are never run again on their own: the model is told what
+//! was recorded and decides (see `worker::interrupted_results`).
+//!
+//! The files hold target data and session tokens, like the traffic log always
+//! did, so they are readable by David's user only. The backend's callback
+//! token, model keys and test accounts' session values are never written.
 
-use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anthropic::types::beta::messages::BetaMessageParam;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use david_core::{BudgetLimits, Exchange, ExplorationGraph, Finding, IntentStatus};
+use david_core::evidence::Journal;
+use david_core::{Exchange, ExplorationGraph, Finding, LoopGuard, MutationLeases, NodeId};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::governor::NoiseProfile;
-use crate::pricing::Usage;
-use crate::run::{Run, WritePolicy};
+use crate::pricing::CostLedger;
+use crate::run::Run;
 use crate::setup::RunParams;
 
-pub const FILE: &str = "checkpoint.json";
-pub const VERSION: u32 = 1;
-pub const MAX_RESUMES: u32 = 3;
+const VERSION: u32 = 1;
+const STATE: &str = "state.json";
+const TRAFFIC: &str = "traffic.jsonl";
+const WORKERS: &str = "workers";
+const LOCK: &str = "run.lock";
+/// How long a resume waits for the last writes of the run's previous owner.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    /// The run had not finished when this was written: resume it.
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// In progress, or cut off if no process holds the run.
     Running,
+    /// The operator stopped it, or the backend no longer accepted its events.
+    Stopped,
+    /// Planning gave up because the model kept failing.
+    Failed,
     Finished,
-    /// It could not be resumed; kept for the record.
-    Abandoned,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SavedCallback {
-    pub url: String,
-    pub token: String,
+pub struct Resume {
+    pub at: DateTime<Utc>,
+    pub by: String,
 }
 
-/// The parameters needed to rebuild the run.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SavedParams {
-    pub id: String,
-    pub target: String,
-    pub scope: Vec<String>,
-    pub exclude: Vec<String>,
-    pub authorized_by: String,
-    pub writes: String,
-    pub noise: String,
-    pub allow_internal: bool,
-    pub max_workers: usize,
-    pub max_planner_rounds: u32,
-    pub planner_debounce_ms: u64,
-    pub lease_wait_ms: u64,
-    pub get_cache_ttl_ms: u64,
-    pub planner_effort: String,
-    pub worker_effort: String,
-    pub limits: BudgetLimits,
-    /// Whether the run had the probe sandbox.
-    pub sandbox: bool,
-    /// Test account names only, never their sessions.
-    pub identities: Vec<String>,
-    /// For a service run: where its events go.
-    pub callback: Option<SavedCallback>,
-    /// How many times it has been resumed.
-    pub resumes: u32,
-    #[serde(default)]
-    pub write_limits: crate::run::WriteLimits,
+/// The parts of the state only the checkpoint keeps track of.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Progress {
+    pub status: Status,
+    pub planner_rounds: u32,
+    pub resumes: Vec<Resume>,
+    /// Service mode: the `done` event, for a backend that missed it.
+    pub done: Option<Value>,
 }
 
-impl SavedParams {
-    pub fn from_params(p: &RunParams) -> Self {
+impl Progress {
+    pub fn new() -> Self {
         Self {
-            id: p.id.clone(),
-            target: p.target.clone(),
-            scope: p.scope.clone(),
-            exclude: p.exclude.clone(),
-            authorized_by: p.authorized_by.clone(),
-            writes: write_name(p.writes).into(),
-            noise: noise_name(p.noise).into(),
-            allow_internal: p.allow_internal,
-            max_workers: p.max_workers,
-            max_planner_rounds: p.max_planner_rounds,
-            planner_debounce_ms: p.planner_debounce.as_millis() as u64,
-            lease_wait_ms: p.lease_wait.as_millis() as u64,
-            get_cache_ttl_ms: p.get_cache_ttl.as_millis() as u64,
-            planner_effort: crate::llm::effort_name(&p.planner_effort).into(),
-            worker_effort: crate::llm::effort_name(&p.worker_effort).into(),
-            limits: p.limits,
-            sandbox: p.sandbox.is_some(),
-            identities: p.identities.names(),
-            callback: None,
-            resumes: 0,
-            write_limits: p.write_limits,
+            status: Status::Running,
+            planner_rounds: 0,
+            resumes: Vec::new(),
+            done: None,
         }
     }
 }
 
-fn write_name(w: WritePolicy) -> &'static str {
-    match w {
-        WritePolicy::Deny => "deny",
-        WritePolicy::Ask => "ask",
-        WritePolicy::Allow => "allow",
-    }
-}
-
-fn noise_name(n: NoiseProfile) -> &'static str {
-    match n {
-        NoiseProfile::Quiet => "quiet",
-        NoiseProfile::Balanced => "balanced",
-        NoiseProfile::Aggressive => "aggressive",
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Checkpoint {
-    pub version: u32,
-    pub state: State,
+#[derive(Serialize, Deserialize)]
+pub struct State {
+    version: u32,
     pub saved_at: DateTime<Utc>,
-    pub params: SavedParams,
+    pub params: RunParams,
+    pub boundary_nonce: String,
+    pub sandbox_nonce: String,
+    pub progress: Progress,
     pub graph: ExplorationGraph,
-    pub exchanges: Vec<Exchange>,
     pub findings: Vec<Finding>,
-    pub outbox: Vec<Finding>,
+    /// Findings that Judah has not accepted yet.
+    pub unsent: Vec<NodeId>,
     pub tokens_used: u64,
     pub turns_used: u64,
-    pub planner_rounds: u32,
+    pub costs: CostLedger,
+    pub leases: MutationLeases,
     pub steering: Vec<String>,
-    pub costs: BTreeMap<String, Usage>,
+    /// Names of the run's test accounts. Their session values are not saved.
+    pub identities: Vec<String>,
+    /// Exchanges recorded when this was saved; the log has at least as many.
+    requests: usize,
 }
 
-pub fn path(dir: &Path) -> PathBuf {
-    dir.join(FILE)
+/// A tool call the model made whose result was not saved yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingCall {
+    pub id: String,
+    pub name: String,
 }
 
-/// The run's state now.
-pub fn snapshot(run: &Run, state: State) -> Checkpoint {
-    Checkpoint {
-        version: VERSION,
-        state,
-        saved_at: Utc::now(),
-        params: run.saved.lock().expect("saved poisoned").clone(),
-        graph: run.graph.lock().expect("graph poisoned").clone(),
-        exchanges: run.ledger.all(),
-        findings: run.findings.lock().expect("findings poisoned").clone(),
-        outbox: run.outbox.lock().expect("outbox poisoned").clone(),
-        tokens_used: run.budget.tokens_used(),
-        turns_used: run.budget.turns_used(),
-        planner_rounds: run.planner_rounds.load(std::sync::atomic::Ordering::SeqCst),
-        steering: run
-            .control
-            .steering
-            .lock()
-            .expect("steering poisoned")
-            .clone(),
-        costs: run
-            .llm
-            .costs
-            .lock()
-            .expect("costs poisoned")
-            .by_model
-            .clone(),
-    }
+/// One worker's conversation between two turns.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WorkerState {
+    pub messages: Vec<BetaMessageParam>,
+    pub guard: LoopGuard,
+    pub turn: u64,
+    pub spent: u64,
+    /// Calls at the end of `messages` that were about to run.
+    pub pending: Vec<PendingCall>,
+    /// Sizes of the ledger, graph and dead ends before `pending` ran, to tell
+    /// what those calls recorded.
+    pub requests_before: usize,
+    pub nodes_before: usize,
+    pub dead_ends_before: usize,
 }
 
-/// Writes the checkpoint atomically, readable by its owner only. Retests are
-/// not saved: they are short and their caller retries.
-pub async fn save(run: &Run, state: State) {
-    if run.retest.is_some() {
-        return;
-    }
-    let cp = snapshot(run, state);
-    if let Err(e) = write(&run.cfg.out_dir, &cp).await {
-        tracing::warn!(run = %run.id, "saving the checkpoint failed: {e:#}");
-    }
+/// Everything read back from a run's directory.
+pub struct Saved {
+    pub state: State,
+    pub exchanges: Vec<Exchange>,
 }
 
-pub async fn write(dir: &Path, cp: &Checkpoint) -> Result<()> {
-    let bytes = serde_json::to_vec(cp)?;
-    tokio::fs::create_dir_all(dir).await?;
-    let tmp = dir.join(format!(".{FILE}.{:016x}.tmp", rand::random::<u64>()));
-    let mut opts = tokio::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
+pub struct Checkpoint {
+    dir: PathBuf,
+    params: RunParams,
+    pub progress: Mutex<Progress>,
+    traffic: Arc<Mutex<File>>,
+    /// Set once a write failed. What is on disk then stays as it was, which is
+    /// an earlier but consistent point to resume from.
+    broken: Arc<AtomicBool>,
+    /// Makes saves happen one at a time, each with the newest state.
+    saving: Mutex<()>,
+    /// Workers to restart when the engine starts.
+    pub interrupted: Mutex<Vec<(NodeId, Option<WorkerState>)>>,
+    _lock: File,
+}
+
+fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
-    opts.mode(0o600);
-    {
-        use tokio::io::AsyncWriteExt;
-        let mut f = opts.open(&tmp).await.context("creating the checkpoint")?;
-        f.write_all(&bytes).await?;
-        f.sync_all().await?;
-    }
-    if let Err(e) = tokio::fs::rename(&tmp, path(dir)).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(e.into());
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
+/// Replaces `path` so a reader sees the old or the new content, never a part.
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut f = private(OpenOptions::new().create(true).write(true).truncate(true))
+        .open(&tmp)
+        .with_context(|| format!("opening {}", tmp.display()))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        File::open(dir)?.sync_all()?;
     }
     Ok(())
 }
 
-pub fn load(dir: &Path) -> Result<Checkpoint> {
-    let p = path(dir);
-    let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    let cp: Checkpoint =
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
-    if cp.version != VERSION {
-        bail!(
-            "{} was written by another version of David ({}, this one reads {VERSION})",
-            p.display(),
-            cp.version
-        );
-    }
-    Ok(cp)
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
 }
 
-/// Rebuilds the run's parameters. The caller supplies what is not saved:
-/// the sandbox and the test accounts, which must have the saved names.
-pub fn params(
-    cp: &Checkpoint,
-    out_dir: PathBuf,
-    sandbox: Option<crate::sandbox::SandboxClient>,
-    identities: crate::identities::Identities,
-    specialists: std::sync::Arc<crate::specialists::Specialists>,
-) -> Result<RunParams> {
-    let p = &cp.params;
-    if p.resumes >= MAX_RESUMES {
-        bail!(
-            "run {} was already resumed {} times; it is not resumed again",
-            p.id,
-            p.resumes
-        );
+fn try_lock(dir: &Path) -> Result<File> {
+    let f = private(OpenOptions::new().create(true).write(true).truncate(false))
+        .open(dir.join(LOCK))
+        .with_context(|| format!("opening the lock in {}", dir.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => bail!("the run is still in progress"),
+        Err(std::fs::TryLockError::Error(e)) => Err(e).context("locking the run"),
     }
-    let mut want = p.identities.clone();
-    want.sort();
-    let mut have = identities.names();
-    have.sort();
-    if want != have {
-        if want.is_empty() {
-            bail!("this run had no test accounts; do not give any");
+}
+
+/// A process that was just killed may hold the lock for a moment longer.
+fn wait_for_lock(dir: &Path) -> Result<File> {
+    let started = std::time::Instant::now();
+    loop {
+        match try_lock(dir) {
+            Ok(l) => return Ok(l),
+            Err(e) if started.elapsed() >= LOCK_WAIT => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
-        bail!(
-            "this run used the test accounts {}; their sessions are never saved, so give the \
-             same accounts again (given: {})",
-            want.join(", "),
-            if have.is_empty() {
-                "none".into()
-            } else {
-                have.join(", ")
-            }
-        );
     }
-    if p.sandbox && sandbox.is_none() {
-        tracing::warn!(run = %p.id, "the run had the probe sandbox; it resumes without run_command");
-    }
-    let effort = |s: &str| {
-        crate::llm::effort_from_str(s)
-            .with_context(|| format!("unknown effort {s:?} in the checkpoint"))
-    };
-    Ok(RunParams {
-        id: p.id.clone(),
-        target: p.target.clone(),
-        scope: p.scope.clone(),
-        exclude: p.exclude.clone(),
-        authorized_by: p.authorized_by.clone(),
-        goal: Some(
-            cp.graph
-                .node(ExplorationGraph::GOAL)
-                .map(|n| n.title.clone())
-                .unwrap_or_default(),
-        ),
-        writes: match p.writes.as_str() {
-            "deny" => WritePolicy::Deny,
-            "ask" => WritePolicy::Ask,
-            "allow" => WritePolicy::Allow,
-            w => bail!("unknown write policy {w:?} in the checkpoint"),
-        },
-        noise: match p.noise.as_str() {
-            "quiet" => NoiseProfile::Quiet,
-            "balanced" => NoiseProfile::Balanced,
-            "aggressive" => NoiseProfile::Aggressive,
-            n => bail!("unknown noise profile {n:?} in the checkpoint"),
-        },
-        allow_internal: p.allow_internal,
-        max_workers: p.max_workers,
-        max_planner_rounds: p.max_planner_rounds,
-        planner_debounce: Duration::from_millis(p.planner_debounce_ms),
-        lease_wait: Duration::from_millis(p.lease_wait_ms),
-        get_cache_ttl: Duration::from_millis(p.get_cache_ttl_ms),
-        planner_effort: effort(&p.planner_effort)?,
-        worker_effort: effort(&p.worker_effort)?,
-        limits: p.limits,
-        out_dir,
-        sandbox,
-        identities,
-        retest: None,
-        specialists,
-        write_limits: p.write_limits,
-    })
 }
 
-/// Puts the saved state into a freshly built run. Intents that were running
-/// are queued again. Returns how many.
-pub fn apply(run: &Run, cp: Checkpoint) -> usize {
-    let mut graph = cp.graph;
-    let interrupted: Vec<_> = graph
-        .nodes
-        .iter()
-        .filter(|n| n.status == Some(IntentStatus::Running))
-        .map(|n| n.id)
-        .collect();
-    for &id in &interrupted {
-        graph.set_status(id, IntentStatus::Queued);
-        graph.set_outcome(id, "interrupted by a restart; queued again");
-    }
-    *run.graph.lock().expect("graph poisoned") = graph;
-    run.ledger.restore(cp.exchanges);
-    *run.findings.lock().expect("findings poisoned") = cp.findings;
-    *run.outbox.lock().expect("outbox poisoned") = cp.outbox;
-    run.budget.restore(cp.tokens_used, cp.turns_used);
-    run.planner_rounds
-        .store(cp.planner_rounds, std::sync::atomic::Ordering::SeqCst);
-    *run.control.steering.lock().expect("steering poisoned") = cp.steering;
-    run.llm.costs.lock().expect("costs poisoned").by_model = cp.costs;
-    {
-        let mut saved = run.saved.lock().expect("saved poisoned");
-        saved.resumes = cp.params.resumes + 1;
-        saved.callback = cp.params.callback;
-    }
-    interrupted.len()
+/// A saved run held for a retest. Nothing but its findings is changed, so an
+/// interrupted run can still be resumed afterwards.
+pub struct Held {
+    pub state: State,
+    pub exchanges: Vec<Exchange>,
+    dir: PathBuf,
+    _lock: File,
 }
 
-/// Run directories under `root` whose checkpoint says the run had not finished.
-pub fn unfinished(root: &Path) -> Vec<(PathBuf, Result<Checkpoint>)> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return vec![];
-    };
-    let mut out = Vec::new();
-    for e in entries.flatten() {
-        let dir = e.path();
-        if !path(&dir).is_file() {
+impl Held {
+    pub fn open(dir: &Path) -> Result<Self> {
+        if !dir.join(STATE).exists() {
+            bail!("there is no saved run in {}", dir.display());
+        }
+        let lock = wait_for_lock(dir)?;
+        let state = peek(dir)?.context("there is no saved run here")?;
+        let mut traffic = private(OpenOptions::new().read(true).append(true))
+            .open(dir.join(TRAFFIC))
+            .context("opening the traffic log")?;
+        Ok(Self {
+            state,
+            exchanges: read_traffic(&mut traffic)?,
+            dir: dir.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        replace(&self.dir.join(STATE), &serde_json::to_vec(&self.state)?)
+    }
+
+    /// Writes another file of the run, readable by its owner only.
+    pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        replace(&self.dir.join(name), bytes)
+    }
+}
+
+fn worker_path(dir: &Path, intent: NodeId) -> PathBuf {
+    dir.join(WORKERS).join(format!("n{intent}.json"))
+}
+
+/// Reads the traffic log. A last line cut short by a crash is removed; it was
+/// never shown to the model. Damage anywhere else is an error.
+fn read_traffic(file: &mut File) -> Result<Vec<Exchange>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+    if complete < bytes.len() {
+        file.set_len(complete as u64)?;
+    }
+    file.seek(SeekFrom::End(0))?;
+    let mut out: Vec<Exchange> = Vec::new();
+    for (n, line) in bytes[..complete].split(|b| *b == b'\n').enumerate() {
+        if line.is_empty() {
             continue;
         }
-        match load(&dir) {
-            Ok(cp) if cp.state != State::Running => {}
-            other => out.push((dir, other)),
+        let ex: Exchange = serde_json::from_slice(line)
+            .with_context(|| format!("{TRAFFIC} line {} is damaged", n + 1))?;
+        if ex.id != format!("r{}", out.len() + 1) {
+            bail!("{TRAFFIC} line {} is out of order", n + 1);
         }
+        out.push(ex);
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    Ok(out)
 }
 
-/// Marks a checkpoint abandoned, keeping its contents.
-pub async fn abandon(dir: &Path, mut cp: Checkpoint) {
-    cp.state = State::Abandoned;
-    cp.saved_at = Utc::now();
-    if let Err(e) = write(dir, &cp).await {
-        tracing::warn!("marking {} abandoned failed: {e:#}", dir.display());
+/// Reads a run's saved state without taking the run over.
+pub fn peek(dir: &Path) -> Result<Option<State>> {
+    let path = dir.join(STATE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let state: State = read_json(&path)?;
+    if state.version != VERSION {
+        bail!(
+            "the run was saved in format {}, this version reads {VERSION}",
+            state.version
+        );
+    }
+    Ok(Some(state))
+}
+
+impl Checkpoint {
+    /// Prepares `params.out_dir` for a new run. A directory left by an earlier
+    /// run with the same id is kept under a numbered name.
+    pub fn create(params: &RunParams) -> Result<Self> {
+        let dir = &params.out_dir;
+        if dir.join(STATE).exists() || dir.join(TRAFFIC).exists() {
+            let _held = try_lock(dir)?;
+            let name = dir
+                .file_name()
+                .context("the run directory has no name")?
+                .to_string_lossy();
+            let old = (1..)
+                .map(|n| dir.with_file_name(format!("{name}.{n}")))
+                .find(|p| !p.exists())
+                .expect("some number is free");
+            std::fs::rename(dir, &old)
+                .with_context(|| format!("moving the earlier run to {}", old.display()))?;
+        }
+        std::fs::create_dir_all(dir.join(WORKERS))
+            .with_context(|| format!("creating {}", dir.display()))?;
+        let lock = try_lock(dir)?;
+        let traffic = private(OpenOptions::new().create_new(true).append(true))
+            .open(dir.join(TRAFFIC))
+            .context("creating the traffic log")?;
+        Ok(Self::with(params, Progress::new(), traffic, lock))
+    }
+
+    /// Takes over an interrupted run.
+    pub fn open(dir: &Path) -> Result<(Self, Saved)> {
+        let lock = wait_for_lock(dir)?;
+        let mut state = peek(dir)?.context("there is no saved run here")?;
+        if state.progress.status == Status::Finished {
+            bail!("the run already finished");
+        }
+        state.params.out_dir = dir.to_path_buf();
+        let mut traffic = private(OpenOptions::new().read(true).append(true))
+            .open(dir.join(TRAFFIC))
+            .context("opening the traffic log")?;
+        let exchanges = read_traffic(&mut traffic)?;
+        if exchanges.len() < state.requests {
+            bail!(
+                "{TRAFFIC} has {} requests but the run had recorded {}",
+                exchanges.len(),
+                state.requests
+            );
+        }
+        state.progress.status = Status::Running;
+        state.progress.done = None;
+        let cp = Self::with(&state.params, state.progress.clone(), traffic, lock);
+        let running = state
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.status == Some(david_core::IntentStatus::Running));
+        *cp.interrupted.lock().expect("interrupted poisoned") = running
+            .map(|n| {
+                let path = worker_path(dir, n.id);
+                let saved = path.exists().then(|| read_json::<WorkerState>(&path));
+                let saved = saved.and_then(|r| {
+                    r.inspect_err(|e| tracing::warn!("worker n{} starts over: {e:#}", n.id))
+                        .ok()
+                });
+                (n.id, saved)
+            })
+            .collect();
+        Ok((cp, Saved { state, exchanges }))
+    }
+
+    fn with(params: &RunParams, progress: Progress, traffic: File, lock: File) -> Self {
+        Self {
+            dir: params.out_dir.clone(),
+            params: params.clone(),
+            progress: Mutex::new(progress),
+            traffic: Arc::new(Mutex::new(traffic)),
+            broken: Arc::new(AtomicBool::new(false)),
+            saving: Mutex::new(()),
+            interrupted: Mutex::new(Vec::new()),
+            _lock: lock,
+        }
+    }
+
+    /// Appends exchanges to the traffic log as the ledger records them.
+    pub fn journal(&self) -> Journal {
+        let (file, broken) = (self.traffic.clone(), self.broken.clone());
+        Box::new(move |ex| {
+            if broken.load(Ordering::Relaxed) {
+                return;
+            }
+            let written = serde_json::to_vec(ex)
+                .map_err(std::io::Error::from)
+                .and_then(|mut line| {
+                    line.push(b'\n');
+                    file.lock().expect("traffic poisoned").write_all(&line)
+                });
+            if let Err(e) = written {
+                tracing::error!("writing the traffic log failed: {e}");
+                broken.store(true, Ordering::Relaxed);
+            }
+        })
+    }
+
+    /// Whether every exchange so far is in the traffic log.
+    pub fn intact(&self) -> bool {
+        !self.broken.load(Ordering::Relaxed)
+    }
+
+    pub fn set_rounds(&self, rounds: u32) {
+        self.progress
+            .lock()
+            .expect("progress poisoned")
+            .planner_rounds = rounds;
+    }
+
+    pub fn set_status(&self, status: Status) {
+        self.progress.lock().expect("progress poisoned").status = status;
+    }
+
+    fn write_state(&self, run: &Run) -> Result<()> {
+        let _one = self.saving.lock().expect("saving poisoned");
+        // The graph is copied before the traffic is flushed, so every request
+        // it cites is in the flushed part.
+        let graph = run.graph.lock().expect("graph poisoned").clone();
+        let findings = run.findings.lock().expect("findings poisoned").clone();
+        let mut unsent = run.control.events.unaccepted_findings();
+        unsent.extend(
+            run.outbox
+                .lock()
+                .expect("outbox poisoned")
+                .iter()
+                .map(|f| f.node),
+        );
+        unsent.sort_unstable();
+        unsent.dedup();
+        let requests = run.ledger.len();
+        self.traffic
+            .lock()
+            .expect("traffic poisoned")
+            .sync_data()
+            .context("flushing the traffic log")?;
+        let state = State {
+            version: VERSION,
+            saved_at: Utc::now(),
+            params: self.params.clone(),
+            boundary_nonce: run.boundary.nonce().to_string(),
+            sandbox_nonce: run.sandbox_nonce.clone(),
+            progress: self.progress.lock().expect("progress poisoned").clone(),
+            graph,
+            findings,
+            unsent,
+            tokens_used: run.budget.tokens_used(),
+            turns_used: run.budget.turns_used(),
+            costs: run.llm.costs.lock().expect("costs poisoned").clone(),
+            leases: run.leases.lock().expect("leases poisoned").clone(),
+            steering: run
+                .control
+                .steering
+                .lock()
+                .expect("steering poisoned")
+                .clone(),
+            identities: run.identities.names(),
+            requests,
+        };
+        replace(&self.dir.join(STATE), &serde_json::to_vec(&state)?)
+    }
+}
+
+/// Runs a blocking write off the async threads. After a failure the run goes
+/// on, but nothing more is saved.
+async fn write(run: &Arc<Run>, f: impl FnOnce(&Run, &Checkpoint) -> Result<()> + Send + 'static) {
+    let r = run.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let Some(cp) = r.checkpoint.as_ref().filter(|c| c.intact()) else {
+            return;
+        };
+        if let Err(e) = f(&r, cp) {
+            cp.broken.store(true, Ordering::Relaxed);
+            tracing::error!("saving the run failed: {e:#}");
+            r.control.events.thinking(
+                "planning",
+                "Saving this run's progress failed. It goes on, but after a restart it can only \
+                 be resumed from an earlier point.",
+            );
+        }
+    });
+    if let Err(e) = task.await {
+        tracing::error!("saving the run failed: {e}");
+    }
+}
+
+/// Saves everything but the worker conversations.
+pub async fn save(run: &Arc<Run>) {
+    write(run, |run, cp| cp.write_state(run)).await;
+}
+
+/// Saves a worker's conversation.
+pub async fn save_worker(run: &Arc<Run>, intent: NodeId, worker: WorkerState) {
+    write(run, move |_, cp| {
+        replace(&worker_path(&cp.dir, intent), &serde_json::to_vec(&worker)?)
+    })
+    .await;
+}
+
+/// Removes the conversation of a worker whose outcome is saved.
+pub async fn forget_worker(run: &Arc<Run>, intent: NodeId) {
+    write(run, move |_, cp| {
+        match std::fs::remove_file(worker_path(&cp.dir, intent)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(id: &str) -> String {
+        let ex = Exchange {
+            id: id.into(),
+            intent: Some(1),
+            method: "GET".into(),
+            url: "https://a.example.com/".into(),
+            host: "a.example.com".into(),
+            request_raw: "GET / HTTP/1.1".into(),
+            status: Some(200),
+            response_head: "HTTP/1.1 200 OK".into(),
+            response_body: "line one\nline two".into(),
+            body_truncated: false,
+            error: None,
+            elapsed_ms: 1,
+            identity: None,
+            replay: None,
+            at: Utc::now(),
+        };
+        serde_json::to_string(&ex).unwrap() + "\n"
+    }
+
+    fn log(name: &str, content: &str) -> (PathBuf, File) {
+        let p = std::env::temp_dir().join(format!("david-log-{}-{name}", std::process::id()));
+        std::fs::write(&p, content).unwrap();
+        let f = OpenOptions::new().read(true).append(true).open(&p).unwrap();
+        (p, f)
+    }
+
+    #[test]
+    fn a_line_cut_short_is_dropped_and_appending_goes_on() {
+        let whole = format!("{}{}", line("r1"), line("r2"));
+        let (p, mut f) = log("torn", &format!("{whole}{}", &line("r3")[..40]));
+        assert_eq!(read_traffic(&mut f).unwrap().len(), 2);
+        f.write_all(line("r3").as_bytes()).unwrap();
+        let mut again = File::open(&p).unwrap();
+        assert_eq!(read_traffic(&mut again).unwrap().len(), 3);
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_log_is_refused() {
+        let (p, mut f) = log("bad", &format!("{}garbage\n{}", line("r1"), line("r2")));
+        assert!(read_traffic(&mut f).is_err());
+        std::fs::remove_file(p).unwrap();
+        let (p, mut f) = log("gap", &format!("{}{}", line("r1"), line("r3")));
+        assert!(read_traffic(&mut f).is_err());
+        std::fs::remove_file(p).unwrap();
     }
 }

@@ -1168,6 +1168,8 @@ class ScannerWorker:
             elif detected_by in (
                 "nuclei", "graphql_scanner", "takeover_scanner", "js_recon",
                 "jsluice", "auto_discovery",
+                # David proves findings over HTTP only.
+                "david",
             ):
                 source_kind = "web"
             elif detected_by in ("agent", "llm_red_team"):
@@ -1327,24 +1329,8 @@ class ScannerWorker:
                 )
                 raise RuntimeError("no_verdict_in_output")
 
-            # David's own findings are retested by David: it replays its
-            # recorded proof, or retests from the write-up, with code checking
-            # the verdict. Without the service, the usual validator runs.
-            from app.services import david_bridge
-            use_david = detected_by == "david" and david_bridge.retest_available()
-
             try:
-                if use_david:
-                    verdict_data = await david_bridge.retest(
-                        validation_id=validation.id,
-                        finding=finding_payload,
-                        proof=(vuln.metadata_ or {}).get("david_proof"),
-                        authorized_by=(
-                            f"Judah validation {validation.id} of finding {vuln.id}, requested "
-                            f"by user {validation.requested_by_user_id or 'system'}"
-                        ),
-                    )
-                elif mode in ("native", "auto"):
+                if mode in ("native", "auto"):
                     verdict_data = await _run_native()
                     # Escalate to Vanguard only when native is inconclusive and a
                     # Vanguard backend is explicitly available / requested via auto.
@@ -1475,13 +1461,11 @@ class ScannerWorker:
                         RetestOutcome, record_outcome, retest_updates_status, status_change,
                     )
 
-                    by_david = verdict_data.get("method") == "david_retest"
                     retest_meta = record_outcome(vuln.metadata_ or {}, RetestOutcome(
-                        verdict=retest["verdict"], by="david_retest" if by_david else "validate_replay"))
+                        verdict=retest["verdict"], by="validate_replay"))
                     retest_meta["retests"][-1].update({
                         "summary": str(retest.get("reason") or "")[:4000],
-                        # David says whether its replay or its retester decided.
-                        "basis": str(retest.get("by") or "replay") if by_david else "replay",
+                        "basis": "replay",
                         "validation_id": validation.id,
                         "replays": [{k: r.get(k) for k in ("method", "url", "status", "verdict", "reason")}
                                     for r in (retest.get("proofs") or []) + (retest.get("controls") or [])][:10],

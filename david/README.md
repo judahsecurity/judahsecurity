@@ -3,8 +3,9 @@
 David is Judah's autonomous penetration-testing agent, written in Rust. A
 planner breaks an engagement goal into intents. Workers each take one intent,
 test in-scope hosts over HTTP, and write facts and findings back. A finding is
-marked confirmed only when the quotes it gives appear verbatim in the recorded
-responses it cites. Findings go to the Judah backend through the same ingest
+marked confirmed only when its quotes appear verbatim in the recorded responses
+it cites, David's own code gets the same result by sending those requests again,
+and a harmless control request does not show it. Findings go to the Judah backend through the same ingest
 API that Aegis Vanguard uses.
 
 ## How a run works
@@ -59,9 +60,30 @@ API that Aegis Vanguard uses.
   newest six and never the records.
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
-  characters copied from those responses. If every quote is found, the finding
-  goes to Judah as `[CONFIRMED]` with confidence `confirmed`, carrying the raw
-  request and response. Otherwise it goes as unverified, with the reason.
+  characters copied from those responses. If the finding passes the proof check
+  below, it goes to Judah as `[CONFIRMED]` with confidence `confirmed`, carrying
+  the raw requests and responses. Otherwise it goes as unverified, with the
+  reason.
+
+### Proof and control
+
+A quote shows that a response said something once. To confirm a finding, David
+also needs `control_request_id`: a harmless version of the request (a normal
+value in the same parameter, the account's own object) whose response does not
+contain the quotes. When the finding is recorded, code, not the model:
+
+1. sends every cited request that holds a quote again, as the same test account
+   and never from the read cache. The status and every quote must come back;
+2. sends the control again. It must answer as it did, without the quotes.
+
+Both must hold for `[CONFIRMED]`. The receipt (what was sent, what came back, the
+verdict and why) is kept with the finding. Repeats pass the same scope check,
+pacing and recording as any request, and one that changes data also needs the
+write policy and the host's write lock.
+
+Some real vulnerabilities cannot be confirmed this way: a race, a one-time
+coupon, a missing header, a blind bug that shows only in timing. They are
+reported as unverified with the reason, so a person can judge them.
 
 ## Safety controls
 
@@ -121,27 +143,62 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
-## How findings are verified
+### Resuming a run
 
-1. **Evidence check (code).** Every quote must appear verbatim in a response
-   the finding cites. An access-control finding must cite requests made as
-   two different identities. A **differential** proof (blind injection, from
-   `blind_diff`) instead cites a baseline and a variant group, at least two
-   requests each, to one host and path: each group must answer consistently
-   and the two differently, in content beyond their own variation, in status,
-   or in time (1.5 s). A differential may come without quotes.
-2. **Receipts.** The SHA-256 of every cited exchange (request, response head
-   and body) is kept with the finding and sent to Judah, so the evidence
-   cannot change later without it showing.
-3. **Independent replay.** A finding that passes is replayed by David itself,
-   not the model: the cited read-only requests are sent again (with the
-   identity's current session where one was used) and the same check runs on
-   the fresh responses. Reproduced findings are tagged `replayed` in Judah; a
-   proof that does not hold again is reported as unverified with the reason.
-   A proof that needed a state-changing request is not replayed (it would
-   change the target again), and a target that does not answer the replay
-   leaves the finding as it was; both are recorded as skipped.
+David saves its progress as it goes, so a run survives a crash, a restart or
+Ctrl-C:
 
+```bash
+./target/release/david resume david-runs/20260101T120000Z-app.example.com \
+  --resumed-by "J. Smith"
+```
+
+- Target, scope, write policy, limits and the authorization come from the saved
+  run and cannot be changed. Tokens, turns and cost already used still count.
+- Workers continue their saved conversation. A tool call that was running when
+  David went down is **not** run again: the worker is told what was recorded and
+  to check with a read-only request before repeating anything that changes state.
+- Findings Judah already accepted are not sent again.
+- Finished runs cannot be resumed, nor can a run another process still holds.
+  Each resume is listed in `report.md`.
+
+Progress is in the run's directory: `state.json`, `traffic.jsonl` and
+`workers/`. These files hold target data and session tokens; they are readable
+by David's user only. The backend's callback token and model keys are never in
+them. Neither are test account sessions: a run that used accounts needs the same
+`--identities` (or the **Test accounts** box) to resume, with sessions that still
+work. Starting a run again under the same id keeps the earlier files in
+`<id>.1`, `<id>.2` and so on.
+
+### Retesting findings
+
+`david retest` runs the same check on the findings of a saved run, finished or
+not, to see whether they were fixed. It uses no model:
+
+```bash
+./target/release/david retest david-runs/20260101T120000Z-app.example.com \
+  --finding n4 --retested-by "J. Smith"
+```
+
+| Verdict | Meaning |
+|---|---|
+| reproduced | The proof worked again and the control did not show it. An unverified finding becomes confirmed. |
+| fixed | The proof no longer works, and the control still answers normally. |
+| inconclusive | Neither can be said, with the reason: the target is down or blocks, a session expired, only part of the proof works, an account is missing, or the finding has no control. |
+
+- Without `--finding`, every finding of the run is checked.
+- The run's scope, exclusions and write policy apply. Findings proved with test
+  accounts need the same `--identities`.
+- Results go to `retest-<n>.json` (with the traffic), `findings.json`,
+  `report.md`, and to Judah if `JUDAH_API_URL` is set. The run's own traffic log
+  is not changed, so an interrupted run can still be resumed.
+- In Judah the result is added to the finding's retest history. The status
+  changes only if `AGENT_RETEST_UPDATES_STATUS` is on, and never for a finding a
+  person accepted or marked as a false positive.
+
+Judah's **Validate** button replays a confirmed David finding too, if its proof
+needs no account and only reads. Findings proved with a login need
+`david retest`.
 ## Remembered failures
 
 Some failures are the environment's, not the worker's, and every worker would
@@ -267,7 +324,8 @@ read or change what belongs to another.
   CONTENT when it matches the owner's, DENIED when it was refused.
 - **Code decides.** An access-control finding (IDOR, broken access control,
   auth bypass) is confirmed only when its cited requests were made as at least
-  two identities (anonymous counts as one) and its quotes appear in them.
+  two identities (anonymous counts as one) and a quote appears in both. The
+  control is a request the other account is allowed to make.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
@@ -375,68 +433,6 @@ citable in findings and testable directly with `http_request`.
   errors and dialogs, inside the untrusted boundary; then the recorded
   requests, with static assets counted rather than listed.
 
-## Resume after a restart
-
-After every finished intent and planner round, David saves the run to
-`checkpoint.json` in its directory: the graph, all recorded traffic, the
-findings (and any not yet reported), budget and planner rounds used, operator
-notes and costs. The file is written atomically and readable by its owner
-only; on shutdown (Ctrl-C or SIGTERM) every active run is saved first.
-
-- **Service.** On start, `david serve` resumes every unfinished run under
-  its run directory (`./data/david-runs` in compose, a volume), reporting to
-  the same page with the same callback token. The page sees "Resumed after a
-  restart". If the backend has also restarted, it rejects the run's events
-  and David stops it.
-- **CLI.** `david resume david-runs/<run>` carries on a run that crashed or
-  was interrupted with Ctrl-C.
-- **What restarts.** An intent that was running is queued again and starts
-  over with everything the graph knows; requests it made after the last
-  checkpoint are made again. Findings already reported are not reported
-  again, and request ids continue from where they were.
-- **Never saved: test accounts' sessions.** Only account names are kept. The
-  CLI needs `--identities` with the same accounts; the service cannot be given
-  them again, so it marks such a run abandoned and tells the page to start
-  it again.
-- A run is resumed at most 3 times, so a run that crashes David cannot
-  crash it forever.
-
-## Retest mode
-
-A retest answers one question about a known finding: is it still there,
-fixed, or impossible to tell? It does not look for anything new.
-
-```bash
-david retest --finding finding.json --authorized-by "Retest of finding 42"
-```
-
-prints the verdict as JSON. In Judah, the **Validate** button on a David
-finding does the same through the service (`POST /v1/retests`), when
-`DAVID_SERVICE_URL` is set for the scanner; other tools' findings keep the
-usual validator.
-
-1. **Replay.** Judah keeps David's proof on each finding: the request that
-   proved it (secrets already replaced by labels) and the quotes. If it can
-   be sent safely (a read, or writes allowed, and no test account's session
-   needed), David sends it again. Every quote back is **reproduced**, whatever
-   the status (SQL errors are often 500s). No quote, in two agreeing normal
-   answers, is **fixed**. Anything else (no answer, a 5xx or 429 without the
-   quotes, some quotes, replies that disagree) is inconclusive. No model is
-   used when the replay decides.
-2. **Retester.** Otherwise, or after an inconclusive replay, one worker
-   retests from the write-up and ends with `retest_verdict`. Code checks it:
-   reproduced needs verified quotes from this retest's responses (and two
-   identities for access control); fixed needs two distinct requests to the
-   finding's host and path that answered normally without the original
-   evidence. Anything less is recorded as cannot confirm.
-
-Judah records the result in the finding's retest history (by `david_retest`,
-with whether the replay or the retester decided) and, when
-`AGENT_RETEST_UPDATES_STATUS` is on, closes a fixed finding. A retest from
-the Validate button never writes and has no test accounts: a finding proved
-with an account's session ends as cannot confirm until it is retested with
-that account.
-
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.
@@ -458,14 +454,15 @@ sent).
 - The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
   never taken from a request. Requests to private or internal addresses are
   always refused in service mode, and `ask` is not a write policy there.
+- If David restarts, the backend notices within about 15 seconds and resumes
+  the run, up to three times.
 - If the backend stops accepting a run's events (it restarted, or the
-  session is gone), David stops the run.
-- If David itself restarts (a crash, a deploy, `docker stop`), it resumes
-  its unfinished runs when it starts; see below.
+  session is gone), David stops the run. Like a run stopped with **Stop**, it
+  can then be continued with **Resume David run** on the page.
 
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
-$DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/stop`,
-`POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
+$DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/resume`,
+`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
 
 Turning it on is described in `ENV_EXAMPLE.md` ("David (Rust agent) on the
 /agent page").
@@ -543,7 +540,7 @@ main model. The report lists calls, tokens and list-price cost per model.
 
 | Crate | Contents |
 |---|---|
-| `crates/david-core` | Scope, exploration graph, traffic ledger and evidence check, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
+| `crates/david-core` | Scope, exploration graph, traffic ledger, evidence and proof checks, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
 | `crates/david-judah` | Client for Judah's ingest API, and the mapping to `UnifiedFinding`. |
 | `crates/david` | The binary: planner, workers, guarded HTTP client, run loop, CLI. |
 
@@ -557,8 +554,9 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Logging in through multi-factor or single sign-on flows.
-- Importing traffic captured in Caido (or Judah's Caido ingest) into a run.
+- Browser capture for authenticated targets, and logging accounts in from a
+  username and password (today an account is given as session material).
+- Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.
 

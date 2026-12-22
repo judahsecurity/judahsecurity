@@ -90,6 +90,15 @@ impl SignalBook {
         fresh
     }
 
+    /// A book that has scanned `exchanges` (traffic reloaded on resume).
+    pub fn over(exchanges: &[Exchange]) -> Self {
+        let mut b = Self::default();
+        for e in exchanges {
+            b.scan(e);
+        }
+        b
+    }
+
     pub fn clear(&mut self) {
         self.signals.clear();
         self.keys.clear();
@@ -517,6 +526,7 @@ mod tests {
             elapsed_ms: 5,
             identity: None,
             at: chrono::Utc::now(),
+            replay: None,
         }
     }
 
@@ -659,6 +669,7 @@ mod constant_tests {
             elapsed_ms: 1,
             identity: None,
             at: chrono::Utc::now(),
+            replay: None,
         }
     }
 

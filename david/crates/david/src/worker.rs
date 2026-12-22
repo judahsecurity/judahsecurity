@@ -8,12 +8,16 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
-use david_core::{Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict};
+use david_core::{
+    ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
+};
 use serde_json::Value;
 
+use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
+use crate::prove::{replayable, settle_identity};
 use crate::run::{Run, WritePolicy, WriteRequest, is_safe_method};
 use crate::tools::*;
 
@@ -82,7 +86,115 @@ fn parse_severity(s: &str) -> Option<Severity> {
     })
 }
 
-pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -> WorkerOutcome {
+/// What `intent` recorded from the given points on: its requests, facts,
+/// findings and dead ends, one per line.
+fn recorded_since(
+    run: &Run,
+    g: &ExplorationGraph,
+    intent: NodeId,
+    requests: usize,
+    nodes: usize,
+    dead_ends: usize,
+) -> Vec<String> {
+    let mut out: Vec<String> = run
+        .ledger
+        .all()
+        .iter()
+        .skip(requests)
+        .filter(|e| e.intent == Some(intent))
+        .map(|e| {
+            let status = e.status.map_or("no response".into(), |s| s.to_string());
+            format!("{}: {} {} -> {status}", e.id, e.method, e.url)
+        })
+        .collect();
+    out.extend(
+        g.yields_of(intent)
+            .filter(|n| n.id >= nodes)
+            .map(|n| format!("n{} ({:?}): {}", n.id, n.kind, n.title)),
+    );
+    out.extend(
+        g.dead_ends
+            .items
+            .iter()
+            .skip(dead_ends)
+            .filter(|d| d.intent == intent)
+            .map(|d| format!("d{} (dead end): {}", d.id, d.claim)),
+    );
+    out
+}
+
+/// Lines of recorded work shown after a restart; the newest matter most.
+const RECOVERED_LISTED: usize = 40;
+
+fn list_recovered(run: &Run, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return "Nothing they did was recorded.".into();
+    }
+    let skipped = lines.len().saturating_sub(RECOVERED_LISTED);
+    let mut s = String::new();
+    if skipped > 0 {
+        s.push_str(&format!("({skipped} earlier ones left out)\n"));
+    }
+    s.push_str(&lines[skipped..].join("\n"));
+    // URLs and titles can carry text the target chose.
+    format!("Recorded:\n{}", run.boundary.wrap("before the restart", &s))
+}
+
+/// Results for calls that were cut off by a restart. The calls are not run
+/// again here: one of them may have changed state on the target, and only the
+/// model can judge whether repeating it is safe.
+fn interrupted_results(
+    run: &Run,
+    intent: NodeId,
+    w: &WorkerState,
+) -> Vec<BetaToolResultBlockParam> {
+    let lines = {
+        let g = run.graph.lock().expect("graph poisoned");
+        recorded_since(
+            run,
+            &g,
+            intent,
+            w.requests_before,
+            w.nodes_before,
+            w.dead_ends_before,
+        )
+    };
+    let what = list_recovered(run, &lines);
+    w.pending
+        .iter()
+        .enumerate()
+        .map(|(k, call)| {
+            let text = if k == 0 {
+                format!(
+                    "David was restarted while this turn's {} tool call(s) were running, so \
+                     their results are lost. Each may have run fully, partly or not at all. \
+                     {what}\nUse what is recorded instead of repeating it. Before repeating a \
+                     request that changes state on the target, check with a read-only request \
+                     whether it already took effect.",
+                    w.pending.len()
+                )
+            } else {
+                format!("Interrupted by the same restart ({}).", call.name)
+            };
+            BetaToolResultBlockParam::new(call.id.clone())
+                .add_block(anthropic::types::beta::messages::BetaTextBlockParam::new(
+                    text,
+                ))
+                .is_error(true)
+        })
+        .collect()
+}
+
+/// Runs a claimed intent to its end. `saved` is the conversation of a worker
+/// that was cut off; `resumed` is true for such a worker even if its
+/// conversation could not be read back.
+pub async fn run_intent(
+    run: Arc<Run>,
+    intent: NodeId,
+    mut affinity: Affinity,
+    saved: Option<WorkerState>,
+    resumed: bool,
+) -> WorkerOutcome {
     let (title, rationale, asset, acting_as, specialist_name) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
@@ -106,14 +218,15 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
         }
         s
     });
-    tracing::info!(intent, "worker start: {title}");
+    let verb = if resumed { "resumed" } else { "started" };
+    tracing::info!(intent, "worker {verb}: {title}");
     run.control
         .events
-        .thinking("testing", &format!("Worker n{intent} started: {title}"));
+        .thinking("testing", &format!("Worker n{intent} {verb}: {title}"));
 
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
-        format!(
+        let mut brief = format!(
             "Your intent [n{intent}]: {title}\nRationale: {rationale}\nHost: {}\n{}\n\
              What the engagement knows so far:\n{}",
             asset.as_deref().unwrap_or("(any in scope)"),
@@ -122,38 +235,34 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
                 .map(|a| format!("Act as identity: {a} (pass as_identity on your requests)\n"))
                 .unwrap_or_default(),
             g.overview()
-        )
+        );
+        if resumed {
+            let lines = recorded_since(&run, &g, intent, 0, 0, 0);
+            brief.push_str(&format!(
+                "\n\nAn earlier worker began this intent and was cut off by a restart. Continue \
+                 from its work rather than repeating it. {}",
+                list_recovered(&run, &lines)
+            ));
+        }
+        brief
     };
 
-    let (system, tools) = match &run.retest {
-        Some(r) => (
-            crate::prompts::retester(&run.prompt_context(), &r.finding.brief()),
-            retest_tools(
-                run.sandbox.is_some(),
-                !run.identities.is_empty(),
-                run.identities.any_login(),
-            ),
-        ),
-        None => {
-            let mut system = crate::prompts::worker(&run.prompt_context());
-            let mut tools = worker_tools(
-                run.sandbox.is_some(),
-                !run.identities.is_empty(),
-                run.identities.any_login(),
-            );
-            // Tools whose environment failed are not offered.
-            tools.retain(|t| run.tool_down(&t.name).is_none());
-            if let Some(sp) = specialist {
-                system.push_str(&format!(
-                    "\n\nYou are the {} specialist. Your methodology (it applies within every \
-                     rule above):\n\n{}",
-                    sp.name, sp.skill
-                ));
-                tools.retain(|t| sp.allows(&t.name));
-            }
-            (system, tools)
-        }
-    };
+    let mut system = crate::prompts::worker(&run.prompt_context());
+    let mut tools = worker_tools(
+        run.sandbox.is_some(),
+        !run.identities.is_empty(),
+        run.identities.any_login(),
+    );
+    // Tools whose environment failed are not offered.
+    tools.retain(|t| run.tool_down(&t.name).is_none());
+    if let Some(sp) = specialist {
+        system.push_str(&format!(
+            "\n\nYou are the {} specialist. Your methodology (it applies within every \
+             rule above):\n\n{}",
+            sp.name, sp.skill
+        ));
+        tools.retain(|t| sp.allows(&t.name));
+    }
     let mut params = run
         .llm
         .start(&system, tools, brief, run.cfg.worker_effort.clone())
@@ -177,8 +286,19 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
     let limits = run.budget.limits();
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
+    let mut first_turn = 0u64;
+    if let Some(mut w) = saved {
+        if !w.pending.is_empty() {
+            let results = interrupted_results(&run, intent, &w);
+            w.messages.push(BetaMessageParam::user(results));
+        }
+        params.messages = w.messages;
+        guard = w.guard;
+        spent = w.spent;
+        first_turn = w.turn;
+    }
 
-    for turn in 0..limits.intent_turns {
+    for turn in first_turn..limits.intent_turns {
         if run.budget.exhausted() {
             return finish(
                 &run,
@@ -214,6 +334,28 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
                 let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
+                // Saved before any call runs, so a restart knows they may have.
+                params = params.add_message(reply);
+                let mut state = {
+                    let g = run.graph.lock().expect("graph poisoned");
+                    WorkerState {
+                        messages: params.messages.clone(),
+                        guard: guard.clone(),
+                        turn: turn + 1,
+                        spent,
+                        pending: calls
+                            .iter()
+                            .map(|c| PendingCall {
+                                id: c.id.clone(),
+                                name: c.name.clone(),
+                            })
+                            .collect(),
+                        requests_before: run.ledger.len(),
+                        nodes_before: g.nodes.len(),
+                        dead_ends_before: g.dead_ends.items.len(),
+                    }
+                };
+                checkpoint::save_worker(&run, intent, state.clone()).await;
                 let mut results: Vec<BetaToolResultBlockParam> = Vec::new();
                 let mut finished = None;
                 for call in &calls {
@@ -226,9 +368,13 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
                 }
-                params = params
-                    .add_message(reply)
-                    .add_message(BetaMessageParam::user(results));
+                params = params.add_message(BetaMessageParam::user(results));
+                // The state first: the results name facts and findings in it.
+                checkpoint::save(&run).await;
+                state.messages.clone_from(&params.messages);
+                state.guard = guard.clone();
+                state.pending.clear();
+                checkpoint::save_worker(&run, intent, state).await;
             }
             Some(BetaStopReason::PauseTurn) => params = params.add_message(reply),
             Some(BetaStopReason::EndTurn) => {
@@ -269,16 +415,24 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
 /// for another intent to release it.
 /// The host's write lock, for other modules.
-pub(crate) async fn acquire_lease(run: &Run, intent: NodeId, host: &str) -> Result<(), String> {
+pub(crate) async fn acquire_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     acquire_mutation_lease(run, intent, host).await
 }
 
 /// An identity's exchange settled (cookies absorbed, secrets scrubbed), for other modules.
 pub(crate) fn settle(run: &Run, id: &crate::identities::Identity, ex: &mut david_core::Exchange) {
-    settle_identity(run, id, ex)
+    settle_identity(&run.identities, id, ex)
 }
 
-async fn acquire_mutation_lease(run: &Run, intent: NodeId, host: &str) -> Result<(), String> {
+async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+    let held = {
+        let leases = run.leases.lock().expect("leases poisoned");
+        leases.holder(host) == Some(intent)
+    };
     let deadline = tokio::time::Instant::now() + run.cfg.lease_wait;
     loop {
         // Register for the release signal before checking, so a release
@@ -286,13 +440,20 @@ async fn acquire_mutation_lease(run: &Run, intent: NodeId, host: &str) -> Result
         let released = run.lease_released.notified();
         tokio::pin!(released);
         released.as_mut().enable();
-        let holder = match run
+        let taken = run
             .leases
             .lock()
             .expect("leases poisoned")
-            .try_acquire(host, intent)
-        {
-            Ok(()) => return Ok(()),
+            .try_acquire(host, intent);
+        let holder = match taken {
+            Ok(()) => {
+                // Saved before the request goes out, so after a restart no
+                // other intent changes this host while the outcome is unknown.
+                if !held {
+                    checkpoint::save(run).await;
+                }
+                return Ok(());
+            }
             Err(h) => h,
         };
         if tokio::time::timeout_at(deadline, released).await.is_err() {
@@ -340,7 +501,7 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
 }
 
 async fn run_tool(
-    run: &Run,
+    run: &Arc<Run>,
     intent: NodeId,
     call: &BetaToolUseBlock,
     guard: &mut LoopGuard,
@@ -379,19 +540,21 @@ async fn run_tool(
 /// Passive signals in the requests this intent just made, for its tool
 /// result. Quotes are the target's words, so they sit inside the boundary.
 fn signal_note(run: &Run, intent: NodeId, recorded_before: usize) -> String {
+    let mine: Vec<String> = run
+        .ledger
+        .recorded_after(recorded_before)
+        .into_iter()
+        .filter(|(_, i)| *i == Some(intent))
+        .map(|(id, _)| id)
+        .collect();
+    if mine.is_empty() {
+        return String::new();
+    }
     let fresh: Vec<String> = run
         .ledger
         .signals()
         .into_iter()
-        .filter(|s| {
-            s.request_id[1..]
-                .parse::<usize>()
-                .is_ok_and(|n| n > recorded_before)
-                && run
-                    .ledger
-                    .get(&s.request_id)
-                    .is_some_and(|e| e.intent == Some(intent))
-        })
+        .filter(|s| mine.contains(&s.request_id))
         .take(8)
         .map(|s| format!("{} - {}", s.line(), s.title))
         .collect();
@@ -404,7 +567,7 @@ fn signal_note(run: &Run, intent: NodeId, recorded_before: usize) -> String {
     )
 }
 
-async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String, bool, Step) {
+async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (String, bool, Step) {
     macro_rules! input {
         ($t:ty) => {
             match call.parse_input::<$t>() {
@@ -534,34 +697,6 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
             let i = input!(RecordDeadEndInput);
             record_dead_end(run, intent, i)
         }
-        "retest_verdict" => {
-            let i = input!(RetestVerdictInput);
-            let Some(ctx) = &run.retest else {
-                return (
-                    "retest_verdict is only for retests".into(),
-                    false,
-                    Step::Continue,
-                );
-            };
-            let outcome = crate::retest::check_verdict(
-                run,
-                &ctx.finding,
-                &i.verdict,
-                &i.request_ids,
-                &i.quotes,
-                &i.reason,
-            );
-            let msg = format!("recorded: {} ({})", outcome.verdict, outcome.reason);
-            *ctx.outcome.lock().expect("retest poisoned") = Some(outcome);
-            (
-                msg.clone(),
-                true,
-                Step::Finish {
-                    status: IntentStatus::Done,
-                    summary: msg,
-                },
-            )
-        }
         "finish_intent" => {
             let i = input!(FinishIntentInput);
             let status = if i.status.trim().eq_ignore_ascii_case("failed") {
@@ -582,7 +717,11 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
     }
 }
 
-async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<String, String> {
+async fn http_request(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: HttpRequestInput,
+) -> Result<String, String> {
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
@@ -601,6 +740,7 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let replay = replayable(&run.identities, &headers, i.body.as_deref());
     if let Some(id) = identity {
         id.apply(&mut headers);
     }
@@ -640,8 +780,9 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
     }
 
     let mut ex = run.net.send(&call, Some(intent)).await?;
+    ex.replay = replay;
     if let Some(id) = identity {
-        settle_identity(run, id, &mut ex);
+        settle_identity(&run.identities, id, &mut ex);
     }
     run.graph
         .lock()
@@ -725,7 +866,7 @@ const COMMAND_OUTPUT_MAX: usize = 6_000;
 const COMMAND_STDERR_MAX: usize = 1_500;
 const COMMAND_REQUESTS_LISTED: usize = 25;
 
-async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
+async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
     let sandbox = run
         .sandbox
         .as_ref()
@@ -807,7 +948,7 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
             continue;
         };
         match identity {
-            Some(id) => settle_identity(run, id, &mut ex),
+            Some(id) => settle_identity(&run.identities, id, &mut ex),
             None => {
                 ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
                 ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
@@ -944,15 +1085,6 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
 /// marks the exchange with the identity, and scrubs the exchange again with
 /// the updated secrets, so a session cookie the target just issued is not
 /// shown to the model either.
-fn settle_identity(run: &Run, id: &crate::identities::Identity, ex: &mut david_core::Exchange) {
-    id.absorb_set_cookie(&ex.response_head);
-    ex.identity = Some(id.name.clone());
-    let secrets = run.identities.secrets();
-    ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
-    ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
-    ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
-}
-
 /// The in-scope host of a URL the browser is told to open.
 fn browse_host(run: &Run, url: &str) -> Result<String, String> {
     let u = url::Url::parse(url).map_err(|e| format!("bad URL {url:?}: {e}"))?;
@@ -971,7 +1103,7 @@ fn browse_host(run: &Run, url: &str) -> Result<String, String> {
     Ok(host)
 }
 
-async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, String> {
+async fn browse(run: &Arc<Run>, intent: NodeId, i: BrowseInput) -> Result<String, String> {
     let sandbox = run
         .sandbox
         .as_ref()
@@ -1079,7 +1211,7 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
             continue;
         };
         match identity {
-            Some(id) => settle_identity(run, id, &mut ex),
+            Some(id) => settle_identity(&run.identities, id, &mut ex),
             None => {
                 ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
                 ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
@@ -1227,7 +1359,7 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
 /// Most requests one blind_diff may send.
 const BLIND_MAX_REQUESTS: usize = 25;
 
-async fn blind_diff(run: &Run, intent: NodeId, i: BlindDiffInput) -> Result<String, String> {
+async fn blind_diff(run: &Arc<Run>, intent: NodeId, i: BlindDiffInput) -> Result<String, String> {
     if !i.url.contains("{{p}}") && !i.body.as_deref().is_some_and(|b| b.contains("{{p}}")) {
         return Err("put {{p}} in the url or body where the payload goes".into());
     }
@@ -1281,7 +1413,7 @@ async fn blind_diff(run: &Run, intent: NodeId, i: BlindDiffInput) -> Result<Stri
         async move {
             let mut ex = run.net.send(&call, Some(intent)).await?;
             if let Some(id) = identity {
-                settle_identity(run, id, &mut ex);
+                settle_identity(&run.identities, id, &mut ex);
             }
             run.graph
                 .lock()
@@ -1326,7 +1458,7 @@ const COMPARE_MAX: usize = 6;
 const SAME_CONTENT: f64 = 0.95;
 
 async fn compare_identities(
-    run: &Run,
+    run: &Arc<Run>,
     intent: NodeId,
     i: CompareIdentitiesInput,
 ) -> Result<String, String> {
@@ -1383,12 +1515,14 @@ async fn compare_identities(
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
     for (name, identity) in &resolved {
         let mut headers = base.clone();
-        if let Some(id) = identity {
-            id.apply(&mut headers);
-        } else {
+        if identity.is_none() {
             headers.retain(|(k, _)| {
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
+        }
+        let replay = replayable(&run.identities, &headers, i.body.as_deref());
+        if let Some(id) = identity {
+            id.apply(&mut headers);
         }
         let call = HttpCall {
             method: i.method.clone(),
@@ -1398,8 +1532,9 @@ async fn compare_identities(
             redact: secrets.clone(),
         };
         let mut ex = run.net.send(&call, Some(intent)).await?;
+        ex.replay = replay;
         if let Some(id) = identity {
-            settle_identity(run, id, &mut ex);
+            settle_identity(&run.identities, id, &mut ex);
         }
         run.graph
             .lock()
@@ -1496,7 +1631,11 @@ async fn compare_identities(
     Ok(out)
 }
 
-async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Result<String, String> {
+async fn race_requests(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: RaceRequestsInput,
+) -> Result<String, String> {
     let (url, host) = run.net.check_url(&i.url)?;
     if !(2..=crate::race::MAX_COPIES).contains(&i.copies) {
         return Err(format!(
@@ -1563,7 +1702,7 @@ async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Resul
             ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
         }
         if let Some(id) = identity {
-            settle_identity(run, id, &mut ex);
+            settle_identity(&run.identities, id, &mut ex);
         }
         gov.record(&host, ex.status, None);
         run.graph
@@ -1686,7 +1825,53 @@ fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
     Ok(out)
 }
 
-async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, bool, Step) {
+/// Sends a finding's proof and its control again and judges the responses.
+/// `Err` says why the finding's own citations do not allow that.
+async fn prove(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: &RecordFindingInput,
+) -> Result<david_core::Receipt, String> {
+    let plan = david_core::Plan::new(
+        &run.ledger,
+        &i.request_ids,
+        &i.quotes,
+        i.control_request_id.as_deref(),
+        david_core::dedup::is_access_control(&i.vuln_type),
+    )?;
+    // A repeat that changes data needs the same leave as the first time.
+    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+        acquire_mutation_lease(run, intent, &ex.host).await?;
+        run.approver
+            .approve(WriteRequest {
+                intent,
+                tool: "confirm",
+                method: &ex.method,
+                url: &ex.url,
+                host: &ex.host,
+                requests: 1,
+            })
+            .await
+            .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
+    }
+    let receipt =
+        crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;
+    let mut g = run.graph.lock().expect("graph poisoned");
+    for (ex, _) in plan
+        .requests()
+        .zip(&receipt.checks)
+        .filter(|(_, c)| c.repeat.is_some())
+    {
+        g.touch_asset(&ex.host, Some(intent));
+    }
+    Ok(receipt)
+}
+
+async fn record_finding(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: RecordFindingInput,
+) -> (String, bool, Step) {
     let Some(severity) = parse_severity(&i.severity) else {
         return (
             format!(
@@ -1705,36 +1890,24 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
             Step::Continue,
         );
     }
-    // The proof: quotes in cited responses, a differential between two
-    // groups of requests, or both. A differential alone may have no quotes.
-    let mut differential = None;
-    let mut verification = match &i.differential {
-        Some(d) => match run
-            .ledger
-            .verify_differential(&d.baseline_request_ids, &d.variant_request_ids)
-        {
-            Ok(summary) => {
-                differential = Some(david_core::Differential {
-                    baseline: d.baseline_request_ids.clone(),
-                    variant: d.variant_request_ids.clone(),
-                    summary,
-                });
-                if i.quotes.is_empty() {
-                    david_core::Verification::Verified
-                } else {
-                    run.ledger.verify(&i.request_ids, &i.quotes)
-                }
-            }
-            Err(why) => david_core::Verification::Unverified(why),
-        },
-        None => run.ledger.verify(&i.request_ids, &i.quotes),
+    let (verification, proof) = match prove(run, intent, &i).await {
+        Ok(r) if r.verdict == david_core::proof::Verdict::Reproduced => {
+            (david_core::Verification::Verified, Some(r))
+        }
+        // "Fixed" would be an odd word for a result that came up once.
+        Ok(r) if r.verdict == david_core::proof::Verdict::Fixed => (
+            david_core::Verification::Unverified(format!(
+                "it did not happen again when the proof was repeated: {}",
+                r.reason
+            )),
+            Some(r),
+        ),
+        Ok(r) => (
+            david_core::Verification::Unverified(r.reason.clone()),
+            Some(r),
+        ),
+        Err(why) => (david_core::Verification::Unverified(why), None),
     };
-    if verification == david_core::Verification::Verified
-        && david_core::dedup::is_access_control(&i.vuln_type)
-        && let Err(why) = run.ledger.verify_identities(&i.request_ids)
-    {
-        verification = david_core::Verification::Unverified(why);
-    }
 
     // A retry under the same title replaces the earlier attempt. Otherwise the
     // decision model may judge it the same vulnerability as a finding of the
@@ -1804,26 +1977,30 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
         }
     }
 
-    // Receipts of every cited exchange, as recorded now.
-    let mut cited = i.request_ids.clone();
-    if let Some(d) = &differential {
-        cited.extend(d.baseline.iter().chain(d.variant.iter()).cloned());
-    }
-    cited.sort();
-    cited.dedup();
-    let receipts = run.ledger.receipts(&cited);
-
-    let node = {
-        let findings = run.findings.lock().expect("findings poisoned");
-        let existing = merge_into.and_then(|n| findings.iter().position(|f| f.node == n));
-        match existing {
-            Some(idx) => findings[idx].node,
-            None => run.graph.lock().expect("graph poisoned").add_finding(
-                intent,
-                &i.title,
-                Some(host.clone()),
+    let mut findings = run.findings.lock().expect("findings poisoned");
+    // A confirmed finding is not lost to a later attempt with worse evidence.
+    if let david_core::Verification::Unverified(why) = &verification
+        && let Some(f) = findings.iter().find(|f| {
+            Some(f.node) == merge_into && f.verification == david_core::Verification::Verified
+        })
+    {
+        return (
+            format!(
+                "not recorded: finding n{} is already confirmed, and this attempt was not: {why}",
+                f.node
             ),
-        }
+            true,
+            Step::Continue,
+        );
+    }
+    let existing = merge_into.and_then(|n| findings.iter().position(|f| f.node == n));
+    let node = match existing {
+        Some(idx) => findings[idx].node,
+        None => run.graph.lock().expect("graph poisoned").add_finding(
+            intent,
+            &i.title,
+            Some(host.clone()),
+        ),
     };
     let finding = Finding {
         node,
@@ -1839,42 +2016,12 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
         remediation: i.remediation,
         request_ids: i.request_ids,
         quotes: i.quotes,
+        control_id: i.control_request_id,
         verification: verification.clone(),
+        proof,
+        retests: Vec::new(),
         at: Utc::now(),
-        differential,
-        receipts,
-        replay: None,
     };
-    // The independent verifier replays a confirmed proof before it is
-    // reported; a proof that does not reproduce is not confirmed.
-    let mut finding = finding;
-    let mut replay_note = String::new();
-    if verification == david_core::Verification::Verified {
-        let r = crate::verifier::replay(run, intent, &finding).await;
-        replay_note = match r.outcome.as_str() {
-            "reproduced" => format!(
-                " It was reproduced by an independent replay ({}).",
-                r.request_ids.join(", ")
-            ),
-            "not_reproduced" => {
-                finding.verification = david_core::Verification::Unverified(format!(
-                    "the evidence checked out, but an independent replay did not reproduce it: {}",
-                    r.reason
-                ));
-                format!(
-                    " But an independent replay ({}) did NOT reproduce it ({}), so it is recorded \
-                     as unverified.",
-                    r.request_ids.join(", "),
-                    r.reason
-                )
-            }
-            _ => format!(" The replay was skipped: {}.", r.reason),
-        };
-        finding.replay = Some(r);
-    }
-    let verification = finding.verification.clone();
-    let mut findings = run.findings.lock().expect("findings poisoned");
-    let existing = findings.iter().position(|f| f.node == node);
     match existing {
         Some(idx) => findings[idx] = finding.clone(),
         None => findings.push(finding.clone()),
@@ -1888,14 +2035,15 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
 
     let msg = match verification {
         david_core::Verification::Verified => format!(
-            "finding n{node} recorded as CONFIRMED: {}{merge_note}.{replay_note}",
-            match &finding.differential {
-                Some(d) => format!("the requests differ ({})", d.summary),
-                None => "every quote appears in a cited response".into(),
-            }
+            "finding n{node} recorded as CONFIRMED: {}{merge_note}",
+            finding
+                .proof
+                .as_ref()
+                .map(|r| r.reason.as_str())
+                .unwrap_or_default()
         ),
         david_core::Verification::Unverified(why) => format!(
-            "finding n{node} recorded as UNVERIFIED: {why}{merge_note}.{replay_note} Record it again with the same title to replace it once the evidence checks out."
+            "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."
         ),
     };
     (msg, true, Step::Continue)

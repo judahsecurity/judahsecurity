@@ -13,6 +13,7 @@ const TIER_LABEL: Record<VerificationTask['tier'], { label: string; icon: typeof
   read_only: { label: 'Automatic (read-only)', icon: ShieldCheck, className: 'text-emerald-400 border-emerald-500/40' },
   needs_approval: { label: 'Needs approval', icon: Lock, className: 'text-amber-400 border-amber-500/40' },
   needs_host_evidence: { label: 'Needs host evidence', icon: ServerCog, className: 'text-sky-400 border-sky-500/40' },
+  runtime_agent: { label: 'Runtime agent (passive)', icon: ServerCog, className: 'text-teal-400 border-teal-500/40' },
   manual: { label: 'Manual', icon: Wrench, className: 'text-muted-foreground' },
   out_of_scope: { label: 'Out of scope', icon: ShieldOff, className: 'text-red-400 border-red-500/40' },
 };

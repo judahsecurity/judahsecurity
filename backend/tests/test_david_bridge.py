@@ -389,87 +389,176 @@ async def test_start_passes_identities_to_david():
     assert not david_bridge.is_active("s10")
 
 
-# ---------- retests ----------
-
-def _david_finding(**raw):
-    from app.schemas.unified_results import ResultType, UnifiedFinding
-
-    return UnifiedFinding(type=ResultType.VULNERABILITY, source="david", target="shop.example.com",
-                          title="[CONFIRMED] SQL injection", raw_data=raw)
+# ---------- resuming ----------
 
 
-def test_ingestion_keeps_davids_latest_proof():
-    from app.models.vulnerability import Vulnerability
-    from app.schemas.unified_results import ResultType, UnifiedFinding
-    from app.services.ingestion_service import _keep_david_proof
+@pytest.fixture
+def david_service(monkeypatch):
+    """A stand-in David service: ``status`` is what GET answers, ``resume`` the
+    status code of a resume. Records the resume requests."""
+    svc = SimpleNamespace(status={}, resume=202, resumes=[])
 
-    proof = {"method": "GET", "url": "https://shop.example.com/item?id=1%27",
-             "request_raw": "GET /item?id=1%27 HTTP/1.1\nhost: shop.example.com\n\n",
-             "quotes": ["error in your SQL syntax", 5], "identity": None, "vuln_type": "sqli",
-             "response": "not kept"}
-    vuln = Vulnerability(metadata_={"oracle": {"x": 1}})
-    _keep_david_proof(vuln, _david_finding(david_proof=proof))
-    kept = vuln.metadata_["david_proof"]
-    assert kept["url"] == proof["url"] and kept["quotes"] == ["error in your SQL syntax"]
-    assert "response" not in kept and vuln.metadata_["oracle"] == {"x": 1}
+    def handler(request: httpx.Request):
+        assert request.headers["authorization"] == "Bearer svc-token-0123456789-abcdef"
+        if request.method == "GET":
+            if svc.status is None:
+                raise httpx.ConnectError("down")
+            return httpx.Response(200 if svc.status else 404, json=svc.status)
+        assert request.url.path.endswith("/resume")
+        svc.resumes.append(json.loads(request.content))
+        return httpx.Response(svc.resume, json={"error": "the run is still in progress"})
 
-    # A later run's proof replaces it.
-    _keep_david_proof(vuln, _david_finding(david_proof={**proof, "url": "https://shop.example.com/v2"}))
-    assert vuln.metadata_["david_proof"]["url"] == "https://shop.example.com/v2"
-
-    # Other sources, and David findings without a proof, change nothing.
-    other = Vulnerability(metadata_={})
-    _keep_david_proof(other, UnifiedFinding(type=ResultType.VULNERABILITY, source="nuclei",
-                                            target="a.com", raw_data={"david_proof": proof}))
-    _keep_david_proof(other, _david_finding())
-    assert other.metadata_ == {}
-
-
-def test_retest_body_from_the_validator_payload():
-    body = david_bridge.retest_finding_body(
-        {"id": 7, "title": "[CONFIRMED] SQL injection", "target": "shop.example.com",
-         "description": "quote breaks the query", "steps_to_reproduce": "", "evidence": None},
-        {"method": "GET", "url": "https://shop.example.com/item?id=1%27", "quotes": ["error in", 3],
-         "request_raw": "GET /item HTTP/1.1\n\n", "vuln_type": "sqli"},
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        david_bridge.httpx, "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
     )
-    assert body["title"] == "SQL injection"
-    assert body["target"] == "https://shop.example.com/item?id=1%27", "the proof URL is more exact"
-    assert body["vuln_type"] == "sqli"
-    assert body["david_proof"]["quotes"] == ["error in"]
-    assert "steps_to_reproduce" not in body and "evidence" not in body
-    plain = david_bridge.retest_finding_body({"title": "x", "target": "https://a.com/p"}, None)
-    assert plain == {"id": None, "title": "x", "target": "https://a.com/p"}
+    monkeypatch.setattr(david_bridge, "STATUS_POLL_S", 0.02)
+    return svc
+
+
+async def _nothing(_sid, _msg):
+    pass
 
 
 @pytest.mark.asyncio
-async def test_retest_asks_david_and_returns_its_verdict():
-    seen = {}
-    verdict = {"verdict": "confirmed", "still_open": False, "method": "david_retest",
-               "retest": {"verdict": "fixed", "by": "replay", "reason": "gone", "proofs": []}}
+async def test_wait_resumes_a_run_that_davids_restart_cut_off(david_service):
+    run = _register(session_id="r1")
+    run.identities = [{"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}]
+    assert "t-123456" not in repr(run)
+    david_service.status = None  # restarting: not reachable yet
+    waiting = asyncio.create_task(david_bridge.wait("r1", timeout_s=10))
+    await asyncio.sleep(0.1)
+    assert not waiting.done() and not david_service.resumes
 
-    def handler(request: httpx.Request):
-        seen["url"] = str(request.url)
-        seen["auth"] = request.headers["authorization"]
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json=verdict)
+    david_service.status = {"status": "interrupted", "resumable": True, "done": None}
+    while not david_service.resumes:
+        await asyncio.sleep(0.005)
+    david_service.status = {"status": "running"}
+    assert david_service.resumes[0]["callback_token"] == run.token
+    assert david_service.resumes[0]["identities"] == run.identities
+    await david_bridge.handle_events("r1", run.token, [{"type": "done", "answer": "A"}], _nothing)
+    assert (await waiting)["answer"] == "A"
+    assert not david_bridge.is_active("r1")
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        got = await david_bridge.retest(
-            validation_id=12, finding={"id": 7, "title": "SQLi", "target": "a.example.com"},
-            proof=None, authorized_by="Judah validation 12", client=client)
-    assert got == verdict
-    assert seen["url"] == "http://david:8790/v1/retests"
-    assert seen["auth"] == "Bearer svc-token-0123456789-abcdef"
-    assert seen["body"]["retest_id"] == "validation-12"
-    assert seen["body"]["writes"] == "deny", "a retest from the Validate button never writes"
 
-    def refuse(request):
-        return httpx.Response(429, text="the service is running as many runs as it allows")
+@pytest.mark.asyncio
+async def test_wait_gives_up_on_a_run_that_keeps_being_cut_off(david_service):
+    _register(session_id="r2")
+    david_service.status = {"status": "interrupted", "resumable": True}
+    with pytest.raises(david_bridge.DavidError, match="resume it from the page"):
+        await david_bridge.wait("r2", timeout_s=10)
+    assert len(david_service.resumes) == david_bridge.MAX_AUTO_RESUMES
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
-        with pytest.raises(david_bridge.DavidError, match="429"):
-            await david_bridge.retest(validation_id=13, finding={"title": "x", "target": "a.com"},
-                                      proof=None, authorized_by="u", client=client)
+
+@pytest.mark.asyncio
+async def test_wait_takes_the_saved_answer_when_the_event_was_lost(david_service):
+    _register(session_id="r3")
+    david_service.status = {"status": "finished", "done": {"answer": "Saved", "task_complete": True}}
+    assert (await david_bridge.wait("r3", timeout_s=10))["answer"] == "Saved"
+    assert not david_service.resumes
+
+
+@pytest.mark.asyncio
+async def test_wait_does_not_hang_on_a_run_that_ended_without_an_answer(david_service):
+    _register(session_id="r5")
+    david_service.status = {"status": "stopped", "resumable": True, "done": None}
+    with pytest.raises(david_bridge.DavidError, match="without an answer"):
+        await david_bridge.wait("r5", timeout_s=10)
+    assert not david_service.resumes
+
+
+@pytest.mark.asyncio
+async def test_a_refused_resume_leaves_the_earlier_run_in_place(david_service):
+    earlier = _register(session_id="r4")
+    david_service.resume = 409
+    with pytest.raises(david_bridge.DavidError, match="still in progress"):
+        await david_bridge.resume(session_id="r4", organization_id=3, user_id=7, resumed_by="u")
+    assert david_bridge._runs["r4"] is earlier
+
+    david_service.resume = 202
+    run = await david_bridge.resume(session_id="r4", organization_id=3, user_id=7, resumed_by="u")
+    assert run.token != earlier.token
+    assert david_bridge._runs["r4"] is run
+
+
+@pytest.mark.parametrize("conv, allowed", [
+    ({"user_id": 7, "organization_id": 3, "mode": "david"}, True),
+    ({"user_id": 7, "organization_id": 3, "mode": "agent"}, False),
+    (None, False),
+])
+@pytest.mark.asyncio
+async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
+    session_id = str(uuid4())
+    messages, saved = [], []
+    david_service.status = {"status": "interrupted", "resumable": True, "identities": ["alice"]}
+    alice = {"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}
+
+    class FakeSocket:
+        def __init__(self):
+            self.script = [{"type": "init", "token": "t"}, {"type": "david_resume", "identities": [alice]}]
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive_json(self):
+            if self.script:
+                return self.script.pop(0)
+            if allowed:
+                while not david_service.resumes:
+                    await asyncio.sleep(0.005)
+                david_service.status = {}
+                token = david_service.resumes[0]["callback_token"]
+                await david_bridge.handle_events(
+                    session_id, token,
+                    [{"type": "done", "answer": "Resumed answer", "task_complete": True}], send,
+                )
+                while not any(m.get("type") == "response" for m in messages):
+                    await asyncio.sleep(0.005)
+            raise WebSocketDisconnect()
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return SimpleNamespace(**conv) if conv else None
+
+        def close(self):
+            pass
+
+    async def send(_sid, msg):
+        messages.append(msg)
+
+    monkeypatch.setattr(agent_routes.ws_manager, "send_message", send)
+    monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
+    monkeypatch.setattr(
+        agent_routes, "_authenticate_ws_token",
+        lambda _token: (SimpleNamespace(id=7, email="analyst@example.com"), 3),
+    )
+    monkeypatch.setattr(agent_routes, "_save_conversation", lambda *a, **k: saved.append((a, k)))
+    try:
+        await asyncio.wait_for(agent_routes.agent_websocket(FakeSocket(), session_id), timeout=10)
+        offered = any(m.get("type") == "david_resumable" for m in messages)
+        if allowed:
+            assert offered, "the page is told on connect"
+            assert next(m for m in messages if m.get("type") == "david_resumable")["accounts"] == ["alice"]
+            assert david_service.resumes[0]["identities"][0]["headers"] == alice["headers"]
+            assert "t-123456" not in json.dumps([messages, [a[5] for a, _ in saved]])
+            assert "analyst@example.com" in david_service.resumes[0]["resumed_by"]
+            assert [a[5] for a, _ in saved] == ["Resumed answer"]
+        else:
+            assert not offered and not david_service.resumes and not saved
+            assert any("no David run to resume" in m.get("message", "") for m in messages)
+    finally:
+        unregister_run(session_id)
+        clear_stop(session_id)
 
 
 def test_identities_may_log_in_with_a_password():

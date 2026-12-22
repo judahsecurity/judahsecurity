@@ -78,7 +78,11 @@ fn has_placeholder(i: &RaceProbeInput) -> bool {
         || i.headers.iter().any(|h| h.value.contains("{{canary}}"))
 }
 
-pub async fn race_probe(run: &Run, intent: usize, i: RaceProbeInput) -> Result<String, String> {
+pub async fn race_probe(
+    run: &std::sync::Arc<Run>,
+    intent: usize,
+    i: RaceProbeInput,
+) -> Result<String, String> {
     if !has_placeholder(&i) {
         return Err(
             "put {{canary}} where the request leaves a value of your choosing (a note, a \

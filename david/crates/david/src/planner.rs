@@ -168,6 +168,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 params = params
                     .add_message(reply)
                     .add_message(BetaMessageParam::user(results));
+                crate::checkpoint::save(run).await;
             }
             Some(BetaStopReason::PauseTurn) => params = params.add_message(reply),
             Some(BetaStopReason::EndTurn) => break,

@@ -186,6 +186,11 @@ pub struct Specialists {
 }
 
 impl Specialists {
+    /// The built-in packs, shared (the default when nothing else is given).
+    pub fn builtin_arc() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::builtin())
+    }
+
     /// The built-in packs.
     pub fn builtin() -> Self {
         let list = BUILTIN

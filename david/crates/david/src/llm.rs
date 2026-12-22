@@ -41,17 +41,6 @@ const BREAKER_STEPS: [Duration; 3] = [
     Duration::from_secs(1800),
 ];
 
-pub fn effort_name(e: &BetaEffortLevel) -> &'static str {
-    match e {
-        BetaEffortLevel::Low => "low",
-        BetaEffortLevel::Medium => "medium",
-        BetaEffortLevel::High => "high",
-        BetaEffortLevel::XHigh => "xhigh",
-        BetaEffortLevel::Max => "max",
-        _ => "high",
-    }
-}
-
 pub fn effort_from_str(s: &str) -> Option<BetaEffortLevel> {
     Some(match s.to_ascii_lowercase().as_str() {
         "low" => BetaEffortLevel::Low,
