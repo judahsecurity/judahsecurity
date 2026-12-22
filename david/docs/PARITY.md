@@ -30,8 +30,9 @@ Status: **done**, **partial**, or **missing**.
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
 | Tool schemas loaded on demand, ranked by relevance | Prompt size | not needed yet (5 tools) |
-| Small model for closed yes/no decisions | Big-model calls | missing |
+| Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
+| Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
 | Workers reuse each other's results | Re-discovery | partial: any worker can search the graph and read any recorded response; no search over raw worker transcripts |
 
 ## Loop health
@@ -70,6 +71,6 @@ Status: **done**, **partial**, or **missing**.
 | Sessions and findings stored against the user's organization | partial: findings via an org-bound agent key |
 | Tool execution through `probe-runner` / `probe-egress` | missing |
 | Traffic through Caido | missing |
-| Model failover and provider rotation | missing (Anthropic server-side fallback only) |
+| Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
 | Multi-account testing (identities) | missing |
 | Retest mode | missing |

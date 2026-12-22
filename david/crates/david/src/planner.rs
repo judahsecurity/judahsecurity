@@ -50,12 +50,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         run.cfg.planner_effort.clone(),
     );
     let mut dispatched = 0usize;
+    let mut affinity = run.llm.planner_affinity();
 
     for _ in 0..MAX_TURNS_PER_ROUND {
         if run.budget.exhausted() {
             break;
         }
-        let (reply, _) = run.llm.turn(&params, &run.budget).await?;
+        let (reply, _) = run.llm.turn(&params, &run.budget, &mut affinity).await?;
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
                 let mut results: Vec<BetaToolResultBlockParam> = Vec::new();
@@ -70,7 +71,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                                 ),
                                 false,
                             ),
-                            Ok(i) => match dispatch(run, i) {
+                            Ok(i) => match dispatch(run, i).await {
                                 Ok(msg) => {
                                     dispatched += 1;
                                     (msg, true)
@@ -147,7 +148,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     })
 }
 
-fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
+/// Titles at least this similar, on the same host, are worth asking the
+/// decision model about when the deterministic rules cannot decide.
+const BORDERLINE_MIN: f64 = 0.5;
+/// Most borderline intents compared per dispatch.
+const BORDERLINE_ASKS: usize = 3;
+
+async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let host = match i
         .host
         .as_deref()
@@ -167,6 +174,36 @@ fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         i.parameter.as_deref(),
         &i.title,
     );
+
+    // Borderline cases first, outside the graph lock: the decision model
+    // settles what fingerprints and wording cannot.
+    if let Some(decider) = &run.decider {
+        let candidates = {
+            let g = run.graph.lock().expect("graph poisoned");
+            if g.in_flight_duplicate(&target, &i.title).is_some() {
+                Vec::new()
+            } else {
+                g.in_flight_borderline(&target, &i.title, BORDERLINE_MIN)
+            }
+        };
+        for (id, title, rationale) in candidates.into_iter().take(BORDERLINE_ASKS) {
+            let verdict = decider
+                .same_work(
+                    &run.llm,
+                    &run.budget,
+                    (&i.title, &i.rationale),
+                    (&title, &rationale),
+                    target.host.as_deref(),
+                )
+                .await;
+            if let Some(v) = verdict.filter(|v| v.same) {
+                return Err(format!(
+                    "not queued: judged the same work as intent n{id} ({title}): {}",
+                    v.reason
+                ));
+            }
+        }
+    }
 
     let mut g = run.graph.lock().expect("graph poisoned");
     let from = g

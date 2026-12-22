@@ -557,6 +557,9 @@ services:
     environment:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
+      - DAVID_DECISION_MODEL=${DAVID_DECISION_MODEL:-claude-haiku-5-5}
+      # Optional: a profiles file for rotation and failover (see david/README.md).
+      - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
       - DAVID_AGENT_ID=${DAVID_AGENT_ID:-david}

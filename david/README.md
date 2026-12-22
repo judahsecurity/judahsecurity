@@ -124,8 +124,34 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 David defaults to `claude-opus-5-5` (`--model` or `DAVID_MODEL` changes it). It
 uses adaptive thinking with an explicit effort level (`--planner-effort` and
 `--worker-effort`, both `high` by default), prompt caching, and server-side
-refusal fallbacks (`fallbacks: "default"`). The budget counts cost-weighted
-tokens: cache reads count a tenth.
+refusal fallbacks (`fallbacks: "default"`).
+
+**Profiles.** By default there is one profile, from `ANTHROPIC_API_KEY` or a
+stored `ant auth login`. To spread load and survive outages, pass
+`--llm-config profiles.json`:
+
+```json
+{"profiles": [
+  {"name": "main", "api_key_env": "ANTHROPIC_KEY_MAIN"},
+  {"name": "spare", "api_key_env": "ANTHROPIC_KEY_SPARE", "workspace_id": "wrkspc_..."}
+]}
+```
+
+Keys are named by environment variable, never written in the file. Workers
+are assigned to healthy profiles in turn; the planner uses the first healthy
+one. A rate limit, overload, server error, timeout, connection failure or
+exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
+turn is retried on the next one.
+
+**Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
+`--no-decision-model`) answers yes/no questions the deterministic rules cannot:
+whether a borderline new intent repeats one already in flight, and whether a
+new finding is a duplicate of a recorded one. Its answer is used as a yes or no
+only; on any failure the answer is "not the same".
+
+**Budget and cost.** The budget counts cost-weighted tokens: cache reads count
+a tenth, and the decision model's tokens count at its price relative to the
+main model. The report lists calls, tokens and list-price cost per model.
 
 ## Layout
 

@@ -45,7 +45,8 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 let Some(intent) = run.graph.lock().expect("graph poisoned").claim_next() else {
                     break;
                 };
-                workers.spawn(run_intent(run.clone(), intent));
+                let affinity = run.llm.next_worker_affinity();
+                workers.spawn(run_intent(run.clone(), intent, affinity));
             }
         }
 
@@ -215,6 +216,40 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.description,
             f.reproduction,
         ));
+    }
+    md.push_str("## Model usage\n\n");
+    {
+        let costs = run.llm.costs.lock().expect("costs poisoned");
+        if costs.by_model.is_empty() {
+            md.push_str("No model calls.\n\n");
+        } else {
+            md.push_str("| Model | Calls | Input | Output | Cache read | Cache write | Cost (list price) |\n|---|---|---|---|---|---|---|\n");
+            for (model, u) in &costs.by_model {
+                md.push_str(&format!(
+                    "| {model} | {} | {} | {} | {} | {} | {} |\n",
+                    u.calls,
+                    u.input,
+                    u.output,
+                    u.cache_read,
+                    u.cache_write,
+                    u.usd
+                        .map(|d| format!("${d:.2}"))
+                        .unwrap_or_else(|| "unknown".into())
+                ));
+            }
+            md.push_str(&format!(
+                "\nTotal: {}. Profiles: {}.{}\n\n",
+                costs
+                    .total_usd()
+                    .map(|d| format!("${d:.2}"))
+                    .unwrap_or_else(|| "unknown (a model's price is not in the table)".into()),
+                run.llm.profile_names().join(", "),
+                match run.llm.paused_profiles() {
+                    p if p.is_empty() => String::new(),
+                    p => format!(" Paused at the end: {}.", p.join(", ")),
+                }
+            ));
+        }
     }
     md.push_str("## Traffic per host\n\n");
     let traffic = run.net.governor().all_stats();

@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod decide;
 #[cfg(test)]
 mod e2e_tests;
 mod engine;
@@ -12,6 +13,7 @@ mod governor;
 mod llm;
 mod net;
 mod planner;
+mod pricing;
 mod prompts;
 mod race;
 mod run;
@@ -28,8 +30,9 @@ use clap::{Parser, Subcommand};
 use david_core::{Boundary, Budget, BudgetLimits, ExplorationGraph, Scope, TrafficLedger};
 use david_judah::{JudahClient, JudahConfig};
 
+use crate::decide::Decider;
 use crate::governor::NoiseProfile;
-use crate::llm::{DEFAULT_MODEL, Llm, effort_from_str};
+use crate::llm::{DEFAULT_DECISION_MODEL, DEFAULT_MODEL, Llm, effort_from_str};
 use crate::net::Net;
 use crate::run::{Approver, Run, RunConfig, WritePolicy};
 
@@ -74,6 +77,18 @@ struct RunArgs {
 
     #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
     model: String,
+    /// JSON file listing model profiles to rotate and fail over between:
+    /// {"profiles": [{"name": "a", "api_key_env": "ANTHROPIC_KEY_A",
+    /// "base_url": null, "workspace_id": null, "model": null}, ...]}.
+    /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
+    #[arg(long, env = "DAVID_LLM_CONFIG")]
+    llm_config: Option<String>,
+    /// Small model for borderline yes/no decisions (duplicate intents and findings).
+    #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
+    decision_model: String,
+    /// Turn the decision model off; deterministic rules alone decide.
+    #[arg(long)]
+    no_decision_model: bool,
     /// low, medium, high, xhigh or max.
     #[arg(long, default_value = "high")]
     planner_effort: String,
@@ -189,10 +204,14 @@ async fn run(args: RunArgs) -> Result<()> {
     let mut graph = ExplorationGraph::new(&goal);
     graph.discover_asset(&target);
 
+    // An empty environment variable (as Docker Compose passes for an unset
+    // optional one) means "not set".
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let llm_config = non_empty(args.llm_config);
     let boundary = Boundary::new();
     let judah = JudahClient::new(JudahConfig {
-        base_url: args.judah_url,
-        api_key: args.judah_key,
+        base_url: non_empty(args.judah_url),
+        api_key: non_empty(args.judah_key),
         agent_id: args.agent_id,
         sink: Some(out_dir.join("reported.jsonl")),
     })?;
@@ -226,7 +245,11 @@ async fn run(args: RunArgs) -> Result<()> {
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
         net: Net::new(scope.clone(), args.allow_internal, args.noise.limits())?,
-        llm: Llm::from_env(args.model)?,
+        llm: match &llm_config {
+            Some(path) => Llm::from_config(args.model, std::path::Path::new(path))?,
+            None => Llm::from_env(args.model)?,
+        },
+        decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         approver: Approver::new(args.writes),
         cfg: RunConfig {
@@ -242,7 +265,15 @@ async fn run(args: RunArgs) -> Result<()> {
         scope,
     });
 
-    tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, model = run.llm.model(), "David starting");
+    tracing::info!(
+        run = %run.id,
+        target = %run.target,
+        scope = %run.scope_text,
+        model = run.llm.model(),
+        profiles = %run.llm.profile_names().join(","),
+        decision_model = run.decider.as_ref().map(|d| d.model()).unwrap_or("off"),
+        "David starting"
+    );
 
     let heartbeat = {
         let run = run.clone();

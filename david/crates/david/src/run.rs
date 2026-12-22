@@ -137,6 +137,8 @@ pub struct Run {
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     pub net: Net,
     pub llm: Llm,
+    /// Small model for borderline yes/no decisions; `None` turns them off.
+    pub decider: Option<crate::decide::Decider>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,

@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
-use crate::llm::{Llm, effort_from_str};
+use crate::llm::{Llm, Profile, effort_from_str};
 use crate::net::Net;
 use crate::run::{Approver, Run, RunConfig, WritePolicy};
 
@@ -196,6 +196,9 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    /// Further profiles, after the first.
+    more_clients: Vec<Client>,
+    decider: bool,
     writes: WritePolicy,
     judah_url: Option<String>,
     max_workers: usize,
@@ -206,6 +209,8 @@ impl Setup {
     fn new(client: Client) -> Self {
         Self {
             client,
+            more_clients: Vec::new(),
+            decider: false,
             writes: WritePolicy::Deny,
             judah_url: None,
             max_workers: 1,
@@ -236,7 +241,16 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
-        llm: Llm::from_client(s.client, "claude-opus-5-5"),
+        llm: {
+            let mut profiles = vec![Profile::new("a", s.client, None)];
+            for (k, c) in s.more_clients.into_iter().enumerate() {
+                profiles.push(Profile::new(format!("p{}", k + 2), c, None));
+            }
+            Llm::new("claude-opus-5-5", profiles).unwrap()
+        },
+        decider: s
+            .decider
+            .then(|| crate::decide::Decider::new("claude-haiku-5-5")),
         judah: JudahClient::new(JudahConfig {
             api_key: s.judah_url.as_ref().map(|_| "tfasm_test".into()),
             base_url: s.judah_url,
@@ -339,6 +353,8 @@ async fn planner_worker_evidence_and_report() {
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
         client: mock.client(),
+        more_clients: Vec::new(),
+        decider: false,
         writes: WritePolicy::Deny,
         judah_url: Some(judah_url),
         max_workers: 1,
@@ -459,6 +475,8 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
     );
     let run = make_run(Setup {
         client: mock.client(),
+        more_clients: Vec::new(),
+        decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
@@ -523,6 +541,8 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        more_clients: Vec::new(),
+        decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 2,
@@ -582,6 +602,8 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        more_clients: Vec::new(),
+        decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
@@ -1307,4 +1329,324 @@ async fn race_obeys_write_policy() {
     assert!(run.ledger.is_empty());
     let result = requests_of(&mock, "You are a worker")[1].to_string();
     assert!(result.contains("state-changing requests are disabled"));
+}
+
+fn no_retry_client(mock: &MockHttpClient) -> Client {
+    Client::builder()
+        .api_key("test-key")
+        .http_client(mock.clone())
+        .async_sleep(anthropic::transport::mock::InstantSleep::new())
+        .max_retries(0)
+        .build()
+        .unwrap()
+}
+
+/// A decision-model answer, as structured output.
+fn verdict(id: &str, same: bool, reason: &str) -> Value {
+    json!({
+        "id": format!("msg_{id}"),
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "content": [{ "type": "text", "text": json!({ "same": same, "reason": reason }).to_string() }],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": { "input_tokens": 300, "output_tokens": 20 }
+    })
+}
+
+const DECIDER: &str = "You answer one yes/no question";
+
+/// The first profile is overloaded: the turn moves to the second profile,
+/// the first is paused, and the rest of the run stays on the second.
+#[tokio::test]
+async fn overloaded_profile_fails_over() {
+    let a = MockHttpClient::new();
+    a.push_json(
+        529,
+        json!({ "type": "error", "error": { "type": "overloaded_error", "message": "busy" } }),
+    );
+    let b = MockHttpClient::new();
+    script(
+        &b,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![reply(tool_use(
+            "w1",
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        ))],
+    );
+    let out_dir = std::env::temp_dir().join(format!("david-failover-{}", std::process::id()));
+    let mut setup = Setup::new(no_retry_client(&a));
+    setup.more_clients = vec![no_retry_client(&b)];
+    setup.out_dir = out_dir.clone();
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+
+    assert_eq!(
+        a.requests().len(),
+        1,
+        "the overloaded profile was tried once"
+    );
+    assert_eq!(
+        b.remaining(),
+        0,
+        "the rest of the run went to the second profile"
+    );
+    assert_eq!(run.llm.paused_profiles(), vec!["a".to_string()]);
+    let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
+    assert!(report.contains("Paused at the end: a."), "{report}");
+    let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// Two healthy profiles: successive workers go to different profiles.
+#[tokio::test]
+async fn workers_rotate_over_profiles() {
+    let a = MockHttpClient::new();
+    let b = MockHttpClient::new();
+    let finish = |id: &str| {
+        reply(tool_use(
+            id,
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        ))
+    };
+    script_routes(
+        &a,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    reply(tool_use(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(tool_use(
+                        "p2",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "second unrelated", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(end_turn("p3", "ok")),
+                    reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            ("Your intent [n1]", vec![finish("a1")]),
+        ],
+    );
+    script_routes(&b, vec![("Your intent [n2]", vec![finish("b1")])]);
+    let mut setup = Setup::new(a.client());
+    setup.more_clients = vec![b.client()];
+    setup.max_workers = 2;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(a.remaining(), 0);
+    assert_eq!(
+        b.remaining(),
+        0,
+        "the second worker ran on the second profile"
+    );
+    assert!(run.llm.paused_profiles().is_empty());
+}
+
+/// Borderline duplicate intent: the deterministic rules cannot decide, the
+/// decision model says it is the same work, and the intent is refused.
+#[tokio::test]
+async fn decision_model_settles_borderline_duplicate() {
+    let mock = MockHttpClient::new();
+    let decided = Arc::new(Notify::new());
+    script_routes(
+        &mock,
+        vec![
+            (
+                DECIDER,
+                vec![reply(verdict("d1", true, "both map the same login flow"))],
+            ),
+            (
+                "You are the planner",
+                vec![
+                    reply(tool_use(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "Map login flow cookies", "rationale": "start", "host": "127.0.0.1" }),
+                    )),
+                    reply(tool_use(
+                        "p2",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "Map login flow session tokens", "rationale": "again", "host": "127.0.0.1" }),
+                    )),
+                    Reply {
+                        body: end_turn("p3", "ok"),
+                        signal: Some(decided.clone()),
+                        wait_for: None,
+                    },
+                    reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            (
+                "",
+                vec![Reply {
+                    body: tool_use(
+                        "w1",
+                        "finish_intent",
+                        json!({ "summary": "ok", "status": "done" }),
+                    ),
+                    signal: None,
+                    wait_for: Some(decided.clone()),
+                }],
+            ),
+        ],
+    );
+    let mut setup = Setup::new(real_timer_client(&mock));
+    setup.decider = true;
+    let run = make_run(setup);
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+
+    let intents = run
+        .graph
+        .lock()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter(|n| n.kind == david_core::NodeKind::Intent)
+        .count();
+    assert_eq!(intents, 1);
+    let planner_reqs = requests_of(&mock, "You are the planner");
+    assert!(
+        planner_reqs[2]
+            .to_string()
+            .contains("judged the same work as intent n1 (Map login flow cookies)")
+    );
+    // The decision request: small model, structured output, low effort, no fallbacks.
+    let d = mock
+        .requests()
+        .iter()
+        .map(|r| r.json())
+        .find(|j| j["system"].to_string().contains(DECIDER))
+        .unwrap();
+    assert_eq!(d["model"], "claude-haiku-5-5");
+    assert_eq!(d["output_config"]["effort"], "low");
+    assert_eq!(d["output_config"]["format"]["type"], "json_schema");
+    assert!(d.get("fallbacks").is_none());
+    assert!(
+        d["messages"][0]
+            .to_string()
+            .contains("Map login flow session tokens")
+    );
+}
+
+/// A second finding judged the same vulnerability is merged into the first;
+/// an unconfirmed duplicate of a confirmed finding is not recorded.
+#[tokio::test]
+async fn decision_model_merges_duplicate_findings() {
+    let (url, _) = serve(|_| {
+        (
+            500,
+            "text/plain",
+            "You have an error in your SQL syntax".into(),
+        )
+    })
+    .await;
+    let finding = |id: &str, title: &str, quote: &str| {
+        reply(tool_use(
+            id,
+            "record_finding",
+            json!({
+                "title": title, "severity": "high", "vuln_type": "sqli",
+                "host": "127.0.0.1", "url": format!("{url}/item"),
+                "description": "id reaches SQL", "reproduction": "r1",
+                "request_ids": ["r1"], "quotes": [quote]
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                DECIDER,
+                vec![
+                    reply(verdict("d1", true, "same injection in id")),
+                    reply(verdict("d2", true, "same injection in id")),
+                ],
+            ),
+            (
+                "You are the planner",
+                vec![
+                    reply(tool_use(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "sqli", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(end_turn("p2", "ok")),
+                    reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            (
+                "",
+                vec![
+                    reply(tool_use(
+                        "w1",
+                        "http_request",
+                        json!({ "method": "GET", "url": format!("{url}/item?id='") }),
+                    )),
+                    finding("w2", "SQL injection in id", "error in your SQL syntax"),
+                    finding(
+                        "w3",
+                        "Error-based SQLi on /item",
+                        "error in your SQL syntax",
+                    ),
+                    finding(
+                        "w4",
+                        "Database error leak via id",
+                        "not in the response at all",
+                    ),
+                    reply(tool_use(
+                        "w5",
+                        "finish_intent",
+                        json!({ "summary": "ok", "status": "done" }),
+                    )),
+                ],
+            ),
+        ],
+    );
+    let out_dir = std::env::temp_dir().join(format!("david-merge-{}", std::process::id()));
+    let mut setup = Setup::new(mock.client());
+    setup.decider = true;
+    setup.out_dir = out_dir.clone();
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let findings = run.findings.lock().unwrap().clone();
+    assert_eq!(findings.len(), 1, "duplicates were not added");
+    assert_eq!(
+        findings[0].title, "Error-based SQLi on /item",
+        "the confirmed retelling replaced it"
+    );
+    assert_eq!(findings[0].verification, Verification::Verified);
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    assert!(worker_reqs[3].to_string().contains("merged into n2"));
+    assert!(
+        worker_reqs[4]
+            .to_string()
+            .contains("not recorded: judged the same vulnerability as finding n2")
+    );
+
+    let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
+    assert!(report.contains("## Model usage"));
+    assert!(report.contains("| claude-haiku-5-5 | 2 |"), "{report}");
+    assert!(report.contains("| claude-opus-5-5 |"));
+    let _ = std::fs::remove_dir_all(out_dir);
 }

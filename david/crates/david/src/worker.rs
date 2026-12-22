@@ -11,6 +11,8 @@ use chrono::Utc;
 use david_core::{Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict};
 use serde_json::Value;
 
+use crate::decide::FindingBrief;
+use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::run::{Run, is_safe_method};
 use crate::tools::*;
@@ -80,7 +82,7 @@ fn parse_severity(s: &str) -> Option<Severity> {
     })
 }
 
-pub async fn run_intent(run: Arc<Run>, intent: NodeId) -> WorkerOutcome {
+pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -> WorkerOutcome {
     let (title, rationale, asset) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
@@ -148,7 +150,7 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId) -> WorkerOutcome {
                 ),
             );
         }
-        let (reply, tokens) = match run.llm.turn(&params, &run.budget).await {
+        let (reply, tokens) = match run.llm.turn(&params, &run.budget, &mut affinity).await {
             Ok(r) => r,
             Err(e) => {
                 return finish(
@@ -385,7 +387,7 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
         }
         "record_finding" => {
             let i = input!(RecordFindingInput);
-            record_finding(run, intent, i)
+            record_finding(run, intent, i).await
         }
         "record_dead_end" => {
             let i = input!(RecordDeadEndInput);
@@ -690,7 +692,7 @@ fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
     Ok(out)
 }
 
-fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, bool, Step) {
+async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, bool, Step) {
     let Some(severity) = parse_severity(&i.severity) else {
         return (
             format!(
@@ -711,11 +713,76 @@ fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, 
     }
     let verification = run.ledger.verify(&i.request_ids, &i.quotes);
 
-    let mut findings = run.findings.lock().expect("findings poisoned");
-    // A retry of the same finding replaces the earlier attempt.
-    let existing = findings
+    // A retry under the same title replaces the earlier attempt. Otherwise the
+    // decision model may judge it the same vulnerability as a finding of the
+    // same class on the same host, so Judah is not sent a duplicate.
+    let same_title = |f: &Finding| f.host == host && f.title.eq_ignore_ascii_case(i.title.trim());
+    let mut merge_note = String::new();
+    let mut merge_into: Option<NodeId> = run
+        .findings
+        .lock()
+        .expect("findings poisoned")
         .iter()
-        .position(|f| f.host == host && f.title.eq_ignore_ascii_case(i.title.trim()));
+        .find(|f| same_title(f))
+        .map(|f| f.node);
+    if merge_into.is_none()
+        && let Some(decider) = &run.decider
+    {
+        let class = david_core::dedup::normalize_class(&i.vuln_type);
+        let candidates: Vec<Finding> = run
+            .findings
+            .lock()
+            .expect("findings poisoned")
+            .iter()
+            .filter(|f| f.host == host && david_core::dedup::normalize_class(&f.vuln_type) == class)
+            .take(3)
+            .cloned()
+            .collect();
+        let new = FindingBrief {
+            title: &i.title,
+            vuln_type: &i.vuln_type,
+            host: &host,
+            url: i.url.as_deref(),
+            description: &i.description,
+        };
+        for c in &candidates {
+            let old = FindingBrief {
+                title: &c.title,
+                vuln_type: &c.vuln_type,
+                host: &c.host,
+                url: c.url.as_deref(),
+                description: &c.description,
+            };
+            if let Some(v) = decider
+                .same_finding(&run.llm, &run.budget, &new, &old)
+                .await
+                .filter(|v| v.same)
+            {
+                if c.verification == david_core::Verification::Verified
+                    && verification != david_core::Verification::Verified
+                {
+                    return (
+                        format!(
+                            "not recorded: judged the same vulnerability as finding n{} ({}), \
+                                 which is already confirmed: {}",
+                            c.node, c.title, v.reason
+                        ),
+                        true,
+                        Step::Continue,
+                    );
+                }
+                merge_into = Some(c.node);
+                merge_note = format!(
+                    " (merged into n{}: judged the same vulnerability as \"{}\": {})",
+                    c.node, c.title, v.reason
+                );
+                break;
+            }
+        }
+    }
+
+    let mut findings = run.findings.lock().expect("findings poisoned");
+    let existing = merge_into.and_then(|n| findings.iter().position(|f| f.node == n));
     let node = match existing {
         Some(idx) => findings[idx].node,
         None => run.graph.lock().expect("graph poisoned").add_finding(
@@ -754,10 +821,10 @@ fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, 
 
     let msg = match verification {
         david_core::Verification::Verified => format!(
-            "finding n{node} recorded as CONFIRMED: every quote appears in a cited response"
+            "finding n{node} recorded as CONFIRMED: every quote appears in a cited response{merge_note}"
         ),
         david_core::Verification::Unverified(why) => format!(
-            "finding n{node} recorded as UNVERIFIED: {why}. Record it again with the same title to replace it once the evidence checks out."
+            "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."
         ),
     };
     (msg, true, Step::Continue)

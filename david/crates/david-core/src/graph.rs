@@ -187,6 +187,35 @@ impl ExplorationGraph {
             .map(|n| n.id)
     }
 
+    /// Queued or running intents on the same host whose titles are similar
+    /// (at least `min`) but not similar enough for the deterministic rule,
+    /// and that cannot be compared by fingerprint. These are the cases worth
+    /// asking the decision model about. Returns (id, title, rationale).
+    pub fn in_flight_borderline(
+        &self,
+        target: &Target,
+        title: &str,
+        min: f64,
+    ) -> Vec<(NodeId, String, String)> {
+        self.nodes
+            .iter()
+            .filter(|n| matches!(n.status, Some(IntentStatus::Queued | IntentStatus::Running)))
+            .filter(|n| {
+                let other = n.target.clone().unwrap_or_else(|| Target {
+                    host: n.asset.clone(),
+                    ..Target::default()
+                });
+                let both_fp = target.fingerprint().is_some() && other.fingerprint().is_some();
+                let sim = crate::dedup::title_similarity(title, &n.title);
+                !both_fp
+                    && other.host == target.host
+                    && sim >= min
+                    && sim < crate::dedup::SIMILAR_TITLE
+            })
+            .map(|n| (n.id, n.title.clone(), n.detail.clone()))
+            .collect()
+    }
+
     pub fn add_fact(
         &mut self,
         intent: NodeId,
@@ -741,5 +770,46 @@ mod tests {
                 .contains("more; narrow the query")
         );
         assert!(g.search("zzz", 3).contains("no node matches"));
+    }
+
+    #[test]
+    fn borderline_candidates() {
+        let mut g = ExplorationGraph::new("goal");
+        let host = Some("a.com".to_string());
+        let t = |h: &Option<String>| Target {
+            host: h.clone(),
+            ..Target::default()
+        };
+        g.add_intent(
+            ExplorationGraph::GOAL,
+            "Map login flow cookies",
+            "",
+            host.clone(),
+        )
+        .unwrap();
+        g.add_intent(
+            ExplorationGraph::GOAL,
+            "Enumerate admin panel paths",
+            "",
+            host.clone(),
+        )
+        .unwrap();
+        let b = g.in_flight_borderline(&t(&host), "Map login flow session tokens", 0.5);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].1, "Map login flow cookies");
+        // Other host: not a candidate.
+        assert!(
+            g.in_flight_borderline(
+                &t(&Some("b.com".into())),
+                "Map login flow session tokens",
+                0.5
+            )
+            .is_empty()
+        );
+        // Near-identical is the deterministic rule's job, not borderline.
+        assert!(
+            g.in_flight_borderline(&t(&host), "map the login flow cookies", 0.5)
+                .is_empty()
+        );
     }
 }
