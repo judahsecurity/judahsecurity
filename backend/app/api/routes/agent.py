@@ -1819,8 +1819,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
                         continue
                     writes = data.get("writes") or "deny"
-                    if writes not in ("deny", "allow"):
-                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                    if writes not in ("deny", "ask", "allow"):
+                        await websocket.send_json({"type": "error", "message": "writes must be 'deny', 'ask' or 'allow'"})
                         continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
@@ -2078,6 +2078,21 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({"type": "error", "message": f"Agent error: {e}"})
 
                 spawn_run(_run_answer())
+
+            elif msg_type == "david_approval":
+                # The answer to one of David's write approval requests.
+                if not user_id:
+                    await websocket.send_json({"type": "error", "message": "Not authenticated"})
+                    continue
+                from app.services import david_bridge
+
+                ok = await david_bridge.answer_approval(
+                    session_id, str(data.get("approval_id") or ""), data.get("allow") is True, user_id,
+                )
+                await websocket.send_json({
+                    "type": "approval_answered", "approval_id": data.get("approval_id"),
+                    "allow": data.get("allow") is True, "accepted": ok,
+                })
 
             elif msg_type == "steer":
                 if not user_id:

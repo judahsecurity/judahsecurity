@@ -731,7 +731,10 @@ function AgentPageContent() {
   const [authLoginPath, setAuthLoginPath] = useState('');
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
-  const [davidWrites, setDavidWrites] = useState(false);
+  // David's write policy: deny (default), ask (each write waits for approval here) or allow.
+  const [davidWrites, setDavidWrites] = useState<'deny' | 'ask' | 'allow'>('deny');
+  // David's pending write approvals (writes = ask).
+  const [davidApprovals, setDavidApprovals] = useState<{ approval_id: string; what: string; timeout_s?: number }[]>([]);
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
   const [davidAccounts, setDavidAccounts] = useState('');
@@ -1033,7 +1036,7 @@ function AgentPageContent() {
     if (
       [
         'thinking', 'tool_start', 'tool_complete', 'response', 'error',
-        'cancelled', 'cost', 'steered', 'compacted',
+        'cancelled', 'cost', 'steered', 'compacted', 'approval_request',
         'pending_confirmation', 'capability_map_update', 'auth_session_update',
         'attack_scenario_update', 'authenticated', 'run_status', 'pong',
       ].includes(msgType)
@@ -1084,6 +1087,19 @@ function AgentPageContent() {
           description: `Stopped at $${Number(data.cost_usd || 0).toFixed(4)} of $${Number(data.limit_usd || 0).toFixed(2)}.`,
         });
       }
+    } else if (msgType === 'approval_request') {
+      const approvalId = String(data.approval_id || '');
+      if (approvalId) {
+        setDavidApprovals(prev => [
+          ...prev.filter(a => a.approval_id !== approvalId),
+          { approval_id: approvalId, what: String(data.what || ''), timeout_s: data.timeout_s as number | undefined },
+        ]);
+      }
+    } else if (msgType === 'approval_answered') {
+      if (!data.accepted) {
+        toast({ variant: 'destructive', title: 'Approval not delivered',
+          description: 'David was no longer waiting for that answer (it timed out or the run ended).' });
+      }
     } else if (msgType === 'steered') {
       toast({
         title: 'Steer queued',
@@ -1095,7 +1111,7 @@ function AgentPageContent() {
         description: String(data.brief || 'Older steps were summarized to keep the hunt in-window.'),
       });
     } else if (msgType === 'response') {
-      setLiveSteps([]); setLoading(false);
+      setLiveSteps([]); setLoading(false); setDavidApprovals([]);
       if (typeof data.cost_usd === 'number') setLiveCost(data.cost_usd);
       if (typeof data.price_limit_usd === 'number') setSpendLimit(data.price_limit_usd);
       appendAgentMessage({
@@ -1469,7 +1485,7 @@ function AgentPageContent() {
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
-          wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          wsMsg.writes = davidWrites;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -2185,6 +2201,42 @@ function AgentPageContent() {
             </div>
           )}
           {/* Per-tool confirmation (RoE / dangerous tools) */}
+          {davidApprovals.map(approval => (
+            <div key={approval.approval_id} className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-5 w-5 text-orange-400 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-orange-300">David asks to send a state-changing request</p>
+                  <p className="text-xs text-muted-foreground">
+                    It waits for your answer{approval.timeout_s ? ` (up to ${Math.round(approval.timeout_s / 60)} minutes; no answer is a no)` : ''}.
+                  </p>
+                </div>
+              </div>
+              <pre className="rounded-md bg-muted/40 border border-border px-3 py-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-foreground/90">
+                {approval.what}
+              </pre>
+              <div className="flex gap-2">
+                {[true, false].map(allow => (
+                  <Button
+                    key={String(allow)}
+                    size="sm"
+                    variant={allow ? 'default' : 'outline'}
+                    onClick={() => {
+                      const sent = sendViaWs({ type: 'david_approval', approval_id: approval.approval_id, allow });
+                      if (!sent) {
+                        toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect to answer David.' });
+                        return;
+                      }
+                      setDavidApprovals(prev => prev.filter(a => a.approval_id !== approval.approval_id));
+                    }}
+                  >
+                    {allow ? 'Allow' : 'Deny'}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ))}
+
           {pendingConfirmation && (
             <div className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
               <div className="flex items-center gap-2">
@@ -2489,15 +2541,19 @@ function AgentPageContent() {
         )}
 
         {mode === 'david' && (
-          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
-            <input
-              type="checkbox"
-              checked={davidWrites}
-              onChange={(event) => setDavidWrites(event.target.checked)}
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Deny: David only sends GET, HEAD and OPTIONS. Ask: each state-changing request waits for your approval here. Allow: within the run's write limits.">
+            Writes
+            <select
+              value={davidWrites}
+              onChange={(event) => setDavidWrites(event.target.value as 'deny' | 'ask' | 'allow')}
               disabled={loading}
-              aria-label="Allow David to send state-changing requests"
-            />
-            Allow writes
+              aria-label="What David may do with state-changing requests"
+              className="h-7 rounded border border-dashed bg-transparent px-1 text-xs"
+            >
+              <option value="deny">Deny</option>
+              <option value="ask">Ask me</option>
+              <option value="allow">Allow</option>
+            </select>
           </label>
         )}
 

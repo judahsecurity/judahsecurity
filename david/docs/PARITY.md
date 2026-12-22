@@ -61,7 +61,7 @@ Status: **done**, **partial**, or **missing**.
 | Independent verifier, typed proof, receipts, replay | partial: quote verification only |
 | Scoped race probe with canaries and readback | missing |
 | Specialists with skill packs and tool allowlists | **done**: nine built-in packs (recon, sqli, xss, access-control, auth, server-side, api, logic, http) with tool allowlists, chosen by the planner or by vulnerability class, kept across resumes; operators add or replace packs with `--skills-dir` |
-| Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
+| Governance: approvals, write ledger, autonomy limits | **done**: write policy deny/ask/allow with approvals on the terminal or on the /agent page (only the run's user, 5-minute timeout); write limits per run and per host, DELETE off by default; a ledger of every write decision in `writes.json` and the report; `--authorized-by` recorded |
 
 ## Platform integration (run from /agent, tied to the organization)
 

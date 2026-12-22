@@ -81,7 +81,7 @@ async def test_start_reports_service_refusals_and_forgets_the_run():
                                  authorized_by="u", target="  ", goal="g")
     with pytest.raises(david_bridge.DavidError, match="writes"):
         await david_bridge.start(session_id="s4", organization_id=1, user_id=1,
-                                 authorized_by="u", target="a.com", goal="g", writes="ask")
+                                 authorized_by="u", target="a.com", goal="g", writes="maybe")
 
 
 def test_not_enabled_without_settings(monkeypatch):
@@ -495,3 +495,23 @@ def test_identities_may_log_in_with_a_password():
         with pytest.raises(david_bridge.DavidError) as e:
             david_bridge.clean_identities([{"name": "a", "login": bad}])
         assert "p-123456" not in str(e.value), "a secret in an error message"
+
+
+@pytest.mark.asyncio
+async def test_only_the_runs_user_answers_its_approvals(monkeypatch):
+    sent = []
+
+    async def fake_post(path, json=None):
+        sent.append((path, json))
+        return True
+
+    monkeypatch.setattr(david_bridge, "_post", fake_post)
+    david_bridge._runs["s-ask"] = david_bridge.DavidRun(
+        session_id="s-ask", token="t" * 32, organization_id=3, user_id=7)
+    assert await david_bridge.answer_approval("s-ask", "a1", True, 7)
+    assert sent == [("/v1/runs/s-ask/approvals/a1", {"allow": True, "by": "Judah user 7"})]
+    assert not await david_bridge.answer_approval("s-ask", "a2", True, 8), "another user"
+    assert not await david_bridge.answer_approval("s-other", "a2", True, 7), "no such run"
+    assert not await david_bridge.answer_approval("s-ask", "../stop", True, 7), "a bad id"
+    assert len(sent) == 1
+    assert "approval_request" in david_bridge.PAGE_EVENTS

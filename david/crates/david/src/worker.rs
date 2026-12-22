@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
-use crate::run::{Run, WritePolicy, is_safe_method};
+use crate::run::{Run, WritePolicy, WriteRequest, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -572,11 +572,14 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: {} {}",
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
+            .approve(WriteRequest {
+                intent,
+                tool: "http_request",
+                method: &i.method,
+                url: &i.url,
+                host: &host,
+                requests: 1,
+            })
             .await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
@@ -748,25 +751,10 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
         .and_then(|n| n.asset.clone())
         .unwrap_or_else(|| run.target.clone());
 
-    let mut note = String::new();
-    let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
-        WritePolicy::Allow => true,
-        WritePolicy::Ask => match run
-            .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
-            .await
-        {
-            Ok(()) => true,
-            Err(why) => {
-                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
-                false
-            }
-        },
-    };
+    let (allow_writes, note) = run
+        .approver
+        .approve_job(intent, "run_command", &host, &i.command)
+        .await;
     if allow_writes {
         acquire_mutation_lease(run, intent, &host).await?;
     }
@@ -796,6 +784,7 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
     let mut recorded = Vec::new();
+    let mut job_writes: Vec<(String, String)> = Vec::new();
     let secrets = run.identities.secrets();
     for raw in &res.exchanges {
         let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
@@ -823,6 +812,9 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "no response".into())
         );
+        if !is_safe_method(&ex.method) {
+            job_writes.push((ex.method.clone(), ex.url.clone()));
+        }
         let id = run.ledger.record(ex);
         recorded.push(format!("{id}: {line}"));
     }
@@ -844,6 +836,8 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
         out.push_str(&format!("sandbox error: {e}\n"));
     }
+    run.approver
+        .charge_job(intent, "run_command", &host, &job_writes);
     // Tools print the cookies and tokens they used: never show them.
     let secrets = run.identities.secrets();
     let stdout = crate::identities::scrub(&res.stdout, &secrets);
@@ -988,28 +982,23 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
     // Clicking and typing can submit forms: that is a write.
     let mut note = String::new();
     let allow_writes = if crate::browser::may_write(&i.actions) {
-        match run.approver.policy() {
-            WritePolicy::Deny => {
-                note.push_str(
-                    "Writes are denied: requests other than GET and HEAD are refused at the proxy.\n",
-                );
-                false
-            }
-            WritePolicy::Allow => true,
-            WritePolicy::Ask => match run
+        if run.approver.policy() == WritePolicy::Deny {
+            note.push_str(
+                "Writes are denied: requests other than GET and HEAD are refused at the proxy.\n",
+            );
+            false
+        } else {
+            let (ok, why) = run
                 .approver
-                .approve(format!(
-                    "worker n{intent}: browse {} with clicks or typing that may submit",
-                    i.url
-                ))
-                .await
-            {
-                Ok(()) => true,
-                Err(why) => {
-                    note = format!("Browsing read-only ({why}): only GET and HEAD are let out.\n");
-                    false
-                }
-            },
+                .approve_job(
+                    intent,
+                    "browse",
+                    &host,
+                    &format!("browse {} with clicks or typing", i.url),
+                )
+                .await;
+            note.push_str(&why);
+            ok
         }
     } else {
         false
@@ -1067,6 +1056,7 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
     // Every request the page made becomes citable evidence.
     let gov = run.net.governor();
     let (mut api, mut assets) = (Vec::new(), 0usize);
+    let mut job_writes: Vec<(String, String)> = Vec::new();
     let mut total = 0usize;
     for raw in &res.exchanges {
         let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
@@ -1094,6 +1084,9 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "no response".into())
         );
+        if !is_safe_method(&ex.method) {
+            job_writes.push((ex.method.clone(), ex.url.clone()));
+        }
         let is_asset = ex.method == "GET" && crate::browser::is_static(&ex.url);
         let id = run.ledger.record(ex);
         total += 1;
@@ -1104,6 +1097,8 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
         }
     }
 
+    run.approver
+        .charge_job(intent, "browse", &host, &job_writes);
     let stdout = crate::identities::scrub(&res.stdout, &secrets);
     let mut out = note;
     let Some(page) = crate::browser::parse(&stdout) else {
@@ -1242,12 +1237,14 @@ async fn blind_diff(run: &Run, intent: NodeId, i: BlindDiffInput) -> Result<Stri
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: blind_diff {} {} ({} requests)",
-                i.method.to_ascii_uppercase(),
-                i.url,
-                base_n + repeat * i.variants.len()
-            ))
+            .approve(WriteRequest {
+                intent,
+                tool: "blind_diff",
+                method: &i.method,
+                url: &i.url,
+                host: &host,
+                requests: (base_n + repeat * i.variants.len()) as u32,
+            })
             .await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
@@ -1353,12 +1350,14 @@ async fn compare_identities(
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: {} {} as {}",
-                i.method.to_ascii_uppercase(),
-                i.url,
-                names.join(", ")
-            ))
+            .approve(WriteRequest {
+                intent,
+                tool: "compare_identities",
+                method: &i.method,
+                url: &i.url,
+                host: &host,
+                requests: names.len() as u32,
+            })
             .await?;
     }
 
@@ -1492,12 +1491,14 @@ async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Resul
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: race of {} x {} {}",
-                i.copies,
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
+            .approve(WriteRequest {
+                intent,
+                tool: "race_requests",
+                method: &i.method,
+                url: &i.url,
+                host: &host,
+                requests: i.copies as u32,
+            })
             .await?;
     }
     // One ticket for the burst: it waits out any backoff on the host. The

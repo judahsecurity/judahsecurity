@@ -43,6 +43,8 @@ pub struct RunParams {
     pub retest: Option<crate::retest::RetestFinding>,
     /// Skill packs for specialist workers.
     pub specialists: Arc<crate::specialists::Specialists>,
+    /// Autonomy limits on writes.
+    pub write_limits: crate::run::WriteLimits,
 }
 
 /// Validates the parameters and assembles the run. `out_dir` is created.
@@ -104,7 +106,15 @@ pub async fn build_run(
         }),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         judah,
-        approver: Approver::new(p.writes),
+        approver: {
+            let a = Approver::with_limits(p.writes, p.write_limits);
+            // In service mode `ask` goes to the /agent page.
+            if p.writes == WritePolicy::Ask && events.is_live() {
+                a.with_page(events.clone(), std::time::Duration::from_secs(300))
+            } else {
+                a
+            }
+        },
         cfg: RunConfig {
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
@@ -228,5 +238,6 @@ pub fn retest_params(
         identities,
         retest: Some(finding),
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
+        write_limits: Default::default(),
     })
 }

@@ -241,6 +241,13 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .await?;
     }
 
+    // The write ledger: every governance decision on a state-changing request.
+    let decisions = run.approver.decisions();
+    tokio::fs::write(
+        dir.join("writes.json"),
+        serde_json::to_vec_pretty(&decisions)?,
+    )
+    .await?;
     let signals = run.ledger.signals();
     tokio::fs::write(
         dir.join("signals.json"),
@@ -286,6 +293,38 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.description,
             f.reproduction,
         ));
+    }
+    {
+        let l = run.approver.limits();
+        md.push_str(&format!(
+            "## Writes\n\nPolicy: {}. Limits: {} state-changing requests in all, {} per host, \
+             DELETE {}. Used: {}.\n\n",
+            run.approver.policy().describe(),
+            l.max_writes,
+            l.max_per_host,
+            if l.allow_delete { "allowed" } else { "refused" },
+            run.approver.writes_used(),
+        ));
+        if decisions.is_empty() {
+            md.push_str("No state-changing request was asked for.\n\n");
+        } else {
+            md.push_str("| When | Intent | Tool | Request | Count | Decision | By | Reason |\n|---|---|---|---|---|---|---|---|\n");
+            for d in &decisions {
+                md.push_str(&format!(
+                    "| {} | n{} | {} | {} {} | {} | {} | {} | {} |\n",
+                    d.at.format("%H:%M:%S"),
+                    d.intent,
+                    d.tool,
+                    d.method,
+                    d.url.replace('|', "\\|"),
+                    d.requests,
+                    if d.allowed { "allowed" } else { "refused" },
+                    d.by,
+                    d.reason.replace('|', "\\|"),
+                ));
+            }
+            md.push('\n');
+        }
     }
     md.push_str("## Passive signals\n\n");
     if signals.is_empty() {

@@ -223,6 +223,15 @@ struct RunArgs {
     /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
     #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
     writes: WritePolicy,
+    /// State-changing requests David may send in the whole run.
+    #[arg(long, default_value_t = run::WriteLimits::default().max_writes)]
+    max_writes: u32,
+    /// And to any one host.
+    #[arg(long, default_value_t = run::WriteLimits::default().max_per_host)]
+    max_writes_per_host: u32,
+    /// Allow DELETE requests (refused by default, even with --writes allow).
+    #[arg(long)]
+    allow_delete: bool,
     /// Workers running at the same time.
     #[arg(long, default_value_t = 2)]
     max_workers: usize,
@@ -437,6 +446,11 @@ async fn run(args: RunArgs) -> Result<()> {
             out_dir: out_dir.clone(),
             retest: None,
             specialists: Arc::new(specialists::Specialists::load(args.skills_dir.as_deref())?),
+            write_limits: run::WriteLimits {
+                max_writes: args.max_writes,
+                max_per_host: args.max_writes_per_host,
+                allow_delete: args.allow_delete,
+            },
             sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
             identities: match non_empty(args.identities) {
                 Some(path) => identities::Identities::load_file(std::path::Path::new(&path))

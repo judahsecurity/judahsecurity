@@ -38,7 +38,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 # Events the page renders directly.
-PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "approval_request"}
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
 
@@ -201,8 +201,8 @@ async def start(
     if not host:
         raise DavidError("David needs a target host")
     hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
-    if writes not in ("deny", "allow"):
-        raise DavidError("writes must be 'deny' or 'allow'")
+    if writes not in ("deny", "ask", "allow"):
+        raise DavidError("writes must be 'deny', 'ask' or 'allow'")
     accounts = clean_identities(identities)
 
     run = DavidRun(
@@ -262,7 +262,7 @@ async def _post(path: str, json: Optional[dict] = None) -> bool:
     try:
         async with httpx.AsyncClient(timeout=10) as c:
             r = await c.post(_service_url(path), json=json, headers=_headers())
-        return r.status_code == 202
+        return r.status_code in (200, 202)
     except httpx.HTTPError as exc:
         logger.warning("David service call %s failed: %s", path, exc)
         return False
@@ -272,6 +272,24 @@ async def stop(session_id: str) -> bool:
     if not enabled():
         return False
     return await _post(f"/v1/runs/{session_id}/stop")
+
+
+async def answer_approval(session_id: str, approval_id: str, allow: bool, user_id: int) -> bool:
+    """The page's answer to one of David's write approval requests.
+
+    Only the user who started the run may answer. False when there is no such
+    run, another user answers, or David no longer waits for that approval.
+    """
+    run = _runs.get(session_id)
+    if run is None or run.user_id != user_id:
+        return False
+    if not isinstance(approval_id, str) or not approval_id or len(approval_id) > 32 \
+            or not approval_id.replace("-", "").isalnum():
+        return False
+    return await _post(
+        f"/v1/runs/{session_id}/approvals/{approval_id}",
+        {"allow": bool(allow), "by": f"Judah user {user_id}"},
+    )
 
 
 async def steer(session_id: str, message: str) -> bool:

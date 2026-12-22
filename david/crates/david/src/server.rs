@@ -86,6 +86,7 @@ pub fn app(cfg: ServiceConfig) -> (Router, AppState) {
         .route("/v1/runs/{id}", get(run_status))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/runs/{id}/approvals/{approval}", post(answer_approval))
         .route("/v1/retests", post(retest_finding))
         .with_state(state.clone());
     (router, state)
@@ -161,9 +162,17 @@ pub struct StartRun {
     pub goal: Option<String>,
     /// Who authorized the run, as the backend records it (user and organization).
     pub authorized_by: String,
-    /// "deny" (default) or "allow". "ask" needs a terminal and is refused here.
+    /// "deny" (default), "ask" (each write waits for the /agent page's
+    /// answer) or "allow".
     #[serde(default)]
     pub writes: Option<String>,
+    /// Autonomy limits: writes in the run, writes per host, DELETE allowed.
+    #[serde(default)]
+    pub max_writes: Option<u32>,
+    #[serde(default)]
+    pub max_writes_per_host: Option<u32>,
+    #[serde(default)]
+    pub allow_delete: bool,
     /// "quiet", "balanced" (default) or "aggressive".
     #[serde(default)]
     pub noise: Option<String>,
@@ -198,14 +207,19 @@ async fn start_run(
     }
     let writes = match req.writes.as_deref().map(write_policy) {
         None => WritePolicy::Deny,
-        Some(Some(WritePolicy::Ask)) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "writes=ask needs a terminal; use deny or allow",
-            );
-        }
         Some(Some(w)) => w,
-        Some(None) => return err(StatusCode::BAD_REQUEST, "writes must be deny or allow"),
+        Some(None) => {
+            return err(StatusCode::BAD_REQUEST, "writes must be deny, ask or allow");
+        }
+    };
+    let defaults = crate::run::WriteLimits::default();
+    let write_limits = crate::run::WriteLimits {
+        max_writes: req.max_writes.unwrap_or(defaults.max_writes).min(1_000),
+        max_per_host: req
+            .max_writes_per_host
+            .unwrap_or(defaults.max_per_host)
+            .min(1_000),
+        allow_delete: req.allow_delete,
     };
     let noise = match req.noise.as_deref() {
         None | Some("balanced") => NoiseProfile::Balanced,
@@ -303,6 +317,7 @@ async fn start_run(
         identities,
         retest: None,
         specialists: state.0.cfg.specialists.clone(),
+        write_limits,
     };
     let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
         Ok(r) => r,
@@ -393,6 +408,7 @@ fn launch(state: AppState, run: Arc<Run>, stream: events::Stream) {
             "stopped": run.control.stopping(),
             "findings": run.findings.lock().expect("findings poisoned").len(),
             "requests": run.ledger.len(),
+            "writes": run.approver.writes_used(),
             "token_usage": usage,
             "cost_usd": total,
         }));
@@ -762,4 +778,45 @@ async fn resume_one(
     tracing::info!(run = %run.id, requeued, "service run resumed");
     launch(state.clone(), run, stream);
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalAnswer {
+    pub allow: bool,
+    /// Who answered, as the backend records them.
+    #[serde(default)]
+    pub by: Option<String>,
+}
+
+/// The /agent page's answer to an approval request.
+async fn answer_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, approval)): Path<(String, String)>,
+    Json(a): Json<ApprovalAnswer>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    let Some(run) = find(&state, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    };
+    let by: String =
+        a.by.unwrap_or_else(|| "the operator".into())
+            .chars()
+            .take(120)
+            .collect();
+    if run.approver.answer(&approval, a.allow, &by) {
+        (
+            StatusCode::OK,
+            Json(json!({ "run_id": id, "approval_id": approval, "allow": a.allow })),
+        )
+            .into_response()
+    } else {
+        err(
+            StatusCode::NOT_FOUND,
+            "no approval with that id is waiting (answered, timed out, or never asked)",
+        )
+    }
 }

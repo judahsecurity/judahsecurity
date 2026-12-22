@@ -79,6 +79,8 @@ pub struct SavedParams {
     pub callback: Option<SavedCallback>,
     /// How many times it has been resumed.
     pub resumes: u32,
+    #[serde(default)]
+    pub write_limits: crate::run::WriteLimits,
 }
 
 impl SavedParams {
@@ -104,6 +106,7 @@ impl SavedParams {
             identities: p.identities.names(),
             callback: None,
             resumes: 0,
+            write_limits: p.write_limits,
         }
     }
 }
@@ -304,6 +307,7 @@ pub fn params(
         identities,
         retest: None,
         specialists,
+        write_limits: p.write_limits,
     })
 }
 

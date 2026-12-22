@@ -2214,7 +2214,7 @@ async fn service_refuses_bad_requests() {
             .send()
     };
     let mut b = start_body("ok-id", "app.example.com");
-    b["writes"] = json!("ask");
+    b["writes"] = json!("maybe");
     assert_eq!(post(b).await.unwrap().status(), 400);
     let mut b = start_body("ok-id", "app.example.com");
     b["scope"] = json!(["other.example.com"]);
@@ -3236,6 +3236,7 @@ fn crash_params(id: &str, dir: PathBuf) -> crate::setup::RunParams {
         identities: Default::default(),
         retest: None,
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
+        write_limits: Default::default(),
     }
 }
 
@@ -5231,4 +5232,134 @@ async fn a_broken_sandbox_is_turned_off_for_the_whole_run() {
         !second["tools"].to_string().contains("\"run_command\""),
         "a new worker is not offered it"
     );
+}
+
+// ---------- governance: approvals from the page, write ledger ----------
+
+#[tokio::test]
+async fn service_writes_wait_for_the_pages_approval() {
+    let (backend, seen) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    let post = |id: &str, path: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "POST", "url": format!("https://shop.invalid{path}"), "body": "qty=1" }),
+        ))
+    };
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "cart", "rationale": "", "host": "shop.invalid" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            post("w1", "/cart"),
+            post("w2", "/checkout"),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let mut body = start_body("sess-ask", "shop.invalid");
+    body["writes"] = json!("ask");
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+
+    let answer = |id: String, allow: bool| {
+        let (http, svc) = (http.clone(), svc.clone());
+        async move {
+            http.post(format!("{svc}/v1/runs/sess-ask/approvals/{id}"))
+                .bearer_auth(SERVICE_TOKEN)
+                .json(&json!({ "allow": allow, "by": "Judah user 7" }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let ask = |n: usize| {
+        let seen = seen.clone();
+        async move {
+            for _ in 0..400 {
+                let asks: Vec<Value> = posted_events(&seen)
+                    .into_iter()
+                    .filter(|e| e["type"] == "approval_request")
+                    .collect();
+                if asks.len() >= n {
+                    return asks[n - 1].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("no approval request {n}");
+        }
+    };
+    let first = ask(1).await;
+    assert!(
+        first["what"]
+            .as_str()
+            .unwrap()
+            .contains("http_request POST https://shop.invalid/cart")
+    );
+    // Without the service token, or for an unknown id, nothing is answered.
+    let r = http
+        .post(format!("{svc}/v1/runs/sess-ask/approvals/a1"))
+        .json(&json!({ "allow": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    assert_eq!(answer("a99".into(), true).await, 404);
+    assert_eq!(
+        answer(first["approval_id"].as_str().unwrap().into(), true).await,
+        200
+    );
+    let second = ask(2).await;
+    assert!(second["what"].as_str().unwrap().contains("/checkout"));
+    assert_eq!(
+        answer(second["approval_id"].as_str().unwrap().into(), false).await,
+        200
+    );
+
+    let done = wait_for_event(&seen, "done").await;
+    assert_eq!(done["writes"], 1, "one write allowed, one declined");
+    let declined = requests_of(&mock, "You are a worker")[2].to_string();
+    assert!(declined.contains("declined by Judah user 7"), "{declined}");
+    let dir = std::env::temp_dir()
+        .join(format!("david-svc-{}", std::process::id()))
+        .join("sess-ask");
+    let ledger: Vec<crate::run::Decision> =
+        serde_json::from_slice(&std::fs::read(dir.join("writes.json")).unwrap()).unwrap();
+    let rows: Vec<(String, bool, String)> = ledger
+        .iter()
+        .map(|d| (d.url.clone(), d.allowed, d.by.clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("https://shop.invalid/cart".into(), true, "operator".into()),
+            (
+                "https://shop.invalid/checkout".into(),
+                false,
+                "operator".into()
+            ),
+        ]
+    );
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains("## Writes") && report.contains("declined by Judah user 7"));
 }
