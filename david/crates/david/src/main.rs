@@ -29,6 +29,7 @@ mod sandbox;
 mod scheduler;
 mod server;
 mod setup;
+mod specialists;
 mod tools;
 mod worker;
 

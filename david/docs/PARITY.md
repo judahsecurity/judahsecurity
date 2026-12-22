@@ -60,7 +60,7 @@ Status: **done**, **partial**, or **missing**.
 |---|---|
 | Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
 | Scoped race probe with canaries and readback | missing |
-| Specialists with skill packs and tool allowlists | missing |
+| Specialists with skill packs and tool allowlists | **done**: `specialists.rs`: nine lanes and a generalist, each with its own guidance and tools; the class decides the lane; tools and read-only lanes are enforced in code; `specialist_tests.rs`. Not measured yet: the scorecard run with and without lanes |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 
 ## Platform integration (run from /agent, tied to the organization)

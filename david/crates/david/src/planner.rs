@@ -199,6 +199,8 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     )
     .with_identity(i.identity.as_deref());
 
+    let specialist = crate::specialists::choose(i.specialist, i.vuln_class.as_deref(), &target);
+
     // Borderline cases first, outside the graph lock: the decision model
     // settles what fingerprints and wording cannot.
     if let Some(decider) = &run.decider {
@@ -263,6 +265,7 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
+    g.set_specialist(id, specialist.name);
     let note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);
@@ -272,8 +275,9 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     };
     drop(g);
     run.intent_ready.notify_one();
-    tracing::info!(intent = id, "dispatched: {}{note}", i.title);
-    Ok(format!("queued intent n{id}{note}"))
+    let who = specialist.name;
+    tracing::info!(intent = id, "dispatched to {who}: {}{note}", i.title);
+    Ok(format!("queued intent n{id} for {who}{note}"))
 }
 
 /// Whether `id` names evidence that exists: a request with a response (`r12`)

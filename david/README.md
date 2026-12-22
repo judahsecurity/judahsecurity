@@ -85,6 +85,33 @@ Some real vulnerabilities cannot be confirmed this way: a race, a one-time
 coupon, a missing header, a blind bug that shows only in timing. They are
 reported as unverified with the reason, so a person can judge them.
 
+### Specialists
+
+Each intent goes to a worker with a lane: guidance on how to test it and what
+proves it, and only the tools that serve it.
+
+| Specialist | For | Tools besides the common ones |
+|---|---|---|
+| `recon` (reads only) | hosts, pages, endpoints, technologies | browser, commands |
+| `injection` | SQL, NoSQL, command, template, XXE, deserialization | commands |
+| `server-side` | SSRF, path traversal, file upload | commands |
+| `client-side` | XSS, open redirect, CSRF, CORS, prototype pollution | browser |
+| `access-control` | IDOR, privilege escalation, GraphQL | account comparison, browser |
+| `authentication` | login, tokens, reset and sign-up | account comparison, browser, commands |
+| `business-logic` | races, limits, prices, workflow steps | races, account comparison, browser |
+| `exposure` (reads only) | exposed files, misconfiguration, old versions | browser, commands |
+| `http-protocol` | cache poisoning, smuggling, as leads | commands |
+| `general` | anything else | all |
+
+- The planner names one, or it follows from the vulnerability class. A class
+  the planner states wins over a specialist it does not belong to.
+- The limits are enforced in code. A tool outside the lane is refused, and
+  `recon` and `exposure` send only GET and HEAD even if the run allows writes.
+- A worker that sees something outside its lane records a fact, and the planner
+  sends the right one.
+- The guidance is in `crates/david/src/specialists.rs`. The report shows which
+  specialist took each intent.
+
 ## Safety controls
 
 | Control | What it does |

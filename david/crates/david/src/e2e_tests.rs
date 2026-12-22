@@ -2872,3 +2872,6 @@ mod proof;
 
 #[path = "browser_tests.rs"]
 mod browser;
+
+#[path = "specialist_tests.rs"]
+mod specialist;

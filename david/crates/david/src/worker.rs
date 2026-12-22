@@ -206,11 +206,17 @@ pub async fn run_intent(
             n.target.as_ref().and_then(|t| t.identity.clone()),
         )
     };
+    let specialist = run.specialist(intent);
     let verb = if resumed { "resumed" } else { "started" };
-    tracing::info!(intent, "worker {verb}: {title}");
-    run.control
-        .events
-        .thinking("testing", &format!("Worker n{intent} {verb}: {title}"));
+    tracing::info!(
+        intent,
+        specialist = specialist.name,
+        "worker {verb}: {title}"
+    );
+    run.control.events.thinking(
+        "testing",
+        &format!("Worker n{intent} ({}) {verb}: {title}", specialist.name),
+    );
 
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
@@ -235,19 +241,16 @@ pub async fn run_intent(
         brief
     };
 
-    let system = crate::prompts::worker(&run.prompt_context());
+    let system = crate::prompts::worker(&run.prompt_context(), specialist);
+    let mut tools = worker_tools(
+        run.sandbox.is_some(),
+        run.has_browser(),
+        !run.identities.is_empty(),
+    );
+    tools.retain(|t| specialist.allows(&t.name));
     let mut params = run
         .llm
-        .start(
-            &system,
-            worker_tools(
-                run.sandbox.is_some(),
-                run.has_browser(),
-                !run.identities.is_empty(),
-            ),
-            brief,
-            run.cfg.worker_effort.clone(),
-        )
+        .start(&system, tools, brief, run.cfg.worker_effort.clone())
         .add_beta("context-management-2025-06-27")
         .context_management(
             BetaContextManagementConfig::new().add_edit(
@@ -396,7 +399,18 @@ pub async fn run_intent(
 
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
 /// for another intent to release it.
+///
+/// Every state-changing request passes here, so this is also where a
+/// read-only specialist is stopped.
 async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+    let specialist = run.specialist(intent);
+    if specialist.read_only {
+        return Err(format!(
+            "the {} specialist only reads (GET and HEAD). Record a fact about what should be \
+             tested, so that the planner can send a worker that may change data",
+            specialist.name
+        ));
+    }
     let held = {
         let leases = run.leases.lock().expect("leases poisoned");
         leases.holder(host) == Some(intent)
@@ -511,6 +525,15 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 Err(e) => return (format!("invalid input: {e}"), false, Step::Continue),
             }
         };
+    }
+    let specialist = run.specialist(intent);
+    if !specialist.allows(&call.name) {
+        let why = format!(
+            "{} is not a tool of the {} specialist. Finish what you can without it, and record a \
+             fact so that the planner can send a worker that has it",
+            call.name, specialist.name
+        );
+        return (why, false, Step::Continue);
     }
     match call.name.as_str() {
         "http_request" => {
@@ -752,7 +775,7 @@ async fn browse(run: &Arc<Run>, intent: NodeId, i: BrowseInput) -> Result<String
         i.url,
         i.steps.len()
     );
-    let (allow_writes, note) = sandbox_writes(run, what).await;
+    let (allow_writes, note) = sandbox_writes(run, intent, what).await;
     if allow_writes {
         acquire_mutation_lease(run, intent, &host).await?;
     }
@@ -838,7 +861,10 @@ async fn browse(run: &Arc<Run>, intent: NodeId, i: BrowseInput) -> Result<String
 
 /// Whether a sandbox job may change data. In `ask` mode a "no" lets it run
 /// read-only, with a note that says so.
-async fn sandbox_writes(run: &Run, what: String) -> (bool, String) {
+async fn sandbox_writes(run: &Run, intent: NodeId, what: String) -> (bool, String) {
+    if run.specialist(intent).read_only {
+        return (false, String::new());
+    }
     match run.approver.policy() {
         WritePolicy::Deny => (false, String::new()),
         WritePolicy::Allow => (true, String::new()),
@@ -922,7 +948,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         "worker n{intent}: run_command may send state-changing requests: {}",
         i.command
     );
-    let (allow_writes, note) = sandbox_writes(run, what).await;
+    let (allow_writes, note) = sandbox_writes(run, intent, what).await;
     if allow_writes {
         acquire_mutation_lease(run, intent, &host).await?;
     }

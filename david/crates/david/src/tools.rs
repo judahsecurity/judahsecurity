@@ -287,6 +287,9 @@ pub struct DispatchIntentInput {
     /// Parameter being tested, if one.
     #[serde(default)]
     pub parameter: Option<String>,
+    /// The kind of worker to send. Left out, it follows from vuln_class.
+    #[serde(default)]
+    pub specialist: Option<crate::specialists::Lane>,
     /// The test account the worker should act as, if the intent is about one.
     #[serde(default)]
     pub identity: Option<String>,
