@@ -104,6 +104,7 @@ READONLY_TOOLS = {
     "suggest_capability_chains",
     "analyze_screenshot",  # reads a local screenshot; no target traffic
     "describe_tools",
+    "search_tools",
     # Background tool execution control: reads, waits and cancels only.
     "get_tool_execution",
     "wait_tool_execution",

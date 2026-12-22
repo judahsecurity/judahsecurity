@@ -49,6 +49,16 @@ dc() {
     && grep -Eq '^GHIDRA_SHA256=[0-9a-fA-F]{64}$' .env 2>/dev/null; then
     files+=(-f docker-compose.ghidra.yml)
   fi
+  # Optional local decision model for triage (docker-compose.triage.yml).
+  if [ -f docker-compose.triage.yml ] \
+    && grep -Eqi '^AGENT_TRIAGE_OVERLAY=(1|true|yes)$' .env 2>/dev/null; then
+    files+=(-f docker-compose.triage.yml)
+  fi
+  # Optional world-model sidecar (docker-compose.jepa.yml).
+  if [ -f docker-compose.jepa.yml ] \
+    && grep -Eqi '^AGENT_JEPA_OVERLAY=(1|true|yes)$' .env 2>/dev/null; then
+    files+=(-f docker-compose.jepa.yml)
+  fi
   sudo docker compose "${files[@]}" "$@"
 }
 
@@ -131,15 +141,26 @@ find backups -type f -name 'pre-deploy-*.sql.gz' -mtime +14 -delete
 echo "[4/7] Building images"
 # scanner, scheduler and autonomy-worker share SCANNER_IMAGE; build it once.
 optional_services=()
-if grep -qx ghidra-runner <<<"$(dc config --services)"; then
+# Overlay services started from a pulled image (nothing to build).
+pulled_services=()
+configured_services="$(dc config --services)"
+if grep -qx ghidra-runner <<<"$configured_services"; then
   optional_services+=(ghidra-runner)
   echo "Ghidra overlay enabled"
+fi
+if grep -qx triage <<<"$configured_services"; then
+  pulled_services+=(triage-model-fetch triage)
+  echo "Triage decision-model overlay enabled"
+fi
+if grep -qx jepa <<<"$configured_services"; then
+  optional_services+=(jepa)
+  echo "JEPA world-model overlay enabled"
 fi
 dc build backend scanner intel-refresher severity-worker frontend aegis-oracle probe-egress probe-runner "${optional_services[@]}"
 
 echo "[5/7] Starting services"
 dc stop autonomy-worker
-dc up -d probe-egress probe-runner oast-worker backend scanner scheduler intel-refresher severity-worker frontend aegis-oracle neo4j nginx "${optional_services[@]}"
+dc up -d probe-egress probe-runner oast-worker backend scanner scheduler intel-refresher severity-worker frontend aegis-oracle neo4j nginx "${optional_services[@]}" "${pulled_services[@]}"
 # Re-resolve backend and frontend service names after Compose recreates them.
 dc restart nginx
 

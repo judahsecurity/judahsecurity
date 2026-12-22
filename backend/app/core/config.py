@@ -554,6 +554,23 @@ class Settings(BaseSettings):
     # Default "index": the planner reads a tool's full docs only when it picks
     # it (production default). Set "full" to restore the old prompt.
     AGENT_TOOL_DOCS_MODE: str = "index"
+    # Tool RAG (tool_rag.py, ARTEX toolrag.go): with a value above 0, only the
+    # core tools, tools already used and this many tools most relevant to the
+    # objective and latest steps keep an index line; the rest are listed by
+    # name (search_tools / describe_tools still reach every tool). 0 = off.
+    AGENT_TOOL_RAG_TOP_K: int = 0
+    # World-model sidecar (jepa.py, jepa_sidecar/, docker-compose.jepa.yml;
+    # ARTEX docs/jepa.md). off | shadow: shadow scores recorded exchanges and
+    # keeps calibration only; nothing the agent does changes. "active" is not
+    # implemented and is treated as shadow. Off by default, as in ARTEX.
+    AGENT_JEPA_MODE: str = "off"
+    # Append secret-free (context, target) exchange pairs to the training
+    # archive under AGENT_JEPA_ARCHIVE_DIR (empty = ~/.aegis/jepa-archive).
+    AGENT_JEPA_RECORD: bool = False
+    AGENT_JEPA_ARCHIVE_DIR: str = ""
+    AGENT_JEPA_URL: str = ""
+    AGENT_JEPA_TOKEN: str = ""
+    AGENT_JEPA_TIMEOUT_S: float = 2.0
     # Planner decisions through the provider's native tool calling (a forced
     # submit_decision call validated against the decision schema) instead of
     # pulling a JSON object out of free text. Providers that do not support

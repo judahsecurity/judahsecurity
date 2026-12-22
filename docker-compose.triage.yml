@@ -1,0 +1,106 @@
+# Optional local decision model for Prowl's closed-list triage
+# (backend/app/services/agent/decision_triage.py). ARTEX runs the same idea as a
+# llama.cpp "decision model" profile (agent/triage.go).
+#
+# With this overlay the backend's AGENT_DECISION_TRIAGE=auto becomes "enforce":
+# a confident "duplicate of finding N" answer (logprob confidence at least
+# AGENT_TRIAGE_MIN_CONFIDENCE) stops a duplicate filing once. Without it,
+# triage stays in shadow mode on the org's cheapest cloud model.
+#
+# Enable by adding this overlay to every compose command, or set
+# AGENT_TRIAGE_OVERLAY=true in .env and scripts/push-to-ec2.sh adds it:
+#   docker compose -f docker-compose.yml -f docker-compose.triage.yml up -d
+#
+# The model is a small instruct GGUF (default Qwen2.5 3B, Q4_K_M, ~2 GB) that
+# the one-shot triage-model-fetch service downloads into the triage-models
+# volume the first time. Set TRIAGE_MODEL_SHA256 to pin the file. The server
+# itself runs on an internal network: no internet egress, no host port, only
+# the backend and autonomy worker can reach it.
+services:
+  backend:
+    environment:
+      - AGENT_TRIAGE_BASE_URL=${AGENT_TRIAGE_BASE_URL:-http://triage:8080/v1}
+      - AGENT_TRIAGE_MODEL=${AGENT_TRIAGE_MODEL:-triage}
+    networks:
+      - asm_network
+      - triage-internal
+
+  autonomy-worker:
+    environment:
+      - AGENT_TRIAGE_BASE_URL=${AGENT_TRIAGE_BASE_URL:-http://triage:8080/v1}
+      - AGENT_TRIAGE_MODEL=${AGENT_TRIAGE_MODEL:-triage}
+    networks:
+      - asm_network
+      - triage-internal
+
+  # Downloads the model once (skips when the file is already there), then exits.
+  triage-model-fetch:
+    image: curlimages/curl:8.11.1
+    user: "0:0"
+    restart: "no"
+    environment:
+      - TRIAGE_MODEL_URL=${TRIAGE_MODEL_URL:-https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf}
+      - TRIAGE_MODEL_SHA256=${TRIAGE_MODEL_SHA256:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        f=/models/triage.gguf
+        if [ ! -s "$$f" ]; then
+          curl -fL --retry 3 -o "$$f.part" "$$TRIAGE_MODEL_URL"
+          mv "$$f.part" "$$f"
+        fi
+        if [ -n "$$TRIAGE_MODEL_SHA256" ]; then
+          echo "$$TRIAGE_MODEL_SHA256  $$f" | sha256sum -c -
+        fi
+    volumes:
+      - triage-models:/models
+    networks:
+      - asm_network
+
+  triage:
+    image: ${TRIAGE_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    restart: unless-stopped
+    depends_on:
+      triage-model-fetch:
+        condition: service_completed_successfully
+    command:
+      - "-m"
+      - "/models/triage.gguf"
+      - "--alias"
+      - "triage"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-c"
+      - "${TRIAGE_CONTEXT:-4096}"
+      - "--parallel"
+      - "${TRIAGE_PARALLEL:-2}"
+      - "--threads"
+      - "${TRIAGE_THREADS:-4}"
+    volumes:
+      - triage-models:/models:ro
+    networks:
+      - triage-internal
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${TRIAGE_MEM_LIMIT:-4g}
+    cpus: ${TRIAGE_CPUS:-2.0}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+networks:
+  triage-internal:
+    internal: true
+
+volumes:
+  triage-models:
