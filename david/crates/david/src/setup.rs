@@ -66,6 +66,7 @@ pub async fn build_run(
         );
     }
     tokio::fs::create_dir_all(&p.out_dir).await?;
+    let saved = crate::checkpoint::SavedParams::from_params(&p);
 
     let goal = p.goal.filter(|g| !g.trim().is_empty()).unwrap_or_else(|| {
         format!("Find and prove exploitable vulnerabilities on {target} and the rest of the scope.")
@@ -113,6 +114,8 @@ pub async fn build_run(
             out_dir: p.out_dir,
         },
         control: Control::with_events(events),
+        planner_rounds: std::sync::atomic::AtomicU32::new(0),
+        saved: Mutex::new(saved),
         scope,
     }))
 }

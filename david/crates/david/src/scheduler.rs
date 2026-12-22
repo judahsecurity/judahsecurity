@@ -50,6 +50,14 @@ impl Scheduler {
         }
     }
 
+    /// Carries on a resumed run: its rounds so far count toward the limit,
+    /// and a run whose goal was already proved does not plan again.
+    pub fn resumed(mut self, rounds_done: u32, concluded: bool) -> Self {
+        self.rounds = rounds_done;
+        self.concluded = concluded;
+        self
+    }
+
     pub fn rounds(&self) -> u32 {
         self.rounds
     }

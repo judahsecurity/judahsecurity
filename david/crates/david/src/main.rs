@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod checkpoint;
 mod decide;
 #[cfg(test)]
 mod e2e_tests;
@@ -52,6 +53,9 @@ struct Cli {
 enum Command {
     /// Run an engagement against one target.
     Run(Box<RunArgs>),
+    /// Carry on a run that stopped before it finished (a crash, a restart,
+    /// Ctrl-C), from the checkpoint in its directory.
+    Resume(Box<ResumeArgs>),
     /// Retest one finding: still reproducible, fixed, or cannot confirm.
     /// Prints the verdict as JSON.
     Retest(Box<RetestArgs>),
@@ -65,6 +69,33 @@ enum Command {
         exclude: Vec<String>,
         hosts: Vec<String>,
     },
+}
+
+#[derive(Parser)]
+struct ResumeArgs {
+    /// The run's directory (it holds checkpoint.json).
+    dir: PathBuf,
+    /// The same test accounts the run had: their sessions are never saved.
+    #[arg(long, env = "DAVID_IDENTITIES")]
+    identities: Option<String>,
+    #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
+    model: String,
+    #[arg(long, env = "DAVID_LLM_CONFIG")]
+    llm_config: Option<String>,
+    #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
+    decision_model: String,
+    #[arg(long)]
+    no_decision_model: bool,
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
+    #[arg(long, env = "JUDAH_API_URL")]
+    judah_url: Option<String>,
+    #[arg(long, env = "JUDAH_API_KEY", hide_env_values = true)]
+    judah_key: Option<String>,
+    #[arg(long, env = "DAVID_AGENT_ID", default_value = "david")]
+    agent_id: String,
 }
 
 #[derive(Parser)]
@@ -252,6 +283,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run(args) => run(*args).await,
+        Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => {
             let a = *args;
             let finding: retest::RetestFinding = serde_json::from_str(
@@ -397,6 +429,56 @@ async fn run(args: RunArgs) -> Result<()> {
     )
     .await?;
 
+    drive(run, out_dir).await
+}
+
+/// Resumes a run from its checkpoint and drives it to the end.
+async fn resume(args: ResumeArgs) -> Result<()> {
+    let cp = checkpoint::load(&args.dir)?;
+    if cp.state != checkpoint::State::Running {
+        anyhow::bail!(
+            "{} is {:?}: only an unfinished run can be resumed",
+            args.dir.display(),
+            cp.state
+        );
+    }
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let identities = match non_empty(args.identities) {
+        Some(path) => identities::Identities::load_file(std::path::Path::new(&path))
+            .with_context(|| format!("loading identities from {path}"))?,
+        None => identities::Identities::default(),
+    };
+    let params = checkpoint::params(
+        &cp,
+        args.dir.clone(),
+        sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        identities,
+    )?;
+    let judah = JudahClient::new(JudahConfig {
+        base_url: non_empty(args.judah_url),
+        api_key: non_empty(args.judah_key),
+        agent_id: args.agent_id,
+        sink: Some(args.dir.join("reported.jsonl")),
+    })?;
+    let llm = match non_empty(args.llm_config) {
+        Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
+        None => Llm::from_env(args.model)?,
+    };
+    let decider = (!args.no_decision_model).then(|| Decider::new(args.decision_model));
+    let run = setup::build_run(params, llm, decider, judah, events::Events::none()).await?;
+    let requeued = checkpoint::apply(&run, cp);
+    tracing::info!(
+        run = %run.id,
+        requests = run.ledger.len(),
+        findings = run.findings.lock().expect("findings poisoned").len(),
+        requeued,
+        "resuming from the checkpoint"
+    );
+    drive(run, args.dir).await
+}
+
+/// Runs the engagement to the end, reporting and writing artifacts.
+async fn drive(run: Arc<run::Run>, out_dir: PathBuf) -> Result<()> {
     tracing::info!(
         run = %run.id,
         target = %run.target,
@@ -424,6 +506,11 @@ async fn run(args: RunArgs) -> Result<()> {
         _ = tokio::signal::ctrl_c() => {
             tracing::warn!("interrupted; reporting what was found so far");
             engine::flush(&run).await;
+            checkpoint::save(&run, checkpoint::State::Running).await;
+            tracing::warn!(
+                "to carry on later: david resume {}",
+                out_dir.display()
+            );
             Ok(())
         }
     };

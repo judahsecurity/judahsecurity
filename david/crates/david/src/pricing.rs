@@ -59,7 +59,7 @@ pub fn weight(model: &str, main: &str) -> f64 {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 pub struct Usage {
     pub calls: u64,
     pub input: u64,

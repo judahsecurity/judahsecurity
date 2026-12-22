@@ -65,6 +65,16 @@ impl TrafficLedger {
         id
     }
 
+    /// Replaces the contents with exchanges saved by an earlier process,
+    /// keeping their ids. New exchanges continue the numbering.
+    pub fn restore(&self, exchanges: Vec<Exchange>) {
+        let mut v = self.inner.lock().expect("ledger poisoned");
+        *v = exchanges;
+        for (i, e) in v.iter_mut().enumerate() {
+            e.id = format!("r{}", i + 1);
+        }
+    }
+
     pub fn get(&self, id: &str) -> Option<Exchange> {
         let v = self.inner.lock().expect("ledger poisoned");
         v.iter().find(|e| e.id == id).cloned()

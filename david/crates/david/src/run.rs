@@ -152,6 +152,10 @@ pub struct Run {
     pub cfg: RunConfig,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
+    /// Planner rounds run so far, across restarts.
+    pub planner_rounds: std::sync::atomic::AtomicU32,
+    /// What a checkpoint needs to rebuild this run.
+    pub saved: Mutex<crate::checkpoint::SavedParams>,
 }
 
 pub struct RetestContext {

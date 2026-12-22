@@ -42,7 +42,7 @@ Status: **done**, **partial**, or **missing**.
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
 | Constant-response detection | Wasted turns | missing |
 | Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
-| Resume a worker's transcript; operator steering | Lost work, slow correction | missing |
+| Resume a worker's transcript; operator steering | Lost work, slow correction | partial: steering done; runs resume after a restart from a checkpoint (`david resume`, and the service on start), but an interrupted intent starts over rather than continuing its transcript |
 
 ## Network and evidence
 
@@ -68,7 +68,7 @@ Status: **done**, **partial**, or **missing**.
 | Feature | Status |
 |---|---|
 | Launch from the /agent page, stream events over its WebSocket | **done**: `david serve` + backend bridge (`david_bridge.py`, `routes/david.py`); David option, target and write toggle on the page; thinking, tool calls, cost, steering and the final answer stream to the page; stop and steer reach the run |
-| Sessions and findings stored against the user's organization | **done**: the session is an `AgentConversation` (mode `david`) for the user's organization; findings are ingested under the session's organization, never one David names. Run state itself is not resumable after a restart |
+| Sessions and findings stored against the user's organization | **done**: the session is an `AgentConversation` (mode `david`) for the user's organization; findings are ingested under the session's organization, never one David names. Runs resume after David restarts; runs with test accounts are not resumed by the service, since sessions are never saved |
 | Tool execution through `probe-runner` / `probe-egress` | **done**: `run_command` (sqlmap, ffuf, nmap -sT, curl, python3...) with exact scope rules the relay enforces, write policy, refused flags, per-worker workspaces, and every exchange recorded as evidence |
 | Traffic through Caido | missing |
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |

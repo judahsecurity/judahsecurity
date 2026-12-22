@@ -175,6 +175,32 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Resume after a restart
+
+After every finished intent and planner round, David saves the run to
+`checkpoint.json` in its directory: the graph, all recorded traffic, the
+findings (and any not yet reported), budget and planner rounds used, operator
+notes and costs. The file is written atomically and readable by its owner
+only; on shutdown (Ctrl-C or SIGTERM) every active run is saved first.
+
+- **Service.** On start, `david serve` resumes every unfinished run under
+  its run directory (`./data/david-runs` in compose, a volume), reporting to
+  the same page with the same callback token. The page sees "Resumed after a
+  restart". If the backend has also restarted, it rejects the run's events
+  and David stops it.
+- **CLI.** `david resume david-runs/<run>` carries on a run that crashed or
+  was interrupted with Ctrl-C.
+- **What restarts.** An intent that was running is queued again and starts
+  over with everything the graph knows; requests it made after the last
+  checkpoint are made again. Findings already reported are not reported
+  again, and request ids continue from where they were.
+- **Never saved: test accounts' sessions.** Only account names are kept. The
+  CLI needs `--identities` with the same accounts; the service cannot be given
+  them again, so it marks such a run abandoned and tells the page to start
+  it again.
+- A run is resumed at most 3 times, so a run that crashes David cannot
+  crash it forever.
+
 ## Retest mode
 
 A retest answers one question about a known finding: is it still there,
@@ -234,6 +260,8 @@ sent).
   always refused in service mode, and `ask` is not a write policy there.
 - If the backend stops accepting a run's events (it restarted, or the
   session is gone), David stops the run.
+- If David itself restarts (a crash, a deploy, `docker stop`), it resumes
+  its unfinished runs when it starts; see below.
 
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
 $DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/stop`,
@@ -296,8 +324,7 @@ platform features. In short:
 
 - Browser capture for authenticated targets, and logging accounts in from a
   username and password (today an account is given as session material).
-- Resuming a run after a restart, and David runs in the /agent page's ledger,
-  attack-graph and replay panels.
+- David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.
 
 ## Provenance

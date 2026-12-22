@@ -11,6 +11,7 @@ use david_core::{ExplorationGraph, IntentStatus, Severity, Verification};
 use tokio::io::AsyncWriteExt;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::checkpoint;
 use crate::planner::RoundResult;
 use crate::run::Run;
 use crate::scheduler::{Idle, Scheduler};
@@ -28,7 +29,16 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         run.cfg.planner_debounce,
         run.cfg.max_planner_rounds,
         Instant::now(),
+    )
+    .resumed(
+        run.planner_rounds.load(std::sync::atomic::Ordering::SeqCst),
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .goal_proved
+            .is_some(),
     );
+    checkpoint::save(&run, checkpoint::State::Running).await;
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
 
@@ -97,9 +107,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 flush(&run).await;
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
+                checkpoint::save(&run, checkpoint::State::Running).await;
             }
             res = async { planner.as_mut().expect("guarded").await }, if planner.is_some() => {
                 planner = None;
+                run.planner_rounds.store(sched.rounds(), std::sync::atomic::Ordering::SeqCst);
                 match res {
                     Ok(Ok(r)) => {
                         tracing::info!(round = sched.rounds(), dispatched = r.dispatched, proved = r.proved, "planner round done");
@@ -114,6 +126,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                         sched.planner_finished(false, false);
                     }
                 }
+                checkpoint::save(&run, checkpoint::State::Running).await;
             }
             // The planner queued an intent mid-round: claim it now.
             _ = run.intent_ready.notified() => {}
@@ -147,6 +160,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
     }
     flush(&run).await;
+    checkpoint::save(&run, checkpoint::State::Finished).await;
     Ok(())
 }
 

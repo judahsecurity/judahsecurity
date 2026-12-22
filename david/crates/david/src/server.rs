@@ -62,7 +62,13 @@ struct Inner {
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
+#[cfg(test)]
 pub fn router(cfg: ServiceConfig) -> Router {
+    app(cfg).0
+}
+
+/// The service's routes and its state, for resuming runs and shutting down.
+pub fn app(cfg: ServiceConfig) -> (Router, AppState) {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -72,26 +78,30 @@ pub fn router(cfg: ServiceConfig) -> Router {
         http,
         runs: Mutex::new(HashMap::new()),
     }));
-    Router::new()
+    let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/runs", post(start_run))
         .route("/v1/runs/{id}", get(run_status))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
         .route("/v1/retests", post(retest_finding))
-        .with_state(state)
+        .with_state(state.clone());
+    (router, state)
 }
 
 pub async fn serve(listen: SocketAddr, cfg: ServiceConfig) -> Result<()> {
     if cfg.token.len() < 24 {
         anyhow::bail!("the service token must be at least 24 characters");
     }
-    let app = router(cfg);
+    let (app, state) = app(cfg);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("David service listening on {listen}");
+    resume_interrupted(&state).await;
+    let on_shutdown = state.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            save_all(&on_shutdown).await;
         })
         .await?;
     Ok(())
@@ -254,12 +264,13 @@ async fn start_run(
         Ok(j) => j,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    let callback_url = format!(
+        "{}/api/v1/agent/david/callback/{}",
+        state.0.cfg.callback_base.trim_end_matches('/'),
+        req.run_id
+    );
     let callback = Callback {
-        url: format!(
-            "{}/api/v1/agent/david/callback/{}",
-            state.0.cfg.callback_base.trim_end_matches('/'),
-            req.run_id
-        ),
+        url: callback_url.clone(),
         token: req.callback_token.clone(),
     };
     let stream = events::start(callback, state.0.http.clone());
@@ -308,9 +319,25 @@ async fn start_run(
         }
         runs.insert(req.run_id.clone(), run.clone());
     }
+    run.saved.lock().expect("saved poisoned").callback = Some(crate::checkpoint::SavedCallback {
+        url: callback_url.clone(),
+        token: req.callback_token.clone(),
+    });
     tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, "service run started");
 
-    let st = state.clone();
+    launch(state, run, stream);
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "run_id": req.run_id, "status": "started" })),
+    )
+        .into_response()
+}
+
+/// Drives a service run to the end: stops it if the backend rejects its
+/// events, writes its artifacts, sends `done`, and forgets it.
+fn launch(state: AppState, run: Arc<Run>, stream: events::Stream) {
+    let st = state;
     tokio::spawn(async move {
         // A backend that no longer accepts this run's events stops it.
         let watcher = {
@@ -370,12 +397,6 @@ async fn start_run(
         st.0.runs.lock().expect("runs poisoned").remove(&run.id);
         tracing::info!(run = %run.id, "service run finished");
     });
-
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({ "run_id": req.run_id, "status": "started" })),
-    )
-        .into_response()
 }
 
 fn find(state: &AppState, id: &str) -> Option<Arc<Run>> {
@@ -588,4 +609,153 @@ async fn retest_finding(
         Json(crate::retest::to_validation(finding, &outcome, &run)),
     )
         .into_response()
+}
+
+/// Ctrl-C, or SIGTERM (what `docker stop` sends).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Saves every active run as unfinished, so the next start resumes it.
+pub async fn save_all(state: &AppState) {
+    let runs: Vec<Arc<Run>> = state
+        .0
+        .runs
+        .lock()
+        .expect("runs poisoned")
+        .values()
+        .cloned()
+        .collect();
+    for run in runs {
+        crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
+        tracing::info!(run = %run.id, "saved for resuming after the restart");
+    }
+}
+
+/// Resumes the runs a previous process left unfinished. Returns their ids.
+/// A run that cannot be resumed is marked abandoned, and its page is told.
+pub async fn resume_interrupted(state: &AppState) -> Vec<String> {
+    let mut resumed = Vec::new();
+    for (dir, loaded) in crate::checkpoint::unfinished(&state.0.cfg.out_root) {
+        let cp = match loaded {
+            Ok(cp) => cp,
+            Err(e) => {
+                tracing::error!("cannot read the checkpoint in {}: {e:#}", dir.display());
+                continue;
+            }
+        };
+        let Some(cb) = cp.params.callback.clone() else {
+            // Not a service run (a CLI run under the same directory).
+            continue;
+        };
+        let id = cp.params.id.clone();
+        if state
+            .0
+            .runs
+            .lock()
+            .expect("runs poisoned")
+            .contains_key(&id)
+        {
+            continue;
+        }
+        match resume_one(state, &dir, cp.clone(), &cb).await {
+            Ok(()) => resumed.push(id),
+            Err(why) => {
+                tracing::warn!(run = %id, "not resuming: {why:#}");
+                let stream = events::start(
+                    Callback {
+                        url: cb.url.clone(),
+                        token: cb.token.clone(),
+                    },
+                    state.0.http.clone(),
+                );
+                let msg = format!("David restarted and could not resume this run: {why:#}");
+                stream.events.thinking("planning", &msg);
+                stream.events.emit(json!({
+                    "type": "done",
+                    "answer": format!("**Interrupted.** {msg}. Start the run again."),
+                    "task_complete": false,
+                    "stopped": true,
+                    "findings": cp.findings.len(),
+                    "requests": cp.exchanges.len(),
+                }));
+                stream.finish().await;
+                crate::checkpoint::abandon(&dir, cp).await;
+            }
+        }
+    }
+    resumed
+}
+
+async fn resume_one(
+    state: &AppState,
+    dir: &std::path::Path,
+    cp: crate::checkpoint::Checkpoint,
+    cb: &crate::checkpoint::SavedCallback,
+) -> Result<()> {
+    if !cp.params.identities.is_empty() {
+        anyhow::bail!(
+            "it used test accounts ({}), and their sessions are never saved",
+            cp.params.identities.join(", ")
+        );
+    }
+    let params = crate::checkpoint::params(
+        &cp,
+        dir.to_path_buf(),
+        state.0.cfg.sandbox.clone(),
+        crate::identities::Identities::default(),
+    )?;
+    let llm = (state.0.cfg.llm)().map_err(|e| anyhow::anyhow!("model client: {e:#}"))?;
+    let decider = state.0.cfg.decision_model.clone().map(Decider::new);
+    let judah = JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "david-service".into(),
+        sink: Some(dir.join("reported.jsonl")),
+    })?;
+    let stream = events::start(
+        Callback {
+            url: cb.url.clone(),
+            token: cb.token.clone(),
+        },
+        state.0.http.clone(),
+    );
+    let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
+        Ok(r) => r,
+        Err(e) => {
+            stream.finish().await;
+            return Err(e);
+        }
+    };
+    let requeued = crate::checkpoint::apply(&run, cp);
+    run.control.events.thinking(
+        "planning",
+        &format!(
+            "Resumed after a restart: {} requests and {} findings kept, {requeued} interrupted \
+             intent(s) queued again.",
+            run.ledger.len(),
+            run.findings.lock().expect("findings poisoned").len()
+        ),
+    );
+    state
+        .0
+        .runs
+        .lock()
+        .expect("runs poisoned")
+        .insert(run.id.clone(), run.clone());
+    tracing::info!(run = %run.id, requeued, "service run resumed");
+    launch(state.clone(), run, stream);
+    Ok(())
 }

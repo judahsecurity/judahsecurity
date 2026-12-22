@@ -278,6 +278,8 @@ fn make_run(s: Setup) -> Arc<Run> {
             worker_effort: effort_from_str("medium").unwrap(),
             out_dir: s.out_dir,
         },
+        planner_rounds: Default::default(),
+        saved: Mutex::new(Default::default()),
         scope,
     })
 }
@@ -3194,4 +3196,483 @@ async fn retest_fixed_needs_two_distinct_clean_requests() {
         v["confidence"], "medium",
         "a retester's fix is weaker than a replay's"
     );
+}
+
+// ---------- resume after restart ----------
+
+fn crash_params(id: &str, dir: PathBuf) -> crate::setup::RunParams {
+    crate::setup::RunParams {
+        id: id.into(),
+        target: "127.0.0.1".into(),
+        scope: vec!["127.0.0.1".into()],
+        exclude: vec![],
+        authorized_by: "unit test".into(),
+        goal: Some("Find SQL injection".into()),
+        writes: WritePolicy::Deny,
+        noise: crate::governor::NoiseProfile::Aggressive,
+        allow_internal: true,
+        max_workers: 2,
+        max_planner_rounds: 5,
+        planner_debounce: Duration::from_millis(10),
+        lease_wait: Duration::from_millis(50),
+        get_cache_ttl: Duration::from_secs(0),
+        planner_effort: effort_from_str("high").unwrap(),
+        worker_effort: effort_from_str("medium").unwrap(),
+        limits: BudgetLimits::default(),
+        out_dir: dir,
+        sandbox: None,
+        identities: Default::default(),
+        retest: None,
+    }
+}
+
+async fn build(params: crate::setup::RunParams, mock: &MockHttpClient) -> Arc<Run> {
+    let sink = params.out_dir.join("reported.jsonl");
+    let llm = Llm::new(
+        "claude-opus-5-5",
+        vec![Profile::new("t", real_timer_client(mock), None)],
+    )
+    .unwrap();
+    let judah = JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "t".into(),
+        sink: Some(sink),
+    })
+    .unwrap();
+    crate::setup::build_run(params, llm, None, judah, crate::events::Events::none())
+        .await
+        .unwrap()
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("david-{name}-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn held(body: Value) -> Reply {
+    Reply {
+        body,
+        signal: None,
+        // Never signalled: the reply never comes, like a process that died.
+        wait_for: Some(Arc::new(Notify::new())),
+    }
+}
+
+/// A run dies with one intent finished (a finding reported) and one in
+/// flight. Resumed from its checkpoint, it keeps the traffic, the finding,
+/// the budget and the planner's rounds, queues the interrupted intent again,
+/// and does not report the finding twice.
+#[tokio::test]
+async fn resume_carries_on_after_a_crash() {
+    let (url, _) = serve(|path| {
+        if path.contains("%27") || path.contains('\'') {
+            (
+                500,
+                "text/plain",
+                "You have an error in your SQL syntax".into(),
+            )
+        } else {
+            (200, "text/plain", "ok".into())
+        }
+    })
+    .await;
+    let dir = temp_dir("crash");
+    let dispatch = |id: &str, title: &str, endpoint: &str| {
+        reply(tool_use(
+            id,
+            "dispatch_intent",
+            json!({ "from_node": 0, "title": title, "rationale": "", "host": "127.0.0.1",
+                    "vuln_class": "sqli", "endpoint": endpoint }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    dispatch("p1", "SQLi in item", "/item"),
+                    dispatch("p2", "SQLi in search", "/search"),
+                    reply(end_turn("p3", "two intents out")),
+                    held(end_turn("p4", "never")),
+                ],
+            ),
+            (
+                "Your intent [n1]",
+                vec![
+                    reply(tool_use(
+                        "a1",
+                        "http_request",
+                        json!({ "method": "GET", "url": format!("{url}/item?id=1%27") }),
+                    )),
+                    reply(tool_use(
+                        "a2",
+                        "record_finding",
+                        json!({
+                            "title": "SQL injection in item id", "severity": "high",
+                            "vuln_type": "sqli", "host": "127.0.0.1",
+                            "url": format!("{url}/item?id=1"), "description": "error",
+                            "reproduction": "quote", "request_ids": ["r1"],
+                            "quotes": ["error in your SQL syntax"]
+                        }),
+                    )),
+                    reply(tool_use(
+                        "a3",
+                        "finish_intent",
+                        json!({ "summary": "found it", "status": "done" }),
+                    )),
+                ],
+            ),
+            ("Your intent [n2]", vec![held(end_turn("b1", "never"))]),
+        ],
+    );
+    let run = build(crash_params("crash-1", dir.clone()), &mock).await;
+    let engine = tokio::spawn(crate::engine::execute(run.clone()));
+
+    // Wait for the checkpoint written after n1 finished, then "crash".
+    let mut cp = None;
+    for _ in 0..400 {
+        if let Ok(c) = crate::checkpoint::load(&dir)
+            && c.findings.len() == 1
+            && c.planner_rounds == 1
+            && c.graph.nodes[1].status == Some(IntentStatus::Done)
+        {
+            cp = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    engine.abort();
+    let cp = cp.expect("no checkpoint after the first intent finished");
+    assert_eq!(cp.state, crate::checkpoint::State::Running);
+    assert_eq!(cp.graph.nodes[2].status, Some(IntentStatus::Running));
+    assert_eq!(cp.exchanges.len(), 1);
+    assert!(
+        cp.outbox.is_empty(),
+        "the finding was reported before the checkpoint"
+    );
+    assert!(cp.tokens_used > 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(crate::checkpoint::path(&dir))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "the checkpoint is readable by its owner only"
+        );
+    }
+    let reported = || {
+        std::fs::read_to_string(dir.join("reported.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    assert_eq!(reported(), 1);
+
+    // A new process.
+    let mock2 = MockHttpClient::new();
+    script_routes(
+        &mock2,
+        vec![
+            (
+                "You are the planner",
+                vec![reply(tool_use(
+                    "q1",
+                    "prove_goal",
+                    json!({ "summary": "SQLi proved" }),
+                ))],
+            ),
+            (
+                "Your intent [n2]",
+                vec![
+                    reply(tool_use(
+                        "c1",
+                        "http_request",
+                        json!({ "method": "GET", "url": format!("{url}/search?q=x") }),
+                    )),
+                    reply(tool_use(
+                        "c2",
+                        "finish_intent",
+                        json!({ "summary": "nothing here", "status": "done" }),
+                    )),
+                ],
+            ),
+        ],
+    );
+    let tokens_before = cp.tokens_used;
+    let params = crate::checkpoint::params(&cp, dir.clone(), None, Default::default()).unwrap();
+    let run2 = build(params, &mock2).await;
+    assert_eq!(crate::checkpoint::apply(&run2, cp), 1, "n2 is queued again");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        crate::engine::execute(run2.clone()),
+    )
+    .await
+    .expect("the resumed run did not finish")
+    .unwrap();
+    assert_eq!(mock2.remaining(), 0);
+
+    // The new request continues the numbering; old evidence is still there.
+    assert_eq!(run2.ledger.len(), 2);
+    assert!(
+        run2.ledger
+            .get("r1")
+            .unwrap()
+            .response_body
+            .contains("SQL syntax")
+    );
+    assert!(run2.ledger.get("r2").unwrap().url.contains("/search"));
+    let tool_result = requests_of(&mock2, "You are a worker")[1].to_string();
+    assert!(tool_result.contains("r2"), "{tool_result}");
+    // The worker started over with the interrupted note; the planner continued its count.
+    let brief = requests_of(&mock2, "You are a worker")[0].to_string();
+    assert!(brief.contains("Your intent [n2]"));
+    let plan = requests_of(&mock2, "You are the planner")[0].to_string();
+    assert!(plan.contains("Planner round 2"), "{plan}");
+    assert!(run2.budget.tokens_used() > tokens_before);
+    assert_eq!(run2.findings.lock().unwrap().len(), 1);
+    assert_eq!(reported(), 1, "the finding was not reported again");
+    let done = crate::checkpoint::load(&dir).unwrap();
+    assert_eq!(done.state, crate::checkpoint::State::Finished);
+    assert_eq!(done.params.resumes, 1);
+    assert_eq!(done.graph.goal_proved.as_deref(), Some("SQLi proved"));
+}
+
+/// Sessions are never saved, so a run with test accounts resumes only with
+/// the same accounts given again; and a run is not resumed forever.
+#[tokio::test]
+async fn resume_needs_the_same_accounts_and_has_a_limit() {
+    let dir = temp_dir("refuse");
+    let mut p = crash_params("refuse-1", dir.clone());
+    p.identities = crate::identities::Identities::from_specs(
+        vec![crate::identities::IdentitySpec {
+            name: "alice".into(),
+            headers: [(
+                "Authorization".to_string(),
+                "Bearer alice-secret-0001".to_string(),
+            )]
+            .into(),
+            cookies: Default::default(),
+            notes: String::new(),
+            markers: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    let run = build(p, &MockHttpClient::new()).await;
+    crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
+    let text = std::fs::read_to_string(crate::checkpoint::path(&dir)).unwrap();
+    assert!(
+        !text.contains("alice-secret-0001"),
+        "sessions are never saved"
+    );
+    let cp = crate::checkpoint::load(&dir).unwrap();
+    assert_eq!(cp.params.identities, vec!["alice".to_string()]);
+
+    let e = crate::checkpoint::params(&cp, dir.clone(), None, Default::default())
+        .err()
+        .expect("refused");
+    assert!(
+        e.to_string().contains("give the same accounts again"),
+        "{e}"
+    );
+    let alice = crate::identities::Identities::from_specs(
+        vec![crate::identities::IdentitySpec {
+            name: "alice".into(),
+            headers: [(
+                "Authorization".to_string(),
+                "Bearer alice-new-0002".to_string(),
+            )]
+            .into(),
+            cookies: Default::default(),
+            notes: String::new(),
+            markers: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    assert!(crate::checkpoint::params(&cp, dir.clone(), None, alice).is_ok());
+
+    let mut worn = cp.clone();
+    worn.params.identities.clear();
+    worn.params.resumes = crate::checkpoint::MAX_RESUMES;
+    let e = crate::checkpoint::params(&worn, dir, None, Default::default())
+        .err()
+        .expect("refused");
+    assert!(e.to_string().contains("not resumed again"), "{e}");
+}
+
+/// A restarted service carries on its unfinished runs, reporting to the
+/// same callback with the same token, and abandons one it cannot resume.
+#[tokio::test]
+async fn service_resumes_unfinished_runs_on_start() {
+    let (backend, seen) = serve_full(200).await;
+    let root = temp_dir("svc-root");
+    let base = backend.trim_end_matches('/');
+
+    // An interrupted run: one queued intent.
+    let ok_dir = root.join("page-session-1");
+    let mut p = crash_params("page-session-1", ok_dir.clone());
+    p.allow_internal = false;
+    let run = build(p, &MockHttpClient::new()).await;
+    {
+        let mut g = run.graph.lock().unwrap();
+        let n = g
+            .add_intent(
+                ExplorationGraph::GOAL,
+                "SQLi in item",
+                "",
+                Some("127.0.0.1".into()),
+            )
+            .unwrap();
+        g.set_status(n, IntentStatus::Running);
+    }
+    run.saved.lock().unwrap().callback = Some(crate::checkpoint::SavedCallback {
+        url: format!("{base}/api/v1/agent/david/callback/page-session-1"),
+        token: "per-run-callback-token-one".into(),
+    });
+    crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
+
+    // One with test accounts: cannot be resumed by the service.
+    let acct_dir = root.join("page-session-2");
+    let mut p = crash_params("page-session-2", acct_dir.clone());
+    p.identities = crate::identities::Identities::from_specs(
+        vec![crate::identities::IdentitySpec {
+            name: "bob".into(),
+            headers: [(
+                "Authorization".to_string(),
+                "Bearer bob-secret-0003".to_string(),
+            )]
+            .into(),
+            cookies: Default::default(),
+            notes: String::new(),
+            markers: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    let run = build(p, &MockHttpClient::new()).await;
+    run.saved.lock().unwrap().callback = Some(crate::checkpoint::SavedCallback {
+        url: format!("{base}/api/v1/agent/david/callback/page-session-2"),
+        token: "per-run-callback-token-two".into(),
+    });
+    crate::checkpoint::save(&run, crate::checkpoint::State::Running).await;
+
+    // A finished run is left alone.
+    let done_dir = root.join("page-session-3");
+    let run = build(
+        crash_params("page-session-3", done_dir.clone()),
+        &MockHttpClient::new(),
+    )
+    .await;
+    crate::checkpoint::save(&run, crate::checkpoint::State::Finished).await;
+
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![reply(tool_use(
+            "p1",
+            "prove_goal",
+            json!({ "summary": "nothing found" }),
+        ))],
+        vec![reply(tool_use(
+            "w1",
+            "finish_intent",
+            json!({ "summary": "item looks safe", "status": "done" }),
+        ))],
+    );
+    let m = mock.clone();
+    let (_router, state) = crate::server::app(crate::server::ServiceConfig {
+        token: SERVICE_TOKEN.into(),
+        callback_base: "http://unused.invalid".into(),
+        out_root: root.clone(),
+        max_runs: 4,
+        llm: Arc::new(move || {
+            Llm::new(
+                "claude-opus-5-5",
+                vec![Profile::new("t", real_timer_client(&m), None)],
+            )
+        }),
+        decision_model: None,
+        planner_debounce: Duration::from_millis(10),
+        sandbox: None,
+    });
+    let resumed = crate::server::resume_interrupted(&state).await;
+    assert_eq!(resumed, vec!["page-session-1".to_string()]);
+
+    let events_for = |session: &str| -> Vec<Value> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _, _)| path.ends_with(session))
+            .filter_map(|(_, _, b)| serde_json::from_str::<Value>(b).ok())
+            .flat_map(|v| v["events"].as_array().cloned().unwrap_or_default())
+            .collect()
+    };
+    let mut finished = false;
+    for _ in 0..400 {
+        if crate::checkpoint::load(&ok_dir).unwrap().state == crate::checkpoint::State::Finished
+            && events_for("page-session-1")
+                .iter()
+                .any(|e| e["type"] == "done")
+        {
+            finished = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        finished,
+        "the resumed run did not finish: {:?}",
+        events_for("page-session-1")
+    );
+    assert_eq!(mock.remaining(), 0);
+    let ev = events_for("page-session-1");
+    assert!(
+        ev.iter().any(|e| e["thought"].as_str().is_some_and(|t| t
+            .contains("Resumed after a restart")
+            && t.contains("1 interrupted intent"))),
+        "{ev:?}"
+    );
+    let heads: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _, _)| p.ends_with("page-session-1"))
+        .map(|(_, h, _)| h.to_ascii_lowercase())
+        .collect();
+    assert!(
+        heads
+            .iter()
+            .all(|h| h.contains("per-run-callback-token-one"))
+    );
+
+    let ev2 = events_for("page-session-2");
+    let done = ev2
+        .iter()
+        .find(|e| e["type"] == "done")
+        .expect("the page is told");
+    assert!(
+        done["answer"].as_str().unwrap().contains("test accounts"),
+        "{done}"
+    );
+    assert_eq!(done["task_complete"], false);
+    assert_eq!(
+        crate::checkpoint::load(&acct_dir).unwrap().state,
+        crate::checkpoint::State::Abandoned
+    );
+    assert!(events_for("page-session-3").is_empty());
+    assert_eq!(
+        crate::checkpoint::load(&done_dir).unwrap().state,
+        crate::checkpoint::State::Finished
+    );
+    // A second start does not resume it again.
+    assert!(crate::server::resume_interrupted(&state).await.is_empty());
 }
