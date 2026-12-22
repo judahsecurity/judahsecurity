@@ -854,6 +854,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "suggest_capability_chains": self.suggest_capability_chains,
             "analyze_screenshot": self.analyze_screenshot,
             "describe_tools": self.describe_tools,
+            "search_tools": self.search_tools,
             "log_engagement_approach": self.log_engagement_approach,
             "add_engagement_credential": self.add_engagement_credential,
             "get_engagement_brain": self.get_engagement_brain,
@@ -12654,6 +12655,26 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             lines.append("Unknown tools: " + ", ".join(unknown))
         return "\n".join(lines)
 
+    async def search_tools(self, query: str = "", limit: int = 10) -> str:
+        """Find tools by what they do (BM25 over every tool's name and docs).
+
+        query: words describing the task, e.g. "graphql introspection" or
+        "jwt alg none". Returns the best matches with their one-line summary;
+        call describe_tools(names=[...]) for full arguments."""
+        from app.services.agent.prompts import _summary, all_tool_docs
+        from app.services.agent.tool_rag import rank
+
+        docs = all_tool_docs()
+        hits = rank(str(query or ""), docs)[:max(1, min(int(limit or 10), 25))]
+        if not hits:
+            return "No tool matches that query. Try other words, or read the tool index."
+        lines = []
+        for name, _score in hits:
+            first = docs[name].splitlines()[0]
+            text = first.split(":", 1)[1] if ":" in first else first
+            lines.append(f"- {name}: {_summary(text.strip())}")
+        return "\n".join(lines)
+
     async def analyze_screenshot(self, path: str, question: str = "") -> str:
         """Describe a browser screenshot with the org's vision model (text only).
 
@@ -13401,6 +13422,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             confirmed=lambda: confirmed_inputs(getattr(self, "_engagement_brain", None) or {}),
             # Earlier hunts' facts, closed routes and to-do (one memory per run).
             prior=(brain_now or {}).get("hunt_memory") if isinstance(brain_now, dict) else None,
+            lessons=str(getattr(self, "_lessons_brief", "") or ""),
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,

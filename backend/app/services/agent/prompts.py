@@ -5,6 +5,7 @@ System prompts for the AI agent's reasoning and decision-making.
 """
 
 import re
+from typing import Optional
 
 REACT_SYSTEM_PROMPT = """You are an expert security analyst AI assistant for an Attack Surface Management (ASM) platform.
 You help users understand their attack surface, analyze vulnerabilities, and provide remediation guidance.
@@ -850,6 +851,7 @@ TOOL_PHASE_MAP = {
     "suggest_capability_chains": ["informational", "exploitation", "post_exploitation"],
     "analyze_screenshot": ["informational", "exploitation", "post_exploitation"],
     "describe_tools": ["informational", "exploitation", "post_exploitation"],
+    "search_tools": ["informational", "exploitation", "post_exploitation"],
     "get_tool_execution": ["informational", "exploitation", "post_exploitation"],
     "wait_tool_execution": ["informational", "exploitation", "post_exploitation"],
     "cancel_tool_execution": ["informational", "exploitation", "post_exploitation"],
@@ -1287,8 +1289,10 @@ TOOL_INDEX_SUMMARY_CHARS = 140
 TOOL_INDEX_NOTE = (
     "Tool index (one line each). Before you first use a tool in this run, call "
     "describe_tools(names=[...]) to read its full arguments and rules (you may pass "
-    "several names). Reading docs is free and needs no approval."
+    "several names). search_tools(query=...) finds tools by what they do. Reading docs "
+    "and searching are free and need no approval."
 )
+TOOL_RAG_REST_HEADING = "### Other tools (name only; search_tools or describe_tools for docs)"
 
 
 def _summary(text: str) -> str:
@@ -1344,11 +1348,15 @@ def tool_doc_entries(tool_docs: str) -> dict:
     return entries
 
 
-def tool_index(tool_docs: str, keep_full: frozenset = frozenset()) -> str:
+def tool_index(tool_docs: str, keep_full: frozenset = frozenset(),
+               keep_index: Optional[frozenset] = None) -> str:
     """Shorten a tool-doc block to one summary line per tool, keeping headings.
 
-    Tools named in ``keep_full`` keep their whole doc ("core" mode)."""
+    Tools named in ``keep_full`` keep their whole doc ("core" mode). With
+    ``keep_index`` (Tool RAG), tools outside it and ``keep_full`` are listed by
+    name only, in one line at the end."""
     out = [TOOL_INDEX_NOTE]
+    rest: list = []
     for names, first, detail in _tool_blocks(tool_docs):
         if names is None:
             if first.startswith("#") or first.startswith("**CRITICAL"):
@@ -1356,20 +1364,28 @@ def tool_index(tool_docs: str, keep_full: frozenset = frozenset()) -> str:
         elif keep_full.intersection(names):
             out.append(first)
             out.extend(detail)
+        elif keep_index is not None and not keep_index.intersection(names):
+            rest.extend(n for n in names if n not in rest)
         else:
             match = _TOOL_LINE.match(first)
             out.append(f"- {match.group(1).strip()}: {_summary(match.group(2))}")
+    if rest:
+        out.append(TOOL_RAG_REST_HEADING)
+        out.append(", ".join(rest))
     return "\n".join(out)
 
 
-def render_tool_docs(tool_docs: str, mode: str = "core") -> str:
-    """Render a phase's tool docs for the prompt in "full", "core" or "index" mode."""
+def render_tool_docs(tool_docs: str, mode: str = "core",
+                     keep_index: Optional[frozenset] = None) -> str:
+    """Render a phase's tool docs for the prompt in "full", "core" or "index" mode.
+
+    ``keep_index`` (Tool RAG) limits which tools keep an index line."""
     mode = (mode or "core").strip().lower()
     if mode == "full":
         return tool_docs
     if mode == "index":
-        return tool_index(tool_docs)
-    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES)
+        return tool_index(tool_docs, keep_index=keep_index)
+    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES, keep_index=keep_index)
 
 
 def all_tool_docs() -> dict:

@@ -335,8 +335,9 @@ class Settings(BaseSettings):
     # filed as a regression linked to it.
     AGENT_FINDING_DEDUP: bool = True
     # Lessons from settled findings on the target (finding_lessons.py):
-    # off | shadow (log only) | inject (add a framed block to Joshua's context).
-    AGENT_FINDING_LESSONS: str = "shadow"
+    # off | shadow (log only) | inject (a framed block in Joshua's context, the
+    # hunt planner's prompt and each specialist's notes).
+    AGENT_FINDING_LESSONS: str = "inject"
     # retest_finding (finding_retest.py) records reproduced / fixed /
     # inconclusive on the finding. When on, a fixed retest also moves an
     # open finding to resolved and a reproduced one reopens a resolved finding.
@@ -363,8 +364,10 @@ class Settings(BaseSettings):
     # a duplicate of, if any?". Used as a second opinion in create_finding
     # when the deterministic fingerprint finds no match.
     # off | shadow (log the answer, change nothing) | enforce (a confident
-    # duplicate answer stops the filing, like a fingerprint duplicate).
-    AGENT_DECISION_TRIAGE: str = "shadow"
+    # duplicate answer stops the filing, like a fingerprint duplicate) |
+    # auto (enforce when AGENT_TRIAGE_BASE_URL names a local decision model,
+    # else shadow; see docker-compose.triage.yml).
+    AGENT_DECISION_TRIAGE: str = "auto"
     # Minimum confidence (label probability from logprobs) for enforce mode
     # to act. Answers without logprobs never act.
     AGENT_TRIAGE_MIN_CONFIDENCE: float = 0.7
@@ -555,6 +558,23 @@ class Settings(BaseSettings):
     # Default "index": the planner reads a tool's full docs only when it picks
     # it (production default). Set "full" to restore the old prompt.
     AGENT_TOOL_DOCS_MODE: str = "index"
+    # Tool RAG (tool_rag.py, ARTEX toolrag.go): with a value above 0, only the
+    # core tools, tools already used and this many tools most relevant to the
+    # objective and latest steps keep an index line; the rest are listed by
+    # name (search_tools / describe_tools still reach every tool). 0 = off.
+    AGENT_TOOL_RAG_TOP_K: int = 0
+    # World-model sidecar (jepa.py, jepa_sidecar/, docker-compose.jepa.yml;
+    # ARTEX docs/jepa.md). off | shadow: shadow scores recorded exchanges and
+    # keeps calibration only; nothing the agent does changes. "active" is not
+    # implemented and is treated as shadow. Off by default, as in ARTEX.
+    AGENT_JEPA_MODE: str = "off"
+    # Append secret-free (context, target) exchange pairs to the training
+    # archive under AGENT_JEPA_ARCHIVE_DIR (empty = ~/.aegis/jepa-archive).
+    AGENT_JEPA_RECORD: bool = False
+    AGENT_JEPA_ARCHIVE_DIR: str = ""
+    AGENT_JEPA_URL: str = ""
+    AGENT_JEPA_TOKEN: str = ""
+    AGENT_JEPA_TIMEOUT_S: float = 2.0
     # Planner decisions through the provider's native tool calling (a forced
     # submit_decision call validated against the decision schema) instead of
     # pulling a JSON object out of free text. Providers that do not support

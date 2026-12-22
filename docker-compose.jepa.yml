@@ -1,0 +1,97 @@
+# Optional world-model sidecar for Prowl (backend/jepa_sidecar,
+# backend/app/services/agent/jepa.py). ARTEX ships the same idea as an
+# optional PyTorch sidecar (docs/jepa.md); Prowl's model is a small numpy
+# JEPA-style network.
+#
+# What this overlay turns on:
+#   AGENT_JEPA_RECORD=true  secret-free (context, target) pairs of recorded
+#                           exchanges are appended to the jepa-archive volume
+#   AGENT_JEPA_MODE=shadow  pairs are scored; only calibration is kept in the
+#                           run (export: world_model). Nothing the agent does
+#                           changes.
+# The model starts untrained and answers neutral values until you train it:
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml \
+#     --profile train run --rm jepa-train
+# The scorer reloads the checkpoint on its next request.
+#
+# Enable by adding this overlay to every compose command, or set
+# AGENT_JEPA_OVERLAY=true and JEPA_TOKEN=<random> in .env and
+# scripts/push-to-ec2.sh adds it.
+services:
+  backend:
+    environment:
+      - AGENT_JEPA_MODE=${AGENT_JEPA_MODE:-shadow}
+      - AGENT_JEPA_RECORD=${AGENT_JEPA_RECORD:-true}
+      - AGENT_JEPA_ARCHIVE_DIR=/data/jepa-archive
+      - AGENT_JEPA_URL=${AGENT_JEPA_URL:-http://jepa:8790}
+      - AGENT_JEPA_TOKEN=${JEPA_TOKEN:?set JEPA_TOKEN}
+    volumes:
+      - jepa-archive:/data/jepa-archive
+    networks:
+      - asm_network
+      - jepa-internal
+
+  autonomy-worker:
+    environment:
+      - AGENT_JEPA_MODE=${AGENT_JEPA_MODE:-shadow}
+      - AGENT_JEPA_RECORD=${AGENT_JEPA_RECORD:-true}
+      - AGENT_JEPA_ARCHIVE_DIR=/data/jepa-archive
+      - AGENT_JEPA_URL=${AGENT_JEPA_URL:-http://jepa:8790}
+      - AGENT_JEPA_TOKEN=${JEPA_TOKEN:?set JEPA_TOKEN}
+    volumes:
+      - jepa-archive:/data/jepa-archive
+    networks:
+      - asm_network
+      - jepa-internal
+
+  jepa:
+    build:
+      context: ./backend
+      dockerfile: jepa_sidecar/Dockerfile
+    image: ${JEPA_IMAGE:-asm-jepa:latest}
+    restart: unless-stopped
+    environment:
+      - JEPA_TOKEN=${JEPA_TOKEN:?set JEPA_TOKEN}
+      - JEPA_MODEL_PATH=/data/jepa/model.npz
+    volumes:
+      - jepa-model:/data/jepa:ro
+    # Internal network only: no egress, no host port; only the backend and
+    # the autonomy worker reach it.
+    networks:
+      - jepa-internal
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: ${JEPA_MEM_LIMIT:-512m}
+    cpus: ${JEPA_CPUS:-0.5}
+
+  # One-off training run: reads the archive, writes the checkpoint.
+  jepa-train:
+    profiles: ["train"]
+    image: ${JEPA_IMAGE:-asm-jepa:latest}
+    build:
+      context: ./backend
+      dockerfile: jepa_sidecar/Dockerfile
+    command: ["python", "train.py", "--archive", "/data/jepa-archive", "--out", "/data/jepa/model.npz"]
+    volumes:
+      - jepa-archive:/data/jepa-archive:ro
+      - jepa-model:/data/jepa
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  jepa-internal:
+    internal: true
+
+volumes:
+  jepa-archive:
+  jepa-model:

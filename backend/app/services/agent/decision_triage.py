@@ -19,7 +19,9 @@ returns ``None`` and the caller keeps its existing behaviour.
 ``AGENT_DECISION_TRIAGE``:
 
 * ``off``: never asked.
-* ``shadow`` (default): asked in the background after the deterministic
+* ``auto`` (default): ``enforce`` when AGENT_TRIAGE_BASE_URL names a local
+  decision model, else ``shadow``.
+* ``shadow``: asked in the background after the deterministic
   check; the answer is logged and nothing changes. Use the logs to judge
   precision before enforcing (same rollout as ``AGENT_FINDING_LESSONS``).
 * ``enforce``: a duplicate answer with logprob confidence of at least
@@ -66,7 +68,14 @@ _SYSTEM = (
 
 
 def triage_mode() -> str:
-    raw = str(getattr(settings, "AGENT_DECISION_TRIAGE", "shadow") or "off").strip().lower()
+    """off | shadow | enforce. ``auto`` (the default) enforces when a local
+    decision model is configured (AGENT_TRIAGE_BASE_URL; it returns logprobs,
+    so confident answers exist) and stays shadow otherwise, as ARTEX does:
+    triage acts only once a decision model is set up."""
+    raw = str(getattr(settings, "AGENT_DECISION_TRIAGE", "auto") or "off").strip().lower()
+    if raw == "auto":
+        local = str(getattr(settings, "AGENT_TRIAGE_BASE_URL", "") or "").strip()
+        return "enforce" if local else "shadow"
     return raw if raw in {"off", "shadow", "enforce"} else "off"
 
 
