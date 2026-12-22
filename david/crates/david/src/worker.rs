@@ -247,22 +247,34 @@ pub async fn run_intent(
         brief
     };
 
-    let mut system = crate::prompts::worker(&run.prompt_context());
-    let mut tools = worker_tools(
+    // Every worker of the run gets the same system prompt and tools, so the
+    // cached prefix is shared. What differs (the specialist's method, the
+    // intent) comes after it; tool limits are enforced when a tool is called.
+    let system = crate::prompts::worker(&run.prompt_context());
+    let tools = worker_tools(
         run.sandbox.is_some(),
         !run.identities.is_empty(),
         run.identities.any_login(),
     );
-    // Tools whose environment failed are not offered.
-    tools.retain(|t| run.tool_down(&t.name).is_none());
-    if let Some(sp) = specialist {
-        system.push_str(&format!(
-            "\n\nYou are the {} specialist. Your methodology (it applies within every \
-             rule above):\n\n{}",
-            sp.name, sp.skill
-        ));
-        tools.retain(|t| sp.allows(&t.name));
-    }
+    let brief = match specialist {
+        Some(sp) => format!(
+            "You are the {} specialist. Your methodology (it applies within every rule of \
+             the system prompt):\n\n{}\n\nYour tools: {}.\n\n{brief}",
+            sp.name,
+            sp.skill,
+            sp.tool_names()
+        ),
+        None => brief,
+    };
+    let down = run.tools_down();
+    let brief = if down.is_empty() {
+        brief
+    } else {
+        format!(
+            "{brief}\n\nTools off for this run (their environment failed; work without them):\n{}",
+            down.join("\n")
+        )
+    };
     let mut params = run
         .llm
         .start(&system, tools, brief, run.cfg.worker_effort.clone())
@@ -508,6 +520,9 @@ async fn run_tool(
     guard: &mut LoopGuard,
 ) -> (BetaToolResultBlockParam, Step) {
     let input: Value = serde_json::to_value(&call.input).unwrap_or(Value::Null);
+    if let Some(why) = not_for_this_worker(run, intent, &call.name) {
+        return (call.error_result(why), Step::Continue);
+    }
     match guard.check(&call.name, &input) {
         Verdict::Allow => {}
         Verdict::Refuse(why) => return (call.error_result(why), Step::Continue),
@@ -538,6 +553,23 @@ async fn run_tool(
         call.error_result(result)
     };
     (block, step)
+}
+
+/// Why this worker may not call `tool`: its specialist's method leaves it out.
+fn not_for_this_worker(run: &Run, intent: NodeId, tool: &str) -> Option<String> {
+    let name = run
+        .graph
+        .lock()
+        .expect("graph poisoned")
+        .node(intent)
+        .and_then(|n| n.specialist.clone())?;
+    let sp = run.specialists.get(&name)?;
+    (!sp.allows(tool)).then(|| {
+        format!(
+            "{tool} is not one of the {name} specialist's tools ({})",
+            sp.tool_names()
+        )
+    })
 }
 
 /// Passive signals in the requests this intent just made, for its tool

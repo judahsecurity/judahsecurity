@@ -100,6 +100,19 @@ pub struct Specialist {
 
 impl Specialist {
     /// Whether a worker of this specialist gets `tool`.
+    /// The tools this specialist may call, for its brief and refusals.
+    pub fn tool_names(&self) -> String {
+        match &self.tools {
+            None => "all".into(),
+            Some(t) => ALWAYS
+                .iter()
+                .map(|s| s.to_string())
+                .chain(t.iter().filter(|x| !ALWAYS.contains(&x.as_str())).cloned())
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
     pub fn allows(&self, tool: &str) -> bool {
         ALWAYS.contains(&tool)
             || self

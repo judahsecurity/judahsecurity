@@ -51,13 +51,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         s.push_str(&signals_overview(run));
         s.push_str(&frontier_overview(run, &g));
-        let down: Vec<String> = run
-            .tool_health
-            .lock()
-            .expect("tool health poisoned")
-            .iter()
-            .filter_map(|(t, h)| h.down.as_ref().map(|why| format!("- {t}: {why}")))
-            .collect();
+        let down = run.tools_down();
         if !down.is_empty() {
             s.push_str(&format!(
                 "\nTOOLS OFF FOR THIS RUN (their environment failed; plan without them):\n{}\n",

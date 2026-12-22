@@ -286,6 +286,11 @@ Packs are validated (name, a description, known classes, known tools, at most
 They go into the system prompt as instructions, so only trusted files belong
 in that directory.
 
+Every worker gets the same system prompt and tool list, so the prompt prefix
+is cached once per run and shared: the specialist's method is the start of
+the worker's first message, and a tool outside its list is refused when
+called, with the list it may use.
+
 ## Sandboxed tools
 
 With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from

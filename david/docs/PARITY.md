@@ -25,7 +25,7 @@ Status: **done**, **partial**, or **missing**.
 
 | Mechanism | What it saves | Status |
 |---|---|---|
-| Shared cached prompt prefix across workers | Re-read tokens | partial: identical system prompt and tools per role |
+| Shared cached prompt prefix across workers | Re-read tokens | **done**: every worker of a run gets the same system prompt and tools, with a cache breakpoint after them (the planner too), so the prefix is written once and read from the cache by every later worker and round; a specialist's method and the tools that are off come in the worker's first message, and tool limits are enforced when a tool is called |
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |

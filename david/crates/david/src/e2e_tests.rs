@@ -187,6 +187,15 @@ fn script_routes(mock: &MockHttpClient, routes: Vec<(&'static str, Vec<Reply>)>)
 }
 
 /// Bodies of the requests one role sent, in order.
+/// Requests of the worker whose first message names `marker` (its intent).
+fn requests_for(mock: &MockHttpClient, marker: &str) -> Vec<Value> {
+    mock.requests()
+        .iter()
+        .map(|r| r.json())
+        .filter(|j| j["messages"][0]["content"].to_string().contains(marker))
+        .collect()
+}
+
 fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
     mock.requests()
         .iter()
@@ -4207,7 +4216,13 @@ async fn intents_go_to_specialists_with_their_methods_and_tools() {
                     reply(tool_use("p6", "prove_goal", json!({ "summary": "done" }))),
                 ],
             ),
-            ("Your intent [n1]", vec![finish("a1")]),
+            (
+                "Your intent [n1]",
+                vec![
+                    reply(tool_use("a0", "race_requests", json!({ "copies": 2 }))),
+                    finish("a1"),
+                ],
+            ),
             ("Your intent [n2]", vec![finish("b1")]),
             ("Your intent [n3]", vec![finish("c1")]),
         ],
@@ -4259,37 +4274,40 @@ async fn intents_go_to_specialists_with_their_methods_and_tools() {
             .collect()
     };
     let ac = first_request("Your intent [n1]");
-    let system = ac["system"].to_string();
-    assert!(system.contains("You are the access-control specialist"));
-    assert!(
-        system.contains("compare_identities"),
-        "its methodology is in the prompt"
-    );
-    let t = tools(&ac);
-    assert!(t.contains(&"http_request".to_string()) && t.contains(&"record_finding".to_string()));
-    for gone in ["race_requests", "blind_diff", "dns_lookup"] {
-        assert!(
-            !t.contains(&gone.to_string()),
-            "{gone} is not an access-control tool: {t:?}"
-        );
-    }
     let recon = first_request("Your intent [n2]");
-    assert!(
-        recon["system"]
-            .to_string()
-            .contains("You are the recon specialist")
-    );
-    assert!(tools(&recon).contains(&"dns_lookup".to_string()));
-    assert!(!tools(&recon).contains(&"race_requests".to_string()));
     let general = first_request("Your intent [n3]");
+    // One prefix for every worker: the same system prompt, with a cache
+    // breakpoint, and the same tools.
+    for w in [&recon, &general] {
+        assert_eq!(w["system"], ac["system"]);
+        assert_eq!(w["tools"], ac["tools"]);
+    }
+    assert_eq!(ac["system"][0]["cache_control"]["type"], "ephemeral");
+    assert!(tools(&ac).contains(&"race_requests".to_string()));
+    // The method comes first in the worker's own message.
+    let brief = ac["messages"][0]["content"].to_string();
     assert!(
-        !general["system"]
+        brief.contains("You are the access-control specialist"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("compare_identities"),
+        "its methodology is in the brief"
+    );
+    assert!(brief.contains("Your tools: read_response,"), "{brief}");
+    assert!(!brief.contains("race_requests"), "{brief}");
+    let refused = requests_for(&mock, "Your intent [n1]")[1].to_string();
+    assert!(
+        refused.contains("race_requests is not one of the access-control specialist's tools"),
+        "{refused}"
+    );
+    let recon_brief = recon["messages"][0]["content"].to_string();
+    assert!(recon_brief.contains("You are the recon specialist"));
+    assert!(recon_brief.contains("dns_lookup"));
+    assert!(
+        !general["messages"][0]["content"]
             .to_string()
             .contains("specialist. Your methodology")
-    );
-    assert!(
-        tools(&general).contains(&"race_requests".to_string()),
-        "the general worker has every tool"
     );
 }
 
@@ -4347,11 +4365,14 @@ async fn a_broken_sandbox_is_turned_off_for_the_whole_run() {
             ),
             (
                 "Your intent [n2]",
-                vec![reply(tool_use(
-                    "b1",
-                    "finish_intent",
-                    json!({ "summary": "ok", "status": "done" }),
-                ))],
+                vec![
+                    cmd("b0"),
+                    reply(tool_use(
+                        "b1",
+                        "finish_intent",
+                        json!({ "summary": "ok", "status": "done" }),
+                    )),
+                ],
             ),
         ],
     );
@@ -4402,9 +4423,16 @@ async fn a_broken_sandbox_is_turned_off_for_the_whole_run() {
                 .contains("Your intent [n2]")
         })
         .unwrap();
+    // The tool stays in the shared prefix; a new worker is told it is off,
+    // and a call is refused without reaching the relay (still two jobs).
+    assert!(second["tools"].to_string().contains("\"run_command\""));
+    let brief = second["messages"][0]["content"].to_string();
+    assert!(brief.contains("Tools off for this run"), "{brief}");
+    assert!(brief.contains("- run_command: "), "{brief}");
+    let refused = requests_for(&mock, "Your intent [n2]")[1].to_string();
     assert!(
-        !second["tools"].to_string().contains("\"run_command\""),
-        "a new worker is not offered it"
+        refused.contains("run_command is off for the rest of this run"),
+        "{refused}"
     );
 }
 

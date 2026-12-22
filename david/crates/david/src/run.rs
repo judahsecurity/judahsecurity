@@ -531,6 +531,16 @@ impl Control {
 
 impl Run {
     /// Why a tool is off for the rest of the run, if it is.
+    /// Tools turned off for the run, one "- tool: why" line each.
+    pub fn tools_down(&self) -> Vec<String> {
+        self.tool_health
+            .lock()
+            .expect("tool health poisoned")
+            .iter()
+            .filter_map(|(t, h)| h.down.as_ref().map(|why| format!("- {t}: {why}")))
+            .collect()
+    }
+
     pub fn tool_down(&self, tool: &str) -> Option<String> {
         self.tool_health
             .lock()

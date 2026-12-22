@@ -332,7 +332,12 @@ impl Llm {
             [BetaMessageParam::user(first_message)],
             MAX_TOKENS,
         )
-        .system(vec![BetaTextBlockParam::new(system)])
+        // A breakpoint after the system prompt (and the tools before it), so
+        // every conversation with the same prefix reads it from the cache;
+        // the automatic one below caches each conversation as it grows.
+        .system(vec![
+            BetaTextBlockParam::new(system).cache_control(BetaCacheControl::ephemeral()),
+        ])
         .thinking(BetaThinkingConfigAdaptive::new())
         .output_config(BetaOutputConfig::new().effort(effort))
         .cache_control(BetaCacheControl::ephemeral())
