@@ -36,7 +36,7 @@ DEFAULT_AI_TOOLS = frozenset({
 NEVER_AI_TOOLS = frozenset({
     "run_intruder_batch", "execute_sqlmap", "run_custom_probe", "run_poc_python",
     "execute_masscan", "create_scan", "execute_llm_red_team", "mcp_connect", "mcp_call",
-    "execute_metasploit", "add_engagement_credential",
+    "execute_metasploit", "add_engagement_credential", "send_raw_http",
 })
 
 # Closed-question review: the model answers a fixed, code-owned question set

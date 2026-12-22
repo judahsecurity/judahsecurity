@@ -67,6 +67,10 @@ DELETE_APPROVAL_TOOL = "request_delete_approval"
 # Adding a host to the session scope mid-run always needs a person (ARTEX
 # target_gate / network_access): never auto, never the AI reviewer.
 SCOPE_APPROVAL_TOOL = "request_scope_host"
+# Exact HTTP bytes (smuggling/desync) can affect other users' requests on a
+# shared front-end connection: a person approves every call.
+RAW_WIRE_TOOL = "send_raw_http"
+ALWAYS_HUMAN_TOOLS = (DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL, RAW_WIRE_TOOL)
 
 from contextvars import ContextVar as _ContextVar
 
@@ -205,8 +209,7 @@ def remember_key(session_id: Optional[str], tool_name: str, tool_args: dict) -> 
     from app.services.agent.approval_reviewer import NEVER_AI_TOOLS
     from app.services.agent.governance.risk_scorer import hosts_in
 
-    if not session_id or tool_name in NEVER_AI_TOOLS or tool_name in (
-            DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL):
+    if not session_id or tool_name in NEVER_AI_TOOLS or tool_name in ALWAYS_HUMAN_TOOLS:
         return None
     args = {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"}
     return (str(session_id), tool_name, frozenset(h.lower() for h in hosts_in(args)))
@@ -554,7 +557,7 @@ async def gate(
     # Operator rule: nothing is deleted without a person's approval. This
     # request always reaches a human: never auto, never autonomous
     # auto-approve, never the AI reviewer, whatever the policy says.
-    delete_request = tool_name in (DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL)
+    delete_request = tool_name in ALWAYS_HUMAN_TOOLS
     # Operator rules on the arguments (operator_rules.py): deny / ask / allow.
     rule_hit = None
     try:
@@ -631,8 +634,7 @@ async def gate(
         decision = "confirm"
         roe_escalated = True
 
-    if delete_request and (tool_name in (DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL)
-                           or decision != "deny"):
+    if delete_request and (tool_name in ALWAYS_HUMAN_TOOLS or decision != "deny"):
         decision = "confirm"
         roe_escalated = True
 

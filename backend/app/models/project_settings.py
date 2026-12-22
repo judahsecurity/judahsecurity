@@ -305,6 +305,8 @@ def default_agent_config():
             "execute_metasploit*": "deny",
             "execute_sqlmap*": "confirm",
             "run_intruder_batch": "confirm",
+            # Exact HTTP bytes (smuggling/desync): a person approves every call.
+            "send_raw_http": "confirm",
             "create_scan": "confirm",
             "add_asset": "auto",
         },

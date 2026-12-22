@@ -570,6 +570,7 @@ These tools implement specialized offensive test workflows and require the explo
   Returns baseline status, bypass count, and list of successful techniques.
   Example: bypass_403(url="https://target.com/admin")
 
+- **send_raw_http**: Send exact HTTP bytes (needs a person's approval for every call). Args: **url** (in scope), raw (one raw HTTP/1.1 request) or raw_sequence (up to 5 requests on ONE connection, e.g. smuggling prefix then a follow-up GET), raw_base64 (byte-exact, for tab/vertical-tab header obfuscation), exact_bytes, protocol ("http1" or "h2" with h2_headers [[":method","POST"],...] and body), gap_seconds. Use after test_request_smuggling shows timing signs, to confirm a desync or try TE.TE/CL.0/H2.CL variants. Every Host header must be in scope; never aim a desync at other users' traffic.
 - **test_request_smuggling**: Probe for HTTP/1.1 request smuggling via timing-based CL.TE, TE.CL,
   and TE.TE obfuscation detection using raw TCP/TLS sockets.
   Args: **url** (required), technique (cl_te | te_cl | te_te | all, default all), timeout (default 20).
@@ -943,6 +944,7 @@ TOOL_PHASE_MAP = {
     "detect_bug_chains": ["informational", "exploitation", "post_exploitation"],
     "bypass_403": ["exploitation", "post_exploitation"],
     "test_request_smuggling": ["exploitation", "post_exploitation"],
+    "send_raw_http": ["exploitation", "post_exploitation"],
     "test_cache_poisoning": ["exploitation", "post_exploitation"],
     "test_race_condition": ["exploitation", "post_exploitation"],
     "test_saml_sso": ["exploitation", "post_exploitation"],

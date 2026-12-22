@@ -919,6 +919,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
             "request_scope_host": self.request_scope_host,
+            "send_raw_http": self.send_raw_http,
             "list_created_records": self.list_created_records,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -1740,6 +1741,116 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                                  "baseline_status": baseline["status"],
                                  "probe_status": probe["status"],
                                  "sql_error_family": probe.get("sql_error_family", "")}}
+
+    async def send_raw_http(self, url: str, raw: str = "", raw_sequence: Any = None,
+                            raw_base64: str = "", exact_bytes: bool = False,
+                            protocol: str = "http1", h2_headers: Any = None, body: str = "",
+                            gap_seconds: float = 0.0, timeout: int = 10) -> str:
+        """Send exact HTTP bytes for request smuggling and parser-differential tests.
+
+        Every call needs a person's approval: a real desync can affect other
+        users' requests on a shared front-end connection.
+
+        url: in-scope URL whose scheme/host/port the connection opens to.
+        raw: one raw HTTP/1.1 request; raw_sequence: up to 5 raw requests sent in
+        order on ONE connection (e.g. a smuggling prefix, then a follow-up GET
+        to observe the desync). Lone LF become CRLF unless exact_bytes=true;
+        raw_base64 sends a byte-exact request (for tab/VT obfuscation).
+        protocol: "http1" (default) or "h2" with h2_headers [[name, value], ...]
+        (pseudo-headers included, sent unnormalised) and body.
+        gap_seconds: pause between pipelined requests. Every Host header in the
+        raw bytes must be in scope.
+        """
+        import base64 as _b64
+
+        from app.services.agent import last_byte_sync, raw_wire
+        from app.services.agent.assessment_scope import (
+            allowed_hosts, assert_url_in_scope, host_in_scope,
+        )
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.write_ledger import allow_writes, record_write
+
+        try:
+            assert_url_in_scope(self, url)
+        except Exception as exc:
+            return json.dumps({"success": False, "error": "assessment_scope_denied", "output": str(exc)})
+        if not last_byte_sync.available():
+            return json.dumps({"success": False, "error": "raw_http_unavailable",
+                               "output": "Raw bytes cannot pass the assessment proxy; use "
+                                         "test_request_smuggling or replay_http_request."})
+        scope = allowed_hosts(self)
+        protocol = str(protocol or "http1").lower()
+        timeout = max(2, min(int(timeout or 10), 30))
+        try:
+            if protocol == "h2":
+                pairs = [(str(k), str(v)) for k, v in (h2_headers or []) if str(k)]
+                authority = next((v for k, v in pairs if k in (":authority", "host")), "")
+                hosts = [authority.rsplit(":", 1)[0].lower()] if authority else []
+                methods = [v.upper() for k, v in pairs if k == ":method"]
+                requests_bytes = [("\n".join(f"{k}: {v}" for k, v in pairs) + "\n\n" + body)
+                                  .encode("utf-8", "replace")]
+            else:
+                if raw_base64:
+                    requests_bytes = [_b64.b64decode(raw_base64, validate=True)]
+                else:
+                    texts = raw_sequence if isinstance(raw_sequence, list) and raw_sequence else [raw]
+                    requests_bytes = [raw_wire.prepare(str(t), normalize_newlines=not exact_bytes)
+                                      for t in texts if str(t or "")]
+                joined = b"".join(requests_bytes)
+                hosts = raw_wire.host_headers(joined)
+                methods = raw_wire.methods_of(joined)
+                if not requests_bytes:
+                    raise ValueError("give raw, raw_sequence or raw_base64")
+        except (ValueError, TypeError) as exc:
+            return json.dumps({"success": False, "error": "invalid_raw_request", "output": str(exc)})
+        off_scope = sorted({h for h in hosts if not host_in_scope(h, scope)})
+        if off_scope:
+            return json.dumps({"success": False, "error": "assessment_scope_denied",
+                               "output": f"Host header(s) outside scope: {', '.join(off_scope)}"})
+        if "DELETE" in methods:
+            return json.dumps({"success": False, "error": "delete_needs_approval",
+                               "output": "Raw DELETE requests are not sent; use "
+                                         "request_delete_approval and replay_http_request."})
+        if set(methods) & {"POST", "PUT", "PATCH"} and not allow_writes(self):
+            return json.dumps({"success": False, "error": "writes_closed",
+                               "output": "This assessment's policy does not allow writes."})
+        try:
+            if protocol == "h2":
+                result = await raw_wire.send_h2(url, pairs, body.encode("utf-8", "replace"),
+                                                timeout=float(timeout))
+            else:
+                result = await raw_wire.send_http1(url, requests_bytes, timeout=float(timeout),
+                                                   gap=max(0.0, min(float(gap_seconds or 0), 10.0)))
+        except Exception as exc:
+            return json.dumps({"success": False, "error": "raw_http_failed",
+                               "output": f"{type(exc).__name__}: {exc}"[:500]})
+        rows = []
+        for index, resp in enumerate(result["responses"]):
+            text = resp["body"].decode("utf-8", "replace") if isinstance(resp["body"], bytes) else str(resp["body"])
+            rows.append({"index": index, "status": resp["status"], "complete": resp["complete"],
+                         "length": len(resp["body"]),
+                         "headers": {k: v for k, v in list(resp["headers"].items())[:20]},
+                         "body_preview": text[:1500]})
+            if methods:
+                record_write(methods[min(index, len(methods) - 1)], url, resp["status"],
+                             headers=resp["headers"], source="send_raw_http")
+        evidence_id = evidence_store(self).record(
+            "raw_http_exchange",
+            {"request": {"url": url, "method": methods[0] if methods else "RAW", "protocol": protocol,
+                         "raw": b"".join(requests_bytes).decode("latin-1", "replace")[:16000]},
+             "response": {"status": rows[0]["status"] if rows else 0,
+                          "responses": rows, "elapsed_s": result.get("elapsed_s"),
+                          "trailing": (result.get("trailing_bytes") or b"").decode("latin-1", "replace"),
+                          "reset": result.get("reset", "")}},
+            target=url, test_type="raw_http")
+        return json.dumps({
+            "success": True, "protocol": protocol, "requests_sent": len(requests_bytes),
+            "responses_received": len(rows), "responses": rows,
+            "trailing_bytes": (result.get("trailing_bytes") or b"").decode("latin-1", "replace")[:500],
+            "reset": result.get("reset", ""), "evidence_id": evidence_id,
+            "note": ("More responses than requests, or a follow-up answered as if prefixed by "
+                     "another request, points to a desync; confirm before reporting."),
+        }, indent=2)[:_tool_output_max_chars()]
 
     async def request_scope_host(self, host: str, reason: str = "", **_: Any) -> Dict[str, Any]:
         """Ask the operator to add one host to this engagement's scope.
