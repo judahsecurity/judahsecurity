@@ -72,11 +72,18 @@ jobs:
         # which uses it only when LangSmith tracing is turned on. Tracing would
         # put target responses through orjson.dumps (PYSEC-2026-4404/4406
         # are heap overflows on attacker-controlled content), so keep it off.
-        # Remove this list when orjson ships a fix.
+        # Remove these when orjson ships a fix.
+        #
+        # pillow 13.0.0 has no fixed release for CVE-2026-137940 (checked
+        # 2026-12-22): ImageMath integer divide/modulo of INT32_MIN by -1
+        # crashes, given a crafted signed 32-bit image (e.g. a TIFF). Nothing
+        # here calls ImageMath, and our only Image.open calls read screenshot
+        # sizes with formats limited to PNG/JPEG. Remove when Pillow ships a fix.
         run: >-
           pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
           --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
           --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
+          --ignore-vuln CVE-2026-137940
       - name: Aegis Vanguard
         run: pip-audit --progress-spinner off -r aegis-vanguard/requirements.txt
       - name: Aegis Claude SDK
