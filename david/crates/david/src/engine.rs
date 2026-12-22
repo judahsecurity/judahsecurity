@@ -216,6 +216,17 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.reproduction,
         ));
     }
+    md.push_str("## Traffic per host\n\n");
+    let traffic = run.net.governor().all_stats();
+    if traffic.is_empty() {
+        md.push_str("No requests were sent.\n\n");
+    } else {
+        md.push_str("| Host | Requests | Throttled (429/503) |\n|---|---|---|\n");
+        for (host, st) in traffic {
+            md.push_str(&format!("| {host} | {} | {} |\n", st.sent, st.throttled));
+        }
+        md.push('\n');
+    }
     md.push_str("## Intents\n\n");
     for n in graph.nodes.iter().filter(|n| n.status.is_some()) {
         md.push_str(&format!(

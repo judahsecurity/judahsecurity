@@ -8,7 +8,6 @@
 //! allowed them, so an in-scope name that points inside the network cannot be
 //! used to reach it.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +15,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use david_core::{Exchange, Scope};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use tokio::sync::Mutex;
+
+use crate::governor::{Governor, Limits, parse_retry_after};
 
 /// Bytes of a response body that are stored.
 pub const BODY_STORE_MAX: usize = 512 * 1024;
@@ -86,16 +86,11 @@ pub struct Net {
     client: reqwest::Client,
     scope: Arc<Scope>,
     allow_internal: bool,
-    min_interval: Duration,
-    last_hit: Mutex<HashMap<String, Instant>>,
+    governor: Governor,
 }
 
 impl Net {
-    pub fn new(
-        scope: Arc<Scope>,
-        allow_internal: bool,
-        min_interval: Duration,
-    ) -> anyhow::Result<Self> {
+    pub fn new(scope: Arc<Scope>, allow_internal: bool, limits: Limits) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
@@ -111,8 +106,7 @@ impl Net {
             client,
             scope,
             allow_internal,
-            min_interval,
-            last_hit: Mutex::new(HashMap::new()),
+            governor: Governor::new(limits),
         })
     }
 
@@ -147,24 +141,8 @@ impl Net {
         Ok((url, host))
     }
 
-    async fn pace(&self, host: &str) {
-        if self.min_interval.is_zero() {
-            return;
-        }
-        let wait = {
-            let mut map = self.last_hit.lock().await;
-            let now = Instant::now();
-            let next = map
-                .get(host)
-                .map(|t| *t + self.min_interval)
-                .filter(|n| *n > now)
-                .unwrap_or(now);
-            map.insert(host.to_string(), next);
-            next - now
-        };
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-        }
+    pub fn governor(&self) -> &Governor {
+        &self.governor
     }
 
     /// Sends the request. Out-of-scope requests return `Err` without any
@@ -198,7 +176,9 @@ impl Net {
             call.body.as_deref().unwrap_or("")
         );
 
-        self.pace(&host).await;
+        // Waits for the host's rate limit, in-flight cap and any backoff;
+        // refuses if the host has asked David to stay away for too long.
+        let _ticket = self.governor.acquire(&host).await?;
         let started = Instant::now();
         let mut ex = Exchange {
             id: String::new(),
@@ -219,6 +199,13 @@ impl Net {
         match req.send().await {
             Ok(mut resp) => {
                 let status = resp.status();
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_retry_after);
+                self.governor
+                    .record(&ex.host, Some(status.as_u16()), retry_after);
                 let mut head = format!("{:?} {}\n", resp.version(), status);
                 for (k, v) in resp.headers() {
                     head.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
@@ -249,6 +236,7 @@ impl Net {
                 ex.body_truncated = truncated;
             }
             Err(e) => {
+                self.governor.record(&ex.host, None, None);
                 ex.error = Some(error_chain(&e));
             }
         }
@@ -292,7 +280,7 @@ mod tests {
             ["admin.example.com"],
         )
         .unwrap();
-        Net::new(Arc::new(scope), false, Duration::ZERO).unwrap()
+        Net::new(Arc::new(scope), false, crate::governor::tests_limits()).unwrap()
     }
 
     #[test]

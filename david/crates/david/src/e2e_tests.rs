@@ -234,7 +234,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         intent_ready: Notify::new(),
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
-        net: Net::new(scope.clone(), true, Duration::ZERO).unwrap(),
+        get_cache: Mutex::new(Default::default()),
+        net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: Llm::from_client(s.client, "claude-opus-5-5"),
         judah: JudahClient::new(JudahConfig {
             api_key: s.judah_url.as_ref().map(|_| "tfasm_test".into()),
@@ -249,6 +250,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
             lease_wait: Duration::from_millis(50),
+            get_cache_ttl: Duration::from_secs(15),
             planner_effort: effort_from_str("high").unwrap(),
             worker_effort: effort_from_str("medium").unwrap(),
             out_dir: s.out_dir,
@@ -1039,4 +1041,103 @@ async fn context_stays_small() {
     let after_detail = planner_reqs[3].to_string();
     assert!(after_detail.contains("[n1] Intent: Read the big page"));
     assert!(after_detail.contains("outcome: read it"));
+}
+
+/// A repeated identical GET is answered from the earlier exchange without
+/// new traffic; the same GET as another user is sent.
+#[tokio::test]
+async fn repeated_reads_are_served_from_cache() {
+    let (target_url, target_seen) = serve(|_| (200, "text/html", "<p>page</p>".into())).await;
+    let mock = MockHttpClient::new();
+    let get = |id: &str, auth: Option<&str>| {
+        let mut input = json!({ "method": "GET", "url": format!("{target_url}/page") });
+        if let Some(a) = auth {
+            input["headers"] = json!([{ "name": "Authorization", "value": a }]);
+        }
+        reply(tool_use(id, "http_request", input))
+    };
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Read the page", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            get("w1", None),
+            get("w2", None),
+            get("w3", Some("Bearer other-user")),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let out_dir = std::env::temp_dir().join(format!("david-cache-{}", std::process::id()));
+    let mut setup = Setup::new(mock.client());
+    setup.out_dir = out_dir.clone();
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    assert_eq!(
+        target_seen.lock().unwrap().len(),
+        2,
+        "the repeat was not sent"
+    );
+    assert_eq!(run.ledger.len(), 2);
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    let after_repeat = worker_reqs[2].to_string();
+    assert!(
+        after_repeat.contains("request r1 (cached"),
+        "{after_repeat}"
+    );
+    assert!(after_repeat.contains("nothing was sent now"));
+    assert!(worker_reqs[3].to_string().contains("request r2:"));
+
+    let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
+    assert!(report.contains("| 127.0.0.1 | 2 | 0 |"), "{report}");
+    let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// A 429 with Retry-After pauses the host for that long; the next request
+/// waits it out instead of hammering the target.
+#[tokio::test]
+async fn throttled_host_is_backed_off() {
+    // The content-type slot carries an extra header line for this test.
+    let (url, seen) = serve(|path| {
+        if path == "/slow" {
+            (429, "text/plain\r\nretry-after: 1", "slow down".into())
+        } else {
+            (200, "text/plain", "ok".into())
+        }
+    })
+    .await;
+    let scope = Arc::new(Scope::new(["127.0.0.1"], [""; 0]).unwrap());
+    let net = Net::new(scope, true, crate::governor::tests_limits()).unwrap();
+    let call = |p: &str| crate::net::HttpCall {
+        method: "GET".into(),
+        url: format!("{url}{p}"),
+        headers: vec![],
+        body: None,
+    };
+    let first = net.send(&call("/slow"), None).await.unwrap();
+    assert_eq!(first.status, Some(429));
+    let t0 = std::time::Instant::now();
+    let second = net.send(&call("/ok"), None).await.unwrap();
+    assert_eq!(second.status, Some(200));
+    assert!(
+        t0.elapsed() >= Duration::from_millis(950),
+        "waited only {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let stats = net.governor().all_stats();
+    assert_eq!(stats[0].1.throttled, 1);
 }

@@ -104,6 +104,9 @@ pub struct RunConfig {
     /// How long a worker waits for another intent's mutation lease on a host
     /// before its state-changing request is refused.
     pub lease_wait: std::time::Duration,
+    /// How long an identical GET or HEAD is answered from the earlier
+    /// exchange. Zero turns the cache off.
+    pub get_cache_ttl: std::time::Duration,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
@@ -130,6 +133,8 @@ pub struct Run {
     pub leases: Mutex<MutationLeases>,
     /// Signalled when an intent releases its leases.
     pub lease_released: tokio::sync::Notify,
+    /// Cache key of a read-only request -> (request id, when it was answered).
+    pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     pub net: Net,
     pub llm: Llm,
     pub judah: JudahClient,

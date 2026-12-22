@@ -424,6 +424,34 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
         headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
         body: i.body,
     };
+
+    // A repeated identical read within the cache window is answered from the
+    // earlier recorded exchange, which keeps its own request id as evidence.
+    let cache_key = cache_key(&call);
+    if let Some(key) = &cache_key {
+        let hit = run
+            .get_cache
+            .lock()
+            .expect("cache poisoned")
+            .get(key)
+            .filter(|(_, at)| at.elapsed() <= run.cfg.get_cache_ttl)
+            .map(|(id, at)| (id.clone(), at.elapsed()));
+        if let Some((id, age)) = hit
+            && let Some(ex) = run.ledger.get(&id)
+        {
+            let note = format!(
+                "request {id} (cached: the same {} was answered {:.1}s ago; nothing was sent \
+                     now) {} {} -> {}",
+                ex.method,
+                age.as_secs_f64(),
+                ex.method,
+                ex.url,
+                ex.status.unwrap_or_default()
+            );
+            return Ok(show_exchange(run, &ex, &id, note));
+        }
+    }
+
     let ex = run.net.send(&call, Some(intent)).await?;
     run.graph
         .lock()
@@ -439,9 +467,48 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
         (None, Some(e)) => format!("request {id}: {} {} failed: {e}", ex.method, ex.url),
         (None, None) => format!("request {id}: {} {} got no response", ex.method, ex.url),
     };
-    if ex.status.is_none() {
+    let Some(status) = ex.status else {
         return Err(summary);
+    };
+    if let Some(key) = cache_key
+        && !run.cfg.get_cache_ttl.is_zero()
+        && status != 429
+        && status < 500
+    {
+        run.get_cache
+            .lock()
+            .expect("cache poisoned")
+            .insert(key, (id.clone(), std::time::Instant::now()));
     }
+    Ok(show_exchange(run, &ex, &id, summary))
+}
+
+/// Cache key for a request that only reads: method, URL and every header, so
+/// requests made as different users never share an answer. `None` when the
+/// request must always be sent.
+fn cache_key(call: &HttpCall) -> Option<String> {
+    let method = call.method.trim().to_ascii_uppercase();
+    if !matches!(method.as_str(), "GET" | "HEAD")
+        || call.body.as_deref().is_some_and(|b| !b.is_empty())
+    {
+        return None;
+    }
+    let mut headers: Vec<String> = call
+        .headers
+        .iter()
+        .map(|(k, v)| format!("{}:{}", k.trim().to_ascii_lowercase(), v.trim()))
+        .collect();
+    headers.sort();
+    Some(format!(
+        "{method} {}\n{}",
+        call.url.trim(),
+        headers.join("\n")
+    ))
+}
+
+/// The tool result for an exchange: a summary line, then the head and a
+/// preview of the body, framed as untrusted.
+fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String) -> String {
     let body = slice_bytes(&ex.response_body, 0, BODY_PREVIEW);
     let mut shown = format!("{}\n{body}", ex.response_head);
     if body.len() < ex.response_body.len() {
@@ -455,7 +522,7 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
     if ex.body_truncated {
         shown.push_str("\n[the response was longer than the recorder keeps]");
     }
-    Ok(format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown)))
+    format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown))
 }
 
 fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {

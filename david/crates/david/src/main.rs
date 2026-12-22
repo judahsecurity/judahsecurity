@@ -8,6 +8,7 @@
 #[cfg(test)]
 mod e2e_tests;
 mod engine;
+mod governor;
 mod llm;
 mod net;
 mod planner;
@@ -26,6 +27,7 @@ use clap::{Parser, Subcommand};
 use david_core::{Boundary, Budget, BudgetLimits, ExplorationGraph, Scope, TrafficLedger};
 use david_judah::{JudahClient, JudahConfig};
 
+use crate::governor::NoiseProfile;
 use crate::llm::{DEFAULT_MODEL, Llm, effort_from_str};
 use crate::net::Net;
 use crate::run::{Approver, Run, RunConfig, WritePolicy};
@@ -92,9 +94,14 @@ struct RunArgs {
     /// How long a worker waits for another worker's write lock on a host.
     #[arg(long, default_value_t = 30)]
     lease_wait_secs: u64,
-    /// Minimum time between two requests to the same host.
-    #[arg(long, default_value_t = 250)]
-    min_interval_ms: u64,
+    /// How hard to lean on each target host: request rate, requests in
+    /// flight, jitter and backoff after 429/503.
+    #[arg(long, value_enum, default_value_t = NoiseProfile::Balanced)]
+    noise: NoiseProfile,
+    /// Seconds an identical GET or HEAD is answered from the earlier response
+    /// instead of being sent again. 0 turns this off.
+    #[arg(long, default_value_t = 15)]
+    get_cache_secs: u64,
     /// Allow requests to loopback, private and link-local addresses (for lab targets).
     #[arg(long)]
     allow_internal: bool,
@@ -216,11 +223,8 @@ async fn run(args: RunArgs) -> Result<()> {
         intent_ready: tokio::sync::Notify::new(),
         leases: Mutex::new(david_core::MutationLeases::default()),
         lease_released: tokio::sync::Notify::new(),
-        net: Net::new(
-            scope.clone(),
-            args.allow_internal,
-            Duration::from_millis(args.min_interval_ms),
-        )?,
+        get_cache: Mutex::new(Default::default()),
+        net: Net::new(scope.clone(), args.allow_internal, args.noise.limits())?,
         llm: Llm::from_env(args.model)?,
         judah,
         approver: Approver::new(args.writes),
@@ -229,6 +233,7 @@ async fn run(args: RunArgs) -> Result<()> {
             max_planner_rounds: args.max_planner_rounds,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
+            get_cache_ttl: Duration::from_secs(args.get_cache_secs),
             planner_effort,
             worker_effort,
             out_dir: out_dir.clone(),

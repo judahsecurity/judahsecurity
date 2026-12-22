@@ -48,8 +48,8 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Findings verified against recorded traffic | False positives | **done** |
-| Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | partial: per-host spacing only |
-| Recording proxy for all agent traffic | Lost evidence | missing |
+| Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | **done**: `governor.rs` (bucket, in-flight cap, jitter, Retry-After or exponential backoff, refusal past `max_wait`), `--noise quiet/balanced/aggressive`; identical GET/HEAD answered from the earlier exchange for `--get-cache-secs` (headers in the key, so users never share) |
+| Recording proxy for all agent traffic | Lost evidence | partial: every request David sends goes through one recorded path; a proxy is needed once workers run external tools, so it lands with sandboxed tool execution |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | missing |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | missing |
 
