@@ -435,6 +435,58 @@ Fixed on the way: `tool_gaps` was dropped whenever the engagement brain was re-p
 The sidecar and triage images were not built here (no Docker daemon); `docker compose config`
 validates both overlays.
 
+## Parity pass 3: whole-system audit (2026-12-22)
+
+Three read-only audits compared ARTEX's remaining subsystems with Prowl
+(intercept/guard/sandbox/egress; llmpool/llmpolicy/llmrec/sidequestion/knowledge;
+traffic/wire/android/sourceintel/report/notify). Built:
+
+| ARTEX | Prowl | Default |
+|---|---|---|
+| llmpool failover on refusals, transient errors; rate limit is not quota | `model_router.classify_llm_failure`: cyber_policy / content-policy refusals, 429/5xx/overload/transport fail over without tripping the breaker; real credit/quota/auth trips it | on |
+| Window-aware pool order | fallback members too small for the request are skipped (`AGENT_OLLAMA_CONTEXT_TOKENS`) | on |
+| noa_budget pre-flight, overflow recovery | trace compacts by size (`AGENT_COMPACT_TRACE_CHARS`); a provider overflow error compacts on the next turn | on |
+| llmrec context telemetry | `context_telemetry.py`: sizes per part per call kind, `context` in the outcome | on |
+| llmrec wire recorder | `llm_recorder.py`, redacted gzip JSON | off (`AGENT_LLM_RECORD`) |
+| session affinity / prompt_cache_key | official OpenAI members get `prompt_cache_key` | on |
+| reassessment advisory | `reassessment.py`: 3+ recent kills on one route without a candidate point to untested cells | on |
+| taskclock | run clock (time, spend, iteration) in the planner prompt | on |
+| target_redirect per-hop scope | in-process clients never follow a redirect off scope | on |
+| target_gate host approval / network_access | `request_scope_host(host, reason)`: always a person | on |
+| asset block rules | RoE `scope_out` refuses agent calls (`roe_exclusions.py`) | with RoE enabled |
+| interception rules allow/deny/ask | `operator_rules.py`, org setting `tool_rules`, validated on save | per org |
+| always-allow | approve with `remember: "run"` (tool + hosts, per session; never risky/forced approvals) | per decision |
+| risk score on every approval | `/agent/confirmations` returns `risk` | on |
+| closed judge operator_policy + timeout | RoE text as a policy question; 20 s timeout to a human | with AI reviewer |
+| stateful guard (per-host mutation lease) | `host_lease.py` across all specialists | on |
+| egress checkpoint detection | `bot_checkpoint.py` (Cloudflare, Vercel, AWS WAF, DataDome, PerimeterX, Akamai) | on |
+| target health | `target_health.py`: warn at 6, pause 60 s at 12 consecutive transport failures | on |
+| sandbox never-reach list | CGNAT and IPv4 inside mapped/NAT64/6to4 are non-public | on |
+| wire RawHTTP / H2 | `send_raw_http` (`raw_wire.py`): exact bytes, pipelined, H2 unnormalised; a person approves every call | human-gated |
+| access gaps / producer-consumer / ai_surface | `traffic_intel.py` passive leads | on |
+| sourceintel route inventory | `list_source_routes` + api_authz hypotheses | source runs |
+| scan_ingest | `ingest_scan_artifact` + `scan` upload kind | on |
+| report quality, CSV/Markdown | verification level, retest, bound exchanges; `format=csv|md` | on |
+| android split/FileProvider/frameworks | `android_surface.py` | on |
+| side questions | `POST/GET /agent/sessions/{id}/ask` | on |
+| skill index | `load_skill(name, reference)`, names in the tool index | on |
+| settlement wrap-up | `AGENT_SETTLEMENT_BACKFILL` defaults on | on |
+
+Deliberately not built, with the reason:
+
+- **Landlock, argv AST shell parsing, kernel egress guard (iptables/ipset/dnsmasq), persistence-tool
+  approval.** probe-runner already holds no secrets and reaches only scope + OAST through
+  probe-egress; Prowl has no tool that writes skills or MCP config. Separate infra finding:
+  the scanner service mounts `docker.sock` and holds `DATABASE_URL`/`SECRET_KEY`; worth a
+  deployment review.
+- **Proxy rewrite rules, SOCKS5/raw TCP/UDP capture, task archive/S3, inbound chat bridge.**
+  Infrastructure or thick-client features outside web assessments; Caido covers rewrite rules.
+- **Multi-channel notifications (Slack/Teams/webhook), Ghidra per-function decompile, offline
+  identity diff by evidence id, OTel GenAI per-call spans, offline ATT&CK/CWE/WSTG pack, NOA
+  model-chosen compaction, DEX call-site anchors.** Low value for the core loop; the taxonomy
+  pack also needs a licensing review (CC-BY-SA for WSTG) and the source data.
+- **JEPA active mode, Dreamer.** As before: off/unbuilt in ARTEX too.
+
 ## Not planned
 
 - **JEPA world model.** Built as a recorder plus a shadow scorer (see "Parity pass 2" below);
