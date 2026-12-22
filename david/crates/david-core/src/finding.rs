@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::graph::NodeId;
+use crate::proof::Receipt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,7 +52,8 @@ impl Confidence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", content = "reason", rename_all = "lowercase")]
 pub enum Verification {
-    /// Every quote appears verbatim in a cited response.
+    /// Every quote appears verbatim in a cited response, and the proof gave the
+    /// same result when it was sent again while a control request did not.
     Verified,
     /// The finding's evidence did not check out; the reason says why.
     Unverified(String),
@@ -74,7 +76,16 @@ pub struct Finding {
     pub remediation: Option<String>,
     pub request_ids: Vec<String>,
     pub quotes: Vec<String>,
+    /// A harmless version of the request, whose response does not show it.
+    #[serde(default)]
+    pub control_id: Option<String>,
     pub verification: Verification,
+    /// The check that confirmed it, or the last one that failed to.
+    #[serde(default)]
+    pub proof: Option<Receipt>,
+    /// Later checks, oldest first.
+    #[serde(default)]
+    pub retests: Vec<Receipt>,
     pub at: DateTime<Utc>,
 }
 

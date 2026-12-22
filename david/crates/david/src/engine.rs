@@ -242,6 +242,21 @@ pub async fn flush(run: &Run) {
     }
 }
 
+/// One line on what a repeat of a finding's proof showed.
+pub fn receipt_line(r: &david_core::Receipt) -> String {
+    let sent: Vec<String> = r
+        .checks
+        .iter()
+        .filter_map(|c| c.repeat.as_ref().map(|id| format!("{} as {id}", c.request)))
+        .collect();
+    let sent = if sent.is_empty() {
+        "nothing was sent".to_string()
+    } else {
+        sent.join(", ")
+    };
+    format!("{}: {} ({sent})", r.verdict.as_str(), r.reason)
+}
+
 /// Writes the run's graph, traffic, findings and a short report to its directory.
 pub async fn write_artifacts(run: &Run) -> Result<()> {
     let dir = &run.cfg.out_dir;
@@ -300,7 +315,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             Verification::Unverified(why) => format!("unverified: {why}"),
         };
         md.push_str(&format!(
-            "### [{}] {}\n\n- Host: {}\n- Type: {}{}\n- Evidence: {} ({})\n\n{}\n\n**Reproduction**\n\n{}\n\n",
+            "### [{}] {}\n\n- Host: {}\n- Type: {}{}\n- Evidence: {} ({})\n{}\n{}\n\n**Reproduction**\n\n{}\n\n",
             sev_label(f.severity),
             f.title,
             f.host,
@@ -308,6 +323,10 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.cwe_id.as_deref().map(|c| format!(" ({c})")).unwrap_or_default(),
             status,
             f.request_ids.join(", "),
+            f.proof
+                .as_ref()
+                .map(|r| format!("- Repeated: {}\n", receipt_line(r)))
+                .unwrap_or_default(),
             f.description,
             f.reproduction,
         ));

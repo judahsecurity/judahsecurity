@@ -18,7 +18,9 @@ mod net;
 mod planner;
 mod pricing;
 mod prompts;
+mod prove;
 mod race;
+mod retest;
 mod run;
 mod sandbox;
 mod scheduler;
@@ -54,6 +56,8 @@ enum Command {
     Run(Box<RunArgs>),
     /// Go on with a run that was interrupted or stopped.
     Resume(Box<ResumeArgs>),
+    /// Check whether a run's findings are still there, or fixed. Uses no model.
+    Retest(Box<RetestArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
     /// Check a scope against hosts or URLs without sending anything.
@@ -194,6 +198,12 @@ struct ServiceArgs {
     #[arg(long)]
     no_decision_model: bool,
 
+    #[command(flatten)]
+    judah: JudahArgs,
+}
+
+#[derive(clap::Args)]
+struct JudahArgs {
     /// Judah backend base URL, such as http://backend:8000. Without it the run is dry.
     #[arg(long, env = "JUDAH_API_URL")]
     judah_url: Option<String>,
@@ -213,6 +223,24 @@ struct ResumeArgs {
     resumed_by: String,
     #[command(flatten)]
     services: ServiceArgs,
+}
+
+#[derive(Parser)]
+struct RetestArgs {
+    /// Directory of the run whose findings to check.
+    dir: PathBuf,
+    /// Finding to check, such as n4. Repeat it for several; without it, all.
+    #[arg(long = "finding")]
+    findings: Vec<String>,
+    /// Who asked for the retest and is responsible for it. Recorded with the result.
+    #[arg(long, env = "DAVID_RETESTED_BY")]
+    retested_by: String,
+    /// JSON file of the run's test accounts, as for `run`. Findings that need
+    /// an account that is not in it are reported as inconclusive.
+    #[arg(long, env = "DAVID_IDENTITIES")]
+    identities: Option<String>,
+    #[command(flatten)]
+    judah: JudahArgs,
 }
 
 #[tokio::main]
@@ -243,6 +271,7 @@ async fn main() -> Result<()> {
         }
         Command::Run(args) => run(*args).await,
         Command::Resume(args) => resume(*args).await,
+        Command::Retest(args) => retest(*args).await,
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
@@ -356,9 +385,27 @@ struct Services {
 }
 
 fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
-    // An empty environment variable (as Docker Compose passes for an unset
-    // optional one) means "not set".
-    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let judah = connect_judah(args.judah, out_dir)?;
+    let llm = match non_empty(args.llm_config) {
+        Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
+        None => Llm::from_env(args.model)?,
+    };
+    Ok(Services {
+        llm,
+        decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
+        judah,
+        sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        identities: load_identities(args.identities)?,
+    })
+}
+
+/// An empty environment variable (as Docker Compose passes for an unset
+/// optional one) means "not set".
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.filter(|s| !s.trim().is_empty())
+}
+
+fn connect_judah(args: JudahArgs, out_dir: &std::path::Path) -> Result<JudahClient> {
     let judah = JudahClient::new(JudahConfig {
         base_url: non_empty(args.judah_url),
         api_key: non_empty(args.judah_key),
@@ -371,21 +418,30 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
             out_dir.display()
         );
     }
-    let llm = match non_empty(args.llm_config) {
-        Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
-        None => Llm::from_env(args.model)?,
-    };
-    Ok(Services {
-        llm,
-        decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
-        judah,
-        sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
-        identities: match non_empty(args.identities) {
-            Some(path) => identities::Identities::load_file(std::path::Path::new(&path))
-                .with_context(|| format!("loading identities from {path}"))?,
-            None => identities::Identities::default(),
-        },
+    Ok(judah)
+}
+
+fn load_identities(path: Option<String>) -> Result<identities::Identities> {
+    match non_empty(path) {
+        Some(path) => identities::Identities::load_file(std::path::Path::new(&path))
+            .with_context(|| format!("loading identities from {path}")),
+        None => Ok(identities::Identities::default()),
+    }
+}
+
+async fn retest(args: RetestArgs) -> Result<()> {
+    let done = retest::retest(retest::Request {
+        dir: args.dir.clone(),
+        findings: args.findings,
+        by: args.retested_by,
+        identities: load_identities(args.identities)?,
+        judah: connect_judah(args.judah, &args.dir)?,
     })
+    .await?;
+    for (f, r) in &done {
+        println!("n{} {}\n    {}", f.node, f.title, engine::receipt_line(r));
+    }
+    Ok(())
 }
 
 /// Runs the engagement to its end and writes its artifacts.
