@@ -1,0 +1,43 @@
+name: runtime agent
+
+on:
+  push:
+    branches: [main, 'codex/**']
+    paths:
+      - 'judah-runtime-agent/**'
+      - '.github/workflows/runtime-agent.yml'
+  pull_request:
+    paths:
+      - 'judah-runtime-agent/**'
+      - '.github/workflows/runtime-agent.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: judah-runtime-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: judah-runtime-agent/go.mod
+          cache-dependency-path: judah-runtime-agent/go.sum
+      - name: Vet and unit tests
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Build
+        run: go build -o judah-runtime-agent ./cmd/judah-runtime-agent
+      - name: Load the eBPF programs on the runner kernel (root)
+        # The tests skip without root or BTF; here they must run, so a skip fails the job.
+        run: |
+          sudo --preserve-env=GOPATH,GOMODCACHE,GOCACHE,HOME env "PATH=$PATH" \
+            go test ./internal/ebpf ./internal/agent -run 'Collector|ShortLived' -v -count=1 | tee /tmp/ebpf-tests.log
+          if grep -q -- "--- SKIP" /tmp/ebpf-tests.log; then echo "eBPF tests were skipped" >&2; exit 1; fi
+      - name: One snapshot on the runner (dry run)
+        run: sudo ./judah-runtime-agent --once --dry-run | python3 -c "import json,sys; r=json.load(sys.stdin); assert r['schema_version']==1 and r['packages'] and r['processes'], r.keys()"

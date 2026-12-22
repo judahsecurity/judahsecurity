@@ -11,6 +11,7 @@ relationships.
     (IP)-[:FORWARDS_TO]->(IP)                                    F5 VIP → pool member (graph_service)
     (IP)-[:CAN_REACH {hop: 'host'}]->(Asset)                     traffic to this IP lands on this asset
     (Asset)-[:CAN_REACH {hop: <edge_type>}]->(Asset)             provider exposure-path step (ExposurePathStep)
+    (Asset)-[:CAN_REACH {hop: 'runtime_connection'}]->(Asset)    runtime agent saw this host connect out
 
 Every edge carries ``organization_id``, ``source``, ``evidence``, ``last_seen``
 and ``sync_id``. Evidence levels, strongest first:
@@ -126,6 +127,7 @@ def build_connectivity_rows(
     org_id: int,
     wiz_endpoints: Iterable[Any] = (),
     path_steps: Iterable[Any] = (),
+    runtime_edges: Iterable[dict[str, Any]] = (),
 ) -> dict[str, list[dict[str, Any]]]:
     """Derive reachability edges from inventory records. Pure: no graph access."""
     lateral: dict[str, dict[str, Any]] = {}
@@ -224,6 +226,19 @@ def build_connectivity_rows(
             "last_seen": _iso(getattr(step, "observed_at", None)),
         }}
 
+    # Asset → Asset: outbound connections the runtime agent saw this host make.
+    for edge in runtime_edges:
+        src, dst = edge.get("from_asset_id"), edge.get("to_asset_id")
+        if not src or not dst or src == dst:
+            continue
+        port = edge.get("port")
+        key = f"{org_id}:lateral:{src}:{dst}:runtime_agent:{port}"
+        lateral[key] = {"key": key, "from_asset_id": src, "to_asset_id": dst, "props": {
+            "organization_id": org_id, "hop": "runtime_connection", "source": "runtime_agent",
+            "evidence": "observed", "port": port, "protocol": "tcp",
+            "count": edge.get("count"), "last_seen": edge.get("last_seen"),
+        }}
+
     return {
         "lateral": list(lateral.values()),
         "exposure_ip": list(exposure_ip.values()),
@@ -240,7 +255,7 @@ SET i.name = 'Internet', i.value = 'Internet'
 EXPOSURE_IP_QUERY = """
 MATCH (i:Internet {organization_id: $org_id})
 UNWIND $rows AS row
-MATCH (ip:IP {address: row.ip})
+MATCH (ip:IP {organization_id: $org_id, address: row.ip})
 MERGE (i)-[r:CAN_REACH {key: row.key}]->(ip)
 WITH r, row
 WHERE coalesce(r.sync_id, '') <> $sync_id OR row.rank >= coalesce(r.evidence_rank, -1)
@@ -259,7 +274,7 @@ RETURN count(r) AS written
 
 HOST_QUERY = """
 UNWIND $rows AS row
-MATCH (ip:IP {address: row.ip})
+MATCH (ip:IP {organization_id: $org_id, address: row.ip})
 MATCH (a:Asset {asset_id: row.asset_id, organization_id: $org_id})
 MERGE (ip)-[r:CAN_REACH {key: row.key}]->(a)
 SET r += row.props, r.sync_id = $sync_id
@@ -329,9 +344,10 @@ class ConnectivitySync:
         wiz_endpoints: Iterable[Any] = (),
         path_steps: Iterable[Any] = (),
         full: bool = False,
+        runtime_edges: Iterable[dict[str, Any]] = (),
     ) -> dict[str, int]:
         try:
-            self._write(build_connectivity_rows([], self.org_id, wiz_endpoints, path_steps))
+            self._write(build_connectivity_rows([], self.org_id, wiz_endpoints, path_steps, runtime_edges))
         except Exception:
             self.failed = True
             raise
@@ -347,11 +363,12 @@ def sync_connectivity(
     wiz_endpoints: Iterable[Any] = (),
     full: bool = False,
     path_steps: Iterable[Any] = (),
+    runtime_edges: Iterable[dict[str, Any]] = (),
 ) -> dict[str, int]:
     """Write reachability edges for one batch. ``full`` prunes edges not seen in this run."""
     writer = ConnectivitySync(session, org_id)
     writer.add_assets(assets)
-    return writer.finish(wiz_endpoints, path_steps, full=full)
+    return writer.finish(wiz_endpoints, path_steps, full=full, runtime_edges=runtime_edges)
 
 
 def load_wiz_endpoints(db: Any, org_id: int) -> list[Any]:
@@ -364,6 +381,16 @@ def load_wiz_endpoints(db: Any, org_id: int) -> list[Any]:
         ).all()
     except Exception as exc:  # noqa: BLE001 — table may not exist on older schemas
         logger.debug("Wiz endpoints unavailable for connectivity: %s", exc)
+        return []
+
+
+def load_runtime_edges(db: Any, org_id: int) -> list[dict[str, Any]]:
+    try:
+        from app.services.runtime_evidence import load_runtime_edges as load
+
+        return load(db, org_id)
+    except Exception as exc:  # noqa: BLE001 — table may not exist on older schemas
+        logger.debug("Runtime connections unavailable for connectivity: %s", exc)
         return []
 
 

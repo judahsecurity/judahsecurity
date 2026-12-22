@@ -280,6 +280,102 @@ def test_paged_organization_sync_keeps_reachability_across_pages(graph, monkeypa
     engine.dispose()
 
 
+def test_same_ip_gets_one_node_per_organization(graph):
+    sync(graph, [make_asset(10, value="a.example.com", ips=["8.8.8.8"])])
+    sync(graph, [make_asset(11, org=OTHER_ORG, value="b.example.org", ips=["8.8.8.8"])], org=OTHER_ORG)
+
+    with graph.session() as session:
+        rows = session.run(
+            "MATCH (ip:IP {address: '8.8.8.8'}) OPTIONAL MATCH (a:Asset)-[:RESOLVES_TO]->(ip) "
+            "RETURN ip.organization_id AS org, collect(a.organization_id) AS asset_orgs ORDER BY org"
+        ).data()
+    assert rows == [{"org": ORG, "asset_orgs": [ORG]}, {"org": OTHER_ORG, "asset_orgs": [OTHER_ORG]}]
+
+
+def test_shared_f5_vip_keeps_both_organizations_paths(graph):
+    """Regression: one FORWARDS_TO edge per VIP/member pair was taken over by the last org to sync."""
+    def f5_pair(org, base):
+        vip = make_asset(base, org=org, asset_type=AssetType.IP_ADDRESS, value="8.8.4.4", ips=["8.8.4.4"],
+                         ports=[make_port(base * 10, 443, "8.8.4.4")],
+                         metadata={"f5_pool_members": [{"ip": "10.0.0.5", "port": 8443}]})
+        vm = make_asset(base + 1, org=org, asset_type=AssetType.CLOUD_RESOURCE, value=f"i-{org}",
+                        ips=["10.0.0.5"], vulns=[make_vuln(base * 10 + 1)], metadata={"wiz": {"id": f"vm-{org}"}})
+        return [vip, vm]
+
+    sync(graph, f5_pair(ORG, 20), full=True)
+    sync(graph, f5_pair(OTHER_ORG, 30), org=OTHER_ORG, full=True)
+
+    assert [p["assets"] for p in graph.get_attack_paths(ORG)] == [["Internet", "8.8.4.4", "10.0.0.5", f"i-{ORG}"]]
+    assert [p["assets"] for p in graph.get_attack_paths(OTHER_ORG)] == [
+        ["Internet", "8.8.4.4", "10.0.0.5", f"i-{OTHER_ORG}"]
+    ]
+
+
+def test_shared_infrastructure_lists_only_our_ips(graph):
+    ours = make_asset(40, value="a.example.com", ips=["8.8.8.8", "8.8.4.4"])
+    theirs = make_asset(41, org=OTHER_ORG, value="b.example.org", ips=["1.1.1.1"])
+    for asset in (ours, theirs):
+        asset.asn = "15169"
+    sync(graph, [ours])
+    sync(graph, [theirs], org=OTHER_ORG)
+
+    result = graph.get_shared_infrastructure("8.8.8.8", ORG)
+
+    addresses = {n["properties"].get("address") for n in result["nodes"] if "IP" in n["labels"]}
+    assert addresses == {"8.8.8.8", "8.8.4.4"}
+
+
+def test_migration_splits_legacy_shared_ip_nodes(graph):
+    """A graph built before per-organization IP nodes: one node, edges from two orgs."""
+    with graph.session() as session:
+        session.run("DROP CONSTRAINT ip_org_address IF EXISTS").consume()
+        session.run("CREATE CONSTRAINT ip_address IF NOT EXISTS FOR (i:IP) REQUIRE i.address IS UNIQUE").consume()
+        session.run("""
+            CREATE (ip:IP {address: '8.8.8.8', organization_id: $other})
+            CREATE (a:Asset {asset_id: 50, organization_id: $org})-[:RESOLVES_TO]->(ip)
+            CREATE (b:Asset {asset_id: 51, organization_id: $other})-[:RESOLVES_TO]->(ip)
+            CREATE (ip)-[:BELONGS_TO_ASN]->(:ASN {asn_number: '15169', organization_id: $org})
+            CREATE (orphan:IP {address: '9.9.9.9'})<-[:RESOLVES_TO]-(:Asset {asset_id: 52, organization_id: $org})
+        """, org=ORG, other=OTHER_ORG).consume()
+
+    graph.initialize_schema()
+
+    with graph.session() as session:
+        rows = session.run(
+            "MATCH (ip:IP) OPTIONAL MATCH (ip)-[r]-(n) "
+            "RETURN ip.address AS address, ip.organization_id AS org, "
+            "collect([type(r), n.asset_id]) AS edges ORDER BY address"
+        ).data()
+        constraints = session.run(
+            "SHOW CONSTRAINTS YIELD name WHERE name IN ['ip_address', 'ip_org_address'] RETURN collect(name) AS c"
+        ).single()["c"]
+    # Our asset's edge left the other org's node; the shared ASN fact stayed.
+    for row in rows:
+        row["edges"] = sorted(row["edges"], key=str)
+    assert rows == [{"address": "8.8.8.8", "org": OTHER_ORG,
+                     "edges": [["BELONGS_TO_ASN", None], ["RESOLVES_TO", 51]]}]
+    assert constraints == ["ip_org_address"]
+
+    # Resyncing our org rebuilds its own node.
+    sync(graph, [make_asset(50, value="a.example.com", ips=["8.8.8.8"])])
+    with graph.session() as session:
+        owners = session.run(
+            "MATCH (a:Asset {asset_id: 50})-[:RESOLVES_TO]->(ip:IP) RETURN collect(ip.organization_id) AS o"
+        ).single()["o"]
+    assert owners == [ORG]
+
+
+def test_migration_reports_affected_organizations_and_is_idempotent(graph):
+    with graph.session() as session:
+        session.run("DROP CONSTRAINT ip_org_address IF EXISTS").consume()
+        session.run("CREATE CONSTRAINT ip_address IF NOT EXISTS FOR (i:IP) REQUIRE i.address IS UNIQUE").consume()
+        session.run("""
+            CREATE (ip:IP {address: '8.8.8.8', organization_id: $other})
+            CREATE (:Asset {asset_id: 60, organization_id: $org})-[:RESOLVES_TO]->(ip)
+        """, org=ORG, other=OTHER_ORG).consume()
+        assert graph.migrate_shared_ip_nodes(session) == [ORG]
+        assert graph.migrate_shared_ip_nodes(session) == []  # legacy constraint is gone
+
 # ── Business layer: (:Asset)-[:SUPPORTS]->(:BusinessApplication) ──────────────
 
 class FakeAppDb:
@@ -373,3 +469,20 @@ def test_removed_apps_are_pruned_and_apps_stay_in_their_org(graph):
     sync_business(graph, [vm], [])  # Payments retired in ServiceNow
     assert graph.query("MATCH (b:BusinessApplication) RETURN count(b) AS n") == [{"n": 0}]
     assert supports(graph, 2) == []
+
+
+def test_runtime_connection_extends_a_path_to_an_internal_host(graph):
+    web = make_asset(80, value="portal.example.com", ips=["8.8.8.8"], ports=[make_port(180, 443, "8.8.8.8")])
+    db_host = make_asset(81, asset_type=AssetType.OTHER, value="orders-db", ips=["10.3.0.7"], vulns=[make_vuln(281)])
+    edge = {"from_asset_id": 80, "to_asset_id": 81, "port": 5432, "count": 12, "last_seen": SEEN.isoformat()}
+
+    sync(graph, [web, db_host], full=True, runtime_edges=[edge])
+
+    paths = graph.get_attack_paths(ORG)
+    assert [p["assets"] for p in paths] == [["Internet", "8.8.8.8", "portal.example.com", "orders-db"]]
+    last = paths[0]["relationships"][-1]
+    assert (last["hop"], last["source_system"], last["evidence"], last["port"]) == \
+        ("runtime_connection", "runtime_agent", "observed", 5432)
+
+    sync(graph, [web, db_host], full=True)  # the agent stopped reporting the connection
+    assert graph.get_attack_paths(ORG) == []
