@@ -63,5 +63,7 @@ class CveDetailResponse(BaseModel):
     exploit_intelligence: dict[str, Any] = Field(default_factory=dict)
     prioritization: dict[str, Any] = Field(default_factory=dict)
     shadowserver: dict[str, Any] = Field(default_factory=dict)
+    response_status: dict[str, Any] | None = None
     intel_updates: list[IntelTimelineEvent]
     exploitation_timeline: list[IntelTimelineEvent]
+
