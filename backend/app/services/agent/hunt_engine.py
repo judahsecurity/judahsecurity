@@ -109,7 +109,7 @@ Your to-do list from earlier rounds:
 
 Current state:
 {overview}
-{rejected}
+{rejected}{lessons}
 Goal (restated last; every task must serve it): {objective}
 """
 
@@ -653,6 +653,7 @@ class HuntEngine:
         confirmed: Optional[Callable[[], List[Dict[str, str]]]] = None,
         linger_seconds: float = 0.0,
         prior: Optional[Dict[str, Any]] = None,
+        lessons: str = "",
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -667,6 +668,9 @@ class HuntEngine:
         self.deadline = time.monotonic() + max(10.0, float(max_seconds))
         self.debounce = debounce
         self._should_stop = should_stop
+        # Evidence-gated lessons from earlier settled findings on this target
+        # (finding_lessons.py), shown to the planner as data.
+        self.lessons = str(lessons or "")[:2500]
         self.worker_timeout = worker_timeout
         # Re-plan at least this often while workers run, so the planner can
         # cancel or redirect long-running work instead of only reacting to
@@ -878,6 +882,7 @@ class HuntEngine:
             next_id=f"T{len(self.intents) + 1}",
             overview=self._overview(self.prior_routes[-10:] + self.intents),
             rejected=self._rejected_view(),
+            lessons=(f"\n{self.lessons}\n" if self.lessons else ""),
         )
 
     def _rejected_view(self) -> str:

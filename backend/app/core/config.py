@@ -331,8 +331,9 @@ class Settings(BaseSettings):
     # filed as a regression linked to it.
     AGENT_FINDING_DEDUP: bool = True
     # Lessons from settled findings on the target (finding_lessons.py):
-    # off | shadow (log only) | inject (add a framed block to Joshua's context).
-    AGENT_FINDING_LESSONS: str = "shadow"
+    # off | shadow (log only) | inject (a framed block in Joshua's context, the
+    # hunt planner's prompt and each specialist's notes).
+    AGENT_FINDING_LESSONS: str = "inject"
     # retest_finding (finding_retest.py) records reproduced / fixed /
     # inconclusive on the finding. When on, a fixed retest also moves an
     # open finding to resolved and a reproduced one reopens a resolved finding.
@@ -359,8 +360,10 @@ class Settings(BaseSettings):
     # a duplicate of, if any?". Used as a second opinion in create_finding
     # when the deterministic fingerprint finds no match.
     # off | shadow (log the answer, change nothing) | enforce (a confident
-    # duplicate answer stops the filing, like a fingerprint duplicate).
-    AGENT_DECISION_TRIAGE: str = "shadow"
+    # duplicate answer stops the filing, like a fingerprint duplicate) |
+    # auto (enforce when AGENT_TRIAGE_BASE_URL names a local decision model,
+    # else shadow; see docker-compose.triage.yml).
+    AGENT_DECISION_TRIAGE: str = "auto"
     # Minimum confidence (label probability from logprobs) for enforce mode
     # to act. Answers without logprobs never act.
     AGENT_TRIAGE_MIN_CONFIDENCE: float = 0.7

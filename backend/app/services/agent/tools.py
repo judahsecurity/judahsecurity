@@ -13401,6 +13401,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             confirmed=lambda: confirmed_inputs(getattr(self, "_engagement_brain", None) or {}),
             # Earlier hunts' facts, closed routes and to-do (one memory per run).
             prior=(brain_now or {}).get("hunt_memory") if isinstance(brain_now, dict) else None,
+            lessons=str(getattr(self, "_lessons_brief", "") or ""),
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,

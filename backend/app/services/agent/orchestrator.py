@@ -1168,7 +1168,7 @@ class AgentOrchestrator:
         from app.services.agent.assessment_depth import assessment_depth
         depth = assessment_depth()
         # Lessons from earlier findings on this target that a reviewer or the
-        # independent verifier settled (finding_lessons.py; shadow by default).
+        # independent verifier settled (finding_lessons.py; injected by default).
         lessons_brief = ""
         if mode != "pilot":
             try:
@@ -1181,6 +1181,9 @@ class AgentOrchestrator:
                 )
             except Exception:
                 logger.debug("finding lessons skipped", exc_info=True)
+        if self.tool_manager is not None:
+            # The hunt planner and every specialist read the same lessons.
+            self.tool_manager._lessons_brief = lessons_brief or ""
         out = {
             "current_iteration": 0,
             # Deep mode raises the floor; an explicit lower cap from a caller

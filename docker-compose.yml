@@ -132,7 +132,7 @@ services:
       # (docs/PROWL_GOVERNANCE.md): off | shadow | enforce.
       - AGENT_RISK_SCORER=${AGENT_RISK_SCORER:-shadow}
       - AGENT_RISKY_ACTION_APPROVAL=${AGENT_RISKY_ACTION_APPROVAL:-shadow}
-      - AGENT_DECISION_TRIAGE=${AGENT_DECISION_TRIAGE:-shadow}
+      - AGENT_DECISION_TRIAGE=${AGENT_DECISION_TRIAGE:-auto}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}

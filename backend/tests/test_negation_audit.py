@@ -94,3 +94,16 @@ def test_located_specialist_kill_stands():
     _fill_summary_contract(report, {"verdict": "killed",
                                     "summary": "q= on /search is encoded; no XSS there"})
     assert report.verdict == "killed" and report.negations_scoped == 0
+
+
+def test_triage_auto_enforces_only_with_a_local_decision_model(monkeypatch):
+    from app.core.config import settings
+    from app.services.agent.decision_triage import triage_mode
+
+    monkeypatch.setattr(settings, "AGENT_DECISION_TRIAGE", "auto")
+    monkeypatch.setattr(settings, "AGENT_TRIAGE_BASE_URL", "")
+    assert triage_mode() == "shadow"
+    monkeypatch.setattr(settings, "AGENT_TRIAGE_BASE_URL", "http://triage:8080/v1")
+    assert triage_mode() == "enforce"
+    monkeypatch.setattr(settings, "AGENT_DECISION_TRIAGE", "off")
+    assert triage_mode() == "off"
