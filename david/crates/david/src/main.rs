@@ -16,6 +16,7 @@ mod events;
 mod governor;
 mod h2race;
 mod identities;
+mod import;
 mod llm;
 mod login;
 mod net;
@@ -156,6 +157,12 @@ struct RunArgs {
     /// Let the planner conclude with in-scope hosts or seen endpoints untested.
     #[arg(long)]
     no_coverage_gate: bool,
+    /// Traffic captured outside David to start from: a HAR file (Caido,
+    /// browsers, Burp, ZAP export it) or Judah's Caido exchange objects (a
+    /// JSON array or one per line). In-scope requests only; credentials are
+    /// removed.
+    #[arg(long, env = "DAVID_IMPORT_TRAFFIC")]
+    import_traffic: Option<PathBuf>,
     /// After a worker finishes, how long the planner waits for more
     /// completions before its next round.
     #[arg(long, default_value_t = 1500)]
@@ -393,6 +400,19 @@ async fn run(args: RunArgs) -> Result<()> {
         events::Events::none(),
     )
     .await?;
+    if let Some(path) = &args.import_traffic {
+        let done = import::import_file(&run, path)?;
+        tracing::info!(
+            recorded = done.recorded,
+            out_of_scope = done.out_of_scope,
+            unreadable = done.unreadable,
+            with_credentials = done.with_credentials,
+            "imported captured traffic"
+        );
+        if done.recorded == 0 {
+            anyhow::bail!("{} holds no in-scope traffic", path.display());
+        }
+    }
     drive(run).await
 }
 

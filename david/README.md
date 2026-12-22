@@ -229,6 +229,19 @@ the baseline unchanged, count as fixed in a retest; anything else is
 inconclusive. Judah receives the baseline requests as the proof's baseline
 evidence.
 
+## Importing captured traffic
+
+`david run --import-traffic capture.har` starts from traffic captured
+elsewhere: a HAR file (Caido, browsers, Burp and ZAP export one) or Judah's
+Caido exchange objects (`method`, `url`, `response_status`,
+`request_headers`, `request_body_base64`, `response_body_base64`), as a JSON
+array or one per line. Out-of-scope requests are dropped. Cookies,
+authorization and API-key headers, and cookies the target set, are removed
+before anything is recorded, and a request that carried them is never sent
+again by David (its result would not mean the same without them). The
+imported endpoints are on the planner's coverage frontier from the first
+round, and workers read the responses like any other.
+
 ## Coverage gate
 
 Each planner round shows the coverage frontier: endpoints that answered in

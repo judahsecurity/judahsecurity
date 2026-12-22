@@ -5064,3 +5064,46 @@ async fn workers_search_each_others_transcripts() {
     );
     assert!(w[0]["tools"].to_string().contains("search_transcripts"));
 }
+
+// ---------- imported traffic ----------
+
+/// Captured traffic is recorded before the first round: in scope only, and
+/// its endpoints are on the planner's frontier.
+#[tokio::test]
+async fn imported_traffic_seeds_the_first_round() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![reply(tool_use(
+            "p1",
+            "prove_goal",
+            json!({ "summary": "done" }),
+        ))],
+        vec![],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    let har = json!({ "log": { "entries": [
+        { "request": { "method": "GET", "url": "http://127.0.0.1:8080/admin/users", "headers": [] },
+          "response": { "status": 200, "headers": [], "content": { "text": "<h1>Users</h1>" } } },
+        { "request": { "method": "GET", "url": "https://elsewhere.example/x", "headers": [] },
+          "response": { "status": 200, "headers": [], "content": { "text": "no" } } }
+    ]}});
+    let path = std::env::temp_dir().join(format!("david-import-{}.har", rand::random::<u32>()));
+    std::fs::write(&path, har.to_string()).unwrap();
+    let done = crate::import::import_file(&run, &path).unwrap();
+    std::fs::remove_file(&path).ok();
+    assert_eq!((done.recorded, done.out_of_scope), (1, 1));
+    assert_eq!(
+        run.ledger.get("r1").unwrap().response_body,
+        "<h1>Users</h1>"
+    );
+
+    crate::engine::execute(run.clone()).await.unwrap();
+    let first = requests_of(&mock, "You are the planner")[0].to_string();
+    assert!(first.contains("COVERAGE FRONTIER"), "{first}");
+    assert!(
+        first.contains("GET 127.0.0.1/admin/users (200; first r1)"),
+        "{first}"
+    );
+    assert!(!first.contains("elsewhere.example"));
+}
