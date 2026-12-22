@@ -691,6 +691,24 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     if !violations.is_empty() {
         return Err(format!("command refused: {}", violations.join("; ")));
     }
+    // The account's session, put on every request by the sandbox's proxy.
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let session = identity.map(|id| {
+        let mut applied = Vec::new();
+        id.apply(&mut applied);
+        let (mut headers, mut cookies) = (Vec::new(), Vec::new());
+        for (k, v) in applied {
+            if k.eq_ignore_ascii_case("cookie") {
+                cookies.extend(v.split(';').filter_map(|p| {
+                    let (a, b) = p.trim().split_once('=')?;
+                    Some(serde_json::json!([a.trim(), b.trim()]))
+                }));
+            } else {
+                headers.push(serde_json::json!([k, v]));
+            }
+        }
+        serde_json::json!({ "headers": headers, "cookies": cookies })
+    });
 
     // The host the intent is about, for the write lock and backoff.
     let host = run
@@ -733,6 +751,7 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
         command: &i.command,
         script: None,
         browser: false,
+        session: session.clone(),
         rules: &rules,
         allow_writes,
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
@@ -743,10 +762,19 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
     let mut recorded = Vec::new();
+    let secrets = run.identities.secrets();
     for raw in &res.exchanges {
-        let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
             continue;
         };
+        match identity {
+            Some(id) => settle_identity(run, id, &mut ex),
+            None => {
+                ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
+                ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
+                ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
+            }
+        }
         gov.note_burst(&ex.host, 1);
         gov.record(&ex.host, ex.status, None);
         run.graph
@@ -766,6 +794,12 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     }
 
     let mut out = note;
+    if let Some(id) = identity {
+        out.push_str(&format!(
+            "Ran as {} (the sandbox's proxy put its session on every request).\n",
+            id.name
+        ));
+    }
     out.push_str(&format!(
         "exit code {}{}\n",
         res.exit_code
@@ -776,17 +810,21 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
         out.push_str(&format!("sandbox error: {e}\n"));
     }
+    // Tools print the cookies and tokens they used: never show them.
+    let secrets = run.identities.secrets();
+    let stdout = crate::identities::scrub(&res.stdout, &secrets);
+    let stderr = crate::identities::scrub(&res.stderr, &secrets);
     let mut shown = format!(
         "--- stdout ---\n{}",
-        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX)
+        slice_bytes(&stdout, 0, COMMAND_OUTPUT_MAX)
     );
-    if res.stdout.len() > COMMAND_OUTPUT_MAX {
+    if stdout.len() > COMMAND_OUTPUT_MAX {
         shown.push_str("\n[stdout truncated]");
     }
-    if !res.stderr.trim().is_empty() {
+    if !stderr.trim().is_empty() {
         shown.push_str(&format!(
             "\n--- stderr ---\n{}",
-            slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
+            slice_bytes(&stderr, 0, COMMAND_STDERR_MAX)
         ));
     }
     out.push_str(&run.boundary.wrap("sandbox", &shown));
@@ -973,6 +1011,7 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
         command: "",
         script: Some(&script),
         browser: true,
+        session: None,
         rules: &rules,
         allow_writes,
         timeout_secs: i

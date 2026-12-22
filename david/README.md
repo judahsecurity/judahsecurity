@@ -145,6 +145,17 @@ nc. Each worker has its own workspace, so files persist between its commands.
   included) and added to the traffic ledger with its own request id, so a
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
+- **As a test account** (`as_identity`): the job carries the account's
+  session and probe-egress puts it on every HTTP request the tool sends,
+  replacing any `Authorization` (or other session header) the tool set and
+  merging cookies (the account's win; cookies the tool picked up along the
+  way are kept). So `sqlmap`, `ffuf` or `curl` run logged in without the
+  model ever handling a cookie or token. The recorded traffic, the tool's
+  output and the session cookies the site sets are handled as for
+  `http_request`: scrubbed, and new cookies join the account's jar. David
+  sends such a job only to a relay whose `/healthz` lists `session`; an older
+  relay would run the tool anonymously. Raw TCP through `proxychains4` is
+  not HTTP and gets no session.
 
 ## Multi-account testing
 

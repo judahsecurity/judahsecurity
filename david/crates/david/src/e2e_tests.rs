@@ -1683,6 +1683,12 @@ async fn serve_full(status: u16) -> (String, Seen) {
 
 /// `serve_full` with a fixed JSON reply body.
 async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
+    serve_relay(status, reply, &["scope_rules", "session"]).await
+}
+
+/// Like `serve_full_with`, with the features `/healthz` advertises.
+async fn serve_relay(status: u16, reply: String, features: &[&str]) -> (String, Seen) {
+    let features: Vec<String> = features.iter().map(|f| f.to_string()).collect();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -1692,6 +1698,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
             let (mut sock, _) = listener.accept().await.unwrap();
             let seen = seen2.clone();
             let reply = reply.clone();
+            let features = features.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
@@ -1723,7 +1730,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
                         let body = String::from_utf8_lossy(&buf[p + 4..]).to_string();
                         // A sandbox relay's health check: it supports exact scope rules.
                         let reply = if path == "/healthz" {
-                            json!({ "ok": true, "features": ["scope_rules"] }).to_string()
+                            json!({ "ok": true, "features": features }).to_string()
                         } else {
                             reply
                         };
@@ -4463,4 +4470,198 @@ async fn blind_diff_finds_a_boolean_difference_beyond_noise() {
             .to_string()
             .contains("\"blind_diff\"")
     );
+}
+
+// ---------- sandbox tools as test accounts ----------
+
+fn command_reply() -> String {
+    json!({
+        "ok": true, "exit_code": 0,
+        "stdout": format!("[INFO] using cookie: sid=bob-new-session-55555; Authorization: Bearer {BOB_TOKEN}\n[INFO] parameter 'id' is vulnerable"),
+        "stderr": "",
+        "exchanges": [{
+            "request": {"method": "GET", "url": "http://127.0.0.1/orders/1001?id=1",
+                        "headers": {"User-Agent": "sqlmap/1.8", "Authorization": format!("Bearer {BOB_TOKEN}")},
+                        "body": "", "length": 0},
+            "response": {"status": 200, "url": "http://127.0.0.1/orders/1001?id=1",
+                         "headers": {"Content-Type": "text/plain",
+                                     "Set-Cookie": "sid=bob-new-session-55555; Path=/; HttpOnly"},
+                         "elapsed_s": 0.01, "body": "Order 1001 for alice@example.com", "length": 31,
+                         "truncated": false}
+        }],
+        "exchanges_dropped": 0, "requests_sent": 1
+    })
+    .to_string()
+}
+
+fn command_script(mock: &MockHttpClient, extra: Vec<Reply>) {
+    let mut worker = vec![reply(tool_use(
+        "w1",
+        "run_command",
+        json!({ "command": "sqlmap -u 'http://127.0.0.1/orders/1001?id=1' --batch", "as_identity": "bob" }),
+    ))];
+    worker.extend(extra);
+    worker.push(reply(tool_use(
+        "w9",
+        "finish_intent",
+        json!({ "summary": "ok", "status": "done" }),
+    )));
+    script(
+        mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "sqlmap as bob", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        worker,
+    );
+}
+
+#[tokio::test]
+async fn sandbox_tools_run_as_a_test_account() {
+    let (relay, seen) = serve_full_with(200, command_reply()).await;
+    let mock = MockHttpClient::new();
+    command_script(&mock, vec![]);
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    setup.identities = vec![account("alice", ALICE_TOKEN), account("bob", BOB_TOKEN)];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    // The job carries bob's session for the proxy to apply; the command does not.
+    let job: Value = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(p, _, _)| p == "/run")
+        .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+        .unwrap();
+    assert_eq!(
+        job["session"]["headers"],
+        json!([["Authorization", format!("Bearer {BOB_TOKEN}")]])
+    );
+    assert!(!job["command"].as_str().unwrap().contains(BOB_TOKEN));
+
+    // Recorded as bob, scrubbed; the cookie the site set joins his jar.
+    let ex = run.ledger.get("r1").unwrap();
+    assert_eq!(ex.identity.as_deref(), Some("bob"));
+    assert!(ex.request_raw.contains("[bob: Authorization]"));
+    let mut applied = Vec::new();
+    run.identities.get("bob").unwrap().apply(&mut applied);
+    assert!(
+        applied
+            .iter()
+            .any(|(k, v)| k == "Cookie" && v == "sid=bob-new-session-55555")
+    );
+    let result = requests_of(&mock, "You are a worker")[1].to_string();
+    assert!(result.contains("Ran as bob"));
+    assert!(
+        result.contains("using cookie: sid=[bob: cookie sid]; Authorization: [bob: Authorization]"),
+        "{result}"
+    );
+    for r in mock.requests() {
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert!(!body.contains(BOB_TOKEN) && !body.contains("bob-new-session-55555"));
+    }
+}
+
+/// An older relay would ignore the session and run the tool anonymously:
+/// no job is sent to it as an account.
+#[tokio::test]
+async fn sandbox_tools_as_an_account_need_a_relay_that_applies_sessions() {
+    let (relay, seen) = serve_relay(200, command_reply(), &["scope_rules"]).await;
+    let mock = MockHttpClient::new();
+    command_script(&mock, vec![]);
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    setup.identities = vec![account("bob", BOB_TOKEN)];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert!(!seen.lock().unwrap().iter().any(|(p, _, _)| p == "/run"));
+    let result = requests_of(&mock, "You are a worker")[1].to_string();
+    assert!(
+        result.contains("cannot put a test account's session"),
+        "{result}"
+    );
+    assert_eq!(run.ledger.len(), 0);
+}
+
+/// Against Judah's real probe sandbox: a shell tool run as alice reaches an
+/// API that answers only alice's token and cookie. Set DAVID_E2E_RELAY_URL,
+/// DAVID_E2E_RELAY_TOKEN and DAVID_E2E_APP_URL; run with --ignored.
+#[tokio::test]
+#[ignore]
+async fn run_command_as_an_account_through_the_real_sandbox() {
+    let relay = std::env::var("DAVID_E2E_RELAY_URL").expect("DAVID_E2E_RELAY_URL");
+    let token = std::env::var("DAVID_E2E_RELAY_TOKEN").expect("DAVID_E2E_RELAY_TOKEN");
+    let app = std::env::var("DAVID_E2E_APP_URL").expect("DAVID_E2E_APP_URL");
+    let api = format!("{}/api/orders", app.trim_end_matches('/'));
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "orders as alice", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "run_command",
+                json!({ "command": format!("curl -s -H 'Authorization: Bearer guessed' {api}"), "as_identity": "alice" }),
+            )),
+            reply(tool_use(
+                "w2",
+                "run_command",
+                json!({ "command": format!("curl -s {api}") }),
+            )),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "done", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(real_timer_client(&mock));
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, token).unwrap());
+    let mut alice = account("alice", BROWSE_TOKEN);
+    alice.cookies = [("sid".to_string(), "alice-sess".to_string())].into();
+    setup.identities = vec![alice];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    let worker = requests_of(&mock, "You are a worker");
+    let as_alice = worker[1].to_string();
+    println!("AS ALICE: {as_alice}");
+    let anon = worker[2]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    println!("ANONYMOUS: {anon}");
+    assert!(as_alice.contains("1001"), "alice's request got her orders");
+    assert!(as_alice.contains("Ran as alice"));
+    assert!(
+        anon.contains("login"),
+        "the anonymous run was refused: {anon}"
+    );
+    let ex = run.ledger.get("r1").unwrap();
+    assert_eq!(ex.status, Some(200));
+    assert_eq!(ex.identity.as_deref(), Some("alice"));
+    assert!(
+        ex.request_raw.contains("[alice: Authorization]"),
+        "{}",
+        ex.request_raw
+    );
+    assert!(!ex.request_raw.contains(BROWSE_TOKEN));
+    assert_eq!(run.ledger.get("r2").unwrap().status, Some(401));
 }

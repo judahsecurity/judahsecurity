@@ -236,6 +236,7 @@ pub async fn login(run: &Run, id: &Identity, intent: Option<usize>) -> Result<St
                 command: "",
                 script: Some(&script),
                 browser: true,
+                session: None,
                 rules: &rules,
                 allow_writes: true,
                 timeout_secs: 60.0,

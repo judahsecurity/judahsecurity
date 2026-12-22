@@ -141,6 +141,72 @@ def host_in_scope(host: str, allowed: list[str], oob: list[str], rules: dict | N
 _WRITE_POLICY_METHODS = ("POST", "DELETE")
 
 
+_TOKEN_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
+# Headers a session may not set: they would change framing, routing or the proxy hop.
+_SESSION_FORBIDDEN = {"host", "content-length", "transfer-encoding", "connection", "cookie",
+                      "proxy-authorization", "proxy-connection", "upgrade", "te", "trailer"}
+MAX_SESSION_ITEMS = 20
+MAX_SESSION_BYTES = 16_384
+
+
+def parse_session(raw) -> dict | None:
+    """A test account's session for this job: {"headers": [[name, value]], "cookies":
+    [[name, value]]}. Every request the job sends gets it (see apply_session), so any tool
+    in the sandbox acts as that account. Invalid sessions are refused, never half-applied."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"headers", "cookies"}:
+        raise ValueError("invalid session")
+    out = {"headers": [], "cookies": []}
+    size = 0
+    for kind in ("headers", "cookies"):
+        items = raw.get(kind) or []
+        if not isinstance(items, list) or len(items) > MAX_SESSION_ITEMS:
+            raise ValueError("invalid session")
+        for item in items:
+            if not (isinstance(item, (list, tuple)) and len(item) == 2
+                    and all(isinstance(x, str) for x in item)):
+                raise ValueError("invalid session")
+            name, value = item
+            if not _TOKEN_RE.match(name) or any(c in value for c in "\r\n\x00"):
+                raise ValueError("invalid session")
+            if kind == "headers" and name.lower() in _SESSION_FORBIDDEN:
+                raise ValueError("invalid session")
+            if kind == "cookies" and ";" in value:
+                raise ValueError("invalid session")
+            size += len(name) + len(value)
+            out[kind].append((name, value))
+    if size > MAX_SESSION_BYTES or not (out["headers"] or out["cookies"]):
+        raise ValueError("invalid session")
+    return out
+
+
+def apply_session(headers: list[tuple[str, str]], session: dict | None) -> list[tuple[str, str]]:
+    """The request's headers with the session applied: the session's headers replace the
+    tool's own, and its cookies are merged into the tool's (the session wins for a name, the
+    tool keeps cookies it got along the way)."""
+    if not session:
+        return headers
+    replaced = {name.lower() for name, _ in session["headers"]}
+    cookies: dict[str, str] = {}
+    kept = []
+    for name, value in headers:
+        low = name.lower()
+        if low == "cookie":
+            for pair in value.split(";"):
+                k, sep, v = pair.strip().partition("=")
+                if sep and k:
+                    cookies[k] = v
+        elif low not in replaced:
+            kept.append((name, value))
+    for k, v in session["cookies"]:
+        cookies[k] = v
+    kept.extend(session["headers"])
+    if cookies:
+        kept.append(("Cookie", "; ".join(f"{k}={v}" for k, v in cookies.items())))
+    return kept
+
+
 def parse_method_policy(raw) -> dict | None:
     """Normalise an operator method policy sent with a job; None means no policy.
 
@@ -888,6 +954,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
 
     def _exchange(self, job, entry, scheme, host, port, addresses, method, target, request, wfile) -> None:
+        if job.get("session"):
+            request.headers = apply_session(request.headers, job["session"])
+            entry["session"] = True
         ok, why = method_allowed(job.get("policy"), method, target)
         if not ok:
             entry.update(allowed=False, reason=why)
@@ -1172,7 +1241,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             # Callers that need exact scope matching (David) check for
             # "scope_rules" before sending a job: an older relay ignores the
             # field and would match every allowed host's subdomains.
-            self._json(200, {"ok": True, "features": ["scope_rules"]})
+            self._json(200, {"ok": True, "features": ["scope_rules", "session"]})
         else:
             self._json(404, {"error": "not found"})
 
@@ -1197,6 +1266,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
             rules = parse_scope_rules(req.get("scope_rules"))
+            session = parse_session(req.get("session"))
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
             max_requests = req.get("max_requests")
@@ -1221,7 +1291,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         job = {"allowed": allowed, "oob": oob, "rules": rules, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
                "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer,
-               "replay": replay, "replayed": 0}
+               "replay": replay, "replayed": 0, "session": session}
         with _jobs_lock:
             _jobs[token] = job
         try:

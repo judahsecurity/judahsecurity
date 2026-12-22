@@ -73,6 +73,11 @@ pub struct RunCommandInput {
     /// Seconds before the command is killed, 3 to 120. Default 60.
     #[serde(default)]
     pub timeout_sec: Option<f64>,
+    /// Run as this test account: the sandbox's proxy puts its session on
+    /// every request the command sends, so do not pass cookies or tokens
+    /// yourself. "anonymous" or empty for none.
+    #[serde(default)]
+    pub as_identity: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -324,8 +329,10 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
             "Run a shell command in the isolated sandbox. Its network reaches only in-scope hosts \
              through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \
-             exchange it makes is recorded with its own request id, citable in findings. Returns \
-             the exit code, output, and the recorded requests.",
+             exchange it makes is recorded with its own request id, citable in findings. With \
+             as_identity, every request it sends carries that test account's session (added by \
+             the proxy; you never see it). Returns the exit code, output, and the recorded \
+             requests.",
         ));
         tools.push(BetaTool::for_type::<BrowseInput>("browse").description(
             "Open an in-scope page in a real browser (headless Chromium in the sandbox), \
