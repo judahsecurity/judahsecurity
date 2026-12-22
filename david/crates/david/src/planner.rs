@@ -37,10 +37,23 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                  now with your final summary.\n",
             );
         }
+        let steering = run.control.steering.lock().expect("steering poisoned");
+        if !steering.is_empty() {
+            s.push_str(
+                "\nOPERATOR STEERING (from the person running this engagement, most recent last; \
+                 follow it within the scope and rules):\n",
+            );
+            for m in steering.iter().rev().take(10).rev() {
+                s.push_str(&format!("- {m}\n"));
+            }
+        }
         s.push('\n');
         s.push_str(&g.overview());
         s
     };
+    run.control
+        .events
+        .thinking("planning", &format!("Planner round {number}"));
 
     let system = crate::prompts::planner(&run.prompt_context());
     let mut params = run.llm.start(
@@ -57,6 +70,10 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
             break;
         }
         let (reply, _) = run.llm.turn(&params, &run.budget, &mut affinity).await?;
+        let said = reply.text();
+        if !said.trim().is_empty() {
+            run.control.events.thinking("planning", &said);
+        }
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
                 let mut results: Vec<BetaToolResultBlockParam> = Vec::new();
@@ -118,6 +135,10 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                         },
                         other => (format!("unknown tool {other}"), false),
                     };
+                    run.control.events.thinking(
+                        "planning",
+                        &format!("{}: {}", call.name, text.lines().next().unwrap_or("")),
+                    );
                     results.push(if ok {
                         call.result(text)
                     } else {

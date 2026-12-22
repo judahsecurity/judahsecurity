@@ -259,6 +259,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         })
         .unwrap(),
         approver: Approver::new(s.writes),
+        control: crate::run::Control::default(),
         cfg: RunConfig {
             max_workers: s.max_workers,
             max_planner_rounds: 5,
@@ -1649,4 +1650,545 @@ async fn decision_model_merges_duplicate_findings() {
     assert!(report.contains("| claude-haiku-5-5 | 2 |"), "{report}");
     assert!(report.contains("| claude-opus-5-5 |"));
     let _ = std::fs::remove_dir_all(out_dir);
+}
+
+// ---------- service mode (the /agent page integration) ----------
+
+type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+/// Like `serve`, recording (path, request head, body) and replying with
+/// `status` to everything.
+async fn serve_full(status: u16) -> (String, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_string();
+                        let len = head
+                            .to_ascii_lowercase()
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:")
+                                    .map(|v| v.trim().to_string())
+                            })
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        while buf.len() < p + 4 + len {
+                            let n = sock.read(&mut tmp).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        let body = String::from_utf8_lossy(&buf[p + 4..]).to_string();
+                        seen.lock().unwrap().push((path, head, body));
+                        let resp = format!(
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+const SERVICE_TOKEN: &str = "test-service-token-0123456789";
+
+/// Starts the service on a free port with a model backed by `mock`.
+async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
+    let m = mock.clone();
+    let cfg = crate::server::ServiceConfig {
+        token: SERVICE_TOKEN.into(),
+        callback_base: callback_base.into(),
+        out_root: std::env::temp_dir().join(format!("david-svc-{}", std::process::id())),
+        max_runs: 4,
+        llm: Arc::new(move || {
+            Llm::new(
+                "claude-opus-5-5",
+                vec![Profile::new("t", real_timer_client(&m), None)],
+            )
+        }),
+        decision_model: None,
+        planner_debounce: Duration::from_millis(10),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, crate::server::router(cfg))
+            .await
+            .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+fn start_body(run_id: &str, target: &str) -> Value {
+    json!({
+        "run_id": run_id,
+        "target": target,
+        "authorized_by": "Judah user 7 (org 3)",
+        "callback_token": "per-run-callback-token-abc",
+        "writes": "deny"
+    })
+}
+
+/// Every event posted to the callback so far.
+fn posted_events(seen: &Seen) -> Vec<Value> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, _, b)| serde_json::from_str::<Value>(b).ok())
+        .flat_map(|v| v["events"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+async fn wait_for_event(seen: &Seen, ty: &str) -> Value {
+    for _ in 0..400 {
+        if let Some(e) = posted_events(seen).into_iter().find(|e| e["type"] == ty) {
+            return e;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no {ty} event arrived; got {:?}", posted_events(seen));
+}
+
+#[tokio::test]
+async fn service_run_streams_events_to_the_backend() {
+    let (target, _) = serve(|_| {
+        (
+            500,
+            "text/plain",
+            "You have an error in your SQL syntax".into(),
+        )
+    })
+    .await;
+    let (backend, seen) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Probe item", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "Testing the item endpoint.")),
+            reply(tool_use(
+                "p3",
+                "prove_goal",
+                json!({ "summary": "One confirmed SQL injection." }),
+            )),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id='") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "record_finding",
+                json!({
+                    "title": "SQL injection in item id", "severity": "high", "vuln_type": "sqli",
+                    "host": "127.0.0.1", "description": "id reaches SQL", "reproduction": "r1",
+                    "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                }),
+            )),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "confirmed", "status": "done" }),
+            )),
+        ],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let target_host = "127.0.0.1";
+
+    // Without the service token, nothing starts.
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .json(&start_body("sess-1", target_host))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth("wrong-token-wrong-token-wrong")
+        .json(&start_body("sess-1", target_host))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    assert_eq!(mock.requests().len(), 0);
+
+    // The service never allows internal addresses, so the worker's request
+    // to this local target is refused; the rest of the stream is unaffected.
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&start_body("sess-1", target_host))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+
+    let done = wait_for_event(&seen, "done").await;
+    let events = posted_events(&seen);
+    let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+    for t in ["thinking", "tool_start", "tool_complete", "done"] {
+        assert!(types.contains(&t), "missing {t} in {types:?}");
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "thinking" && e["thought"] == "Planner round 1")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "tool_start" && e["tool_name"] == "http_request")
+    );
+    // The service never allows internal addresses, so the local target was refused.
+    let get_done = events
+        .iter()
+        .find(|e| e["type"] == "tool_complete" && e["tool_name"] == "http_request")
+        .unwrap();
+    assert_eq!(get_done["success"], false);
+    assert!(
+        get_done["output_summary"]
+            .as_str()
+            .unwrap()
+            .contains("internal address")
+    );
+    assert_eq!(done["task_complete"], true);
+    assert!(
+        done["answer"]
+            .as_str()
+            .unwrap()
+            .contains("One confirmed SQL injection.")
+    );
+
+    // Every post went to this session's callback with the run's token.
+    for (path, head, _) in seen.lock().unwrap().iter() {
+        assert_eq!(path, "/api/v1/agent/david/callback/sess-1");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-david-run-token: per-run-callback-token-abc")
+        );
+    }
+    // The run leaves the service once its events are delivered.
+    let mut gone = false;
+    for _ in 0..200 {
+        let r = http
+            .get(format!("{svc}/v1/runs/sess-1"))
+            .bearer_auth(SERVICE_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        if r.status() == 404 {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(gone, "the finished run was not removed");
+}
+
+/// Findings found in service mode are handed to the backend as a findings
+/// event in Judah's UnifiedFinding shape. Uses a public-looking scope with a
+/// target the worker never contacts, and checks the event the finding path emits.
+#[tokio::test]
+async fn service_findings_reach_the_backend() {
+    let (backend, seen) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Check headers", "rationale": "", "host": "app.example.com" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "record_finding",
+                json!({
+                    "title": "Directory listing on /backup", "severity": "medium", "vuln_type": "misconfig",
+                    "host": "app.example.com", "description": "listing enabled", "reproduction": "browse",
+                    "request_ids": [], "quotes": []
+                }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let r = reqwest::Client::new()
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&start_body("sess-2", "app.example.com"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    wait_for_event(&seen, "done").await;
+    let findings = wait_for_event(&seen, "findings").await;
+    let f = &findings["findings"][0];
+    assert_eq!(f["source"], "david");
+    assert_eq!(f["type"], "vulnerability");
+    assert_eq!(f["host"], "app.example.com");
+    assert_eq!(f["confidence"], "low", "no evidence cited");
+    assert!(posted_events(&seen).iter().any(|e| {
+        e["type"] == "thinking"
+            && e["thought"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Directory listing on /backup")
+    }));
+}
+
+#[tokio::test]
+async fn service_stop_ends_the_run() {
+    let (backend, seen) = serve_full(200).await;
+    let never = Arc::new(Notify::new());
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "slow", "rationale": "", "host": "app.example.com" }),
+            )),
+            reply(end_turn("p2", "ok")),
+        ],
+        // The worker's model call never returns.
+        vec![Reply {
+            body: end_turn("w1", "unreachable"),
+            signal: None,
+            wait_for: Some(never.clone()),
+        }],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&start_body("sess-3", "app.example.com"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    // A second run with the same id is refused while this one runs.
+    let dup = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&start_body("sess-3", "app.example.com"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup.status(), 409);
+    // Wait until the worker is stuck in its model call.
+    for _ in 0..200 {
+        if requests_of(&mock, "You are a worker").len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let r = http
+        .post(format!("{svc}/v1/runs/sess-3/stop"))
+        .bearer_auth(SERVICE_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    let done = wait_for_event(&seen, "done").await;
+    assert_eq!(done["stopped"], true);
+    assert_eq!(done["task_complete"], false);
+    assert!(
+        done["answer"]
+            .as_str()
+            .unwrap()
+            .contains("Stopped by the operator")
+    );
+}
+
+#[tokio::test]
+async fn service_steer_reaches_the_planner() {
+    let (backend, seen) = serve_full(200).await;
+    let release = Arc::new(Notify::new());
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "map", "rationale": "", "host": "app.example.com" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            // Round 2 is woken by the steer, not by a worker.
+            Reply {
+                body: tool_use("p3", "prove_goal", json!({ "summary": "steered and done" })),
+                signal: Some(release.clone()),
+                wait_for: None,
+            },
+        ],
+        vec![Reply {
+            body: tool_use(
+                "w1",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            ),
+            signal: None,
+            wait_for: Some(release.clone()),
+        }],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&start_body("sess-4", "app.example.com"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    for _ in 0..200 {
+        if requests_of(&mock, "You are a worker").len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let r = http
+        .post(format!("{svc}/v1/runs/sess-4/steer"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&json!({ "message": "Focus on the /admin panel next." }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    let done = wait_for_event(&seen, "done").await;
+    assert!(
+        done["answer"]
+            .as_str()
+            .unwrap()
+            .contains("steered and done")
+    );
+    let steered = wait_for_event(&seen, "steered").await;
+    assert_eq!(steered["message"], "Focus on the /admin panel next.");
+    let round2 = requests_of(&mock, "You are the planner")[2].to_string();
+    assert!(round2.contains("OPERATOR STEERING"));
+    assert!(round2.contains("Focus on the /admin panel next."));
+}
+
+/// A backend that no longer accepts the run's events stops it.
+#[tokio::test]
+async fn service_run_stops_when_the_backend_rejects_it() {
+    let (backend, seen) = serve_full(404).await;
+    let never = Arc::new(Notify::new());
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "slow", "rationale": "", "host": "app.example.com" }),
+            )),
+            reply(end_turn("p2", "ok")),
+        ],
+        vec![Reply {
+            body: end_turn("w1", "unreachable"),
+            signal: None,
+            wait_for: Some(never.clone()),
+        }],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let r = http
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&start_body("sess-5", "app.example.com"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    let mut gone = false;
+    for _ in 0..400 {
+        let r = http
+            .get(format!("{svc}/v1/runs/sess-5"))
+            .bearer_auth(SERVICE_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        if r.status() == 404 {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(gone, "the run kept going after the backend rejected it");
+    assert!(!seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn service_refuses_bad_requests() {
+    let (backend, _) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let post = |body: Value| {
+        http.post(format!("{svc}/v1/runs"))
+            .bearer_auth(SERVICE_TOKEN)
+            .json(&body)
+            .send()
+    };
+    let mut b = start_body("ok-id", "app.example.com");
+    b["writes"] = json!("ask");
+    assert_eq!(post(b).await.unwrap().status(), 400);
+    let mut b = start_body("ok-id", "app.example.com");
+    b["scope"] = json!(["other.example.com"]);
+    assert_eq!(post(b).await.unwrap().status(), 400, "target outside scope");
+    assert_eq!(
+        post(start_body("bad id!", "app.example.com"))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let mut b = start_body("ok-id", "app.example.com");
+    b["allow_internal"] = json!(true);
+    assert_eq!(
+        post(b).await.unwrap().status(),
+        422,
+        "unknown fields are refused"
+    );
+    assert_eq!(mock.requests().len(), 0, "nothing reached the model");
 }

@@ -89,6 +89,9 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
         (n.title.clone(), n.detail.clone(), n.asset.clone())
     };
     tracing::info!(intent, "worker start: {title}");
+    run.control
+        .events
+        .thinking("testing", &format!("Worker n{intent} started: {title}"));
 
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
@@ -266,6 +269,14 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
         "worker end: {}",
         summary.lines().next().unwrap_or("")
     );
+    run.control.events.thinking(
+        "testing",
+        &format!(
+            "Worker n{intent} {}: {}",
+            format!("{status:?}").to_lowercase(),
+            summary.lines().next().unwrap_or("")
+        ),
+    );
     WorkerOutcome {
         intent,
         status,
@@ -293,7 +304,12 @@ async fn run_tool(
             );
         }
     }
+    let who = format!("n{intent}");
+    run.control.events.tool_start(&who, &call.name, &input);
     let (result, ok, step) = dispatch(run, intent, call).await;
+    run.control
+        .events
+        .tool_complete(&who, &call.name, ok, &result);
     guard.record(&call.name, &input, ok);
     let block = if ok {
         call.result(result)

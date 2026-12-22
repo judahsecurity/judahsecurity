@@ -119,6 +119,37 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
+## On the /agent page
+
+`david serve` runs David as a service that Judah's backend starts runs on.
+Pick **David** in the agent menu on `/agent`, enter the target host, and
+optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
+sent).
+
+- The backend owns the user, organization and session. It starts a run with
+  the page's session id, the target and its scope (the target host plus any
+  hosts the page sends), and records who started it as the run's
+  authorization.
+- David posts the run's events to `/api/v1/agent/david/callback/{session}`
+  with a per-run token the backend issued. Planner thoughts, tool calls, cost
+  and steering show on the page as they happen; findings are filed under the
+  session's organization through the same ingestion path as other agents;
+  the final answer is saved to the conversation.
+- **Stop** and **Steer** on the page reach the run. A steer is shown to the
+  planner as an operator note and wakes it at once.
+- The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
+  never taken from a request. Requests to private or internal addresses are
+  always refused in service mode, and `ask` is not a write policy there.
+- If the backend stops accepting a run's events (it restarted, or the
+  session is gone), David stops the run.
+
+Service endpoints, all but `/healthz` behind `Authorization: Bearer
+$DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/stop`,
+`POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
+
+Turning it on is described in `ENV_EXAMPLE.md` ("David (Rust agent) on the
+/agent page").
+
 ## Model
 
 David defaults to `claude-opus-5-5` (`--model` or `DAVID_MODEL` changes it). It

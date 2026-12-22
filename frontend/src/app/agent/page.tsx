@@ -729,7 +729,9 @@ function AgentPageContent() {
   const [storedXssCleanupPathsText, setStoredXssCleanupPathsText] = useState('');
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
-  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot'>('agent');
+  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
+  // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
+  const [davidWrites, setDavidWrites] = useState(false);
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
   // budgets (scope and publication gates unchanged).
@@ -809,7 +811,7 @@ function AgentPageContent() {
     if (t != null && t !== '') setTarget(decodeURIComponent(t));
     if (p != null && p !== '') setSelectedPlaybookId(decodeURIComponent(p));
     if (q != null && q !== '') { setQuestion(decodeURIComponent(q)); setUrlPrefilled(true); }
-    if (m === 'assist' || m === 'agent' || m === 'pilot') {
+    if (m === 'assist' || m === 'agent' || m === 'pilot' || m === 'david') {
       setMode(m);
       if (m === 'pilot') setSelectedPlaybookId('custom');
     }
@@ -1363,11 +1365,16 @@ function AgentPageContent() {
       else toast({ title: 'Describe the workflow', description: 'e.g. /workflow find exposed admin panels and open tickets for their owners' });
       return;
     }
-    const usePreset = mode !== 'pilot' && selectedPlaybookId !== 'custom';
+    const usePreset = mode !== 'pilot' && mode !== 'david' && selectedPlaybookId !== 'custom';
     if (!usePreset && !q) return;
     if (!loading && mode === 'pilot' && pilotStatus?.ready !== true) {
       toast({ variant: 'destructive', title: 'Pilot controls unavailable',
         description: 'Wait for the worker egress and shared request gate to be ready.' });
+      return;
+    }
+    if (!loading && mode === 'david' && !target.trim()) {
+      toast({ variant: 'destructive', title: 'David needs a target',
+        description: 'Enter the host to test, such as app.example.com.' });
       return;
     }
     if (!loading && mode === 'pilot' && !target.trim()) {
@@ -1448,7 +1455,8 @@ function AgentPageContent() {
         const wsMsg: Record<string, unknown> = { type: 'query', question: mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), mode };
         if (mode === 'pilot') wsMsg.pilot = { target: target.trim() };
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
-        if (mode !== 'pilot' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
+        if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
+        if (mode === 'david') wsMsg.writes = davidWrites ? 'allow' : 'deny';
         if (mode !== 'pilot' && target.trim()) wsMsg.target = target.trim();
         if (usePreset) wsMsg.playbook_id = selectedPlaybookId;
         if (pendingLoadSessionId) {
@@ -1457,6 +1465,9 @@ function AgentPageContent() {
         }
         await waitForAgentSocket(5000);
         const sent = sendViaWs(wsMsg);
+        if (!sent && mode === 'david') {
+          throw new Error('David runs over the live connection. Reconnect and try again.');
+        }
         if (!sent) {
           const data = await api.queryAgent(mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), sid, {
             ...(usePreset ? { playbookId: selectedPlaybookId } : {}),
@@ -1919,16 +1930,17 @@ function AgentPageContent() {
   };
 
   // ── Agent picker (one header control, Open WebUI style) ─────
-  type AgentKey = 'prowl' | 'pilot' | 'assist' | 'cve' | 'opes';
+  type AgentKey = 'prowl' | 'pilot' | 'david' | 'assist' | 'cve' | 'opes';
   const AGENTS: { key: AgentKey; label: string; hint: string }[] = [
     { key: 'prowl', label: 'Prowl', hint: 'Autonomous assessment of a target' },
     { key: 'pilot', label: 'Prowl · bounded pilot', hint: 'Anonymous, rate-limited first pass' },
+    { key: 'david', label: 'David', hint: 'Rust planner and workers; findings proved by recorded traffic' },
     { key: 'assist', label: 'Assist', hint: 'Questions about your attack surface' },
     { key: 'cve', label: 'CVE lookup', hint: 'Exploitation evidence for one CVE' },
     { key: 'opes', label: 'OPES', hint: 'Prioritised open CVE findings' },
   ];
   const agentKey: AgentKey = activeTab === 'cve' ? 'cve' : activeTab === 'opes' ? 'opes'
-    : mode === 'pilot' ? 'pilot' : mode === 'assist' ? 'assist' : 'prowl';
+    : mode === 'pilot' ? 'pilot' : mode === 'david' ? 'david' : mode === 'assist' ? 'assist' : 'prowl';
   const selectAgent = (value: string) => {
     const key = value as AgentKey;
     if (key === 'cve' || key === 'opes') { handleTabChange(key); return; }
@@ -2361,7 +2373,7 @@ function AgentPageContent() {
         disabled={
           agentAvailable === false
           || (mode === 'pilot' && pilotStatus?.ready !== true)
-          || (loading ? !question.trim() : (mode === 'pilot' ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
+          || (loading ? !question.trim() : ((mode === 'pilot' || mode === 'david') ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
         }
         size="icon"
         className="shrink-0 h-auto py-3"
@@ -2386,7 +2398,7 @@ function AgentPageContent() {
           </Select>
         )}
 
-        <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot'}>
+        <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot' || mode === 'david'}>
           <SelectTrigger className="h-7 text-xs w-auto min-w-[100px] border-dashed bg-transparent">
             <SelectValue placeholder="Custom" />
           </SelectTrigger>
@@ -2409,9 +2421,9 @@ function AgentPageContent() {
           Plan workflow
         </Button>
 
-        {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
+        {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot' || mode === 'david') && (
           <Input
-          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : 'target (optional)'}
+          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : mode === 'david' ? 'target host (required)' : 'target (optional)'}
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             disabled={loading || agentAvailable === false}
@@ -2419,7 +2431,20 @@ function AgentPageContent() {
           />
         )}
 
-        {mode !== 'pilot' && <details className="text-xs text-muted-foreground">
+        {mode === 'david' && (
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
+            <input
+              type="checkbox"
+              checked={davidWrites}
+              onChange={(event) => setDavidWrites(event.target.checked)}
+              disabled={loading}
+              aria-label="Allow David to send state-changing requests"
+            />
+            Allow writes
+          </label>
+        )}
+
+        {mode !== 'pilot' && mode !== 'david' && <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">Assessment policy</summary>
           <div className="mt-2 space-y-2 w-80">
             <p>Exact-host GET and browser reads need no POST replay path. Analyst tool approvals may still apply. POST replay can change data, so list only paths with a rollback or reset plan; omitted POST checks remain open as blocked coverage.</p>

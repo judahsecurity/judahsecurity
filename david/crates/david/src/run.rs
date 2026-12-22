@@ -142,6 +142,66 @@ pub struct Run {
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
+    /// Live reporting and operator control (stop, steer).
+    pub control: Control,
+}
+
+/// How a run is watched and steered while it runs.
+#[derive(Default)]
+pub struct Control {
+    pub events: crate::events::Events,
+    /// Operator notes for the planner, oldest first.
+    pub steering: Mutex<Vec<String>>,
+    /// Signalled when the planner should look again now (a steer).
+    pub wake_planner: tokio::sync::Notify,
+    stopping: std::sync::atomic::AtomicBool,
+    stop: tokio::sync::Notify,
+}
+
+impl Control {
+    pub fn with_events(events: crate::events::Events) -> Self {
+        Self {
+            events,
+            ..Self::default()
+        }
+    }
+
+    /// Asks the run to stop: no new model or tool call starts after this.
+    pub fn request_stop(&self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stop.notify_waiters();
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves once a stop has been requested.
+    pub async fn stopped(&self) {
+        let n = self.stop.notified();
+        tokio::pin!(n);
+        n.as_mut().enable();
+        if self.stopping() {
+            return;
+        }
+        n.await;
+    }
+
+    /// Adds an operator note and wakes the planner.
+    pub fn steer(&self, message: &str) {
+        let msg = message.trim().to_string();
+        if msg.is_empty() {
+            return;
+        }
+        self.steering
+            .lock()
+            .expect("steering poisoned")
+            .push(msg.clone());
+        self.events
+            .emit(serde_json::json!({ "type": "steered", "message": msg }));
+        self.wake_planner.notify_one();
+    }
 }
 
 impl Run {

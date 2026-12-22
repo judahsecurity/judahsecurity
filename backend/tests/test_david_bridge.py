@@ -1,0 +1,338 @@
+"""David (the Rust agent service) behind the /agent page: start, callback, stop, steer."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI, WebSocketDisconnect
+from fastapi.testclient import TestClient
+
+from app.api.routes import agent as agent_routes
+from app.api.routes import david as david_routes
+from app.services import david_bridge
+from app.services.agent.run_control import clear_stop, unregister_run
+
+
+@pytest.fixture(autouse=True)
+def david_configured(monkeypatch):
+    monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_URL", "http://david:8790")
+    monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_TOKEN", "svc-token-0123456789-abcdef")
+    david_bridge._runs.clear()
+    yield
+    david_bridge._runs.clear()
+
+
+def test_target_host_accepts_hosts_and_urls():
+    assert david_bridge.target_host("App.Example.com") == "app.example.com"
+    assert david_bridge.target_host("https://app.example.com:8443/login?x=1") == "app.example.com"
+    assert david_bridge.target_host("http://[2001:db8::1]/") == "2001:db8::1"
+    assert david_bridge.target_host("") == ""
+    assert david_bridge.target_host("http://") == ""
+
+
+@pytest.mark.asyncio
+async def test_start_sends_scope_token_and_authorization():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202, json={"run_id": "s1", "status": "started"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        run = await david_bridge.start(
+            session_id="s1", organization_id=3, user_id=7,
+            authorized_by="Judah user 7, organization 3",
+            target="https://App.Example.com/login", goal="Find auth bugs",
+            scope=["api.example.com", "https://cdn.example.com/x", ""], writes="deny",
+            client=client,
+        )
+    assert seen["url"] == "http://david:8790/v1/runs"
+    assert seen["auth"] == "Bearer svc-token-0123456789-abcdef"
+    body = seen["body"]
+    assert body["run_id"] == "s1"
+    assert body["target"] == "app.example.com"
+    assert body["scope"] == ["api.example.com", "app.example.com", "cdn.example.com"]
+    assert body["writes"] == "deny"
+    assert body["authorized_by"] == "Judah user 7, organization 3"
+    assert body["callback_token"] == run.token and len(run.token) >= 32
+    assert david_bridge.is_active("s1")
+
+
+@pytest.mark.asyncio
+async def test_start_reports_service_refusals_and_forgets_the_run():
+    def handler(_request):
+        return httpx.Response(400, json={"error": "target x is not inside the scope"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(david_bridge.DavidError, match="not inside the scope"):
+            await david_bridge.start(
+                session_id="s2", organization_id=3, user_id=7, authorized_by="u",
+                target="a.example.com", goal="g", client=client,
+            )
+    assert not david_bridge.is_active("s2")
+
+    with pytest.raises(david_bridge.DavidError, match="target host"):
+        await david_bridge.start(session_id="s3", organization_id=1, user_id=1,
+                                 authorized_by="u", target="  ", goal="g")
+    with pytest.raises(david_bridge.DavidError, match="writes"):
+        await david_bridge.start(session_id="s4", organization_id=1, user_id=1,
+                                 authorized_by="u", target="a.com", goal="g", writes="ask")
+
+
+def test_not_enabled_without_settings(monkeypatch):
+    monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_URL", "")
+    assert not david_bridge.enabled()
+
+
+def _register(session_id="s1", org=3, user=7, token="t" * 40):
+    run = david_bridge.DavidRun(session_id=session_id, organization_id=org, user_id=user, token=token)
+    david_bridge._runs[session_id] = run
+    return run
+
+
+@pytest.mark.asyncio
+async def test_callback_forwards_page_events_files_findings_and_finishes(monkeypatch):
+    run = _register(org=42)
+    sent = []
+    ingested = {}
+
+    async def send(session_id, msg):
+        sent.append((session_id, msg))
+
+    def fake_ingest(db, request, organization_id):
+        ingested["org"] = organization_id
+        ingested["agent_type"] = request.agent_type.value
+        ingested["titles"] = [f.title for f in request.findings]
+
+    class FakeDB:
+        def close(self):
+            pass
+
+    import app.db.database as database
+    import app.services.ingestion_service as ingestion_service
+
+    monkeypatch.setattr(ingestion_service, "process_ingestion_batch", fake_ingest)
+    monkeypatch.setattr(database, "SessionLocal", FakeDB)
+
+    finding = {
+        "type": "vulnerability", "source": "david", "target": "app.example.com",
+        "host": "app.example.com", "title": "[CONFIRMED] SQL injection in id",
+        "severity": "high", "confidence": "confirmed",
+        # A finding naming another organization is still filed under the session's.
+        "organization_id": 999,
+    }
+    events = [
+        {"type": "thinking", "phase": "planning", "thought": "Planner round 1"},
+        {"type": "tool_start", "tool_name": "http_request", "tool_args": "{}"},
+        {"type": "findings", "findings": [finding, {"not": "a finding"}]},
+        {"type": "unknown_kind"},
+        {"type": "done", "answer": "One confirmed SQL injection.", "task_complete": True, "cost_usd": 1.5},
+    ]
+    accepted = await david_bridge.handle_events("s1", run.token, events, send)
+    assert accepted == 4
+    assert [m["type"] for _, m in sent] == ["thinking", "tool_start"]
+    assert ingested == {"org": 42, "agent_type": "david", "titles": ["[CONFIRMED] SQL injection in id"]}
+    assert run.findings_ingested == 1
+    done = await david_bridge.wait("s1", timeout_s=1)
+    assert done["answer"] == "One confirmed SQL injection."
+    assert not david_bridge.is_active("s1")
+
+    payload = david_bridge.response_payload(done)
+    assert payload["type"] == "response"
+    assert payload["task_complete"] is True
+    assert payload["cost_usd"] == 1.5
+
+
+@pytest.mark.asyncio
+async def test_callback_rejects_wrong_token_and_unknown_session():
+    _register()
+    with pytest.raises(david_bridge.CallbackRejected):
+        await david_bridge.handle_events("s1", "wrong", [], None)
+    with pytest.raises(david_bridge.CallbackRejected):
+        await david_bridge.handle_events("s1", "", [], None)
+    with pytest.raises(david_bridge.CallbackRejected):
+        await david_bridge.handle_events("nope", "t" * 40, [], None)
+
+
+def test_callback_route_returns_404_for_bad_token_and_forwards_good_ones(monkeypatch):
+    run = _register(session_id="route-1")
+    sent = []
+
+    async def send(session_id, msg):
+        sent.append((session_id, msg))
+
+    monkeypatch.setattr(agent_routes.ws_manager, "send_message", send)
+    app = FastAPI()
+    app.include_router(david_routes.router, prefix="/api/v1")
+    client = TestClient(app)
+    url = "/api/v1/agent/david/callback/route-1"
+    body = {"events": [{"type": "thinking", "thought": "hi"}]}
+    assert client.post(url, json=body).status_code == 404
+    assert client.post(url, json=body, headers={"X-David-Run-Token": "wrong"}).status_code == 404
+    assert client.post("/api/v1/agent/david/callback/other", json=body,
+                       headers={"X-David-Run-Token": run.token}).status_code == 404
+    r = client.post(url, json=body, headers={"X-David-Run-Token": run.token})
+    assert r.status_code == 200 and r.json() == {"accepted": 1}
+    assert sent == [("route-1", {"type": "thinking", "thought": "hi"})]
+
+
+@pytest.mark.asyncio
+async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
+    session_id = str(uuid4())
+    started = asyncio.Event()
+    calls = {}
+    saved = []
+    messages = []
+
+    class FakeSocket:
+        def __init__(self, script):
+            self.script = list(script)
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive_json(self):
+            if self.script:
+                item = self.script.pop(0)
+                if callable(item):
+                    return await item()
+                return item
+            await asyncio.sleep(3600)
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return None
+
+        def close(self):
+            pass
+
+    async def fake_start(**kwargs):
+        calls["start"] = kwargs
+        run = _register(session_id=kwargs["session_id"], org=kwargs["organization_id"])
+        started.set()
+        return run
+
+    async def fake_steer(sid, message):
+        calls["steer"] = (sid, message)
+        return True
+
+    async def fake_stop(sid):
+        calls.setdefault("stop", []).append(sid)
+        return True
+
+    async def send(sid, msg):
+        messages.append(msg)
+
+    monkeypatch.setattr(david_bridge, "start", fake_start)
+    monkeypatch.setattr(david_bridge, "steer", fake_steer)
+    monkeypatch.setattr(david_bridge, "stop", fake_stop)
+    monkeypatch.setattr(agent_routes.ws_manager, "send_message", send)
+    monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
+    monkeypatch.setattr(
+        agent_routes, "_authenticate_ws_token",
+        lambda _token: (SimpleNamespace(id=7, email="analyst@example.com"), 3),
+    )
+    monkeypatch.setattr(agent_routes, "_check_pilot_session", lambda *_args: None)
+    monkeypatch.setattr(agent_routes, "_save_conversation", lambda *args, **kwargs: saved.append((args, kwargs)))
+
+    async def steer_once_started():
+        await started.wait()
+        return {"type": "steer", "message": "Look at /admin"}
+
+    async def finish_then_disconnect():
+        run = david_bridge._runs[session_id]
+        await david_bridge.handle_events(session_id, run.token, [
+            {"type": "done", "answer": "Done: nothing exploitable.", "task_complete": True},
+        ], send)
+        for _ in range(100):
+            if any(m.get("type") == "response" for m in messages):
+                break
+            await asyncio.sleep(0.01)
+        raise WebSocketDisconnect()
+
+    socket = FakeSocket([
+        {"type": "init", "token": "t"},
+        {"type": "query", "question": "Find auth bugs", "mode": "david",
+         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow"},
+        steer_once_started,
+        finish_then_disconnect,
+    ])
+    try:
+        await agent_routes.agent_websocket(socket, session_id)
+        start = calls["start"]
+        assert start["organization_id"] == 3 and start["user_id"] == 7
+        assert start["target"] == "https://app.example.com/"
+        assert start["scope"] == ["api.example.com"]
+        assert start["writes"] == "allow"
+        assert start["goal"] == "Find auth bugs"
+        assert "analyst@example.com" in start["authorized_by"] and "organization id 3" in start["authorized_by"]
+        assert calls["steer"] == (session_id, "Look at /admin")
+        assert any(m.get("type") == "steer_queued" and m.get("queued") for m in messages)
+        response = next(m for m in messages if m.get("type") == "response")
+        assert response["answer"] == "Done: nothing exploitable."
+        roles = [args[4] for args, _ in saved]
+        assert roles == ["user", "agent"]
+        assert all(kwargs.get("mode") == "david" for _, kwargs in saved)
+    finally:
+        unregister_run(session_id)
+        clear_stop(session_id)
+
+
+@pytest.mark.asyncio
+async def test_websocket_refuses_david_without_target_or_config(monkeypatch):
+    messages = []
+
+    class FakeSocket:
+        def __init__(self, script):
+            self.script = list(script)
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive_json(self):
+            if self.script:
+                return self.script.pop(0)
+            raise WebSocketDisconnect()
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
+    monkeypatch.setattr(agent_routes, "_authenticate_ws_token", lambda _t: (SimpleNamespace(id=1), 1))
+    query = {"type": "query", "question": "go", "mode": "david"}
+    await agent_routes.agent_websocket(FakeSocket([{"type": "init", "token": "t"}, query]), str(uuid4()))
+    assert any(m.get("message") == "David needs a target host" for m in messages)
+
+    messages.clear()
+    monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_URL", "")
+    await agent_routes.agent_websocket(
+        FakeSocket([{"type": "init", "token": "t"}, {**query, "target": "a.com"}]), str(uuid4())
+    )
+    assert any(m.get("message") == "David is not configured on this server" for m in messages)

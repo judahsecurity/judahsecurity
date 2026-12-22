@@ -1,0 +1,273 @@
+"""Bridge between the /agent page and David, the Rust agent service.
+
+The backend keeps everything that belongs to Judah: the user, the
+organization, the session, and the findings. David only runs the engagement.
+
+Flow for one run:
+
+1. ``start`` issues a random per-run callback token, records which user and
+   organization the session belongs to, and asks the David service to start
+   a run whose id is the page's session id.
+2. David posts its events to ``/api/v1/agent/david/callback/{session_id}``
+   with that token. ``handle_events`` checks the token, forwards page events
+   to the session's WebSocket, ingests ``findings`` events under the session's
+   organization (never one David names), and resolves the run on ``done``.
+3. ``wait`` returns the ``done`` payload to the WebSocket handler, which saves
+   the answer and sends the page its ``response``.
+
+Runs are held in memory, like the agent page's other run state: the backend
+runs as one process. If it restarts, David's next post is rejected with 404 and
+David stops the run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import httpx
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+# Events the page renders directly.
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
+MAX_EVENTS_PER_POST = 200
+MAX_SCOPE_HOSTS = 50
+
+
+class DavidError(Exception):
+    """The David service refused or could not be reached."""
+
+
+@dataclass
+class DavidRun:
+    session_id: str
+    organization_id: int
+    user_id: int
+    token: str
+    started_at: float = field(default_factory=time.time)
+    done: Optional[Dict[str, Any]] = None
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+    findings_ingested: int = 0
+
+
+_runs: Dict[str, DavidRun] = {}
+
+
+def enabled() -> bool:
+    return bool(settings.DAVID_SERVICE_URL and settings.DAVID_SERVICE_TOKEN)
+
+
+def is_active(session_id: str) -> bool:
+    run = _runs.get(session_id)
+    return run is not None and not run.finished.is_set()
+
+
+def target_host(target: str) -> str:
+    """The host of a target given as a host or a URL, lowercased."""
+    t = (target or "").strip()
+    if not t:
+        return ""
+    if "://" not in t:
+        t = "http://" + t
+    try:
+        host = urlparse(t).hostname or ""
+    except ValueError:
+        return ""
+    return host.strip(".").lower()
+
+
+def _service_url(path: str) -> str:
+    return settings.DAVID_SERVICE_URL.rstrip("/") + path
+
+
+def _headers() -> Dict[str, str]:
+    return {"Authorization": f"Bearer {settings.DAVID_SERVICE_TOKEN}"}
+
+
+async def start(
+    *,
+    session_id: str,
+    organization_id: int,
+    user_id: int,
+    authorized_by: str,
+    target: str,
+    goal: str,
+    scope: Optional[List[str]] = None,
+    writes: str = "deny",
+    client: Optional[httpx.AsyncClient] = None,
+) -> DavidRun:
+    if not enabled():
+        raise DavidError("David is not configured on this server (DAVID_SERVICE_URL)")
+    if is_active(session_id):
+        raise DavidError("A David run is already in progress for this session")
+    host = target_host(target)
+    if not host:
+        raise DavidError("David needs a target host")
+    hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
+    if writes not in ("deny", "allow"):
+        raise DavidError("writes must be 'deny' or 'allow'")
+
+    run = DavidRun(
+        session_id=session_id,
+        organization_id=organization_id,
+        user_id=user_id,
+        token=secrets.token_urlsafe(32),
+    )
+    _runs[session_id] = run
+    body = {
+        "run_id": session_id,
+        "target": host,
+        "scope": sorted(set([host] + hosts)),
+        "goal": goal,
+        "authorized_by": authorized_by,
+        "writes": writes,
+        "callback_token": run.token,
+    }
+    own_client = client is None
+    c = client or httpx.AsyncClient(timeout=30)
+    try:
+        resp = await c.post(_service_url("/v1/runs"), json=body, headers=_headers())
+    except httpx.HTTPError as exc:
+        _runs.pop(session_id, None)
+        raise DavidError(f"David service unreachable: {exc}") from exc
+    finally:
+        if own_client:
+            await c.aclose()
+    if resp.status_code != 202:
+        _runs.pop(session_id, None)
+        try:
+            detail = resp.json().get("error") or resp.text
+        except Exception:
+            detail = resp.text
+        raise DavidError(f"David refused the run ({resp.status_code}): {detail}")
+    return run
+
+
+async def wait(session_id: str, timeout_s: float) -> Dict[str, Any]:
+    run = _runs.get(session_id)
+    if run is None:
+        raise DavidError("No David run for this session")
+    try:
+        await asyncio.wait_for(run.finished.wait(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        await stop(session_id)
+        raise DavidError(f"David run timed out after {int(timeout_s)}s and was stopped")
+    finally:
+        if run.finished.is_set():
+            _runs.pop(session_id, None)
+    return run.done or {}
+
+
+async def _post(path: str, json: Optional[dict] = None) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.post(_service_url(path), json=json, headers=_headers())
+        return r.status_code == 202
+    except httpx.HTTPError as exc:
+        logger.warning("David service call %s failed: %s", path, exc)
+        return False
+
+
+async def stop(session_id: str) -> bool:
+    if not enabled():
+        return False
+    return await _post(f"/v1/runs/{session_id}/stop")
+
+
+async def steer(session_id: str, message: str) -> bool:
+    if not is_active(session_id):
+        return False
+    return await _post(f"/v1/runs/{session_id}/steer", {"message": message})
+
+
+def _ingest_findings(run: DavidRun, findings: List[dict]) -> int:
+    """Files findings under the run's organization. Returns how many were taken."""
+    from app.db.database import SessionLocal
+    from app.schemas.ingestion import AgentType, IngestionBatchRequest
+    from app.schemas.unified_results import UnifiedFinding
+    from app.services.ingestion_service import process_ingestion_batch
+
+    parsed = []
+    for f in findings[:500]:
+        try:
+            parsed.append(UnifiedFinding.model_validate(f))
+        except Exception as exc:
+            logger.warning("David finding rejected: %s", exc)
+    if not parsed:
+        return 0
+    request = IngestionBatchRequest(
+        agent_id="david",
+        agent_type=AgentType.DAVID,
+        scan_context=f"david:{run.session_id}",
+        findings=parsed,
+        metadata={"session_id": run.session_id, "user_id": run.user_id},
+    )
+    db = SessionLocal()
+    try:
+        process_ingestion_batch(db, request, run.organization_id)
+    finally:
+        db.close()
+    return len(parsed)
+
+
+class CallbackRejected(Exception):
+    """Unknown session or wrong token."""
+
+
+async def handle_events(session_id: str, token: str, events: List[dict], send) -> int:
+    """Processes one callback post. ``send(session_id, msg)`` delivers a
+    message to the page. Raises ``CallbackRejected`` for an unknown session or
+    a wrong token. Returns how many events were accepted."""
+    run = _runs.get(session_id)
+    if run is None or not token or not hmac.compare_digest(run.token, token):
+        raise CallbackRejected()
+    accepted = 0
+    for ev in events[:MAX_EVENTS_PER_POST]:
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("type")
+        if kind in PAGE_EVENTS:
+            await send(session_id, ev)
+        elif kind == "findings":
+            findings = ev.get("findings") or []
+            if isinstance(findings, list):
+                n = await asyncio.to_thread(_ingest_findings, run, findings)
+                run.findings_ingested += n
+        elif kind == "done":
+            run.done = ev
+            run.finished.set()
+        else:
+            continue
+        accepted += 1
+    return accepted
+
+
+def response_payload(done: Dict[str, Any]) -> Dict[str, Any]:
+    """The page's ``response`` message for a finished David run."""
+    return {
+        "type": "response",
+        "answer": done.get("answer") or "",
+        "current_phase": "complete" if done.get("task_complete") else "stopped" if done.get("stopped") else "finished",
+        "iteration_count": 0,
+        "task_complete": bool(done.get("task_complete")),
+        "todo_list": [],
+        "execution_trace_summary": None,
+        "awaiting_approval": False,
+        "approval_request": None,
+        "awaiting_question": False,
+        "question_request": None,
+        "warning": None,
+        "engagement_replay": [],
+        "token_usage": done.get("token_usage"),
+        "cost_usd": done.get("cost_usd"),
+        "price_limit_usd": None,
+    }

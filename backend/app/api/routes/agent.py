@@ -817,6 +817,10 @@ async def stop_agent_run(
     if not session_id or not session_id.strip():
         raise HTTPException(status_code=400, detail="session_id is required")
     _require_session_org(db, current_user, session_id)
+    from app.services import david_bridge
+
+    if david_bridge.is_active(session_id):
+        await david_bridge.stop(session_id)
     cancelled = _stop_agent_session(session_id)
     logger.info(
         "Agent stop requested by user %s for session %s (task_cancelled=%s)",
@@ -839,7 +843,11 @@ async def steer_agent_run(
         raise HTTPException(status_code=400, detail="session_id mismatch")
     _require_session_org(db, current_user, session_id)
     from app.services.agent.run_control import has_running_task, queue_steer
+    from app.services import david_bridge
 
+    if david_bridge.is_active(session_id):
+        ok = await david_bridge.steer(session_id, request.message)
+        return {"ok": ok, "session_id": session_id, "queued": ok, "run_in_progress": True}
     in_flight = queue_steer(session_id, request.message)
     return {
         "ok": True,
@@ -1762,8 +1770,73 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 playbook_id = data.get("playbook_id")
                 target = data.get("target")
                 mode = data.get("mode", "assist")
-                if mode not in ("assist", "agent", "pilot"):
+                if mode not in ("assist", "agent", "pilot", "david"):
                     await websocket.send_json({"type": "error", "message": "Invalid agent mode"})
+                    continue
+                if mode == "david":
+                    # David, the Rust agent, runs as a separate service; the
+                    # session, organization and findings stay here.
+                    from app.services import david_bridge
+
+                    if not david_bridge.enabled():
+                        await websocket.send_json({"type": "error", "message": "David is not configured on this server"})
+                        continue
+                    if not david_bridge.target_host(target or ""):
+                        await websocket.send_json({"type": "error", "message": "David needs a target host"})
+                        continue
+                    scope_hosts = data.get("scope") or []
+                    if not isinstance(scope_hosts, list) or not all(isinstance(h, str) for h in scope_hosts):
+                        await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
+                        continue
+                    writes = data.get("writes") or "deny"
+                    if writes not in ("deny", "allow"):
+                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                        continue
+                    db_check = SessionLocal()
+                    try:
+                        _check_pilot_session(db_check, session_id, user_id, mode)
+                    except HTTPException as exc:
+                        await websocket.send_json({"type": "error", "message": exc.detail})
+                        continue
+                    finally:
+                        db_check.close()
+                    _save_conversation(None, session_id, user_id, org_id, "user", question, mode="david")
+                    authorized_by = (
+                        f"Judah user {getattr(user, 'email', '') or user_id} (user id {user_id}), "
+                        f"organization id {org_id}, started from /agent"
+                    )
+
+                    async def _run_david(
+                        q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
+                    ):
+                        try:
+                            await david_bridge.start(
+                                session_id=session_id,
+                                organization_id=org_id,
+                                user_id=user_id,
+                                authorized_by=who,
+                                target=tgt,
+                                goal=q,
+                                scope=hosts,
+                                writes=w,
+                            )
+                            await ws_manager.send_message(session_id, {
+                                "type": "thinking",
+                                "phase": "planning",
+                                "thought": f"David started on {david_bridge.target_host(tgt)}",
+                            })
+                            done = await david_bridge.wait(session_id, timeout_s=_run_timeout_s())
+                            payload = david_bridge.response_payload(done)
+                            _save_conversation(None, session_id, user_id, org_id, "agent",
+                                               payload["answer"], mode="david")
+                            await ws_manager.send_message(session_id, payload)
+                        except asyncio.CancelledError:
+                            await asyncio.shield(david_bridge.stop(session_id))
+                            raise
+                        except david_bridge.DavidError as exc:
+                            await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
+
+                    spawn_run(_run_david())
                     continue
                 db_check = SessionLocal()
                 try:
@@ -1982,7 +2055,14 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     })
                     continue
                 from app.services.agent.run_control import has_running_task, queue_steer
+                from app.services import david_bridge
 
+                if david_bridge.is_active(session_id):
+                    ok = await david_bridge.steer(session_id, message)
+                    await websocket.send_json({
+                        "type": "steer_queued", "queued": ok, "run_in_progress": True,
+                    })
+                    continue
                 in_flight = queue_steer(session_id, message)
                 await websocket.send_json({
                     "type": "steer_queued",
@@ -2029,6 +2109,10 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
             elif msg_type == "stop":
                 logger.info("Agent stop requested via WebSocket for session %s by user %s", session_id, user_id)
+                from app.services import david_bridge
+
+                if david_bridge.is_active(session_id):
+                    await david_bridge.stop(session_id)
                 _stop_agent_session(session_id)
                 await emit_cancelled()
             

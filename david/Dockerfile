@@ -16,4 +16,4 @@ USER david
 WORKDIR /work
 ENV DAVID_OUT=/work/david-runs
 ENTRYPOINT ["david"]
-CMD ["--help"]
+CMD ["serve"]

@@ -33,6 +33,18 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
 
     loop {
+        if run.control.stopping() {
+            tracing::warn!("stop requested by the operator");
+            run.control.events.thinking(
+                "planning",
+                "Stopped by the operator: no further model or tool calls.",
+            );
+            workers.abort_all();
+            if let Some(p) = planner.take() {
+                p.abort();
+            }
+            break;
+        }
         let now = Instant::now();
         let exhausted = run.budget.exhausted();
         if exhausted {
@@ -83,6 +95,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Err(e) => tracing::error!("worker task failed: {e}"),
                 }
                 flush(&run).await;
+                run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
             }
             res = async { planner.as_mut().expect("guarded").await }, if planner.is_some() => {
@@ -105,8 +118,13 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             // The planner queued an intent mid-round: claim it now.
             _ = run.intent_ready.notified() => {}
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {}
+            // The operator steered: the planner looks again now.
+            _ = run.control.wake_planner.notified() => sched.wake_now(Instant::now()),
+            _ = run.control.stopped() => {}
         }
     }
+    // Workers aborted by a stop never reach their own cleanup.
+    while workers.join_next().await.is_some() {}
 
     tracing::info!(
         rounds = sched.rounds(),
@@ -137,6 +155,29 @@ pub async fn flush(run: &Run) {
     let batch: Vec<_> = std::mem::take(&mut *run.outbox.lock().expect("outbox poisoned"));
     if batch.is_empty() {
         return;
+    }
+    // In service mode the backend that started the run ingests findings
+    // under the session's organization.
+    if run.control.events.is_live() {
+        let unified: Vec<_> = batch
+            .iter()
+            .map(|f| david_judah::to_unified(f, &run.target, &|id| run.ledger.get(id), &run.id))
+            .collect();
+        run.control
+            .events
+            .emit(serde_json::json!({ "type": "findings", "findings": unified }));
+        for f in &batch {
+            run.control.events.thinking(
+                "testing",
+                &format!(
+                    "Finding n{}: [{}] {} ({})",
+                    f.node,
+                    f.severity.as_str(),
+                    f.title,
+                    f.confidence().as_str()
+                ),
+            );
+        }
     }
     match run
         .judah

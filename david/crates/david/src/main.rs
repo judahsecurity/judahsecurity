@@ -9,6 +9,7 @@ mod decide;
 #[cfg(test)]
 mod e2e_tests;
 mod engine;
+mod events;
 mod governor;
 mod llm;
 mod net;
@@ -18,23 +19,24 @@ mod prompts;
 mod race;
 mod run;
 mod scheduler;
+mod server;
+mod setup;
 mod tools;
 mod worker;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use david_core::{Boundary, Budget, BudgetLimits, ExplorationGraph, Scope, TrafficLedger};
+use david_core::{BudgetLimits, Scope};
 use david_judah::{JudahClient, JudahConfig};
 
 use crate::decide::Decider;
 use crate::governor::NoiseProfile;
 use crate::llm::{DEFAULT_DECISION_MODEL, DEFAULT_MODEL, Llm, effort_from_str};
-use crate::net::Net;
-use crate::run::{Approver, Run, RunConfig, WritePolicy};
+use crate::run::WritePolicy;
 
 #[derive(Parser)]
 #[command(name = "david", version, about)]
@@ -47,6 +49,8 @@ struct Cli {
 enum Command {
     /// Run an engagement against one target.
     Run(Box<RunArgs>),
+    /// Run as a service that Judah's backend starts runs on (the /agent page).
+    Serve(Box<ServeArgs>),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -55,6 +59,35 @@ enum Command {
         exclude: Vec<String>,
         hosts: Vec<String>,
     },
+}
+
+#[derive(Parser)]
+struct ServeArgs {
+    #[arg(long, env = "DAVID_LISTEN", default_value = "0.0.0.0:8790")]
+    listen: std::net::SocketAddr,
+    /// Shared secret the backend sends as a bearer token. At least 24 characters.
+    #[arg(long, env = "DAVID_SERVICE_TOKEN", hide_env_values = true)]
+    service_token: String,
+    /// Base URL of Judah's backend, where run events are posted.
+    #[arg(
+        long,
+        env = "DAVID_CALLBACK_BASE",
+        default_value = "http://backend:8000"
+    )]
+    callback_base: String,
+    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
+    out: PathBuf,
+    /// Runs allowed at the same time.
+    #[arg(long, env = "DAVID_MAX_RUNS", default_value_t = 4)]
+    max_runs: usize,
+    #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
+    model: String,
+    #[arg(long, env = "DAVID_LLM_CONFIG")]
+    llm_config: Option<String>,
+    #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
+    decision_model: String,
+    #[arg(long)]
+    no_decision_model: bool,
 }
 
 #[derive(Parser)]
@@ -173,42 +206,44 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run(args) => run(*args).await,
+        Command::Serve(args) => {
+            let args = *args;
+            let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
+            let model = args.model.clone();
+            // Fail at start, not on the first run, if the model client cannot be built.
+            let factory: server::LlmFactory = Arc::new(move || match &llm_config {
+                Some(path) => Llm::from_config(model.clone(), std::path::Path::new(path)),
+                None => Llm::from_env(model.clone()),
+            });
+            factory()?;
+            server::serve(
+                args.listen,
+                server::ServiceConfig {
+                    token: args.service_token,
+                    callback_base: args.callback_base,
+                    out_root: args.out,
+                    max_runs: args.max_runs.max(1),
+                    llm: factory,
+                    decision_model: (!args.no_decision_model).then_some(args.decision_model),
+                    planner_debounce: Duration::from_millis(1500),
+                },
+            )
+            .await
+        }
     }
 }
 
 async fn run(args: RunArgs) -> Result<()> {
-    if args.authorized_by.trim().is_empty() {
-        bail!("--authorized-by must name who authorized this test");
-    }
-    let scope = Arc::new(Scope::new(&args.scope, &args.exclude)?);
-    let target = args.target.trim().to_ascii_lowercase();
-    if !scope.allows(&target) {
-        bail!(
-            "target {target} is not inside the scope ({})",
-            scope.describe()
-        );
-    }
     let planner_effort = effort_from_str(&args.planner_effort).context("bad --planner-effort")?;
     let worker_effort = effort_from_str(&args.worker_effort).context("bad --worker-effort")?;
-    if args.max_workers == 0 {
-        bail!("--max-workers must be at least 1");
-    }
-
+    let target = args.target.trim().to_ascii_lowercase();
     let run_id = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let out_dir = args.out.join(format!("{run_id}-{target}"));
-    tokio::fs::create_dir_all(&out_dir).await?;
-
-    let goal = args.goal.unwrap_or_else(|| {
-        format!("Find and prove exploitable vulnerabilities on {target} and the rest of the scope.")
-    });
-    let mut graph = ExplorationGraph::new(&goal);
-    graph.discover_asset(&target);
 
     // An empty environment variable (as Docker Compose passes for an unset
     // optional one) means "not set".
     let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
     let llm_config = non_empty(args.llm_config);
-    let boundary = Boundary::new();
     let judah = JudahClient::new(JudahConfig {
         base_url: non_empty(args.judah_url),
         api_key: non_empty(args.judah_key),
@@ -221,38 +256,23 @@ async fn run(args: RunArgs) -> Result<()> {
             out_dir.display()
         );
     }
+    let llm = match &llm_config {
+        Some(path) => Llm::from_config(args.model, std::path::Path::new(path))?,
+        None => Llm::from_env(args.model)?,
+    };
+    let decider = (!args.no_decision_model).then(|| Decider::new(args.decision_model));
 
-    let run = Arc::new(Run {
-        id: run_id.clone(),
-        target: target.clone(),
-        authorized_by: args.authorized_by,
-        scope_text: scope.describe(),
-        boundary_text: boundary.instruction(),
-        boundary,
-        budget: Budget::new(BudgetLimits {
-            run_tokens: args.run_tokens,
-            run_turns: args.run_turns,
-            intent_tokens: args.intent_tokens,
-            intent_turns: args.intent_turns,
-            ..BudgetLimits::default()
-        }),
-        graph: Mutex::new(graph),
-        ledger: TrafficLedger::new(),
-        findings: Mutex::new(Vec::new()),
-        outbox: Mutex::new(Vec::new()),
-        intent_ready: tokio::sync::Notify::new(),
-        leases: Mutex::new(david_core::MutationLeases::default()),
-        lease_released: tokio::sync::Notify::new(),
-        get_cache: Mutex::new(Default::default()),
-        net: Net::new(scope.clone(), args.allow_internal, args.noise.limits())?,
-        llm: match &llm_config {
-            Some(path) => Llm::from_config(args.model, std::path::Path::new(path))?,
-            None => Llm::from_env(args.model)?,
-        },
-        decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
-        judah,
-        approver: Approver::new(args.writes),
-        cfg: RunConfig {
+    let run = setup::build_run(
+        setup::RunParams {
+            id: run_id,
+            target,
+            scope: args.scope,
+            exclude: args.exclude,
+            authorized_by: args.authorized_by,
+            goal: args.goal,
+            writes: args.writes,
+            noise: args.noise,
+            allow_internal: args.allow_internal,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
@@ -260,10 +280,21 @@ async fn run(args: RunArgs) -> Result<()> {
             get_cache_ttl: Duration::from_secs(args.get_cache_secs),
             planner_effort,
             worker_effort,
+            limits: BudgetLimits {
+                run_tokens: args.run_tokens,
+                run_turns: args.run_turns,
+                intent_tokens: args.intent_tokens,
+                intent_turns: args.intent_turns,
+                ..BudgetLimits::default()
+            },
             out_dir: out_dir.clone(),
         },
-        scope,
-    });
+        llm,
+        decider,
+        judah,
+        events::Events::none(),
+    )
+    .await?;
 
     tracing::info!(
         run = %run.id,
