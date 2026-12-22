@@ -126,8 +126,17 @@ then a hostname or IP that matches exactly one asset in the organization. A
 host that matches nothing, or more than one asset, is stored and listed as
 unmatched; it is never merged by a shared IP.
 
-For each package name on the host, normalized the way Oracle names
-components (lowercase, letters and digits only, so `Pillow` → `pillow`),
+Oracle names components the way advisories do (`openssl`, `pillow`,
+`log4j`); hosts name packages the way their package manager does
+(`libssl3t64`, `python3-pil`, `liblog4j2-java`). Names are compared
+lowercase with letters and digits only, and a component matches every
+package `backend/app/services/component_aliases.py` lists for it, plus its
+own name. A component without an entry also matches the distribution
+conventions `python3-<name>`, `node-<name>` and `ruby-<name>`; a listed one
+does not, so `git` never matches `python3-git` (GitPython). A package key
+ending in `t64` (Debian's 64-bit time rename) also matches the key without
+it. Presence of any member counts as presence of the component.
+
 Judah writes verified signals on the asset with source `runtime_agent`:
 
 | Signal | `true` when | `false` when |
@@ -143,9 +152,15 @@ Absence is only claimed where the agent could have seen presence:
 - A package without native code (`has_native_code` not `true`) never reads as
   unused or not executing. Pure Python, Java or Node code is read by an
   interpreter and never appears as an executable mapping.
-- A component Oracle names that is not in the inventory gets no answer at
-  all. `openssl` in an advisory and `libssl3` in dpkg are the same software,
-  and a missing alias must stay "unknown", not become "not installed".
+- A component with no matching package gets no answer at all. A missing
+  alias must stay "unknown", not become "not installed"; add it to the alias
+  table instead.
+- Absence needs every installed member to have native code, and is never
+  claimed for components the table marks `VENDORED` (OpenSSL, zlib, SQLite,
+  expat, libxml2, curl, image codecs, Log4j and others). Those are often
+  bundled or statically linked into Python wheels, Node, Go binaries or Java
+  jars, where the agent sees the program run but cannot attribute the
+  library inside it.
 
 Only the components that open findings on the asset ask about are written,
 because Oracle sends every verified signal to the model. The full inventory

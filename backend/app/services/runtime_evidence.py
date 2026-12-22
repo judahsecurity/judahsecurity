@@ -159,6 +159,47 @@ def answer(state: dict[str, Any] | None, signal_state: str, *, mode: str | None,
     return None
 
 
+def component_state(components: dict[str, Any], component: str) -> dict[str, Any] | None:
+    """Merge the host packages that are this component (component_aliases).
+
+    Presence anywhere counts. A merged "native" is true only when every
+    installed member has native code, so absence is only claimed where the
+    agent could have seen every member load.
+    """
+    from app.services.component_aliases import matches
+
+    members = [(k, v) for k, v in (components or {}).items() if matches(component, k)]
+    if not members:
+        return None
+    installed = [v for _, v in members if v.get("installed")]
+    used = [v for _, v in members if _parse(v.get("last_used_at"))]
+    latest = max(used, key=lambda v: _parse(v["last_used_at"]), default=None)
+    running = next((v for _, v in members if v.get("executing")), None)
+    return {
+        "name": ", ".join(sorted({str(v.get("name") or k) for k, v in members})),
+        "installed": bool(installed),
+        "native": bool(installed) and all(v.get("native") is True for v in installed),
+        "versions": [f"{v.get('name')} {ver}" for v in installed for ver in (v.get("versions") or [])][:20],
+        "last_used_at": latest.get("last_used_at") if latest else None,
+        "last_used_by": latest.get("last_used_by") if latest else None,
+        "executing": running is not None,
+        "executing_by": running.get("executing_by") if running else None,
+    }
+
+
+def answer_component(components: dict[str, Any], component: str, signal_state: str, **kw: Any) -> tuple[str, str] | None:
+    """Answer for a component by its package aliases; vendored components never read as absent."""
+    from app.services.component_aliases import vendored
+
+    state = component_state(components, component)
+    got = answer(state, signal_state, **kw)
+    if got and got[0] == "true" and signal_state == "installed" and state:
+        got = ("true", f"In the host's package inventory: {', '.join(state['versions']) or state['name']}")
+    if got and got[0] == "false" and vendored(component):
+        return None  # often bundled or statically linked where the agent cannot see it load
+    return got
+
+
 def requested_components(vulns: Iterable[Any]) -> set[tuple[str, str]]:
     """(component, state) pairs the open findings' Oracle tasks ask about."""
     wanted: set[tuple[str, str]] = set()
@@ -350,8 +391,9 @@ def ingest_report(db: Any, organization_id: int, report: RuntimeReport, *, api_k
         ).all() if asset else []
         answers = {}
         for key, state_name in sorted(requested_components(vulns)):
-            got = answer(host.components.get(key), state_name, mode=host.mode,
-                         continuous_since=_utc(host.continuous_since), lost_events=host.lost_events or 0, now=now)
+            got = answer_component(host.components, key, state_name, mode=host.mode,
+                                   continuous_since=_utc(host.continuous_since),
+                                   lost_events=host.lost_events or 0, now=now)
             if got:
                 answers[f"components.{key}.{state_name}"] = got
         label = host.hostname or f"host {info.host_id[:12]}"
