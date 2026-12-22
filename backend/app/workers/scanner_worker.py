@@ -7765,7 +7765,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for email breach scan %s", scan_id)
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7850,7 +7854,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for DNS threat scan %s", scan_id)
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7866,7 +7874,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type.in_([AssetType.IP, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
+                        Asset.asset_type.in_([AssetType.IP_ADDRESS, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(max_assets)
@@ -7922,7 +7930,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for URLhaus lookup %s", scan_id)
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -8002,7 +8014,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for BGP lookup %s", scan_id)
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -8017,7 +8033,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type == AssetType.IP,
+                        Asset.asset_type == AssetType.IP_ADDRESS,
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(200)
@@ -8052,14 +8068,14 @@ class ScannerWorker:
                         .first()
                     )
                     if asset:
-                        meta = asset.metadata or {}
+                        meta = dict(asset.metadata_ or {})
                         meta["bgp"] = {
                             "asn": result.asn,
                             "asn_name": result.asn_name,
                             "prefix": result.covering_prefix,
                             "block_name": result.block_name,
                         }
-                        asset.metadata = meta
+                        asset.metadata_ = meta
                 db.commit()
 
             asn_summary: dict[str, int] = {}
