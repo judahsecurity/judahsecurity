@@ -19,6 +19,7 @@ class AgentType(str, Enum):
     EXTERNAL_SCANNER = "external_scanner"
     CI_CD = "ci_cd"
     CUSTOM = "custom"
+    RUNTIME_AGENT = "runtime_agent"
 
 
 class IngestionBatchRequest(BaseModel):

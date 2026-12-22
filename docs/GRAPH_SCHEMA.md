@@ -74,7 +74,12 @@ on every organization sync.
 (IP)-[:FORWARDS_TO {hop:'load_balancer'}]->(IP)           F5 VIP → pool member
 (IP)-[:CAN_REACH {hop:'host'}]->(Asset)                   traffic to this IP lands on this asset
 (Asset)-[:CAN_REACH {hop:<edge_type>}]->(Asset)           provider exposure-path step
+(Asset)-[:CAN_REACH {hop:'runtime_connection', port}]->(Asset)  runtime agent saw this host connect out
 ```
+
+`runtime_connection` edges are `observed`: the runtime agent on the source
+host saw the connection in the last 7 days, and the destination IP belongs to
+exactly one asset in the same organization (see `docs/RUNTIME_AGENT.md`).
 
 There is one `Internet` node per organization. Every reachability edge
 carries `organization_id`, `source`, `evidence`, `last_seen` and `sync_id`;
@@ -83,7 +88,7 @@ a full sync prunes `CAN_REACH` edges it did not re-create.
 | Evidence | Meaning |
 |---|---|
 | `proven` | An exploit or validation reproduced it |
-| `observed` | Judah saw it directly (external scan, DNS) |
+| `observed` | Judah saw it directly (external scan, DNS, runtime agent on the host) |
 | `reported` | A connected provider asserts it (Wiz, Falcon, F5 config) |
 | `inferred` | Ambiguous signal (e.g. `open|filtered` port) |
 

@@ -32,6 +32,7 @@ from app.services.graph_connectivity import (
     REACHABILITY_PATHS_QUERY,
     ConnectivitySync,
     load_exposure_path_steps,
+    load_runtime_edges,
     load_wiz_endpoints,
     serialize_reachability_path,
     sync_connectivity,
@@ -362,6 +363,7 @@ class GraphService:
                     connectivity.finish(
                         wiz_endpoints=load_wiz_endpoints(db, organization_id),
                         path_steps=load_exposure_path_steps(db, organization_id),
+                        runtime_edges=load_runtime_edges(db, organization_id),
                         full=asset_values is None,
                     )
                 except Exception as exc:  # noqa: BLE001 — never fail the inventory sync

@@ -147,12 +147,14 @@ async def create_api_key(
     if not org_id:
         raise HTTPException(status_code=400, detail="No organization found")
 
+    # A runtime agent key can only submit host evidence (docs/RUNTIME_AGENT.md).
+    scopes = ["ingest:runtime"] if request.agent_type.value == "runtime_agent" else request.scopes
     record, plaintext_key = create_agent_api_key(
         db=db,
         organization_id=org_id,
         name=request.name,
         agent_type=request.agent_type.value,
-        scopes=request.scopes,
+        scopes=scopes,
         expires_in_days=request.expires_in_days,
         created_by_user_id=current_user.id,
     )
