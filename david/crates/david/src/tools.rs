@@ -209,6 +209,15 @@ pub struct GraphDetailInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchTranscriptsInput {
+    /// Words that must all appear in an entry: a payload, a path, an error message.
+    pub query: String,
+    /// Search only this intent's transcript (its node id). Without it, every other worker's.
+    #[serde(default)]
+    pub intent: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchGraphInput {
     /// Words that must all appear in a node's title, detail, outcome or host.
     pub query: String,
@@ -329,6 +338,10 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
         ),
         BetaTool::for_type::<SearchGraphInput>("search_graph").description(
             "Find intents, facts and findings by words, including history the overview collapsed.",
+        ),
+        BetaTool::for_type::<SearchTranscriptsInput>("search_transcripts").description(
+            "Search what other workers sent, saw and said, not only what they recorded: \
+             payloads tried, responses, errors, reasoning. Search before repeating work.",
         ),
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),

@@ -252,6 +252,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
         tool_health: Default::default(),
+        transcripts: Default::default(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
@@ -4955,4 +4956,83 @@ async fn overbroad_dead_ends_are_refused() {
     );
     assert!(result(7).contains("recorded dead end d1"), "{}", result(7));
     assert_eq!(run.graph.lock().unwrap().dead_ends.items.len(), 1);
+}
+
+// ---------- transcript search ----------
+
+/// A worker finds what another worker saw, though it was never recorded.
+#[tokio::test]
+async fn workers_search_each_others_transcripts() {
+    let (target, _) = serve(|path| {
+        if path.contains("%27") {
+            (
+                500,
+                "text/html",
+                "You have an error in your SQL syntax".into(),
+            )
+        } else {
+            (200, "text/html", "<p>item</p>".into())
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let dispatch = |id: &str, title: &str| {
+        reply(tool_use(
+            id,
+            "dispatch_intent",
+            json!({ "from_node": 0, "title": title, "rationale": "", "host": "127.0.0.1" }),
+        ))
+    };
+    script(
+        &mock,
+        vec![
+            dispatch("p1", "probe item"),
+            dispatch("p2", "probe search"),
+            reply(end_turn("p3", "waiting")),
+            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "a1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1'") }),
+            )),
+            reply(tool_use(
+                "a2",
+                "finish_intent",
+                json!({ "summary": "looked", "status": "done" }),
+            )),
+            reply(tool_use(
+                "b1",
+                "search_transcripts",
+                json!({ "query": "sql SYNTAX" }),
+            )),
+            reply(tool_use(
+                "b2",
+                "search_transcripts",
+                json!({ "query": "postgres" }),
+            )),
+            reply(tool_use(
+                "b3",
+                "finish_intent",
+                json!({ "summary": "reused", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let w = requests_of(&mock, "You are a worker");
+    let found = w[3].to_string();
+    assert!(found.contains("n1 result of http_request"), "{found}");
+    assert!(found.contains("error in your sql syntax"), "{found}");
+    assert!(
+        found.contains(run.boundary.nonce()),
+        "the hits are inside the boundary"
+    );
+    assert!(
+        w[4].to_string()
+            .contains("nothing in other workers' transcripts matches")
+    );
+    assert!(w[0]["tools"].to_string().contains("search_transcripts"));
 }

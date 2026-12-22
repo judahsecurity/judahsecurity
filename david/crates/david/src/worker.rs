@@ -334,6 +334,7 @@ pub async fn run_intent(
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
                 let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
+                run.transcripts.said(intent, &reply.text());
                 // Saved before any call runs, so a restart knows they may have.
                 params = params.add_message(reply);
                 let mut state = {
@@ -529,6 +530,8 @@ async fn run_tool(
         .events
         .tool_complete(&who, &call.name, ok, &result);
     guard.record(&call.name, &input, ok);
+    run.transcripts
+        .tool(intent, &call.name, &input, &result, ok);
     let block = if ok {
         call.result(result)
     } else {
@@ -634,6 +637,20 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let r = read_response(run, i);
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "search_transcripts" => {
+            let i = input!(SearchTranscriptsInput);
+            let hits = run.transcripts.search(&i.query, intent, i.intent);
+            let out = if hits.is_empty() {
+                format!(
+                    "nothing in other workers' transcripts matches {:?}",
+                    i.query
+                )
+            } else {
+                // Tool results quote the target, so the hits sit inside the boundary.
+                run.boundary.wrap("transcripts", &hits.join("\n"))
+            };
+            (out, true, Step::Continue)
         }
         "search_graph" => {
             let i = input!(SearchGraphInput);

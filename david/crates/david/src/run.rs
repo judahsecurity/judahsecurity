@@ -447,6 +447,8 @@ pub struct Run {
     pub specialists: Arc<crate::specialists::Specialists>,
     /// Tools whose environment failed (the sandbox relay), by name.
     pub tool_health: Mutex<std::collections::BTreeMap<String, ToolHealth>>,
+    /// What every worker said, called and got back, for search_transcripts.
+    pub transcripts: crate::transcripts::Transcripts,
 }
 
 /// Environmental failures of a tool, remembered for the whole run.

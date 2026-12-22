@@ -55,6 +55,7 @@ pub const WORKER_TOOLS: &[&str] = &[
 pub const ALWAYS: &[&str] = &[
     "read_response",
     "search_graph",
+    "search_transcripts",
     "graph_detail",
     "record_fact",
     "record_finding",

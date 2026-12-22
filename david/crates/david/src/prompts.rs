@@ -101,7 +101,8 @@ same write policy and per-host lock as any other write.
 
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
-graph_detail to look up what other workers learned. Older tool results in this conversation \
+graph_detail to look up what other workers learned; search_transcripts finds what they \
+sent, saw and said without recording it, so search it before repeating a probe. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
 
 Record what you learn as you go:

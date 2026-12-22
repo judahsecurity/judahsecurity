@@ -274,6 +274,7 @@ fn assemble(
         control,
         specialists: p.specialists.clone(),
         tool_health: Default::default(),
+        transcripts: Default::default(),
         scope,
     }))
 }

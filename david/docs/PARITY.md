@@ -33,7 +33,7 @@ Status: **done**, **partial**, or **missing**.
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
-| Workers reuse each other's results | Re-discovery | partial: any worker can search the graph and read any recorded response; no search over raw worker transcripts |
+| Workers reuse each other's results | Re-discovery | **done**: any worker can search the graph, read any recorded response, and search other workers' transcripts (`search_transcripts`: their calls, results and words, newest first, inside the boundary) |
 
 ## Loop health
 
