@@ -54,6 +54,10 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-["https://aegis.theforcesecurity.io","https://aegis.judahsecurity.io","http://localhost","http://localhost:80","http://localhost:3000","http://localhost:8000","http://frontend:3000"]}
       - REDIS_URL=redis://redis:6379/0
       - AEGIS_AGENT_EGRESS_IP=${AEGIS_AGENT_EGRESS_IP:-}
+      # David (Rust agent) on the /agent page; with an empty URL, choosing David
+      # there returns "David is not configured on this server".
+      - DAVID_SERVICE_URL=${DAVID_SERVICE_URL:-}
+      - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
       - AEGIS_INTERACTSH_RPC_ENABLED=${AEGIS_INTERACTSH_RPC_ENABLED:-true}
       - AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=${AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS:-35}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
@@ -542,6 +546,48 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    networks:
+      - asm_network
+
+  # David: autonomous, evidence-bound pentest agent (Rust), started from the
+  # /agent page. It runs `david serve` on the internal network only; the
+  # backend starts runs on it and receives their events and findings.
+  # To turn it on:
+  #   1. set DAVID_SERVICE_TOKEN (24+ random characters) and
+  #      DAVID_SERVICE_URL=http://david:8790 in .env;
+  #   2. docker compose --profile david up -d david backend
+  # The same image still runs one-off CLI engagements:
+  #   docker compose --profile david run --rm david run --target app.example.com \
+  #     --scope app.example.com --authorized-by "ENG-1234" --writes deny
+  david:
+    build:
+      context: ./david
+      dockerfile: Dockerfile
+    profiles:
+      - david
+    restart: unless-stopped
+    command: ["serve"]
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
+      - DAVID_DECISION_MODEL=${DAVID_DECISION_MODEL:-claude-haiku-5-5}
+      # Optional: a profiles file for rotation and failover (see david/README.md).
+      - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
+      - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
+      - DAVID_LISTEN=0.0.0.0:8790
+      - DAVID_CALLBACK_BASE=http://backend:8000
+      - DAVID_MAX_RUNS=${DAVID_MAX_RUNS:-4}
+      # Sandboxed tools (run_command) through the probe sandbox, the same relay
+      # and token the backend uses. Empty URL leaves workers with HTTP and DNS.
+      - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
+      - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      # CLI mode only: report findings straight to the ingest API.
+      - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
+      - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
+      - DAVID_AGENT_ID=${DAVID_AGENT_ID:-david}
+      - RUST_LOG=${DAVID_LOG:-info}
+    volumes:
+      - ./data/david-runs:/work/david-runs
     networks:
       - asm_network
 

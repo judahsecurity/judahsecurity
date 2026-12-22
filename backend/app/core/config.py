@@ -238,6 +238,10 @@ class Settings(BaseSettings):
     LOCAL_MODEL_DISCOVERY_TIMEOUT_SECONDS: float = 0.7
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
+    # David, the Rust agent (david/), as a service the /agent page can start
+    # runs on. Empty URL turns the David option off.
+    DAVID_SERVICE_URL: str = ""
+    DAVID_SERVICE_TOKEN: str = ""
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
     AGENT_REQUEST_TIMEOUT_SECONDS: int = 7200  # Hard timeout for a single agent REST/WS turn (2h).
     # Per-run spend ceilings (0 disables). When reached the loop stops choosing

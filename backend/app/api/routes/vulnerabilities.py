@@ -2182,7 +2182,10 @@ def get_analyst_view(
         FindingValidation.kind == "finding",
         FindingValidation.status == ValidationStatus.COMPLETED,
     ).order_by(FindingValidation.completed_at.desc()).first()
-    return build_view(vuln, graph_path=graph_path, validation=validation, graph_note=note)
+    from app.services.fix_status import fix_status, load_affected
+
+    fix = fix_status(vuln, load_affected(db, vuln.cve_id))
+    return build_view(vuln, graph_path=graph_path, validation=validation, graph_note=note, fix=fix)
 
 
 class VerificationApproval(BaseModel):

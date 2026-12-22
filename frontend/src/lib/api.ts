@@ -2979,7 +2979,7 @@ class ApiClient {
     options?: {
       playbookId?: string;
       target?: string;
-      mode?: 'assist' | 'agent' | 'pilot';
+      mode?: 'assist' | 'agent' | 'pilot' | 'david';
       assessmentMode?: 'standard' | 'deep';
       pilot?: { target: string };
       loadSessionId?: string;
@@ -4317,7 +4317,7 @@ export interface VerificationTask {
   summary?: string | null;
   signal?: string | null;
   method?: string | null;
-  tier: 'read_only' | 'needs_approval' | 'needs_host_evidence' | 'manual' | 'out_of_scope';
+  tier: 'read_only' | 'needs_approval' | 'needs_host_evidence' | 'runtime_agent' | 'manual' | 'out_of_scope';
   tier_reason: string;
   status: 'pending' | 'verified' | 'inconclusive' | 'approved';
   checked_at?: string;

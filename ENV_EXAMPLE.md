@@ -430,6 +430,32 @@ NEO4J_PASSWORD=your_neo4j_password
 
 ---
 
+## David (Rust agent) on the /agent page
+
+David runs as its own service on the internal network. The backend starts its
+runs and receives their events and findings, filed under the user's
+organization. To turn it on, add to `.env`:
+
+```bash
+DAVID_SERVICE_URL=http://david:8790
+DAVID_SERVICE_TOKEN=<24 or more random characters, e.g. openssl rand -hex 24>
+```
+
+then start it with `docker compose --profile david up -d david backend`.
+Runs are saved in `./data/david-runs`, which is what lets them resume after a
+restart, so keep that directory. David runs as user 10001 and must be able to
+write there. Before the first start:
+
+```bash
+mkdir -p data/david-runs && sudo chown 10001 data/david-runs
+```
+
+`ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
+`DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
+See `david/README.md`.
+
+---
+
 ## Quick Setup
 
 Use the auto-configure script instead:

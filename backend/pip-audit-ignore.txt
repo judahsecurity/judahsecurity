@@ -1,0 +1,19 @@
+# Advisories the backend dependency audit accepts for now, one ID per line.
+# Used by .github/workflows/dependency-audit.yml and `make deps-audit`.
+#
+# Add one only when no fixed release exists, with the reason. Remove it as soon
+# as a fixed release is out: upgrade the package and delete its lines here.
+
+# orjson 3.13.0 is the newest release and has no fix (checked 2026-12-22).
+# It comes in through langgraph-sdk, langgraph-checkpoint-postgres and
+# langsmith. The backend does not call it directly, and does not use the
+# LangGraph SDK or store, or turn on LangSmith tracing. Review this if it does.
+PYSEC-2026-4403  # loads: colliding keys can put a value in the wrong field
+PYSEC-2026-4404  # dumps: heap overflow on crafted lists of strings and numbers
+PYSEC-2026-4405  # loads: use after free when given a released memoryview
+PYSEC-2026-4406  # dumps: heap overflow on crafted nested arrays
+
+# pillow 13.0.0 is the newest release and has no fix (checked 2026-12-22).
+# Only ImageMath division is affected; the backend does not use ImageMath.
+# Its Image.open calls (screenshot sizes) also only accept PNG and JPEG.
+CVE-2026-137940  # crash on a crafted image

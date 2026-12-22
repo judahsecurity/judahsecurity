@@ -74,7 +74,12 @@ on every organization sync.
 (IP)-[:FORWARDS_TO {hop:'load_balancer'}]->(IP)           F5 VIP → pool member
 (IP)-[:CAN_REACH {hop:'host'}]->(Asset)                   traffic to this IP lands on this asset
 (Asset)-[:CAN_REACH {hop:<edge_type>}]->(Asset)           provider exposure-path step
+(Asset)-[:CAN_REACH {hop:'runtime_connection', port}]->(Asset)  runtime agent saw this host connect out
 ```
+
+`runtime_connection` edges are `observed`: the runtime agent on the source
+host saw the connection in the last 7 days, and the destination IP belongs to
+exactly one asset in the same organization (see `docs/RUNTIME_AGENT.md`).
 
 There is one `Internet` node per organization. Every reachability edge
 carries `organization_id`, `source`, `evidence`, `last_seen` and `sync_id`;
@@ -83,7 +88,7 @@ a full sync prunes `CAN_REACH` edges it did not re-create.
 | Evidence | Meaning |
 |---|---|
 | `proven` | An exploit or validation reproduced it |
-| `observed` | Judah saw it directly (external scan, DNS) |
+| `observed` | Judah saw it directly (external scan, DNS, runtime agent on the host) |
 | `reported` | A connected provider asserts it (Wiz, Falcon, F5 config) |
 | `inferred` | Ambiguous signal (e.g. `open|filtered` port) |
 
@@ -97,6 +102,30 @@ NAT: it never produces an inbound edge.
 
 Not yet modeled: CDN/WAF → origin (no origin data is stored), firewall and
 ACL hops (NetBrain path calculation), and cloud identity hops (Wiz).
+
+### Network configuration evidence (NetBrain)
+
+NetBrain assessments are stored on the finding
+(`vulnerability.metadata["netbrain_exposure"]`) and projected on every asset
+sync, and again for the assessed assets after each NetBrain run:
+
+```
+(Asset)-[:IDENTIFIED_AS {source:'netbrain', basis}]->(NetworkDevice)
+(NetworkDevice)-[:MANAGED_AT]->(IP)
+(Vulnerability)-[:PREREQUISITE_EVIDENCE {source:'netbrain', verdict, evidence:'reported', ...}]->(NetworkDevice)
+```
+
+`verdict` is `prerequisite_present`, `prerequisite_absent` or `unknown`. The
+edge also carries `reason`, `configuration_time`, `configuration_age_hours`,
+`configuration_sha256`, `exploitable_transports`, `analysis` and
+`evaluated_at`. Configuration text is never copied into the graph. Each sync
+replaces the asset's and its findings' earlier NetBrain edges, so a device
+that stops matching leaves no stale link. `query_graph(kind="finding")`
+returns these as `prerequisites`.
+
+These are configuration facts about a device, not reachability: they do not
+add or remove `CAN_REACH` edges. ACL and firewall hops from NetBrain path
+calculation are still to come.
 
 ## Business layer
 
@@ -154,7 +183,8 @@ no placeholder edge is written for them.
   `MATCH (a:Asset)-[:SIGNED_BY]->(cert:Certificate)-[:ALSO_COVERS]->(san:Subdomain) WHERE a.value = $domain RETURN san.name`
 
 - **ASN cluster** – All IPs in the same autonomous system:
-  `MATCH (ip:IP)-[:BELONGS_TO_ASN]->(asn:ASN {asn_number: $asn}) RETURN ip.address`
+  `MATCH (ip:IP {organization_id: $org_id})-[:BELONGS_TO_ASN]->(asn:ASN {asn_number: $asn}) RETURN ip.address`
+  ASN and HostingProvider nodes are shared public facts, so always filter the IPs by organization.
 
 ## Node types and properties
 
@@ -169,11 +199,31 @@ no placeholder edge is written for them.
 - `organization_id` (number)
 
 ### IP
+Unique per organization: `(organization_id, address)`. Two customers that use
+the same address (shared hosting, CDN, reused private ranges) get separate
+nodes, so edges such as `FORWARDS_TO` and `CAN_REACH` never pass through
+another customer's node. Always match an IP with both properties.
+
+Graphs created before this change held one node per address. On startup,
+`initialize_schema` detects the old `ip_address` constraint, removes edges on
+each IP node that belong to an organization other than the node's owner,
+deletes IP nodes with no owner, drops the old constraint, and logs the
+organizations that lost edges. Run `POST /api/v1/graph/sync` for each of
+those organizations to rebuild their IP edges on their own nodes.
+
 - `address` (string)
 - `type` (string) – ipv4, ipv6
 - `is_cdn` (boolean)
 - `is_internet_facing` (boolean) – true for publicly routable IPs
 - `is_live` (boolean) – responded to probes
+- `organization_id` (number)
+
+### NetworkDevice
+Unique per `(organization_id, source, device_id)`.
+- `device_id`, `hostname`, `name`, `management_ip` (strings)
+- `source` (string) – `netbrain`
+- `integration_id` (number)
+- `last_seen` (string)
 - `organization_id` (number)
 
 ### Port

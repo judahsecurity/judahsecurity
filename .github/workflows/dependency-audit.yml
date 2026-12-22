@@ -15,6 +15,7 @@ on:
       - 'website/package-lock.json'
       - 'backend/requirements.in'
       - 'backend/requirements.txt'
+      - 'backend/pip-audit-ignore.txt'
       - 'aegis-vanguard/requirements.txt'
       - 'aegis-claude-sdk/requirements.txt'
       - 'harness/pyproject.toml'
@@ -65,25 +66,10 @@ jobs:
           git diff --exit-code -- requirements.txt \
             || { echo "::error::backend/requirements.txt is stale. Run 'make backend-lock' and commit it."; exit 1; }
       - name: Backend lock
-        # orjson 3.13.0 has no fixed release yet (checked 2026-12-22). These
-        # four IDs are ignored because no orjson code runs in Prowl by default:
-        # it comes in through langgraph-sdk (unused), langgraph's Postgres store
-        # (unused; the checkpointer serializes with ormsgpack) and langsmith,
-        # which uses it only when LangSmith tracing is turned on. Tracing would
-        # put target responses through orjson.dumps (PYSEC-2026-4404/4406
-        # are heap overflows on attacker-controlled content), so keep it off.
-        # Remove these when orjson ships a fix.
-        #
-        # pillow 13.0.0 has no fixed release for CVE-2026-137940 (checked
-        # 2026-12-22): ImageMath integer divide/modulo of INT32_MIN by -1
-        # crashes, given a crafted signed 32-bit image (e.g. a TIFF). Nothing
-        # here calls ImageMath, and our only Image.open calls read screenshot
-        # sizes with formats limited to PNG/JPEG. Remove when Pillow ships a fix.
-        run: >-
-          pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
-          --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
-          --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
-          --ignore-vuln CVE-2026-137940
+        # Accepted advisories, with reasons, are in backend/pip-audit-ignore.txt.
+        run: |
+          pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt \
+            $(awk '/^[A-Z]/ {print "--ignore-vuln", $1}' backend/pip-audit-ignore.txt)
       - name: Aegis Vanguard
         run: pip-audit --progress-spinner off -r aegis-vanguard/requirements.txt
       - name: Aegis Claude SDK

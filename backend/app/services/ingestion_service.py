@@ -20,6 +20,7 @@ from app.models.asset import Asset, AssetType, AssetStatus
 from app.models.port_service import PortService, Protocol, PortState
 from app.models.vulnerability import Vulnerability, Severity as VulnSeverity, VulnerabilityStatus
 from app.models.agent_api_key import AgentAPIKey
+from app.services import david_findings
 from app.schemas.unified_results import UnifiedFinding, ResultType, Severity
 from app.schemas.ingestion import (
     IngestionBatchRequest,
@@ -178,22 +179,39 @@ def _upsert_vulnerability(
     Create or update a vulnerability record.
 
     Returns (vuln, status, old_status_value_if_reactivated).
-    Possible status values: "skipped", "duplicate", "reactivated", "created".
+    Possible status values: "skipped", "duplicate", "updated", "reactivated", "created".
     old_status_value is only set when status == "reactivated".
     """
     if finding.type != ResultType.VULNERABILITY:
         return None, "skipped", None
 
+    from_david = david_findings.is_david(finding)
     filters = [Vulnerability.asset_id == asset.id]
     if finding.template_id:
         filters.append(Vulnerability.template_id == finding.template_id)
     elif finding.cve_id:
         filters.append(Vulnerability.cve_id == finding.cve_id)
+    elif from_david:
+        filters.append(Vulnerability.title.in_(david_findings.titles(finding.title)))
     else:
         filters.append(Vulnerability.title == (finding.title or "Unknown"))
 
     existing = db.query(Vulnerability).filter(and_(*filters)).first()
+    # A retest reports on a finding again without having detected it anew, so
+    # it must not reopen one: it may just have been found fixed.
+    retest = david_findings.retest_of(finding) if from_david else None
+    if retest and existing:
+        if retest["verdict"] == "reproduced":
+            existing.last_detected = datetime.utcnow()
+        david_findings.apply_details(existing, finding)
+        david_findings.record_retest(existing, retest)
+        return existing, "updated", None
+    if retest and retest["verdict"] != "reproduced":
+        return None, "skipped", None
+
     if existing:
+        if from_david:
+            david_findings.apply_details(existing, finding)
         old_status = existing.status
         existing.last_detected = datetime.utcnow()
         from app.services.reactivation_service import reactivate_if_closed
@@ -218,6 +236,8 @@ def _upsert_vulnerability(
         first_detected=datetime.utcnow(),
         last_detected=datetime.utcnow(),
     )
+    if from_david:
+        david_findings.apply_details(vuln, finding)
     db.add(vuln)
     db.flush()
 
