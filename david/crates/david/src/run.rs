@@ -138,6 +138,8 @@ pub struct Run {
     pub lease_released: tokio::sync::Notify,
     /// Cache key of a read-only request -> (request id, when it was answered).
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    /// What the recorded traffic shows, read from the ledger as it grows.
+    pub signals: Mutex<crate::signals::Signals>,
     pub net: Net,
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.

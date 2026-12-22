@@ -125,6 +125,12 @@ impl TrafficLedger {
         self.len() == 0
     }
 
+    /// Exchanges after the first `n`.
+    pub fn since(&self, n: usize) -> Vec<Exchange> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.get(n..).unwrap_or_default().to_vec()
+    }
+
     pub fn all(&self) -> Vec<Exchange> {
         self.inner.lock().expect("ledger poisoned").clone()
     }

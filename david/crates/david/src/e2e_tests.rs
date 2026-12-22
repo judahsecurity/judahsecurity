@@ -244,6 +244,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         intent_ready: Notify::new(),
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
+        signals: Default::default(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
@@ -2875,3 +2876,6 @@ mod browser;
 
 #[path = "specialist_tests.rs"]
 mod specialist;
+
+#[path = "detection_tests.rs"]
+mod detection;

@@ -113,6 +113,9 @@ impl PageSession {
 
 /// Whether sending `ex` again could change data on the target.
 pub fn changes_state(ex: &Exchange) -> bool {
+    if ex.method == crate::blind::METHOD {
+        return crate::blind::changes_state(ex);
+    }
     match recipe(ex) {
         Some(r) => r.writes,
         None => !is_safe_method(&ex.method),

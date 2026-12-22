@@ -65,6 +65,23 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlindTestInput {
+    /// condition: the answer should depend on a condition. delay: the answer should take longer.
+    pub kind: crate::blind::Kind,
+    pub method: String,
+    /// Absolute URL. Put {a} and {b}, or {delay}, where the input goes here, in a header value or
+    /// in the body, already encoded for that place.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
     /// Tools: curl, wget, jq, sqlmap, ffuf, python3, nmap (TCP connect scans via
@@ -203,10 +220,19 @@ pub fn worker_tools(sandbox: bool, browser: bool, identities: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
             "Test a race condition: send identical copies of one request so they reach the server \
-             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
+             at the same moment (in one packet over HTTP/2 where the server speaks it, else by \
+             last-byte synchronisation). Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<BlindTestInput>("blind_test").description(
+            "Test for a blind injection, where the response never shows the result. For kind \
+             condition, write the input so that it holds when {a} is greater than {b}, such as \
+             1 AND {a}>{b} (in a URL: 1%20AND%20{a}%3E{b}). For kind delay, use {delay} for the \
+             seconds, such as SLEEP({delay}). David fills in numbers of its own, sends up to 16 \
+             variants in random order and says whether the answer follows them. The result can be \
+             cited in a finding.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \

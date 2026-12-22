@@ -48,9 +48,9 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
-  `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
-  `finish_intent`, and runs until it finishes or hits its turn or token cap.
+  `http_request`, `race_requests`, `blind_test`, `read_response`, `dns_lookup`,
+  `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`,
+  `record_finding` and `finish_intent`, and runs until it finishes or hits its turn or token cap.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead
@@ -82,8 +82,38 @@ pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
 Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
+coupon, a missing header. They are
 reported as unverified with the reason, so a person can judge them.
+
+### Blind bugs
+
+`blind_test` is for an injection whose result never shows in a response. The
+worker writes the request with placeholders and David does the rest:
+
+- **Condition**: `1 AND {a}>{b}`. David fills in random numbers that make it
+  true or false, sends 16 requests in random order and looks for something
+  that appears on one side every time and on the other never.
+- **Delay**: `SLEEP({delay})`. Three requests with no delay, two each with two
+  different delays. The answer time has to follow each of them.
+
+It stops at the first request that does not fit. The comparison is a ledger
+entry of its own, with the method `COMPARE`. A finding that cites it is
+confirmed by making the whole comparison again with new numbers, and a retest
+does the same. A test with any method other than GET, HEAD or OPTIONS needs
+write permission, like any write.
+
+### Leads from recorded traffic
+
+David reads every recorded response once, without sending anything, for signs
+of a bug: database errors, stack traces, input that comes back unescaped, keys,
+open directories, parameters that hold a URL or a file name, and more
+(`signals.rs`). The worker whose request showed one is told at once. The
+planner sees those no intent has taken up, and the report lists what is left.
+A lead is never proof.
+
+The same scan notices answers that never change: one page for many paths (a
+catch-all), or many different requests in a row to one endpoint with the same
+answer. The worker is then told to change its approach.
 
 ### Specialists
 
@@ -93,7 +123,7 @@ proves it, and only the tools that serve it.
 | Specialist | For | Tools besides the common ones |
 |---|---|---|
 | `recon` (reads only) | hosts, pages, endpoints, technologies | browser, commands |
-| `injection` | SQL, NoSQL, command, template, XXE, deserialization | commands |
+| `injection` | SQL, NoSQL, command, template, XXE, deserialization | blind tests, commands |
 | `server-side` | SSRF, path traversal, file upload | commands |
 | `client-side` | XSS, open redirect, CSRF, CORS, prototype pollution | browser |
 | `access-control` | IDOR, privilege escalation, GraphQL | account comparison, browser |
@@ -121,7 +151,7 @@ proves it, and only the tools that serve it.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` sends 2 to 20 copies that arrive together. Where an https server speaks HTTP/2, all copies share one connection and their last frames leave in one write; otherwise each has its own HTTP/1.1 connection and the last bytes are released together. The result says which was used. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |

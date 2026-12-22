@@ -229,6 +229,7 @@ fn assemble(
         intent_ready: tokio::sync::Notify::new(),
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
+        signals: Default::default(),
         get_cache: Mutex::new(Default::default()),
         net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
         llm,

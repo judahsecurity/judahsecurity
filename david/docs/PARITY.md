@@ -40,7 +40,7 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
-| Constant-response detection | Wasted turns | missing |
+| Constant-response detection | Wasted turns | done: `signals.rs` points out catch-all pages and input without effect; advice, not a stop |
 | Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
 | Resume a run and its workers' transcripts; operator steering | Lost work, slow correction | **done**: `checkpoint.rs` saves state, traffic and transcripts per run; `david resume`, `POST /v1/runs/{id}/resume`, automatic after a David restart, button on the page; interrupted tool calls are never re-run on their own; tested in `resume_tests.rs`. Steering reaches the planner only |
 
@@ -51,14 +51,14 @@ Status: **done**, **partial**, or **missing**.
 | Findings verified against recorded traffic | False positives | **done** |
 | Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | **done**: `governor.rs` (bucket, in-flight cap, jitter, Retry-After or exponential backoff, refusal past `max_wait`), `--noise quiet/balanced/aggressive`; identical GET/HEAD answered from the earlier exchange for `--get-cache-secs` (headers in the key, so users never share) |
 | Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
-| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`); passive signals and blind diffs missing |
-| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
+| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | done: identity diffs (`compare_identities`), leads from recorded traffic (`signals.rs`), blind comparisons (`blind_test`, which does send requests) |
+| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | done: `race_requests` uses one packet over HTTP/2 where the server speaks it, else last-byte sync over HTTP/1.1; 2 to 20 copies, every copy recorded |
 
 ## Prowl features to carry over
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Blind and timing bugs are proved by a repeated comparison (`blind.rs`). Missing: a check for race bugs, which stay unverified |
 | Scoped race probe with canaries and readback | missing |
 | Specialists with skill packs and tool allowlists | **done**: `specialists.rs`: nine lanes and a generalist, each with its own guidance and tools; the class decides the lane; tools and read-only lanes are enforced in code; `specialist_tests.rs`. Not measured yet: the scorecard run with and without lanes |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |

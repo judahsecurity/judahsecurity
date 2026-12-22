@@ -504,7 +504,19 @@ async fn run_tool(
     }
     let who = format!("n{intent}");
     run.control.events.tool_start(&who, &call.name, &input);
-    let (result, ok, step) = dispatch(run, intent, call).await;
+    let (mut result, ok, step) = dispatch(run, intent, call).await;
+    let noticed = {
+        let mut signals = run.signals.lock().expect("signals poisoned");
+        signals.refresh(&run.ledger);
+        signals.take(intent)
+    };
+    if !noticed.is_empty() {
+        let lines = format!("- {}", noticed.join("\n- "));
+        result.push_str(&format!(
+            "\n\nNoticed in this traffic by David's own scan (leads, not proof):\n{}",
+            run.boundary.wrap("recorded traffic", &lines)
+        ));
+    }
     run.control
         .events
         .tool_complete(&who, &call.name, ok, &result);
@@ -557,6 +569,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "compare_identities" => {
             let i = input!(CompareIdentitiesInput);
             let r = compare_identities(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "blind_test" => {
+            let i = input!(BlindTestInput);
+            let r = blind_test(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1257,6 +1275,50 @@ async fn compare_identities(
     Ok(out)
 }
 
+async fn blind_test(run: &Arc<Run>, intent: NodeId, i: BlindTestInput) -> Result<String, String> {
+    let t = crate::blind::Template {
+        kind: i.kind,
+        method: i.method.trim().to_ascii_uppercase(),
+        url: i.url,
+        headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        body: i.body,
+    };
+    t.check()?;
+    let cx = run.reach();
+    let host = t.host(&cx)?;
+    if !is_safe_method(&t.method) {
+        acquire_mutation_lease(run, intent, &host).await?;
+        let what = format!(
+            "worker n{intent}: blind test, up to 16 x {} {}",
+            t.method, t.url
+        );
+        run.approver.approve(what).await?;
+    }
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let c = crate::blind::compare(&cx, &run.ledger, Some(intent), &t, identity).await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&host, Some(intent));
+    let mut s = format!("comparison {}:\n{}", c.entry.id, c.entry.response_body);
+    if let Some(m) = &c.marker {
+        s.push_str(&run.boundary.wrap(&t.url, m));
+        s.push('\n');
+    }
+    if let (true, Some(control)) = (c.holds, &c.control) {
+        let quote = match t.kind {
+            crate::blind::Kind::Condition => crate::blind::PROOFS[0],
+            crate::blind::Kind::Delay => crate::blind::PROOFS[1],
+        };
+        s.push_str(&format!(
+            "The target evaluated the input. To record it, cite {} with the quote \"{quote}\" and \
+             {control} as the control; the comparison is then made again.",
+            c.entry.id
+        ));
+    }
+    Ok(s)
+}
+
 async fn race_requests(
     run: &Arc<Run>,
     intent: NodeId,
@@ -1341,11 +1403,12 @@ async fn race_requests(
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        "race: {} copies of {} {} released within {} us ({}); {} distinct outcome(s):\n",
         groups.iter().map(|g| g.2.len()).sum::<usize>(),
         spec.method.to_ascii_uppercase(),
         spec.url,
         out.release_spread.as_micros(),
+        out.how,
         groups.len()
     );
     for (status, _, ids) in &groups {
