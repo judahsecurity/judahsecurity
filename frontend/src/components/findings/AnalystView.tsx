@@ -39,7 +39,7 @@ interface BreakPoint {
 
 export interface AnalystViewData {
   verdict: string;
-  attack_path: { steps: Step[]; blocked: boolean; proven: boolean; from_graph: boolean; note?: string | null };
+  attack_path: { steps: Step[]; blocked: boolean; proven: boolean; from_graph: boolean; external_address?: string | null; note?: string | null };
   checklist: Check[];
   break_points: BreakPoint[];
 }
@@ -116,6 +116,13 @@ export function AnalystViewBody({ data }: { data: AnalystViewData }) {
             </div>
           ))}
         </div>
+        {data.attack_path.from_graph && (
+          <p className="text-xs text-muted-foreground mb-2">
+            External IP or URL: <span className="font-mono break-all text-foreground">
+              {data.attack_path.external_address || 'Not identified'}
+            </span>
+          </p>
+        )}
         <div className="flex flex-wrap gap-3 text-[10px] text-muted-foreground">
           {(['proven', 'observed', 'unknown', 'blocked'] as Certainty[]).map((c) => (
             <span key={c} className="flex items-center gap-1">

@@ -2182,7 +2182,7 @@ def get_analyst_view(
         FindingValidation.kind == "finding",
         FindingValidation.status == ValidationStatus.COMPLETED,
     ).order_by(FindingValidation.completed_at.desc()).first()
-    return build_view(vuln, graph_path=graph_path, validation=validation, graph_note=note)
+    return build_view(vuln, graph_path=graph_path, validation=validation, graph_note=note, asset=asset)
 
 
 class VerificationApproval(BaseModel):

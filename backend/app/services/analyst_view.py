@@ -19,6 +19,7 @@ Certainty of each step (how the UI draws the line):
 from __future__ import annotations
 
 from datetime import datetime
+from ipaddress import ip_address
 from typing import Any
 
 _HOP_CERTAINTY = {"proven": "proven", "observed": "observed", "reported": "observed", "inferred": "unknown"}
@@ -127,6 +128,39 @@ def attack_path(graph_path: dict[str, Any] | None, checks: list[dict[str, Any]],
         "blocked": blocked,
         "proven": proven and not blocked,
     }
+
+
+
+def _public_ip(value: Any) -> str | None:
+    try:
+        address = ip_address(str(value))
+        return str(address) if address.is_global else None
+    except ValueError:
+        return None
+
+
+def _external_address(graph_path: dict[str, Any] | None, asset: Any) -> str | None:
+    """Show the address at the first internet hop, without inventing a service."""
+    if not graph_path:
+        return None
+    names = graph_path.get("assets") or []
+    if len(names) > 1:
+        first = str(names[1])
+        if first.startswith(("https://", "http://")):
+            return first
+        if public_ip := _public_ip(first):
+            return public_ip
+    # A provider may draw Internet -> VM directly, with only the VM's opaque
+    # ID in the graph. For this one-hop path, use the VM's inventoried address.
+    if len(graph_path.get("relationships") or []) != 1 or asset is None:
+        return None
+    live_url = getattr(asset, "live_url", None)
+    if isinstance(live_url, str) and live_url.startswith(("https://", "http://")):
+        return live_url
+    candidates = list(getattr(asset, "ip_addresses", None) or [])
+    candidates.append(getattr(asset, "ip_address", None))
+    candidates.append(getattr(asset, "value", None))
+    return next((address for candidate in candidates if (address := _public_ip(candidate))), None)
 
 
 def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None, vuln: Any) -> list[dict[str, Any]]:
@@ -250,12 +284,13 @@ def verdict(final: dict[str, Any], path: dict[str, Any], checks: list[dict[str, 
 
 
 def build_view(vuln: Any, *, graph_path: dict[str, Any] | None, validation: Any = None,
-               graph_note: str | None = None) -> dict[str, Any]:
+               graph_note: str | None = None, asset: Any = None) -> dict[str, Any]:
     meta = getattr(vuln, "metadata_", None) or {}
     final = meta.get("final_priority") if isinstance(meta, dict) else None
     final = final if isinstance(final, dict) else {}
     checks = checklist(vuln)
     path = attack_path(graph_path, checks, vuln, validation, _business(final))
+    path["external_address"] = _external_address(graph_path, asset)
     return {
         "verdict": verdict(final, path, checks, vuln),
         "final_priority": final or None,
