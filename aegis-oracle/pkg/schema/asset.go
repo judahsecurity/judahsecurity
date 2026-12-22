@@ -65,7 +65,32 @@ type AssetSignals struct {
 	Components     []ComponentObservation           `json:"components,omitempty"`
 	SignalEvidence map[string][]EvidenceObservation `json:"signal_evidence,omitempty"`
 
+	// CodeReachability is static analysis of the source the asset runs, for
+	// the CVE in this request only (the ASM sends it per finding).
+	CodeReachability *CodeReachability `json:"code_reachability,omitempty"`
+
 	Extra map[string]string `json:"extra,omitempty"`
+}
+
+// Code reachability verdicts, strongest evidence of use first.
+const (
+	CodeCalled        = "called"         // application code calls a function the advisory lists
+	CodeImported      = "imported"       // imported; the advisory lists no affected functions
+	CodeNotReachable  = "not_reachable"  // imported; no call to any listed function was found
+	CodeNotApplicable = "not_applicable" // a direct dependency the application never imports
+)
+
+// CodeReachability says whether the deployed code uses the vulnerable
+// package code. It is static: dynamic imports and reflection evade it, so a
+// negative verdict lowers confidence in exploitability, never removes it.
+type CodeReachability struct {
+	CVEID      string   `json:"cve_id"`
+	Verdict    string   `json:"verdict"`
+	Package    string   `json:"package,omitempty"`
+	Symbols    []string `json:"symbols,omitempty"`
+	Evidence   string   `json:"evidence,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	ObservedAt FlexTime `json:"observed_at,omitempty"`
 }
 
 type NetworkSignals struct {

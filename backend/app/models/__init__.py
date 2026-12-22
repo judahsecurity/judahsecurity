@@ -73,6 +73,7 @@ from app.models.exposure_evidence import FindingSourceEvidence, ExposurePath, Ex
 from app.models.netbrain_integration import NetBrainIntegration
 from app.models.agent_api_key import AgentAPIKey
 from app.models.runtime_host import RuntimeHost
+from app.models.code_repository import CodeRepository
 
 __all__ = [
     "User",
@@ -167,6 +168,7 @@ __all__ = [
     "NetBrainIntegration",
     "AgentAPIKey",
     "RuntimeHost",
+    "CodeRepository",
     "ScriptLanguage",
 ]
 
