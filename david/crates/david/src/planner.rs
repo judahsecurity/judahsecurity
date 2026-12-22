@@ -21,6 +21,8 @@ pub struct RoundResult {
 }
 
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
+    // Decided once: the round either plans or concludes.
+    let concluding = run.budget.in_reserve();
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -31,10 +33,10 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
             g.count_status(IntentStatus::Running),
             run.cfg.max_workers,
         );
-        if run.budget.in_reserve() {
+        if concluding {
             s.push_str(
                 "\nThe budget is in its wrap-up reserve: no new worker can start. Call prove_goal \
-                 now with your final summary.\n",
+                 now with your final summary: what was established, and what was left untested.\n",
             );
         }
         let steering = run.control.steering.lock().expect("steering poisoned");
@@ -49,6 +51,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        let saved = run.identities.describe_saved();
+        if !saved.is_empty() {
+            s.push_str(&format!(
+                "\n\nAccounts workers logged into:\n{}",
+                run.boundary.wrap("accounts saved in this run", &saved)
+            ));
+        }
         s
     };
     run.control
@@ -58,7 +67,11 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     let system = crate::prompts::planner(&run.prompt_context());
     let mut params = run.llm.start(
         &system,
-        planner_tools(),
+        if concluding {
+            concluding_tools()
+        } else {
+            planner_tools()
+        },
         situation,
         run.cfg.planner_effort.clone(),
     );
@@ -157,6 +170,14 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 crate::checkpoint::save(run).await;
             }
             Some(BetaStopReason::PauseTurn) => params = params.add_message(reply),
+            Some(BetaStopReason::EndTurn) if concluding && !said.trim().is_empty() => {
+                // The summary, only not in the tool call.
+                run.graph.lock().expect("graph poisoned").goal_proved = Some(said);
+                return Ok(RoundResult {
+                    dispatched,
+                    proved: true,
+                });
+            }
             Some(BetaStopReason::EndTurn) => break,
             Some(BetaStopReason::Refusal) => {
                 bail!("the model declined to plan: {:?}", reply.stop_details)

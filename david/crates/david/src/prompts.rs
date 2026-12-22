@@ -8,7 +8,9 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
-    /// Names, notes and markers of the test accounts, if any.
+    /// Workers can act as accounts.
+    pub accounts: bool,
+    /// Names, notes and markers of the configured test accounts, if any.
     pub identities: Option<String>,
 }
 
@@ -55,14 +57,21 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
-        accounts = match &c.identities {
-            Some(list) => format!(
-                "Test accounts are available for access-control testing:\n{list}\nPlan intents that \
-compare what one account can see or do with another's (objects one owns, admin functions a \
+        accounts = if c.accounts {
+            let list = match &c.identities {
+                Some(list) => format!("Test accounts for access-control testing:\n{list}\n"),
+                None => String::new(),
+            };
+            format!(
+                "{list}Workers can log in or register accounts and save them by name; those are \
+listed in each round. Access-control testing needs two accounts, so if the application has users \
+and there are fewer than two, get an intent to register and save two ordinary ones early. Plan \
+intents that compare what one account can see or do with another's (objects one owns, admin functions a \
 normal user calls). Give an intent's identity when it should act as one account; a dead end \
 found as one identity leaves the others open.\n\n"
-            ),
-            None => String::new(),
+            )
+        } else {
+            String::new()
         },
     )
 }
@@ -85,6 +94,9 @@ continue with read-only requests.
 For a suspected race condition, use race_requests rather than sending requests one after \
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
+
+Turns are limited. When requests do not depend on each other's answers, send them as several \
+tool calls in one turn, and record results in the same turn as your next step.
 
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
@@ -117,16 +129,29 @@ A missing header or a version banner is info or low unless you show how it is ex
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
-        accounts = match &c.identities {
-            Some(list) => format!(
-                "Test accounts (you never see their passwords or tokens; name one in as_identity and \
-its session is added for you):\n{list}\nUse compare_identities on endpoints that name an object \
-to see whether one account can read or change another's. An access-control finding is confirmed \
-only when it cites requests made as two different identities (anonymous counts as one) and quotes \
-exposed data that is in both responses, ideally the owner's marker. As its control, use a request \
-the other account is allowed to make, such as reading its own object.\n\n"
-            ),
-            None => String::new(),
+        accounts = if c.accounts {
+            let list = match &c.identities {
+                Some(list) => format!(
+                    "Test accounts (you never see their passwords or tokens; name one in \
+as_identity and its session is added for you):\n{list}\n"
+                ),
+                None => String::new(),
+            };
+            format!(
+                "{list}When you log in or register, call save_identity with that request's id and \
+act as the account with as_identity from then on, instead of copying its token into headers. \
+Accounts saved earlier in the run are in your first message: use them rather than logging in \
+again, and if a session has expired, log in and save the account again. Accounts you register are \
+yours to change; others are not. Use compare_identities on endpoints that name an object to see \
+whether one account can read or change another's. An access-control finding is confirmed only when \
+it cites requests made as two different identities (anonymous, with no session at all, counts as \
+one) and quotes exposed data that is in both responses, ideally the owner's marker. As its \
+control, use a request the other account is allowed to make, such as reading its own object. For \
+an authentication bypass with a forged token, cite the forged request and use as control the same \
+request with an invalid token, which is refused.\n\n"
+            )
+        } else {
+            String::new()
         },
         sandbox = if c.sandbox {
             "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \

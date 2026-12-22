@@ -22,13 +22,13 @@ pub fn settle_identity(all: &Identities, id: &Identity, ex: &mut Exchange) {
 
 /// The part of a request to keep for a repeat. `headers` are the ones the
 /// model set, before the account's session was added. A request that carries a
-/// session value itself is not kept: the value must not be stored.
+/// configured account's session itself is not kept: the value must not be stored.
 pub fn replayable(
     all: &Identities,
     headers: &[(String, String)],
     body: Option<&str>,
 ) -> Option<Replayable> {
-    let secrets = all.secrets();
+    let secrets = all.configured_secrets();
     let clean = |t: &str| !secrets.iter().any(|(s, _)| t.contains(s.as_str()));
     let ok = headers.iter().all(|(_, v)| clean(v)) && body.is_none_or(clean);
     ok.then(|| Replayable {
@@ -51,7 +51,7 @@ async fn repeat(
         .ok_or("the request was not recorded in a form that can be sent again")?;
     let identity = identities.resolve_name(original.identity.as_deref())?;
     let mut headers = recipe.headers.clone();
-    if let Some(id) = identity {
+    if let Some(id) = &identity {
         id.apply(&mut headers);
     }
     let call = HttpCall {
@@ -62,7 +62,7 @@ async fn repeat(
         redact: identities.secrets(),
     };
     let mut ex = net.send(&call, intent).await?;
-    if let Some(id) = identity {
+    if let Some(id) = &identity {
         settle_identity(identities, id, &mut ex);
     }
     ex.replay = Some(recipe.clone());

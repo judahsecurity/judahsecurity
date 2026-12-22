@@ -611,7 +611,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
             json!({ "summary": "ok", "status": "done" }),
         ))],
     );
-    let run = make_run(Setup {
+    let mut run = make_run(Setup {
         client: real_timer_client(&mock),
         identities: Vec::new(),
         sandbox: None,
@@ -622,10 +622,12 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         max_workers: 1,
         out_dir: std::env::temp_dir(),
     });
-    // Leaves exactly the three scripted turns.
-    for _ in 0..run.budget.limits().run_turns - 3 {
-        run.budget.charge(0);
-    }
+    // Exactly the three scripted turns, and no reserve to conclude with.
+    Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
+        run_turns: 3,
+        intent_turns: 3,
+        ..BudgetLimits::default()
+    });
     tokio::time::timeout(Duration::from_secs(5), crate::engine::execute(run.clone()))
         .await
         .expect("the run kept waiting for a planner round it cannot afford")
@@ -2641,6 +2643,16 @@ async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
                         String::new(),
                         format!("debug dump: {ALICE_TOKEN}"),
                     ),
+                    ("/login/alice", _) => (
+                        "200 OK",
+                        String::new(),
+                        format!(r#"{{"token":"{ALICE_TOKEN}","email":"alice@example.com"}}"#),
+                    ),
+                    ("/login/bob", _) => (
+                        "200 OK",
+                        String::new(),
+                        format!(r#"{{"token":"{BOB_TOKEN}","email":"bob@example.com"}}"#),
+                    ),
                     (_, None) => (
                         "401 Unauthorized",
                         String::new(),
@@ -2863,6 +2875,197 @@ async fn identities_expose_idor_without_leaking_sessions() {
         worker_reqs[0]["system"]
             .to_string()
             .contains("alice@example.com")
+    );
+}
+
+fn dispatch_one() -> Reply {
+    reply(tool_use(
+        "p1",
+        "dispatch_intent",
+        json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+    ))
+}
+
+/// No accounts are configured: the worker logs in twice, and only once both
+/// sessions are saved does the finding rest on two accounts.
+#[tokio::test]
+async fn accounts_made_during_the_run_prove_an_idor() {
+    let (url, _) = orders_server().await;
+    let http = |id: &str, method: &str, path: &str, extra: Value| {
+        let mut input = json!({ "method": method, "url": format!("{url}{path}") });
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        reply(tool_use(id, "http_request", input))
+    };
+    let bearer = |t: &str| json!({ "headers": [{ "name": "Authorization", "value": format!("Bearer {t}") }] });
+    let save = |id: &str, name: &str, rid: &str| {
+        reply(tool_use(
+            id,
+            "save_identity",
+            json!({ "name": name, "account": format!("{name}@example.com"), "request_id": rid }),
+        ))
+    };
+    let finding = |id: &str, ids: Value| {
+        reply(tool_use(
+            id,
+            "record_finding",
+            json!({
+                "title": "IDOR on orders", "severity": "high", "vuln_type": "idor",
+                "host": "127.0.0.1", "description": "d", "reproduction": "r",
+                "request_ids": ids, "quotes": ["Order 1001 for alice@example.com"],
+                "control_request_id": "r5"
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            dispatch_one(),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "s" }))),
+        ],
+        vec![
+            http("w1", "POST", "/login/alice", json!({})),
+            http("w2", "POST", "/login/bob", json!({})),
+            // As in the runs that failed: tokens copied into headers.
+            http("w3", "GET", "/orders/1001", bearer(ALICE_TOKEN)),
+            http("w4", "GET", "/orders/1001", bearer(BOB_TOKEN)),
+            http("w5", "GET", "/orders/2002", bearer(BOB_TOKEN)),
+            finding("w6", json!(["r3", "r4"])),
+            save("w7", "alice", "r1"),
+            save("w8", "bob", "r2"),
+            // The same requests within the cache window: sent again, because
+            // the earlier answers belong to nobody known.
+            http(
+                "w9",
+                "GET",
+                "/orders/1001",
+                json!({ "as_identity": "alice" }),
+            ),
+            // A saved account's token by hand is still that account.
+            http("w10", "GET", "/orders/1001", bearer(BOB_TOKEN)),
+            finding("w11", json!(["r6", "r7"])),
+            reply(tool_use(
+                "w12",
+                "finish_intent",
+                json!({ "summary": "s", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let seen = requests_of(&mock, "You are a worker");
+    let has = |turn: usize, text: &str| {
+        let body = seen[turn].to_string();
+        assert!(body.contains(text), "turn {turn} lacks {text:?}: {body}");
+    };
+    has(1, "this response issued a session");
+    has(6, "r3, r4 carried a token or cookie set by hand");
+    has(8, "Accounts now: alice, bob");
+    has(11, "CONFIRMED");
+    let who = |id: &str| run.ledger.get(id).unwrap().identity;
+    assert_eq!(who("r6").as_deref(), Some("alice"));
+    assert_eq!(who("r7").as_deref(), Some("bob"));
+    let f = run.findings.lock().unwrap();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].verification, Verification::Verified);
+    // Later rounds and workers are told about the accounts.
+    let last_round = requests_of(&mock, "You are the planner").pop().unwrap();
+    assert!(last_round.to_string().contains("alice@example.com"));
+    assert!(!last_round.to_string().contains(ALICE_TOKEN));
+}
+
+/// Workers stop at the reserve, and the planner still concludes.
+#[tokio::test]
+async fn the_turn_reserve_leaves_room_for_a_conclusion() {
+    let mock = MockHttpClient::new();
+    let search = |id: &str| reply(tool_use(id, "search_graph", json!({ "query": id })));
+    script(
+        &mock,
+        vec![
+            dispatch_one(),
+            reply(end_turn("p2", "ok")),
+            reply(end_turn("p3", "Nothing found; orders are untested.")),
+        ],
+        (0..6).map(|k| search(&format!("w{k}"))).collect(),
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.max_workers = 1;
+    let mut run = make_run(setup);
+    // Eight turns are left before the reserve: two planner, six worker.
+    Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
+        run_turns: 30,
+        reserve_turns: 3,
+        intent_turns: 20,
+        ..BudgetLimits::default()
+    });
+    for _ in 0..19 {
+        run.budget.charge(0);
+    }
+    tokio::time::timeout(Duration::from_secs(5), crate::engine::execute(run.clone()))
+        .await
+        .expect("the run did not end")
+        .unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert!(!run.budget.exhausted());
+    let g = run.graph.lock().unwrap();
+    assert_eq!(
+        g.goal_proved.as_deref(),
+        Some("Nothing found; orders are untested.")
+    );
+    assert_eq!(g.count_status(IntentStatus::Failed), 1);
+
+    let rounds = requests_of(&mock, "You are the planner");
+    let last = rounds.last().unwrap();
+    assert_eq!(last["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(last["tools"][0]["name"], "prove_goal");
+    // The worker was told in time to record what it had, and only once.
+    let worker = requests_of(&mock, "You are a worker");
+    let text = worker.last().unwrap().to_string();
+    assert_eq!(
+        text.matches("[David: the run's budget").count(),
+        1,
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_is_told_before_its_turns_run_out() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            dispatch_one(),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "s" }))),
+        ],
+        vec![
+            reply(tool_use("w1", "search_graph", json!({ "query": "a" }))),
+            reply(tool_use("w2", "search_graph", json!({ "query": "b" }))),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "half done", "status": "done" }),
+            )),
+        ],
+    );
+    let mut run = make_run(Setup::new(mock.client()));
+    Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
+        intent_turns: 7,
+        ..BudgetLimits::default()
+    });
+    crate::engine::execute(run.clone()).await.unwrap();
+    let w = requests_of(&mock, "You are a worker");
+    assert!(!w[1].to_string().contains("turns are left for this intent"));
+    assert!(
+        w[2].to_string()
+            .contains("5 turns are left for this intent")
     );
 }
 

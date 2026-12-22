@@ -8,6 +8,7 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
+use david_core::budget::WRAP_UP_TURNS;
 use david_core::{
     ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
 };
@@ -46,6 +47,7 @@ const NEVER_CLEARED: &[&str] = &[
     "record_finding",
     "finish_intent",
     "graph_detail",
+    "save_identity",
 ];
 
 pub struct WorkerOutcome {
@@ -223,6 +225,14 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        let saved = run.identities.describe_saved();
+        if !saved.is_empty() {
+            // Names and notes were written from what the target showed.
+            brief.push_str(&format!(
+                "\n\nAccounts logged into earlier in this run (use as_identity):\n{}",
+                run.boundary.wrap("accounts saved in this run", &saved)
+            ));
+        }
         if resumed {
             let lines = recorded_since(&run, &g, intent, 0, 0, 0);
             brief.push_str(&format!(
@@ -239,7 +249,7 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            worker_tools(run.sandbox.is_some(), run.accounts()),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -264,6 +274,7 @@ pub async fn run_intent(
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
     let mut first_turn = 0u64;
+    let mut warned = false;
     if let Some(mut w) = saved {
         if !w.pending.is_empty() {
             let results = interrupted_results(&run, intent, &w);
@@ -276,12 +287,13 @@ pub async fn run_intent(
     }
 
     for turn in first_turn..limits.intent_turns {
-        if run.budget.exhausted() {
+        // The reserve is the planner's, for the conclusion.
+        if run.budget.in_reserve() {
             return finish(
                 &run,
                 intent,
                 IntentStatus::Failed,
-                "run budget exhausted".into(),
+                format!("stopped after {turn} turns: the run's budget is nearly used up"),
             );
         }
         if spent >= limits.intent_tokens {
@@ -345,6 +357,14 @@ pub async fn run_intent(
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
                 }
+                if !warned && let Some(note) = wrap_up_note(&run, turn + 1, spent) {
+                    warned = true;
+                    if let Some(last) = results.pop() {
+                        results.push(last.add_block(
+                            anthropic::types::beta::messages::BetaTextBlockParam::new(note),
+                        ));
+                    }
+                }
                 params = params.add_message(BetaMessageParam::user(results));
                 // The state first: the results name facts and findings in it.
                 checkpoint::save(&run).await;
@@ -387,6 +407,27 @@ pub async fn run_intent(
         IntentStatus::Failed,
         format!("no conclusion after {} turns", limits.intent_turns),
     )
+}
+
+/// Tells a worker that it is about to be stopped, while it can still record
+/// what it has. `turns` and `spent` are what the intent has used.
+fn wrap_up_note(run: &Run, turns: u64, spent: u64) -> Option<String> {
+    let limits = run.budget.limits();
+    let left = limits.intent_turns.saturating_sub(turns);
+    let why = if left <= WRAP_UP_TURNS {
+        format!("{left} turns are left for this intent")
+    } else if spent >= limits.intent_tokens / 8 * 7 {
+        "this intent's token budget is nearly used up".into()
+    } else if run.budget.nearly_in_reserve(run.cfg.max_workers as u64) {
+        "the run's budget is nearly used up".into()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "[David: {why}. Start nothing new. Record what you showed or ruled out (record_finding, \
+         record_dead_end, record_fact), several calls in one turn, then call finish_intent and \
+         say what is left open.]"
+    ))
 }
 
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
@@ -520,6 +561,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "save_identity" => {
+            let i = input!(SaveIdentityInput);
+            let r = save_identity(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "compare_identities" => {
             let i = input!(CompareIdentitiesInput);
             let r = compare_identities(run, intent, i).await;
@@ -637,11 +684,15 @@ async fn http_request(
             ))
             .await?;
     }
-    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let mut identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    // A saved account's token pasted in by hand is still that account.
+    if identity.is_none() && i.as_identity.is_none() {
+        identity = run.identities.holder_of(&headers);
+    }
     let replay = replayable(&run.identities, &headers, i.body.as_deref());
-    if let Some(id) = identity {
+    if let Some(id) = &identity {
         id.apply(&mut headers);
     }
     let call = HttpCall {
@@ -654,7 +705,7 @@ async fn http_request(
 
     // A repeated identical read within the cache window is answered from the
     // earlier recorded exchange, which keeps its own request id as evidence.
-    let cache_key = cache_key(&call);
+    let cache_key = cache_key(&call, identity.as_ref().map(|i| i.name.as_str()));
     if let Some(key) = &cache_key {
         let hit = run
             .get_cache
@@ -681,7 +732,7 @@ async fn http_request(
 
     let mut ex = run.net.send(&call, Some(intent)).await?;
     ex.replay = replay;
-    if let Some(id) = identity {
+    if let Some(id) = &identity {
         settle_identity(&run.identities, id, &mut ex);
     }
     run.graph
@@ -716,13 +767,56 @@ async fn http_request(
             .expect("cache poisoned")
             .insert(key, (id.clone(), std::time::Instant::now()));
     }
-    Ok(show_exchange(run, &ex, &id, summary))
+    let mut shown = show_exchange(run, &ex, &id, summary);
+    if identity.is_none()
+        && run.accounts()
+        && !is_safe_method(&ex.method)
+        && crate::sessions::issues_session(&ex)
+    {
+        shown.push_str(&format!(
+            "\n[David: this response issued a session. To act as this account, call save_identity \
+             with request_id {id}, then use as_identity instead of copying the token.]"
+        ));
+    }
+    Ok(shown)
 }
 
-/// Cache key for a request that only reads: method, URL and every header, so
-/// requests made as different users never share an answer. `None` when the
-/// request must always be sent.
-fn cache_key(call: &HttpCall) -> Option<String> {
+/// Keeps the session of a recorded login, so the account can be used by name.
+fn save_identity(run: &Run, i: SaveIdentityInput) -> Result<String, String> {
+    let rid = i.request_id.trim();
+    let ex = run
+        .ledger
+        .get(rid)
+        .ok_or_else(|| format!("request {rid} does not exist"))?;
+    let wanted = i.name.trim().to_ascii_lowercase();
+    let name = run.identities.save(
+        &ex,
+        crate::identities::Login {
+            name: &i.name,
+            account: &i.account,
+            token: i.token.as_deref(),
+            header: i.header_name.as_deref(),
+            cookie: i.cookie_name.as_deref(),
+            notes: i.notes.as_deref().unwrap_or_default(),
+            markers: i.markers,
+        },
+    )?;
+    let note = if name == wanted {
+        String::new()
+    } else {
+        format!(" That account was already saved as {name}, so it keeps that name.")
+    };
+    Ok(format!(
+        "saved the session from {rid} as {name}.{note} Use as_identity {name:?} on your requests. \
+         Accounts now: {}",
+        run.identities.names().join(", ")
+    ))
+}
+
+/// Cache key for a request that only reads: method, URL, the account and every
+/// header, so requests made as different users never share an answer. `None`
+/// when the request must always be sent.
+fn cache_key(call: &HttpCall, identity: Option<&str>) -> Option<String> {
     let method = call.method.trim().to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "HEAD")
         || call.body.as_deref().is_some_and(|b| !b.is_empty())
@@ -736,8 +830,9 @@ fn cache_key(call: &HttpCall) -> Option<String> {
         .collect();
     headers.sort();
     Some(format!(
-        "{method} {}\n{}",
+        "{method} {} as {}\n{}",
         call.url.trim(),
+        identity.unwrap_or(crate::identities::ANONYMOUS),
         headers.join("\n")
     ))
 }
@@ -955,7 +1050,9 @@ async fn compare_identities(
     i: CompareIdentitiesInput,
 ) -> Result<String, String> {
     if run.identities.is_empty() {
-        return Err("no test accounts are configured for this run".into());
+        return Err(
+            "no accounts yet: log in or register, then keep each session with save_identity".into(),
+        );
     }
     let names: Vec<String> = i
         .identities
@@ -1003,7 +1100,7 @@ async fn compare_identities(
     let secrets = run.identities.secrets();
     // (name, request id, exchange)
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
-    for (name, identity) in &resolved {
+    for (name, identity) in resolved {
         let mut headers = base.clone();
         if identity.is_none() {
             headers.retain(|(k, _)| {
@@ -1011,7 +1108,7 @@ async fn compare_identities(
             });
         }
         let replay = replayable(&run.identities, &headers, i.body.as_deref());
-        if let Some(id) = identity {
+        if let Some(id) = &identity {
             id.apply(&mut headers);
         }
         let call = HttpCall {
@@ -1023,7 +1120,7 @@ async fn compare_identities(
         };
         let mut ex = run.net.send(&call, Some(intent)).await?;
         ex.replay = replay;
-        if let Some(id) = identity {
+        if let Some(id) = &identity {
             settle_identity(&run.identities, id, &mut ex);
         }
         run.graph
@@ -1031,7 +1128,7 @@ async fn compare_identities(
             .expect("graph poisoned")
             .touch_asset(&ex.host, Some(intent));
         let rid = run.ledger.record(ex.clone());
-        rows.push((name.clone(), rid, ex));
+        rows.push((name, rid, ex));
     }
 
     let (owner_rid, owner_ex) = rows
@@ -1150,7 +1247,7 @@ async fn race_requests(
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    if let Some(id) = identity {
+    if let Some(id) = &identity {
         id.apply(&mut headers);
     }
     let secrets = run.identities.secrets();
@@ -1175,7 +1272,7 @@ async fn race_requests(
             ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
             ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
         }
-        if let Some(id) = identity {
+        if let Some(id) = &identity {
             settle_identity(&run.identities, id, &mut ex);
         }
         gov.record(&host, ex.status, None);
@@ -1306,12 +1403,12 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::new(
+    let plan = david_core::Plan::for_class(
         &run.ledger,
         &i.request_ids,
         &i.quotes,
         i.control_request_id.as_deref(),
-        david_core::dedup::is_access_control(&i.vuln_type),
+        &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
     for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {

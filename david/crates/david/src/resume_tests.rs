@@ -585,6 +585,20 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     engine.abort();
     let _ = engine.await;
     assert_eq!(run.ledger.len(), 1);
+    // An account the run logged into itself is kept, unlike the given ones.
+    let mut login = run.ledger.get("r1").unwrap();
+    login.response_body = r#"{"token":"dave-token-xyz-0004","user":"dave"}"#.into();
+    run.identities
+        .save(
+            &login,
+            crate::identities::Login {
+                name: "dave",
+                account: "dave",
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    crate::checkpoint::save(&run).await;
     drop(run);
 
     let files = [
@@ -628,6 +642,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     let ids = accounts(&both);
     let run = setup::resume_run(cp, saved, "t", None, ids, llm(&mock), None, dry(), none());
     let run = run.unwrap();
+    assert_eq!(run.identities.names(), ["alice", "bob", "dave"]);
     run_to_end(&run).await;
     let who: Vec<_> = run
         .ledger

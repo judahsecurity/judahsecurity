@@ -25,6 +25,7 @@ mod run;
 mod sandbox;
 mod scheduler;
 mod server;
+mod sessions;
 mod setup;
 mod tools;
 mod worker;

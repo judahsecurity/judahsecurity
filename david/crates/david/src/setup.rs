@@ -109,7 +109,7 @@ pub fn resume_run(
     p.sandbox = sandbox;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
-    let (mut need, mut have) = (state.identities, identities.names());
+    let (mut need, mut have) = (state.identities, identities.configured());
     need.sort();
     have.sort();
     if need != have {
@@ -124,6 +124,7 @@ pub fn resume_run(
             list(&have)
         );
     }
+    identities.restore(state.saved_identities);
     p.identities = identities;
     let scope = check(&p)?;
     checkpoint

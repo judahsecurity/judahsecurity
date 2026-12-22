@@ -70,6 +70,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     }
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
+    req.identities.restore(held.state.saved_identities.clone());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
     let approver = Approver::new(p.writes);
     let number = (1..)
@@ -137,12 +138,12 @@ async fn check(
     approver: &Approver,
     identities: &Identities,
 ) -> Receipt {
-    let plan = match Plan::new(
+    let plan = match Plan::for_class(
         recorded,
         &f.request_ids,
         &f.quotes,
         f.control_id.as_deref(),
-        david_core::dedup::is_access_control(&f.vuln_type),
+        &f.vuln_type,
     ) {
         Ok(p) => p,
         Err(why) => return Receipt::inconclusive(why),

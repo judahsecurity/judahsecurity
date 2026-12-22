@@ -12,6 +12,7 @@ publish = false
 anthropic = { version = "0.3", features = ["schemars"] }
 anyhow = "1"
 axum = "0.8"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 rand = "0.10"

@@ -48,6 +48,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     checkpoint::save(&run).await;
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
     let mut told_exhausted = false;
+    let mut planned_in_reserve = false;
 
     loop {
         if run.control.stopping() {
@@ -84,7 +85,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             }
         }
 
-        if sched.should_start_planner(now, !exhausted) {
+        // The last round concludes, so it waits for what the workers still
+        // record on their way out.
+        let hold_planner = run.budget.in_reserve() && !workers.is_empty();
+        if sched.should_start_planner(now, !exhausted && !hold_planner) {
+            planned_in_reserve = run.budget.in_reserve();
             let round = sched.planner_started();
             let r = run.clone();
             planner = Some(tokio::spawn(async move {
@@ -103,7 +108,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             Idle::Wait => {}
         }
 
-        let wake = sched.next_wake();
+        let wake = sched.next_wake().filter(|_| !hold_planner);
         tokio::select! {
             Some(res) = workers.join_next(), if !workers.is_empty() => {
                 let mut ended = None;
@@ -134,6 +139,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Ok(Ok(r)) => {
                         tracing::info!(round = sched.rounds(), dispatched = r.dispatched, proved = r.proved, "planner round done");
                         sched.planner_finished(true, r.proved);
+                        // The budget ran low during a round that did not
+                        // know it: one more round concludes.
+                        if !r.proved && !planned_in_reserve && run.budget.in_reserve() {
+                            sched.wake_now(Instant::now());
+                        }
                     }
                     Ok(Err(e)) => {
                         tracing::error!("planner round {} failed: {e:#}", sched.rounds());

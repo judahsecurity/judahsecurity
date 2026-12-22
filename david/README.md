@@ -163,7 +163,7 @@ Ctrl-C:
 Progress is in the run's directory: `state.json`, `traffic.jsonl` and
 `workers/`. These files hold target data and session tokens; they are readable
 by David's user only. The backend's callback token and model keys are never in
-them. Neither are test account sessions: a run that used accounts needs the same
+them. Neither are the sessions of test accounts you gave: such a run needs the same
 `--identities` (or the **Test accounts** box) to resume, with sessions that still
 work. Starting a run again under the same id keeps the earlier files in
 `<id>.1`, `<id>.2` and so on.
@@ -186,7 +186,8 @@ not, to see whether they were fixed. It uses no model:
 
 - Without `--finding`, every finding of the run is checked.
 - The run's scope, exclusions and write policy apply. Findings proved with test
-  accounts need the same `--identities`.
+  accounts you gave need the same `--identities`. Sessions of accounts David
+  logged into itself are taken from the run, and may have expired.
 - Results go to `retest-<n>.json` (with the traffic), `findings.json`,
   `report.md`, and to Judah if `JUDAH_API_URL` is set. The run's own traffic log
   is not changed, so an interrupted run can still be resumed.
@@ -248,12 +249,30 @@ read or change what belongs to another.
   anonymous), records each response, and reports deterministic signals:
   EXPOSED when another account's response contains the owner's marker, SAME
   CONTENT when it matches the owner's, DENIED when it was refused.
+- **Accounts David makes.** With writes allowed, workers can log in or register
+  and keep the session with `save_identity`, for themselves and every later
+  worker. Code takes the session from the recorded response, so a token the
+  model wrote is refused. A second login of an account it already knows (same
+  name, or a JWT for the same user) replaces the session and is not a second
+  identity. These sessions are saved with the run, in `state.json`.
 - **Code decides.** An access-control finding (IDOR, broken access control,
   auth bypass) is confirmed only when its cited requests were made as at least
-  two identities (anonymous counts as one) and a quote appears in both. The
+  two identities (anonymous counts as one) and a quote appears in both. A
+  request with a token or cookie set by hand counts as neither. The
   control is a request the other account is allowed to make.
+  An authentication bypass can be shown another way: with no session or a token
+  the target never issued, where the control on the same path got 401 or 403.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
+
+## Budget
+
+A run ends when its tokens do: `--run-tokens`, 3 million by default, with cache
+reads counted at a tenth. `--run-turns` (1,000) only stops a run of very many
+small turns. The last 150,000 tokens and 12 turns are kept for the planner, so
+workers stop there and the run still ends with a conclusion. A worker is told to
+record what it has when 5 of its `--intent-turns` (40) are left, or when its or
+the run's tokens are nearly gone.
 
 ## On the /agent page
 

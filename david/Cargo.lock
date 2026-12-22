@@ -453,6 +453,7 @@ dependencies = [
  "anthropic",
  "anyhow",
  "axum",
+ "base64",
  "chrono",
  "clap",
  "david-core",

@@ -51,7 +51,60 @@ pub struct Replayable {
     pub body: Option<String>,
 }
 
+/// Request headers that carry a session or another credential.
+const SESSION_HEADERS: &[&str] = &[
+    "authorization",
+    "cookie",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+];
+
 impl Exchange {
+    /// Values of the credential headers on this request: the whole header,
+    /// without a scheme such as `Bearer`, and each cookie on its own.
+    pub fn session_values(&self) -> Vec<String> {
+        let headers: Vec<(String, String)> = match &self.replay {
+            Some(r) => r.headers.clone(),
+            None => self
+                .request_raw
+                .lines()
+                .skip(1)
+                .take_while(|l| !l.trim().is_empty())
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let mut out = Vec::new();
+        for (k, v) in &headers {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            if v.is_empty() || !SESSION_HEADERS.contains(&k.as_str()) {
+                continue;
+            }
+            if k == "cookie" {
+                out.extend(
+                    v.split(';')
+                        .filter_map(|c| c.split_once('='))
+                        .map(|(_, v)| v.trim().to_string())
+                        .filter(|v| !v.is_empty()),
+                );
+            } else {
+                out.push(v.rsplit(' ').next().unwrap_or(v).to_string());
+            }
+        }
+        out
+    }
+
+    /// Who sent this request: a test account, or anonymous when it carries no
+    /// credential. `None` when a credential was set by hand, since nothing
+    /// says which account it belongs to.
+    pub fn party(&self) -> Option<&str> {
+        match self.identity.as_deref() {
+            Some(name) => Some(name),
+            None => self.session_values().is_empty().then_some("anonymous"),
+        }
+    }
+
     pub fn contains(&self, quote: &str) -> bool {
         self.response_head.contains(quote) || self.response_body.contains(quote)
     }
@@ -132,18 +185,30 @@ impl TrafficLedger {
     /// For an access-control finding: the cited requests must have been made
     /// as at least two different identities (anonymous counts as one), since
     /// one account's view alone cannot show that another's data is exposed.
+    /// A request whose session was set by hand belongs to nobody known: two
+    /// such tokens may be the same account.
     pub fn verify_identities(&self, request_ids: &[String]) -> Result<(), String> {
         let mut seen: Vec<String> = Vec::new();
+        let mut unknown: Vec<&str> = Vec::new();
         for id in request_ids {
             if let Some(e) = self.get(id) {
-                let who = e.identity.clone().unwrap_or_else(|| "anonymous".into());
-                if !seen.contains(&who) {
-                    seen.push(who);
+                match e.party() {
+                    Some(who) if seen.iter().any(|s| s == who) => {}
+                    Some(who) => seen.push(who.to_string()),
+                    None => unknown.push(id),
                 }
             }
         }
         if seen.len() >= 2 {
             Ok(())
+        } else if !unknown.is_empty() {
+            Err(format!(
+                "an access-control finding must cite requests made as two different identities, \
+                 and {} carried a token or cookie set by hand, so nothing shows whose session it \
+                 was. Call save_identity with the login response of each account, send the \
+                 requests again with as_identity, and cite those",
+                unknown.join(", ")
+            ))
         } else {
             Err(format!(
                 "an access-control finding must cite requests made as two different identities \
@@ -151,6 +216,43 @@ impl TrafficLedger {
                 seen.first().map(String::as_str).unwrap_or("nobody")
             ))
         }
+    }
+
+    /// Whether the target gave out this value in any recorded response.
+    fn issued(&self, value: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("ledger poisoned")
+            .iter()
+            .any(|e| e.contains(value))
+    }
+
+    /// For an authentication bypass, which one party alone can show: the
+    /// cited requests got in with no session, or with one the target never
+    /// issued (a forged token), where the control on the same path was
+    /// refused.
+    pub fn shows_auth_bypass(&self, request_ids: &[String], control: Option<&str>) -> bool {
+        let path = |e: &Exchange| {
+            url::Url::parse(&e.url)
+                .ok()
+                .map(|u| (u.origin().ascii_serialization(), u.path().to_string()))
+        };
+        let Some(control) = control.and_then(|c| self.get(c.trim())) else {
+            return false;
+        };
+        let place = path(&control);
+        matches!(control.status, Some(401 | 403))
+            && place.is_some()
+            && !request_ids.is_empty()
+            && request_ids.iter().all(|id| {
+                self.get(id).is_some_and(|e| {
+                    e.identity.is_none()
+                        && e.method == control.method
+                        && path(&e) == place
+                        && matches!(e.status, Some(200..=399))
+                        && !e.session_values().iter().any(|v| self.issued(v))
+                })
+            })
     }
 
     /// Checks a finding's citations against the stored traffic. `Verified` here
@@ -277,5 +379,50 @@ mod tests {
         let e = l.verify_identities(&[ra, ra2]).unwrap_err();
         assert!(e.contains("all made as alice"), "{e}");
         assert!(l.verify_identities(&[]).is_err());
+    }
+
+    fn with_auth(value: &str, status: u16) -> Exchange {
+        let mut e = exchange("admin@example.com and everyone else", Some(status));
+        e.replay = Some(Replayable {
+            headers: vec![("Authorization".into(), value.into())],
+            body: None,
+        });
+        e
+    }
+
+    #[test]
+    fn a_hand_set_session_is_nobody_known() {
+        let l = TrafficLedger::new();
+        let anon = l.record(exchange("order 1001", Some(200)));
+        let one = l.record(with_auth("Bearer token-one", 200));
+        let two = l.record(with_auth("Bearer token-two", 200));
+        for ids in [vec![one.clone(), two], vec![anon, one]] {
+            let e = l.verify_identities(&ids).unwrap_err();
+            assert!(e.contains("save_identity"), "{e}");
+        }
+
+        let mut c = exchange("", Some(200));
+        c.request_raw = "GET / HTTP/1.1\nCookie: lang=en; sid=abc\n\nCookie: body=no".into();
+        assert_eq!(c.session_values(), ["en", "abc"]);
+        assert_eq!(c.party(), None);
+        c.identity = Some("alice".into());
+        assert_eq!(c.party(), Some("alice"));
+    }
+
+    #[test]
+    fn a_forged_token_shows_an_auth_bypass() {
+        let l = TrafficLedger::new();
+        l.record(exchange("{\"token\":\"real-token\"}", Some(200)));
+        let forged = l.record(with_auth("Bearer forged-token", 200));
+        let real = l.record(with_auth("Bearer real-token", 200));
+        let refused = l.record(with_auth("Bearer junk", 401));
+        let open = l.record(exchange("public", Some(200)));
+        let ok = |id: &String, c: &String| {
+            l.shows_auth_bypass(std::slice::from_ref(id), Some(c.as_str()))
+        };
+        assert!(ok(&forged, &refused));
+        assert!(!ok(&real, &refused), "the target issued this one");
+        assert!(!ok(&forged, &open), "the control was not refused");
+        assert!(!l.shows_auth_bypass(&[forged], None));
     }
 }

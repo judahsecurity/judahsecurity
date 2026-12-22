@@ -107,6 +107,10 @@ pub struct State {
     pub steering: Vec<String>,
     /// Names of the run's test accounts. Their session values are not saved.
     pub identities: Vec<String>,
+    /// Accounts the run logged into itself. The traffic log next to this file
+    /// holds the same sessions, in the login responses.
+    #[serde(default)]
+    pub saved_identities: Vec<crate::identities::SavedIdentity>,
     /// Exchanges recorded when this was saved; the log has at least as many.
     requests: usize,
 }
@@ -445,7 +449,8 @@ impl Checkpoint {
                 .lock()
                 .expect("steering poisoned")
                 .clone(),
-            identities: run.identities.names(),
+            identities: run.identities.configured(),
+            saved_identities: run.identities.saved(),
             requests,
         };
         replace(&self.dir.join(STATE), &serde_json::to_vec(&state)?)

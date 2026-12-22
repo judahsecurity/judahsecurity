@@ -216,6 +216,12 @@ impl Control {
 }
 
 impl Run {
+    /// Whether workers may use accounts: configured ones, or their own, which
+    /// need a login and so leave to send one.
+    pub fn accounts(&self) -> bool {
+        !self.identities.is_empty() || self.approver.policy() != WritePolicy::Deny
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,
@@ -224,7 +230,8 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
-            identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
+            accounts: self.accounts(),
+            identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }
 }

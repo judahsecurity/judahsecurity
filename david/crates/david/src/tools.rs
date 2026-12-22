@@ -30,6 +30,33 @@ pub struct HttpRequestInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SaveIdentityInput {
+    /// Short name for the account, such as "buyer-a": a-z, 0-9, - or _.
+    pub name: String,
+    /// Email or user name of the account that logged in.
+    pub account: String,
+    /// Id of the login or registration request whose response issued the session.
+    pub request_id: String,
+    /// The token exactly as the response shows it. Leave out unless David could not find it.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Header that carries the token, if not `Authorization: Bearer <token>`.
+    #[serde(default)]
+    pub header_name: Option<String>,
+    /// Cookie that must carry the token as well, if the application reads it from one it does
+    /// not set itself. Cookies the response sets are always kept.
+    #[serde(default)]
+    pub cookie_name: Option<String>,
+    /// Role, what it owns, and how to log in again if you created it.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Text that belongs only to this account, such as an order number. Its email or user name is
+    /// added for you.
+    #[serde(default)]
+    pub markers: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CompareIdentitiesInput {
     /// HTTP method; GET unless writes are allowed.
     pub method: String,
@@ -182,7 +209,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, accounts: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -222,7 +249,13 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
-    if identities {
+    if accounts {
+        tools.push(BetaTool::for_type::<SaveIdentityInput>("save_identity").description(
+            "Keep the session a login or registration response issued, under a name that you and \
+             every later worker can act as (as_identity). Give the request id; the token and \
+             cookies are taken from the response. Saving an account that is already known \
+             replaces its session.",
+        ));
         tools.push(BetaTool::for_type::<CompareIdentitiesInput>("compare_identities").description(
             "Test access control: send the same request as several test accounts (and anonymous), \
              record each response with its own request id, and compare them with the owner's: \
@@ -286,6 +319,13 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+}
+
+/// All that is left to do once the budget is in its reserve.
+pub fn concluding_tools() -> Vec<BetaTool> {
+    let mut tools = planner_tools();
+    tools.retain(|t| t.name == "prove_goal");
+    tools
 }
 
 pub fn planner_tools() -> Vec<BetaTool> {

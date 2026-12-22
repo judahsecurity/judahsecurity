@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::dedup::{is_access_control, normalize_class};
 use crate::evidence::{Exchange, TrafficLedger};
 use crate::finding::Verification;
 
@@ -117,10 +118,6 @@ fn contains_all(ex: &Exchange, quotes: &[String]) -> bool {
     quotes.iter().all(|q| ex.contains(q))
 }
 
-fn who(ex: &Exchange) -> &str {
-    ex.identity.as_deref().unwrap_or("anonymous")
-}
-
 fn first_segment(url: &url::Url) -> Option<String> {
     let mut parts = url.path_segments()?.filter(|s| !s.is_empty());
     let first = parts.next()?;
@@ -144,6 +141,20 @@ const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a 
                               not recorded exactly as sent)";
 
 impl Plan {
+    /// The check for a finding of this vulnerability class.
+    pub fn for_class(
+        ledger: &TrafficLedger,
+        request_ids: &[String],
+        quotes: &[String],
+        control: Option<&str>,
+        vuln_type: &str,
+    ) -> Result<Self, String> {
+        let bypass = normalize_class(vuln_type).as_deref() == Some("auth-bypass")
+            && ledger.shows_auth_bypass(request_ids, control);
+        let two_identities = is_access_control(vuln_type) && !bypass;
+        Self::new(ledger, request_ids, quotes, control, two_identities)
+    }
+
     /// Works out the check, or says why the citations do not allow one.
     pub fn new(
         ledger: &TrafficLedger,
@@ -186,7 +197,7 @@ impl Plan {
             ));
         }
         if two_identities {
-            let shown: BTreeSet<&str> = proofs.iter().map(|p| who(&p.original)).collect();
+            let shown: BTreeSet<&str> = proofs.iter().filter_map(|p| p.original.party()).collect();
             if shown.len() < 2 {
                 return Err(
                     "an access-control finding needs a quote that appears in the responses of two \
