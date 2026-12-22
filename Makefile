@@ -128,7 +128,8 @@ backend-lock:
 deps-audit:
 	cd frontend && npm audit --audit-level=high
 	cd website && npm audit --audit-level=high
-	pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
+	pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt \
+		$$(awk '/^[A-Z]/ {print "--ignore-vuln", $$1}' backend/pip-audit-ignore.txt)
 	for f in aegis-vanguard/requirements.txt aegis-claude-sdk/requirements.txt; do pip-audit --progress-spinner off -r $$f || exit 1; done
 	cd aegis-oracle && govulncheck ./...
 

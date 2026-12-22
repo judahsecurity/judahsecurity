@@ -15,6 +15,7 @@ on:
       - 'website/package-lock.json'
       - 'backend/requirements.in'
       - 'backend/requirements.txt'
+      - 'backend/pip-audit-ignore.txt'
       - 'aegis-vanguard/requirements.txt'
       - 'aegis-claude-sdk/requirements.txt'
       - 'harness/pyproject.toml'
@@ -65,7 +66,10 @@ jobs:
           git diff --exit-code -- requirements.txt \
             || { echo "::error::backend/requirements.txt is stale. Run 'make backend-lock' and commit it."; exit 1; }
       - name: Backend lock
-        run: pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
+        # Accepted advisories, with reasons, are in backend/pip-audit-ignore.txt.
+        run: |
+          pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt \
+            $(awk '/^[A-Z]/ {print "--ignore-vuln", $1}' backend/pip-audit-ignore.txt)
       - name: Aegis Vanguard
         run: pip-audit --progress-spinner off -r aegis-vanguard/requirements.txt
       - name: Aegis Claude SDK
