@@ -19,7 +19,7 @@ pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
 pub use dedup::{DeadEnd, DeadEnds, MutationLeases, Target};
 pub use evidence::{Exchange, TrafficLedger};
-pub use finding::{Confidence, Finding, Severity, Verification};
+pub use finding::{Confidence, Differential, Finding, Receipt, Replay, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
 pub use loop_guard::{LoopGuard, Verdict};
 pub use scope::{SandboxRules, Scope};

@@ -76,6 +76,47 @@ pub struct Finding {
     pub quotes: Vec<String>,
     pub verification: Verification,
     pub at: DateTime<Utc>,
+    /// A differential proof (baseline vs variant requests), when the
+    /// evidence is a difference rather than a quote.
+    #[serde(default)]
+    pub differential: Option<Differential>,
+    /// SHA-256 of each cited exchange when the finding was recorded.
+    #[serde(default)]
+    pub receipts: Vec<Receipt>,
+    /// The independent replay of the proof, once run.
+    #[serde(default)]
+    pub replay: Option<Replay>,
+}
+
+/// Evidence that one set of requests is answered differently from another
+/// (a true and a false condition, sleep(0) and sleep(5)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Differential {
+    pub baseline: Vec<String>,
+    pub variant: Vec<String>,
+    /// What code found the difference to be.
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// A fingerprint of one cited exchange, so the evidence cannot change later
+/// without it showing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub request_id: String,
+    /// SHA-256 (hex) of the request, response head and response body.
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replay {
+    /// reproduced, not_reproduced or skipped.
+    pub outcome: String,
+    pub reason: String,
+    /// The requests the replay sent.
+    #[serde(default)]
+    pub request_ids: Vec<String>,
+    pub at: DateTime<Utc>,
 }
 
 impl Finding {

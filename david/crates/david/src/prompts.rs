@@ -112,7 +112,11 @@ saves every later worker from repeating it.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. A finding \
 is marked confirmed only if every quote appears verbatim in a cited response; otherwise it is \
-reported as unverified. If the check fails, fix the citation or the quote, or keep testing.
+reported as unverified. If the check fails, fix the citation or the quote, or keep testing. \
+When the evidence is a difference rather than text (blind injection), give differential with the \
+baseline and variant request ids from blind_diff, at least two each; code checks the groups \
+differ. A confirmed finding is then replayed independently by David: if the proof does not hold \
+again, it is reported as unverified.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.

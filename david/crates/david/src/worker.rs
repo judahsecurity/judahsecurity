@@ -1675,7 +1675,30 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
             Step::Continue,
         );
     }
-    let mut verification = run.ledger.verify(&i.request_ids, &i.quotes);
+    // The proof: quotes in cited responses, a differential between two
+    // groups of requests, or both. A differential alone may have no quotes.
+    let mut differential = None;
+    let mut verification = match &i.differential {
+        Some(d) => match run
+            .ledger
+            .verify_differential(&d.baseline_request_ids, &d.variant_request_ids)
+        {
+            Ok(summary) => {
+                differential = Some(david_core::Differential {
+                    baseline: d.baseline_request_ids.clone(),
+                    variant: d.variant_request_ids.clone(),
+                    summary,
+                });
+                if i.quotes.is_empty() {
+                    david_core::Verification::Verified
+                } else {
+                    run.ledger.verify(&i.request_ids, &i.quotes)
+                }
+            }
+            Err(why) => david_core::Verification::Unverified(why),
+        },
+        None => run.ledger.verify(&i.request_ids, &i.quotes),
+    };
     if verification == david_core::Verification::Verified
         && david_core::dedup::is_access_control(&i.vuln_type)
         && let Err(why) = run.ledger.verify_identities(&i.request_ids)
@@ -1751,15 +1774,26 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
         }
     }
 
-    let mut findings = run.findings.lock().expect("findings poisoned");
-    let existing = merge_into.and_then(|n| findings.iter().position(|f| f.node == n));
-    let node = match existing {
-        Some(idx) => findings[idx].node,
-        None => run.graph.lock().expect("graph poisoned").add_finding(
-            intent,
-            &i.title,
-            Some(host.clone()),
-        ),
+    // Receipts of every cited exchange, as recorded now.
+    let mut cited = i.request_ids.clone();
+    if let Some(d) = &differential {
+        cited.extend(d.baseline.iter().chain(d.variant.iter()).cloned());
+    }
+    cited.sort();
+    cited.dedup();
+    let receipts = run.ledger.receipts(&cited);
+
+    let node = {
+        let findings = run.findings.lock().expect("findings poisoned");
+        let existing = merge_into.and_then(|n| findings.iter().position(|f| f.node == n));
+        match existing {
+            Some(idx) => findings[idx].node,
+            None => run.graph.lock().expect("graph poisoned").add_finding(
+                intent,
+                &i.title,
+                Some(host.clone()),
+            ),
+        }
     };
     let finding = Finding {
         node,
@@ -1777,7 +1811,40 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
         quotes: i.quotes,
         verification: verification.clone(),
         at: Utc::now(),
+        differential,
+        receipts,
+        replay: None,
     };
+    // The independent verifier replays a confirmed proof before it is
+    // reported; a proof that does not reproduce is not confirmed.
+    let mut finding = finding;
+    let mut replay_note = String::new();
+    if verification == david_core::Verification::Verified {
+        let r = crate::verifier::replay(run, intent, &finding).await;
+        replay_note = match r.outcome.as_str() {
+            "reproduced" => format!(
+                " It was reproduced by an independent replay ({}).",
+                r.request_ids.join(", ")
+            ),
+            "not_reproduced" => {
+                finding.verification = david_core::Verification::Unverified(format!(
+                    "the evidence checked out, but an independent replay did not reproduce it: {}",
+                    r.reason
+                ));
+                format!(
+                    " But an independent replay ({}) did NOT reproduce it ({}), so it is recorded \
+                     as unverified.",
+                    r.request_ids.join(", "),
+                    r.reason
+                )
+            }
+            _ => format!(" The replay was skipped: {}.", r.reason),
+        };
+        finding.replay = Some(r);
+    }
+    let verification = finding.verification.clone();
+    let mut findings = run.findings.lock().expect("findings poisoned");
+    let existing = findings.iter().position(|f| f.node == node);
     match existing {
         Some(idx) => findings[idx] = finding.clone(),
         None => findings.push(finding.clone()),
@@ -1786,15 +1853,19 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
     {
         let mut out = run.outbox.lock().expect("outbox poisoned");
         out.retain(|f| f.node != node);
-        out.push(finding);
+        out.push(finding.clone());
     }
 
     let msg = match verification {
         david_core::Verification::Verified => format!(
-            "finding n{node} recorded as CONFIRMED: every quote appears in a cited response{merge_note}"
+            "finding n{node} recorded as CONFIRMED: {}{merge_note}.{replay_note}",
+            match &finding.differential {
+                Some(d) => format!("the requests differ ({})", d.summary),
+                None => "every quote appears in a cited response".into(),
+            }
         ),
         david_core::Verification::Unverified(why) => format!(
-            "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."
+            "finding n{node} recorded as UNVERIFIED: {why}{merge_note}.{replay_note} Record it again with the same title to replace it once the evidence checks out."
         ),
     };
     (msg, true, Step::Continue)

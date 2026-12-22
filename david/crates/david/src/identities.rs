@@ -560,19 +560,7 @@ pub fn scrub(text: &str, secrets: &[(String, String)]) -> String {
 
 /// Token-set similarity of two bodies (alphanumeric words of 3+ characters).
 pub fn similarity(a: &str, b: &str) -> f64 {
-    let tokens = |s: &str| -> std::collections::BTreeSet<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() >= 3)
-            .map(str::to_ascii_lowercase)
-            .collect()
-    };
-    let (ta, tb) = (tokens(a), tokens(b));
-    if ta.is_empty() && tb.is_empty() {
-        return if a.trim() == b.trim() { 1.0 } else { 0.0 };
-    }
-    let inter = ta.intersection(&tb).count() as f64;
-    let union = ta.union(&tb).count() as f64;
-    inter / union
+    david_core::evidence::similarity(a, b)
 }
 
 #[cfg(test)]

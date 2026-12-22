@@ -219,6 +219,17 @@ pub struct RecordFindingInput {
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the vulnerability.
     pub quotes: Vec<String>,
+    /// For evidence that is a difference rather than a quote (blind
+    /// injection): the baseline requests and the variant requests, at least
+    /// two each, as blind_diff sent them. Code checks the groups differ.
+    #[serde(default)]
+    pub differential: Option<DifferentialInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DifferentialInput {
+    pub baseline_request_ids: Vec<String>,
+    pub variant_request_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

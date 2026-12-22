@@ -384,8 +384,13 @@ async fn planner_worker_evidence_and_report() {
 
     // The worker reached the target, once, at the path it asked for.
     let hits = target_seen.lock().unwrap().clone();
-    assert_eq!(hits.len(), 1);
+    assert_eq!(hits.len(), 2, "the request and its independent replay");
     assert_eq!(hits[0].0, "/item?id=1%27");
+    assert_eq!(hits[1].0, "/item?id=1%27");
+    let replay = run.findings.lock().unwrap()[0].replay.clone().unwrap();
+    assert_eq!(replay.outcome, "reproduced");
+    assert_eq!(replay.request_ids, ["r2"]);
+    assert_eq!(run.findings.lock().unwrap()[0].receipts.len(), 1);
 
     // The finding was checked against the recorded response.
     let findings = run.findings.lock().unwrap().clone();
@@ -2335,14 +2340,28 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     assert_eq!(job["workspace"], "dv-0123456789abcdef-1");
     assert_eq!(job["timeout_sec"], 90.0);
 
-    // The recorded exchange is r1 and proves the finding.
-    assert_eq!(run.ledger.len(), 1);
+    // The recorded exchange is r1 and proves the finding. The replay, sent
+    // by David itself, found nothing listening (the fake relay's target), so
+    // it was skipped and the finding stands.
+    assert_eq!(run.ledger.len(), 2);
+    assert_eq!(
+        run.findings.lock().unwrap()[0]
+            .replay
+            .as_ref()
+            .unwrap()
+            .outcome,
+        "skipped"
+    );
     let ex = run.ledger.get("r1").unwrap();
     assert_eq!(ex.status, Some(500));
     assert!(ex.request_raw.contains("User-Agent: sqlmap/1.8"));
     let findings = run.findings.lock().unwrap().clone();
     assert_eq!(findings[0].verification, Verification::Verified);
-    assert_eq!(run.net.governor().all_stats()[0].1.sent, 1);
+    assert_eq!(
+        run.net.governor().all_stats()[0].1.sent,
+        2,
+        "the tool's request and the replay attempt"
+    );
 
     let worker_reqs = requests_of(&mock, "You are a worker");
     // The tool is offered, and the prompt explains it.
@@ -2699,8 +2718,18 @@ async fn identities_expose_idor_without_leaking_sessions() {
     );
     assert_eq!(auth_of(&heads[2]), None, "anonymous");
     // bob's new session cookie from /me was used on his next request.
+    // heads[3] and [4] are the independent replay of the confirmed finding
+    // (alice's and bob's requests, each with their own session).
+    assert_eq!(
+        auth_of(&heads[3]).as_deref(),
+        Some(format!("bearer {ALICE_TOKEN}").as_str())
+    );
+    assert_eq!(
+        auth_of(&heads[4]).as_deref(),
+        Some(format!("bearer {BOB_TOKEN}").as_str())
+    );
     assert!(
-        heads[4]
+        heads[6]
             .to_ascii_lowercase()
             .contains(&format!("cookie: sid={BOB_NEW_SESSION}"))
     );
@@ -3363,7 +3392,7 @@ async fn resume_carries_on_after_a_crash() {
     let cp = cp.expect("no checkpoint after the first intent finished");
     assert_eq!(cp.state, crate::checkpoint::State::Running);
     assert_eq!(cp.graph.nodes[2].status, Some(IntentStatus::Running));
-    assert_eq!(cp.exchanges.len(), 1);
+    assert_eq!(cp.exchanges.len(), 2, "the request and its replay");
     assert!(
         cp.outbox.is_empty(),
         "the finding was reported before the checkpoint"
@@ -3446,7 +3475,7 @@ async fn resume_carries_on_after_a_crash() {
     assert_eq!(mock2.remaining(), 0);
 
     // The new request continues the numbering; old evidence is still there.
-    assert_eq!(run2.ledger.len(), 2);
+    assert_eq!(run2.ledger.len(), 3);
     assert!(
         run2.ledger
             .get("r1")
@@ -3454,9 +3483,9 @@ async fn resume_carries_on_after_a_crash() {
             .response_body
             .contains("SQL syntax")
     );
-    assert!(run2.ledger.get("r2").unwrap().url.contains("/search"));
+    assert!(run2.ledger.get("r3").unwrap().url.contains("/search"));
     let tool_result = requests_of(&mock2, "You are a worker")[1].to_string();
-    assert!(tool_result.contains("r2"), "{tool_result}");
+    assert!(tool_result.contains("r3"), "{tool_result}");
     // The worker started over with the interrupted note; the planner continued its count.
     let brief = requests_of(&mock2, "You are a worker")[0].to_string();
     assert!(brief.contains("Your intent [n2]"));
@@ -5362,4 +5391,211 @@ async fn service_writes_wait_for_the_pages_approval() {
     );
     let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
     assert!(report.contains("## Writes") && report.contains("declined by Judah user 7"));
+}
+
+// ---------- independent verifier: differential proofs, replay ----------
+
+#[tokio::test]
+async fn blind_findings_are_proved_by_difference_and_replayed() {
+    let (url, hits) = serve(|path| {
+        if path.contains("1%3D2") {
+            (
+                200,
+                "text/html",
+                "No products match your search, try another word".into(),
+            )
+        } else {
+            (
+                200,
+                "text/html",
+                "Blue mug, ceramic, holds 350 ml, dishwasher safe".into(),
+            )
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "blind sqli in id", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "blind_diff",
+                json!({ "method": "GET", "url": format!("{url}/item?id={{{{p}}}}"), "baseline": "1",
+                        "variants": [{ "label": "true", "payload": "1%20AND%201%3D1" },
+                                     { "label": "false", "payload": "1%20AND%201%3D2" }] }),
+            )),
+            // Baseline r1 r4 r7, true r2 r5, false r3 r6: true vs false.
+            reply(tool_use(
+                "w2",
+                "record_finding",
+                json!({
+                    "title": "Boolean blind SQL injection in id", "severity": "high", "vuln_type": "sqli",
+                    "host": "127.0.0.1", "description": "true and false conditions answer differently",
+                    "reproduction": "r2/r5 vs r3/r6", "request_ids": [], "quotes": [],
+                    "differential": { "baseline_request_ids": ["r2", "r5"], "variant_request_ids": ["r3", "r6"] }
+                }),
+            )),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "proved", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert_eq!(f.verification, Verification::Verified);
+    assert!(
+        f.differential
+            .as_ref()
+            .unwrap()
+            .summary
+            .starts_with("content")
+    );
+    assert_eq!(f.receipts.len(), 4);
+    assert!(run.ledger.receipts_hold(&f.receipts));
+    let r = f.replay.unwrap();
+    assert_eq!(r.outcome, "reproduced", "{}", r.reason);
+    assert_eq!(r.request_ids, ["r8", "r9", "r10", "r11"]);
+    assert_eq!(hits.lock().unwrap().len(), 11);
+    let msg = requests_of(&mock, "You are a worker")[2].to_string();
+    assert!(
+        msg.contains("CONFIRMED: the requests differ (content"),
+        "{msg}"
+    );
+    assert!(msg.contains("reproduced by an independent replay (r8, r9, r10, r11)"));
+}
+
+/// An error that shows once and never again is confirmed by its quote, but
+/// the independent replay does not reproduce it, so it is not confirmed.
+#[tokio::test]
+async fn a_proof_that_does_not_replay_is_not_confirmed() {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let (url, _) = serve(|_| {
+        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            (
+                500,
+                "text/plain",
+                "You have an error in your SQL syntax".into(),
+            )
+        } else {
+            (200, "text/plain", "item 1".into())
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "sqli", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/item?id=1'") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "record_finding",
+                json!({
+                    "title": "SQL injection in id", "severity": "high", "vuln_type": "sqli",
+                    "host": "127.0.0.1", "description": "error", "reproduction": "r1",
+                    "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                }),
+            )),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "flaky", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert_eq!(f.replay.as_ref().unwrap().outcome, "not_reproduced");
+    match &f.verification {
+        Verification::Unverified(why) => assert!(
+            why.contains("independent replay did not reproduce"),
+            "{why}"
+        ),
+        v => panic!("{v:?}"),
+    }
+    let msg = requests_of(&mock, "You are a worker")[2].to_string();
+    assert!(msg.contains("did NOT reproduce it"), "{msg}");
+}
+
+/// A proof made with a state-changing request is not sent again.
+#[tokio::test]
+async fn a_state_changing_proof_is_not_replayed() {
+    let (url, hits) = serve(|_| {
+        (
+            500,
+            "text/plain",
+            "You have an error in your SQL syntax".into(),
+        )
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "sqli in cart", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "POST", "url": format!("{url}/cart"), "body": "item=1'" }),
+            )),
+            reply(tool_use(
+                "w2",
+                "record_finding",
+                json!({
+                    "title": "SQL injection in cart item", "severity": "high", "vuln_type": "sqli",
+                    "host": "127.0.0.1", "description": "error", "reproduction": "r1",
+                    "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                }),
+            )),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert_eq!(f.verification, Verification::Verified);
+    let r = f.replay.unwrap();
+    assert_eq!(r.outcome, "skipped");
+    assert!(r.reason.contains("POST request"), "{}", r.reason);
+    assert_eq!(hits.lock().unwrap().len(), 1, "the POST was sent once");
 }

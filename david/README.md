@@ -121,6 +121,27 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
+## How findings are verified
+
+1. **Evidence check (code).** Every quote must appear verbatim in a response
+   the finding cites. An access-control finding must cite requests made as
+   two different identities. A **differential** proof (blind injection, from
+   `blind_diff`) instead cites a baseline and a variant group, at least two
+   requests each, to one host and path: each group must answer consistently
+   and the two differently, in content beyond their own variation, in status,
+   or in time (1.5 s). A differential may come without quotes.
+2. **Receipts.** The SHA-256 of every cited exchange (request, response head
+   and body) is kept with the finding and sent to Judah, so the evidence
+   cannot change later without it showing.
+3. **Independent replay.** A finding that passes is replayed by David itself,
+   not the model: the cited read-only requests are sent again (with the
+   identity's current session where one was used) and the same check runs on
+   the fresh responses. Reproduced findings are tagged `replayed` in Judah; a
+   proof that does not hold again is reported as unverified with the reason.
+   A proof that needed a state-changing request is not replayed (it would
+   change the target again), and a target that does not answer the replay
+   leaves the finding as it was; both are recorded as skipped.
+
 ## Remembered failures
 
 Some failures are the environment's, not the worker's, and every worker would

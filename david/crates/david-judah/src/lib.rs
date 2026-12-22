@@ -211,6 +211,9 @@ pub fn to_unified(
     if verified {
         tags.push("confirmed".into());
         tags.push("evidence-verified".into());
+        if f.replay.as_ref().is_some_and(|r| r.outcome == "reproduced") {
+            tags.push("replayed".into());
+        }
     } else {
         tags.push("unverified".into());
     }
@@ -265,6 +268,9 @@ pub fn to_unified(
             })).collect::<Vec<_>>(),
             "run_id": run_id,
             "intent_node": f.intent,
+            "receipts": f.receipts,
+            "replay": f.replay,
+            "differential": f.differential,
             "david_proof": proof.map(|e| json!({
                 "method": e.method,
                 "url": e.url,
@@ -324,6 +330,17 @@ mod tests {
             quotes: vec!["error in your SQL syntax".into()],
             verification: Verification::Verified,
             at: Utc::now(),
+            differential: None,
+            receipts: vec![david_core::Receipt {
+                request_id: id.clone(),
+                sha256: "ab".repeat(32),
+            }],
+            replay: Some(david_core::Replay {
+                outcome: "reproduced".into(),
+                reason: "every quote is back".into(),
+                request_ids: vec!["r9".into()],
+                at: Utc::now(),
+            }),
         };
         let v = to_unified(&f, "app.example.com", &|i| ledger.get(i), "run1");
         assert_eq!(v["type"], "vulnerability");
@@ -340,6 +357,15 @@ mod tests {
                 .contains("SQL syntax")
         );
         assert_eq!(v["raw_data"]["exchanges"][0]["id"], id);
+        assert_eq!(v["raw_data"]["receipts"][0]["sha256"], "ab".repeat(32));
+        assert_eq!(v["raw_data"]["replay"]["outcome"], "reproduced");
+        assert!(
+            v["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "replayed")
+        );
         assert_eq!(
             v["raw_data"]["david_proof"]["quotes"][0],
             "error in your SQL syntax"

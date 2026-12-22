@@ -31,6 +31,7 @@ mod server;
 mod setup;
 mod specialists;
 mod tools;
+mod verifier;
 mod worker;
 
 use std::path::PathBuf;
