@@ -479,3 +479,32 @@ JSON list (`title`, optional `url`, `vulnerability_class`, `verified`) and pass
 `--compare other.json`. The ground truth's endpoints are best guesses; matching
 is by vulnerability class first. Update the file when a run shows the exact
 location.
+
+## David baseline (Juice Shop)
+
+Runs David several times, each against a fresh Juice Shop container with no
+internet access, scores every run with Juice Shop's own answer key, and reports
+mean and range. Needs Linux with Docker, and cargo to build David.
+
+```bash
+cd harness
+export DEEPSEEK_API_KEY=...
+python -m local_harness.benchmark.david_baseline run --label baseline --runs 3
+```
+
+`--provider anthropic` uses Claude instead (`ANTHROPIC_API_KEY`). Results land in
+`runs/david/<label>/summary.md` and `summary.json`. To judge a change, run it
+under another label with the same model and compare:
+
+```bash
+python -m local_harness.benchmark.david_baseline report runs/david/baseline --compare runs/david/with-skills
+```
+
+- A metric counts as changed only when the two ranges do not overlap, and only
+  with at least three counted runs on each side. That is a coarse rule: small
+  real effects need more runs.
+- David reaches the target through a filter that hides Juice Shop's challenge
+  list, hints and code snippets. Without it David reads them within a minute.
+- Runs cut off by model errors or the time limit are listed, not averaged.
+- "Confirmed" means David's own replay passed. Nobody has checked it by hand.
+- Workers have HTTP and DNS only here, not the sandboxed tools.

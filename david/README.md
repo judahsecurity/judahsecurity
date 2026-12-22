@@ -313,6 +313,20 @@ one. A rate limit, overload, server error, timeout, connection failure or
 exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
 turn is retried on the next one.
 
+**DeepSeek.** DeepSeek serves the same Messages format, so it works as a
+profile:
+
+```json
+{"profiles": [{"name": "deepseek", "api_key_env": "DEEPSEEK_API_KEY",
+               "base_url": "https://api.deepseek.com/anthropic"}]}
+```
+
+Run with `--model deepseek-v4-pro --decision-model deepseek-flash`. DeepSeek
+ignores some of what David sends: the clearing of old tool results (worker
+conversations keep growing, up to the per-intent budget), refusal fallbacks, and
+the output format, so the decision model is also told in words to answer in JSON.
+Costs in the report use DeepSeek's peak prices; off-peak is half.
+
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
 whether a borderline new intent repeats one already in flight, and whether a
