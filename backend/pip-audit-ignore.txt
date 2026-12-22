@@ -15,4 +15,5 @@ PYSEC-2026-4406  # dumps: heap overflow on crafted nested arrays
 
 # pillow 13.0.0 is the newest release and has no fix (checked 2026-12-22).
 # Only ImageMath division is affected; the backend does not use ImageMath.
+# Its Image.open calls (screenshot sizes) also only accept PNG and JPEG.
 CVE-2026-137940  # crash on a crafted image

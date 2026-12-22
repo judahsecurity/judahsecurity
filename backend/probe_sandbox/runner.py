@@ -35,6 +35,7 @@ MAX_SCRIPT_BYTES = 200_000
 MAX_OUTPUT = 20_000
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
+MAX_SCANNER_TIMEOUT = float(os.environ.get("PROBE_MAX_SCANNER_TIMEOUT", "600"))
 MAX_COMMAND_BYTES = 8000
 SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
@@ -407,7 +408,9 @@ class Handler(BaseHTTPRequestHandler):
             script = "" if command else str(req["script"])
             proxy_url = str(req["proxy_url"])
             browser = bool(req.get("browser")) and not command
-            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
+            scanner = bool(req.get("scanner")) and bool(command)
+            ceiling = (MAX_SCANNER_TIMEOUT if scanner
+                       else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
             ca_pem = str(req.get("ca_pem") or "")
             socks_url = str(req.get("socks_url") or "")

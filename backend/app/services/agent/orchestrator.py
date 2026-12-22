@@ -462,6 +462,26 @@ class AgentOrchestrator:
         self._provider = None
         self._model = None
     
+    def _run_goals_met(self, state: Dict[str, Any]) -> bool:
+        """True when AGENT_RUN_GOALS=enforce and every run goal is met by proof."""
+        try:
+            from app.services.agent import run_goals
+            from app.services.agent.evidence_store import evidence_store
+
+            if run_goals.mode() != "enforce":
+                return False
+            brain = state.get("engagement_brain")
+            if not isinstance(brain, dict):
+                return False
+            records = evidence_store(self.tool_manager).records
+            goals = run_goals.update_brain(
+                brain, lambda evidence_id: evidence_id in records,
+                str(getattr(settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"))
+            return run_goals.all_met(goals)
+        except Exception:
+            logger.exception("run goal complete-check failed")
+            return False
+
     async def initialize(self) -> None:
         """Initialize all components asynchronously."""
         async with self._initialize_lock:
@@ -2630,6 +2650,12 @@ class AgentOrchestrator:
             force_complete = completion_override_allowed(
                 state, decision.completion_reason or ""
             )
+            # Run goals (run_goals.py): in enforce mode a run whose every goal
+            # is met by verified, in-run proof may finish, as an ARTEX task
+            # does. The background-execution block above still applies.
+            goals_done = self._run_goals_met(state)
+            if goals_done:
+                force_complete = True
             tester_block = None if force_complete else complete_blocked_reason(
                 state, completion_reason=decision.completion_reason or ""
             )
@@ -2713,6 +2739,9 @@ class AgentOrchestrator:
                     return updates
             updates["task_complete"] = True
             updates["completion_reason"] = decision.completion_reason or "Task completed"
+            if goals_done:
+                updates["completion_reason"] = (
+                    "All run goals met by verified proof. " + updates["completion_reason"])
         
         elif decision.action == "transition_phase":
             to_phase = decision.phase_transition.to_phase if decision.phase_transition else "exploitation"

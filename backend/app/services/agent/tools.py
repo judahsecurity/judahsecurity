@@ -13505,6 +13505,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             from app.services.agent.fireteam_service import _run_specialist, get_specialist
 
             pending_before = set(_pending_ids())
+            brain_before = getattr(self, "_engagement_brain", None) or {}
+            all_before = {str(c.get("id")) for c in (brain_before.get("candidates") or [])
+                          if isinstance(c, dict) and c.get("id")}
 
             profile = get_specialist(intent.specialist)
             if profile is None:
@@ -13549,8 +13552,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 verify_scheduled.update(fresh)
                 if fresh:
                     verify_tasks.append(asyncio.create_task(_verify_inline(fresh)))
+            brain_after_worker = getattr(self, "_engagement_brain", None) or {}
+            submitted = [str(c.get("id")) for c in (brain_after_worker.get("candidates") or [])
+                         if isinstance(c, dict) and c.get("id")
+                         and str(c.get("id")) not in all_before]
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
+                    # Candidates this task's worker submitted (exploration graph).
+                    "candidates": submitted,
                     "key_findings": list(getattr(report, "key_findings", []) or []),
                     "facts": list(getattr(report, "facts", []) or []),
                     "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
@@ -13603,6 +13612,21 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             return {"success": False, "error": f"hunt_{early_stop}",
                     "output": f"The hunt cannot start: {early_stop.replace('_', ' ')} reached."}
 
+        from app.services.agent import run_goals
+
+        goals_mode = run_goals.mode(settings)
+
+        def _goals() -> Dict[str, Any]:
+            # Code closes goals from confirmed candidates with evidence this
+            # run recorded; the planner only sees the result.
+            brain_live = getattr(self, "_engagement_brain", None)
+            goals = run_goals.update_brain(
+                brain_live, _known_evidence,
+                str(getattr(settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"),
+                session_id=str(session_id or ""))
+            return {"text": run_goals.progress_text(goals), "all_met": run_goals.all_met(goals),
+                    "progress": run_goals.progress(goals)}
+
         engine = HuntEngine(
             plan=_plan, run_worker=_run_worker, overview=_overview, in_scope=_in_scope,
             specialists=specialists, scope_label=active_target,
@@ -13621,6 +13645,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
+            goals=None if goals_mode == "off" else _goals,
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -13656,6 +13681,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
+            # Goal -> task -> fact -> finding lineage of this hunt (ARTEX graph).
+            # Bookkeeping only: it never fails the hunt.
+            try:
+                from app.services.agent import exploration_graph
+
+                brain_after["exploration"] = exploration_graph.merge_hunt(
+                    brain_after.get("exploration"), hunt_nonce,
+                    [f.brief() for f in getattr(engine, "facts", None) or []],
+                    [i.brief() for i in getattr(engine, "intents", None) or []])
+            except Exception:
+                logger.warning("exploration graph merge failed", exc_info=True)
             from app.services.agent.engagement_brain import count_gate_event
 
             count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
@@ -13666,6 +13702,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             count_gate_event(brain_after, "host_lease_waits",
                              int(summary.get("lease_waits") or 0))
             count_gate_event(brain_after, "planner_steers", int(summary.get("steers") or 0))
+            if goals_mode != "off":
+                # Inline verification may have confirmed more after the hunt.
+                summary["goals"] = _goals()["progress"]
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,

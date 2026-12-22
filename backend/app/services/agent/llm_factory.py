@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -42,13 +42,68 @@ _OPENAI_COMPATIBLE_BASE_URLS = {
 DEFAULT_MODEL_BY_PROVIDER = {
     ExternalService.ANTHROPIC: "claude-sonnet-4-6",
     ExternalService.OPENAI: "gpt-4o",
-    ExternalService.DEEPSEEK: "deepseek-chat",
+    ExternalService.DEEPSEEK: "deepseek-v4-pro",
     ExternalService.KIMI: "kimi-k3",
     ExternalService.GROQ: "llama-3.3-70b-versatile",
     ExternalService.OLLAMA: "qwen2.5:14b",
     ExternalService.GEMINI: "gemini-2.5-pro",
     ExternalService.OPENROUTER: "openai/gpt-4o",
 }
+
+
+# Retired model names a provider no longer serves -> what replaced them.
+# DeepSeek retired deepseek-chat / deepseek-reasoner for the V4 models; an org
+# config that still names them would otherwise fail on every call.
+RETIRED_MODEL_ALIASES = {
+    ExternalService.DEEPSEEK: {
+        "deepseek-chat": "deepseek-flash",
+        "deepseek-reasoner": "deepseek-v4-pro",
+        "deepseek-v4-flash": "deepseek-flash",
+    },
+}
+
+THINKING_MODES = ("off", "on", "provider")
+# build_chat_model's default: follow AGENT_MODEL_THINKING's default mode.
+FROM_SETTINGS = object()
+
+
+def current_model_name(provider: str, model: str) -> str:
+    """Map a retired model name to the one the provider serves now."""
+    replacement = RETIRED_MODEL_ALIASES.get(provider, {}).get((model or "").strip().lower())
+    if replacement:
+        logger.warning("Model %s:%s is retired; using %s", provider, model, replacement)
+        return replacement
+    return model
+
+
+def thinking_for_task(task: Optional[str] = None, spec: Optional[str] = None) -> Optional[bool]:
+    """Reasoning ("thinking") mode for a task tier, from AGENT_MODEL_THINKING.
+
+    The setting is a default mode plus optional ``task=mode`` overrides, e.g.
+    ``"off"`` or ``"off,reasoning=provider"``. Modes: off, on, provider (send
+    nothing; the provider default applies). Returns False, True or None.
+
+    The default is off: in the ARTEX + DeepSeek V4 run, reasoning mode burned
+    large token budgets for no gain and broke the judge's JSON.
+    """
+    if spec is None:
+        from app.core.config import settings
+        spec = str(getattr(settings, "AGENT_MODEL_THINKING", "off") or "off")
+    mode = "off"
+    overrides = {}
+    for part in str(spec).split(","):
+        part = part.strip().lower()
+        if not part:
+            continue
+        if "=" in part:
+            key, value = (x.strip() for x in part.split("=", 1))
+            overrides[key] = value
+        else:
+            mode = part
+    mode = overrides.get(str(task or "").lower(), mode)
+    if mode not in THINKING_MODES:
+        mode = "off"
+    return {"off": False, "on": True}.get(mode)
 
 
 class UnsupportedProviderError(ValueError):
@@ -109,6 +164,7 @@ def build_chat_model(
     timeout: Optional[float] = 120,
     max_retries: int = 2,
     use_cache: bool = True,
+    thinking: Any = FROM_SETTINGS,
 ) -> BaseChatModel:
     """Construct (or return a cached) LangChain chat model for ``provider``.
 
@@ -118,9 +174,12 @@ def build_chat_model(
     """
     provider = (provider or "").strip().lower()
 
+    model = current_model_name(provider, model)
+    if thinking is FROM_SETTINGS:
+        thinking = thinking_for_task(None)
     cache_key = (
         provider, model, _key_fingerprint(api_key),
-        temperature, max_tokens, timeout, max_retries,
+        temperature, max_tokens, timeout, max_retries, thinking,
         _base_url_for_provider(provider) if provider == ExternalService.OLLAMA else None,
     )
     if use_cache and cache_key in _MODEL_CACHE:
@@ -132,7 +191,7 @@ def build_chat_model(
     llm = _construct(
         provider, model, api_key,
         temperature=temperature, max_tokens=max_tokens,
-        timeout=timeout, max_retries=max_retries,
+        timeout=timeout, max_retries=max_retries, thinking=thinking,
     )
 
     if use_cache:
@@ -166,6 +225,7 @@ def _construct(
     max_tokens: Optional[int],
     timeout: Optional[float],
     max_retries: int,
+    thinking: Optional[bool] = None,
 ) -> BaseChatModel:
     # Common kwargs; drop None so provider defaults apply (e.g. reasoning models
     # that reject an explicit temperature).
@@ -202,6 +262,9 @@ def _construct(
         elif provider == ExternalService.OLLAMA:
             kwargs["api_key"] = "ollama"
         kwargs["base_url"] = base_url
+        if provider == ExternalService.DEEPSEEK and thinking is not None:
+            # DeepSeek V4 takes the switch in the request body.
+            kwargs["extra_body"] = {"thinking": {"type": "enabled" if thinking else "disabled"}}
         return ChatOpenAI(model=model, **kwargs)
 
     if provider == ExternalService.GEMINI:

@@ -1400,6 +1400,7 @@ def _build_runtime_fallback_models(
     max_tokens: Optional[int],
     timeout: Optional[float],
     max_retries: int,
+    thinking: Optional[bool] = None,
 ) -> tuple[List[BaseChatModel], List[str], List[str]]:
     """Build ordered alternate models: other cloud keys, then Ollama.
 
@@ -1425,7 +1426,7 @@ def _build_runtime_fallback_models(
                 build_chat_model(
                     provider, model_name, api_key,
                     temperature=temperature, max_tokens=max_tokens,
-                    timeout=timeout, max_retries=max_retries,
+                    timeout=timeout, max_retries=max_retries, thinking=thinking,
                 )
             )
             labels.append(f"{provider}:{model_name}")
@@ -1461,6 +1462,7 @@ def _attach_credit_fallback(
     organization_id: Optional[int] = None,
     model: Optional[str] = None,
     api_key: Optional[str] = None,
+    thinking: Optional[bool] = None,
 ) -> BaseChatModel:
     """Wrap ``primary`` so credit/auth failures cascade to other providers / Ollama.
 
@@ -1480,6 +1482,7 @@ def _attach_credit_fallback(
         max_tokens=max_tokens,
         timeout=timeout,
         max_retries=max_retries,
+        thinking=thinking,
     )
 
     primary_label = f"{provider}:{model}" if model else provider
@@ -1561,14 +1564,18 @@ def get_llm_for_task(
         task, organization_id, provider, model, " (rotation)" if rotated else "",
     )
 
+    from app.services.agent.llm_factory import thinking_for_task
+
+    thinking = thinking_for_task(task)
     primary = build_chat_model(
         provider, model, api_key,
         temperature=temperature, max_tokens=max_tokens,
-        timeout=timeout, max_retries=max_retries,
+        timeout=timeout, max_retries=max_retries, thinking=thinking,
     )
     return _attach_credit_fallback(
         primary,
         provider,
+        thinking=thinking,
         temperature=temperature,
         max_tokens=max_tokens,
         timeout=timeout,

@@ -106,7 +106,9 @@ class Settings(BaseSettings):
     # DeepSeek (OpenAI-compatible). Optional; per-org keys can also be set in the
     # encrypted API-config store. Provider string: "deepseek".
     DEEPSEEK_API_KEY: Optional[str] = None
-    DEEPSEEK_MODEL: str = "deepseek-chat"
+    # deepseek-chat / deepseek-reasoner are retired; old names are mapped to
+    # deepseek-flash / deepseek-v4-pro (llm_factory.RETIRED_MODEL_ALIASES).
+    DEEPSEEK_MODEL: str = "deepseek-v4-pro"
 
     # Moonshot / Kimi (OpenAI-compatible). Optional; per-org keys via API-config
     # store (service name "kimi"). Env var matches Moonshot docs: MOONSHOT_API_KEY.
@@ -494,6 +496,33 @@ class Settings(BaseSettings):
     AGENT_FINAL_VERIFY_SPEND_SHARE: float = 0.1
     # Verify hunt candidates while the hunt runs (not only after it ends).
     AGENT_HUNT_VERIFY_INLINE: bool = True
+    # Run goals that close only on proof (run_goals.py, after ARTEX's task
+    # goals): off | track (evaluate, show the planner, stop the hunt once all
+    # are met) | enforce (also: all goals met lets the run complete past the
+    # methodology gate).
+    AGENT_RUN_GOALS: str = "track"
+    AGENT_RUN_GOAL_TEMPLATE: str = "web"
+    # Hash-chained log of every egress allow/deny decision per run, in the
+    # action ledger (egress_audit.py, after ARTEX's egress audit). Past
+    # AGENT_EGRESS_AUDIT_MAX rows, allowed decisions are only counted.
+    AGENT_EGRESS_AUDIT: bool = True
+    # Model reasoning ("thinking") mode: a default plus task=mode overrides
+    # (tasks: reasoning, offensive, report, recon, vision; modes: off, on,
+    # provider). Off by default: it burned budget and broke JSON verdicts in
+    # the ARTEX + DeepSeek V4 run. Applied where the provider takes a switch
+    # (DeepSeek V4); "provider" sends nothing.
+    AGENT_MODEL_THINKING: str = "off"
+    # Run target-facing scanners (nuclei, httpx, katana, ffuf, sqlmap, nmap,
+    # naabu) in probe-runner during agent runs, so their only way out is
+    # probe-egress (scanner_sandbox.py, after ARTEX's per-task worker):
+    # off | prefer (fall back to the backend when a command cannot be
+    # sandboxed) | isolated (refuse it instead).
+    AGENT_SCANNER_SANDBOX: str = "off"
+    AGENT_SCANNER_SANDBOX_TIMEOUT: float = 600.0
+    # Requests reserved per scanner job from the run's ceiling; unused ones
+    # are refunded. probe-egress caps a job at PROBE_MAX_SCANNER_REQUESTS.
+    AGENT_SCANNER_SANDBOX_REQUESTS: int = 2000
+    AGENT_EGRESS_AUDIT_MAX: int = 20000
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets
     # its turn (it also yields after two batches); batches resume afterwards.
