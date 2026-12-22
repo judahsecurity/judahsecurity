@@ -729,7 +729,14 @@ function AgentPageContent() {
   const [storedXssCleanupPathsText, setStoredXssCleanupPathsText] = useState('');
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
-  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot'>('agent');
+  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
+  // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
+  const [davidWrites, setDavidWrites] = useState(false);
+  // Session whose David run was cut off or stopped and can be resumed.
+  const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
+  // David only: test accounts, one per line. Session secrets: kept in memory,
+  // sent with the query, never saved with the conversation.
+  const [davidAccounts, setDavidAccounts] = useState('');
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
   // budgets (scope and publication gates unchanged).
@@ -809,7 +816,7 @@ function AgentPageContent() {
     if (t != null && t !== '') setTarget(decodeURIComponent(t));
     if (p != null && p !== '') setSelectedPlaybookId(decodeURIComponent(p));
     if (q != null && q !== '') { setQuestion(decodeURIComponent(q)); setUrlPrefilled(true); }
-    if (m === 'assist' || m === 'agent' || m === 'pilot') {
+    if (m === 'assist' || m === 'agent' || m === 'pilot' || m === 'david') {
       setMode(m);
       if (m === 'pilot') setSelectedPlaybookId('custom');
     }
@@ -1129,6 +1136,8 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'david_resumable') {
+      setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || 'Unknown error';
@@ -1363,12 +1372,26 @@ function AgentPageContent() {
       else toast({ title: 'Describe the workflow', description: 'e.g. /workflow find exposed admin panels and open tickets for their owners' });
       return;
     }
-    const usePreset = mode !== 'pilot' && selectedPlaybookId !== 'custom';
+    const usePreset = mode !== 'pilot' && mode !== 'david' && selectedPlaybookId !== 'custom';
     if (!usePreset && !q) return;
     if (!loading && mode === 'pilot' && pilotStatus?.ready !== true) {
       toast({ variant: 'destructive', title: 'Pilot controls unavailable',
         description: 'Wait for the worker egress and shared request gate to be ready.' });
       return;
+    }
+    if (!loading && mode === 'david' && !target.trim()) {
+      toast({ variant: 'destructive', title: 'David needs a target',
+        description: 'Enter the host to test, such as app.example.com.' });
+      return;
+    }
+    if (!loading && mode === 'david') {
+      try {
+        parseDavidAccounts(davidAccounts);
+      } catch (error) {
+        toast({ variant: 'destructive', title: 'Test accounts',
+          description: error instanceof Error ? error.message : 'Check the test accounts.' });
+        return;
+      }
     }
     if (!loading && mode === 'pilot' && !target.trim()) {
       toast({ variant: 'destructive', title: 'Pilot preflight incomplete',
@@ -1429,6 +1452,7 @@ function AgentPageContent() {
     setMessages((prev) => [...prev, { id: `user-${Date.now()}`, role: 'user', content: displayContent }]);
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
+    setDavidResumable(null);
     stopRequestedRef.current = false;
 
     try {
@@ -1448,7 +1472,12 @@ function AgentPageContent() {
         const wsMsg: Record<string, unknown> = { type: 'query', question: mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), mode };
         if (mode === 'pilot') wsMsg.pilot = { target: target.trim() };
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
-        if (mode !== 'pilot' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
+        if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
+        if (mode === 'david') {
+          wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          const accounts = parseDavidAccounts(davidAccounts);
+          if (accounts.length) wsMsg.identities = accounts;
+        }
         if (mode !== 'pilot' && target.trim()) wsMsg.target = target.trim();
         if (usePreset) wsMsg.playbook_id = selectedPlaybookId;
         if (pendingLoadSessionId) {
@@ -1457,6 +1486,9 @@ function AgentPageContent() {
         }
         await waitForAgentSocket(5000);
         const sent = sendViaWs(wsMsg);
+        if (!sent && mode === 'david') {
+          throw new Error('David runs over the live connection. Reconnect and try again.');
+        }
         if (!sent) {
           const data = await api.queryAgent(mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), sid, {
             ...(usePreset ? { playbookId: selectedPlaybookId } : {}),
@@ -1568,6 +1600,34 @@ function AgentPageContent() {
     }
     setPendingLoadSessionId(sourceSessionId);
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
+  };
+
+  const handleDavidResume = () => {
+    const message: Record<string, unknown> = { type: 'david_resume' };
+    const needed = davidResumable?.accounts ?? [];
+    if (needed.length) {
+      // Account sessions are never saved, so a resume needs them again.
+      setMode('david');
+      try {
+        const accounts = parseDavidAccounts(davidAccounts);
+        const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
+        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
+        message.identities = accounts;
+      } catch (error) {
+        toast({ variant: 'destructive', title: 'Test accounts',
+          description: error instanceof Error ? error.message : 'Check the test accounts.' });
+        return;
+      }
+    }
+    if (loading || !sendViaWs(message)) {
+      toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
+      return;
+    }
+    stopRequestedRef.current = false;
+    lastAgentActivityRef.current = Date.now();
+    setDavidResumable(null);
+    setLiveSteps([]);
+    setLoading(true);
   };
 
   const handleStop = async () => {
@@ -1918,17 +1978,50 @@ function AgentPageContent() {
     );
   };
 
+  // Parses David's test accounts: one per line,
+  // "name; Header: value; cookie: name=value; marker: text; notes: text".
+  const parseDavidAccounts = (text: string) => {
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    for (const [index, raw] of text.split('\n').entries()) {
+      const line = raw.trim();
+      if (!line) continue;
+      const [name, ...parts] = line.split(';').map((part) => part.trim());
+      if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
+      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      for (const part of parts.filter(Boolean)) {
+        const colon = part.indexOf(':');
+        if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
+        const key = part.slice(0, colon).trim();
+        const value = part.slice(colon + 1).trim();
+        const lower = key.toLowerCase();
+        if (lower === 'marker') account.markers.push(value);
+        else if (lower === 'notes') account.notes = value;
+        else if (lower === 'cookie') {
+          const eq = value.indexOf('=');
+          if (eq < 1) throw new Error(`Line ${index + 1}: cookie must be name=value`);
+          account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
+        } else account.headers[key] = value;
+      }
+      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
+        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+      }
+      accounts.push(account);
+    }
+    return accounts;
+  };
+
   // ── Agent picker (one header control, Open WebUI style) ─────
-  type AgentKey = 'prowl' | 'pilot' | 'assist' | 'cve' | 'opes';
+  type AgentKey = 'prowl' | 'pilot' | 'david' | 'assist' | 'cve' | 'opes';
   const AGENTS: { key: AgentKey; label: string; hint: string }[] = [
     { key: 'prowl', label: 'Prowl', hint: 'Autonomous assessment of a target' },
     { key: 'pilot', label: 'Prowl · bounded pilot', hint: 'Anonymous, rate-limited first pass' },
+    { key: 'david', label: 'David', hint: 'Rust planner and workers; findings proved by recorded traffic' },
     { key: 'assist', label: 'Assist', hint: 'Questions about your attack surface' },
     { key: 'cve', label: 'CVE lookup', hint: 'Exploitation evidence for one CVE' },
     { key: 'opes', label: 'OPES', hint: 'Prioritised open CVE findings' },
   ];
   const agentKey: AgentKey = activeTab === 'cve' ? 'cve' : activeTab === 'opes' ? 'opes'
-    : mode === 'pilot' ? 'pilot' : mode === 'assist' ? 'assist' : 'prowl';
+    : mode === 'pilot' ? 'pilot' : mode === 'david' ? 'david' : mode === 'assist' ? 'assist' : 'prowl';
   const selectAgent = (value: string) => {
     const key = value as AgentKey;
     if (key === 'cve' || key === 'opes') { handleTabChange(key); return; }
@@ -2361,7 +2454,7 @@ function AgentPageContent() {
         disabled={
           agentAvailable === false
           || (mode === 'pilot' && pilotStatus?.ready !== true)
-          || (loading ? !question.trim() : (mode === 'pilot' ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
+          || (loading ? !question.trim() : ((mode === 'pilot' || mode === 'david') ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
         }
         size="icon"
         className="shrink-0 h-auto py-3"
@@ -2386,7 +2479,7 @@ function AgentPageContent() {
           </Select>
         )}
 
-        <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot'}>
+        <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot' || mode === 'david'}>
           <SelectTrigger className="h-7 text-xs w-auto min-w-[100px] border-dashed bg-transparent">
             <SelectValue placeholder="Custom" />
           </SelectTrigger>
@@ -2409,9 +2502,9 @@ function AgentPageContent() {
           Plan workflow
         </Button>
 
-        {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
+        {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot' || mode === 'david') && (
           <Input
-          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : 'target (optional)'}
+          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : mode === 'david' ? 'target host (required)' : 'target (optional)'}
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             disabled={loading || agentAvailable === false}
@@ -2419,7 +2512,51 @@ function AgentPageContent() {
           />
         )}
 
-        {mode !== 'pilot' && <details className="text-xs text-muted-foreground">
+        {mode === 'david' && (
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
+            <input
+              type="checkbox"
+              checked={davidWrites}
+              onChange={(event) => setDavidWrites(event.target.checked)}
+              disabled={loading}
+              aria-label="Allow David to send state-changing requests"
+            />
+            Allow writes
+          </label>
+        )}
+
+        {davidResumable?.sessionId === sessionId && !loading && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={handleDavidResume}
+            title="Go on from the saved progress, with the same target, scope, write setting and budget"
+          >
+            Resume David run
+          </Button>
+        )}
+        {mode === 'david' && (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Test accounts</summary>
+            <div className="mt-2 w-96 space-y-1">
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <Textarea
+                aria-label="David test accounts"
+                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
+                value={davidAccounts}
+                onChange={(event) => setDavidAccounts(event.target.value)}
+                disabled={loading}
+                spellCheck={false}
+                autoComplete="off"
+                className="min-h-[60px] font-mono text-xs"
+              />
+            </div>
+          </details>
+        )}
+
+        {mode !== 'pilot' && mode !== 'david' && <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">Assessment policy</summary>
           <div className="mt-2 space-y-2 w-80">
             <p>Exact-host GET and browser reads need no POST replay path. Analyst tool approvals may still apply. POST replay can change data, so list only paths with a rollback or reset plan; omitted POST checks remain open as blocked coverage.</p>
