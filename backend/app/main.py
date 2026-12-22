@@ -32,6 +32,7 @@ from app.models.netbrain_integration import NetBrainIntegration  # noqa: F401 �
 from app.models.akamai_integration import AkamaiWafIntegration  # noqa: F401 — ensure table is created
 from app.models.cloudflare_integration import CloudflareWafIntegration  # noqa: F401 — ensure table is created
 from app.models.custom_nuclei_template import CustomNucleiTemplate  # noqa: F401 — ensure table is created
+from app.models.emerging_check_run import EmergingCheckRun  # noqa: F401 — ensure table is created
 from app.api.routes import auth, users, organizations, assets, vulnerabilities, scans, discovery, nuclei, ports, screenshots, external_discovery, waybackurls, netblocks, labels, scan_schedules, scan_profiles, tools, sni_discovery, scan_config, acquisitions, oracle, agent
 from app.api.routes import integrations
 from app.api.routes import business_apps as business_apps_router
@@ -39,6 +40,7 @@ from app.api.routes import scoring as scoring_router
 from app.api.routes import posture as posture_router
 from app.api.routes import threat_intel as threat_intel_router
 from app.api.routes import custom_templates as custom_templates_router
+from app.api.routes import emerging_checks as emerging_checks_router
 from app.api.routes import remediation as remediation_router
 from app.api.routes import exceptions as exceptions_router
 from app.api.routes import github_secrets as github_secrets_router
@@ -46,9 +48,11 @@ from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_skills as agent_skills_router
 from app.api.routes import agent_artifacts as agent_artifacts_router
+from app.api.routes import david as david_router
 from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
 from app.api.routes import ingestion as ingestion_router
+from app.api.routes import runtime as runtime_router
 from app.api.routes import graph as graph_router
 from app.api.routes import reports as reports_router
 from app.api.routes import pentest as pentest_router
@@ -214,16 +218,19 @@ app.include_router(scoring_router.router, prefix=settings.API_PREFIX)
 app.include_router(posture_router.router, prefix=settings.API_PREFIX)
 app.include_router(threat_intel_router.router, prefix=settings.API_PREFIX)
 app.include_router(custom_templates_router.router, prefix=settings.API_PREFIX)
+app.include_router(emerging_checks_router.router, prefix=settings.API_PREFIX)
 app.include_router(remediation_router.router, prefix=settings.API_PREFIX)
 app.include_router(exceptions_router.router, prefix=settings.API_PREFIX)
 app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skills_router.router, prefix=settings.API_PREFIX)
+app.include_router(david_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_artifacts_router.router, prefix=settings.API_PREFIX)
 app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
 app.include_router(ingestion_router.router, prefix=settings.API_PREFIX)
+app.include_router(runtime_router.router, prefix=settings.API_PREFIX)
 app.include_router(recon_router.router, prefix=settings.API_PREFIX)
 app.include_router(graph_router.router, prefix=settings.API_PREFIX)
 app.include_router(reports_router.router, prefix=settings.API_PREFIX)
@@ -662,6 +669,9 @@ def apply_oracle_migrations():
         "CREATE INDEX IF NOT EXISTS oracle_findings_cve_idx ON oracle.findings (cve_id)",
         "ALTER TABLE oracle.cve_intrinsic_analyses ADD COLUMN IF NOT EXISTS intrinsic_context jsonb NOT NULL DEFAULT '{}'",
         "ALTER TABLE oracle.findings ADD COLUMN IF NOT EXISTS contextual_assessment jsonb NOT NULL DEFAULT '{}'",
+        # aegis-oracle/internal/store/migrations/0004: OSV affected packages and fixes
+        "ALTER TABLE oracle.cves ADD COLUMN IF NOT EXISTS affected_packages jsonb",
+        "ALTER TABLE oracle.cves ADD COLUMN IF NOT EXISTS affected_checked_at timestamptz",
 
         # Verification tasks
         """CREATE TABLE IF NOT EXISTS oracle.verification_tasks (

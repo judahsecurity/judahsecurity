@@ -27,6 +27,23 @@ type CVE struct {
 	NucleiTemplate string       `json:"nuclei_template,omitempty"`
 	POCCount       int          `json:"poc_count"`
 	PrimarySource  string       `json:"primary_source"`
+	// AffectedPackages lists ecosystem packages and their fixed versions from
+	// OSV (the CVE record and its GHSA/PYSEC/GO/... aliases). Nil means OSV
+	// was never asked; an empty slice means OSV had no package data.
+	AffectedPackages  []AffectedPackage `json:"affected_packages,omitempty"`
+	AffectedCheckedAt *time.Time        `json:"affected_checked_at,omitempty"`
+}
+
+// AffectedPackage is one package an advisory affects, with what OSV says
+// about fixes. Unfixed is true when some affected range has no upper bound
+// (introduced, then neither fixed nor last_affected): no release fixes it yet.
+type AffectedPackage struct {
+	Source       string   `json:"source"` // OSV record ID, e.g. GHSA-xxxx or PYSEC-xxxx
+	Ecosystem    string   `json:"ecosystem"`
+	Name         string   `json:"name"`
+	Fixed        []string `json:"fixed,omitempty"`
+	LastAffected []string `json:"last_affected,omitempty"`
+	Unfixed      bool     `json:"unfixed,omitempty"`
 }
 
 // CVSSVector is a CVSS score from a single source. Multiple vectors per CVE

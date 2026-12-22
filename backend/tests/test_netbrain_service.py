@@ -79,3 +79,29 @@ def test_evidence_only_mode_never_changes_status():
     record = finding()
     assert apply_assessment(record, {"verdict": "prerequisite_absent"}, auto_mitigate=False) == "evidence_updated"
     assert record.status == VulnerabilityStatus.OPEN
+
+
+def test_graph_refresh_failure_never_fails_the_netbrain_run(monkeypatch):
+    import asyncio
+
+    from app.services import graph_service, netbrain_service
+
+    def boom(org_id, asset_values):
+        raise RuntimeError("bolt down")
+
+    monkeypatch.setattr(graph_service, "sync_organization_background", boom)
+    result = asyncio.run(netbrain_service.refresh_graph(1, ["10.0.0.1"]))
+    assert result == {"synced": 0, "error": "bolt down"}
+
+
+def test_graph_refresh_passes_only_assessed_assets(monkeypatch):
+    import asyncio
+
+    from app.services import graph_service, netbrain_service
+
+    calls = []
+    monkeypatch.setattr(graph_service, "sync_organization_background",
+                        lambda org_id, asset_values: calls.append((org_id, asset_values)) or {"synced": 1})
+    assert asyncio.run(netbrain_service.refresh_graph(3, ["10.0.0.1"])) == {"synced": 1, "error": None}
+    assert asyncio.run(netbrain_service.refresh_graph(3, [])) == {"synced": 0, "error": None}
+    assert calls == [(3, ["10.0.0.1"])]

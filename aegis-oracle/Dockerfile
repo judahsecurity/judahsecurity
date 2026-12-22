@@ -7,7 +7,7 @@ RUN apk add --no-cache git ca-certificates
 # pinned: vulnx@latest moved to needing a newer Go and broke the build once.
 RUN mkdir /tmp/vulnx-build && cd /tmp/vulnx-build \
     && go mod init vulnx-build \
-    && go get github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.1.0 golang.org/x/net@v0.63.0 \
+    && go get github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.1.0 golang.org/x/net@v0.64.0 \
     && go install github.com/projectdiscovery/vulnx/v2/cmd/vulnx \
     && cd / && rm -rf /tmp/vulnx-build
 

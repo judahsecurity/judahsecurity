@@ -197,6 +197,9 @@ def judge_replay(plan: ReplayPlan, status: Optional[int], body: str) -> ReplayRe
     make = lambda verdict, reason: ReplayResult(plan.snapshot_sha256, verdict, reason, status)  # noqa: E731
     if status is None:
         return make("inconclusive", "no response")
+    # An error page can be the proof itself, as in error-based SQL injection.
+    if plan.indicator and status == plan.proof_status and plan.indicator in (body or ""):
+        return make("reproduced", "the proof indicator is present again")
     if status >= 500:
         return make("inconclusive", f"server error {status}; cannot tell fixed from broken")
     if plan.indicator:

@@ -31,10 +31,20 @@ interface Check {
 }
 
 interface BreakPoint {
-  effort: 'config' | 'network' | 'patch';
+  effort: 'config' | 'input' | 'network' | 'patch';
   action: string;
   breaks: string;
   certain: boolean;
+  caveat?: string | null;
+  evidence?: string | null;
+}
+
+interface FixStatus {
+  state: 'available' | 'partial' | 'none' | 'unknown';
+  package?: string | null;
+  versions?: string[];
+  sources?: string[];
+  reason?: string | null;
 }
 
 export interface AnalystViewData {
@@ -42,6 +52,7 @@ export interface AnalystViewData {
   attack_path: { steps: Step[]; blocked: boolean; proven: boolean; from_graph: boolean; note?: string | null };
   checklist: Check[];
   break_points: BreakPoint[];
+  fix?: FixStatus | null;
 }
 
 // Line style says how sure we are of each step.
@@ -61,6 +72,7 @@ const CHIP: Record<Certainty, string> = {
 
 const EFFORT: Record<BreakPoint['effort'], string> = {
   config: 'Config change',
+  input: 'Input validation',
   network: 'Network change',
   patch: 'Patch',
 };
@@ -126,6 +138,15 @@ export function AnalystViewBody({ data }: { data: AnalystViewData }) {
         </div>
       </div>
 
+      {(data.fix?.state === 'none' || data.fix?.state === 'partial') && (
+        <p className="text-sm text-amber-300">
+          {data.fix.state === 'none'
+            ? `No patched release of ${data.fix.package || 'the affected package'} exists yet`
+            : `Some release lines of ${data.fix.package || 'the affected package'} have no patch yet`}
+          {data.fix.sources?.length ? ` (${data.fix.sources.join(', ')})` : ''}.
+        </p>
+      )}
+
       {data.break_points.length > 0 && (
         <div>
           <p className="text-sm font-medium mb-2">
@@ -140,7 +161,9 @@ export function AnalystViewBody({ data }: { data: AnalystViewData }) {
                 <span>
                   {b.action}
                   <span className="block text-xs text-muted-foreground">
-                    {b.breaks}{b.certain ? '' : ' — only if this condition really holds (not verified yet)'}
+                    {b.breaks}
+                    {b.certain ? '' : ` — ${b.caveat || 'only if this condition really holds (not verified yet)'}`}
+                    {b.evidence && <span className="block">{b.evidence}</span>}
                   </span>
                 </span>
               </li>

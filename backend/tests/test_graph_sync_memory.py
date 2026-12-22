@@ -73,12 +73,15 @@ def test_graph_sync_processes_bounded_pages(monkeypatch):
         def add_assets(self, assets):
             self.pages.append([asset.id for asset in assets])
 
-        def finish(self, wiz_endpoints=(), path_steps=(), full=False):
+        def finish(self, wiz_endpoints=(), path_steps=(), full=False, runtime_edges=()):
             self.finished = {"full": full}
+            self.runtime_edges = list(runtime_edges)
 
     monkeypatch.setattr(graph_service, "ConnectivitySync", RecordingConnectivity)
     monkeypatch.setattr(graph_service, "load_wiz_endpoints", lambda db, org_id: [])
     monkeypatch.setattr(graph_service, "load_exposure_path_steps", lambda db, org_id: [])
+    runtime_edge = {"from_asset_id": 1, "to_asset_id": 2, "port": 5432}
+    monkeypatch.setattr(graph_service, "load_runtime_edges", lambda db, org_id: [runtime_edge])
     link_pages = []
     monkeypatch.setattr(graph_service, "sync_app_nodes", lambda session, db, org_id: 0)
     monkeypatch.setattr(graph_service, "sync_asset_links",
@@ -97,6 +100,7 @@ def test_graph_sync_processes_bounded_pages(monkeypatch):
     assert [len(page) for page in connectivity.pages] == [200, 200, 5]
     assert [asset_id for page in connectivity.pages for asset_id in page] == list(range(1, 406))
     assert connectivity.finished == {"full": True}
+    assert connectivity.runtime_edges == [runtime_edge]
     assert [len(page) for page in link_pages] == [200, 200, 5]
     assert db.page_sizes == [200, 200, 200, 200]
     assert db.last_ids == [0, 200, 400, 405]

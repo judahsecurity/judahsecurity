@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/david-core", "crates/david-judah", "crates/david"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace.dependencies]
+anthropic = { version = "0.3", features = ["schemars"] }
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+rand = "0.10"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "gzip"] }
+rustls = "0.23"
+rustls-platform-verifier = "0.7"
+tokio-rustls = "0.26"
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal", "net", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+david-core = { path = "crates/david-core" }
+david-judah = { path = "crates/david-judah" }

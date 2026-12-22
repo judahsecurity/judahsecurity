@@ -5,6 +5,7 @@ from app.models.organization import Organization
 from app.models.netblock import Netblock  # Must be imported BEFORE Asset due to FK reference
 from app.models.business_application import BusinessApplication  # before Asset/Vulnerability (FK)
 from app.models.asset import Asset, AssetType, AssetStatus
+from app.models.emerging_check_run import EmergingCheckRun
 from app.models.sitemap_entry import SitemapEntry, SitemapEvidence
 from app.models.app_graph import AppGraphEdge, AppGraphNode
 from app.models.finding_exception import FindingException, ExceptionType, ExceptionStatus
@@ -70,6 +71,8 @@ from app.models.tenable_integration import TenableVmIntegration
 from app.models.crowdstrike_integration import CrowdStrikeIntegration, CrowdStrikeAssetLink
 from app.models.exposure_evidence import FindingSourceEvidence, ExposurePath, ExposurePathStep
 from app.models.netbrain_integration import NetBrainIntegration
+from app.models.agent_api_key import AgentAPIKey
+from app.models.runtime_host import RuntimeHost
 
 __all__ = [
     "User",
@@ -77,6 +80,7 @@ __all__ = [
     "Organization",
     "Netblock",
     "Asset",
+    "EmergingCheckRun",
     "AssetType",
     "AssetStatus",
     "SitemapEntry",
@@ -161,6 +165,8 @@ __all__ = [
     "ExposurePath",
     "ExposurePathStep",
     "NetBrainIntegration",
+    "AgentAPIKey",
+    "RuntimeHost",
     "ScriptLanguage",
 ]
 
