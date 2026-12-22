@@ -268,6 +268,82 @@ def clear_ollama_reachability_cache() -> None:
     _OLLAMA_REACHABLE_CACHE.clear()
 
 
+# A provider content/safety refusal (OpenAI cyber_policy and friends): another
+# model may well accept the same request, so fail over to it, but the key is
+# fine, so the breaker is not tripped (ARTEX llmpool isContentPolicyRefusal).
+_REFUSAL_MARKERS = ("cyber_policy", "content_policy_violation", "invalid_prompt",
+                    "content_filter", "content management policy", "responsibleaipolicyviolation")
+# Ordinary rate limits that some providers word as "quota exceeded"
+# (Google quota metrics, RPM/TPM). They recover with time: fail over softly and
+# never count them as exhausted credit (ARTEX llmpolicy transientQuotaLimit).
+_TRANSIENT_QUOTA = re.compile(
+    r"(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|"
+    r"(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|"
+    r"tokens?[_\s-]*per[_\s-]*(?:minute|second)|"
+    r"generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second))", re.I)
+_TRANSIENT_NAMES = ("apiconnectionerror", "apitimeouterror", "connecterror", "readtimeout",
+                    "connecttimeout", "remoteprotocolerror", "internalservererror",
+                    "overloadederror", "serviceunavailableerror", "ratelimiterror")
+
+
+def _error_text(exc: BaseException) -> str:
+    parts = [str(exc), type(exc).__name__]
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None:
+        parts.extend([str(cause), type(cause).__name__])
+    for attr in ("message", "body", "response"):
+        val = getattr(exc, attr, None)
+        if val is not None:
+            parts.append(str(val))
+    for arg in getattr(exc, "args", ()) or ():
+        parts.append(str(arg))
+    return " ".join(parts).lower()
+
+
+def _status_of(exc: BaseException) -> Optional[int]:
+    for obj in (exc, getattr(exc, "response", None), getattr(exc, "__cause__", None)):
+        if obj is None:
+            continue
+        status = getattr(obj, "status_code", None) or getattr(obj, "status", None)
+        if isinstance(status, int):
+            return status
+    return None
+
+
+def is_content_policy_refusal(exc: BaseException) -> bool:
+    text = _error_text(exc)
+    return any(marker in text for marker in _REFUSAL_MARKERS)
+
+
+def is_transient_llm_error(exc: BaseException) -> bool:
+    """Rate limit, overload, 5xx or a transport failure: worth another
+    provider now, but not a reason to bench this one."""
+    status = _status_of(exc)
+    if status in (408, 409, 429) or (isinstance(status, int) and status >= 500):
+        return True
+    name = type(exc).__name__.lower()
+    cause = getattr(exc, "__cause__", None)
+    names = name + " " + (type(cause).__name__.lower() if cause is not None else "")
+    if any(n in names for n in _TRANSIENT_NAMES):
+        return True
+    text = _error_text(exc)
+    return bool(_TRANSIENT_QUOTA.search(text)) or "overloaded" in text
+
+
+def classify_llm_failure(exc: BaseException) -> str:
+    """"hard": credit/quota/auth, fail over and trip the breaker; "soft":
+    refusal or transient, fail over without tripping it; "raise": anything
+    else (a malformed request fails the same way everywhere)."""
+    if is_content_policy_refusal(exc):
+        return "soft"
+    # Before the transient check: real out-of-quota often arrives as HTTP 429.
+    if is_llm_credit_or_quota_error(exc):
+        return "hard"
+    if is_transient_llm_error(exc):
+        return "soft"
+    return "raise"
+
+
 def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     """True when a provider rejected the call for billing / quota / bad API key.
 
@@ -287,7 +363,13 @@ def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     for arg in getattr(exc, "args", ()) or ():
         parts.append(str(arg))
     haystack = " ".join(parts).lower()
-    if any(marker in haystack for marker in _CREDIT_QUOTA_MARKERS):
+    # "Quota exceeded" for requests per minute is a rate limit, not credit.
+    rate_limited = bool(_TRANSIENT_QUOTA.search(haystack))
+    if any(marker in haystack for marker in _CREDIT_QUOTA_MARKERS) and not (
+            rate_limited and not any(m in haystack for m in (
+                "credit balance", "insufficient_quota", "billing", "payment required",
+                "out of credits", "no credits", "invalid api key", "invalid_api_key",
+                "authentication_error", "invalid x-api-key", "incorrect api key"))):
         return True
     # HTTP 402 Payment Required, 401 Unauthorized (invalid key)
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
@@ -919,9 +1001,11 @@ class ResilientFallbackChatModel(BaseChatModel):
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    kind = classify_llm_failure(exc)
+                    if kind == "raise":
                         raise
-                    _PROVIDER_BREAKERS.trip(keys[i])
+                    if kind == "hard":
+                        _PROVIDER_BREAKERS.trip(keys[i])
                     # Last pre-built option failed — try lazy Ollama once.
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
@@ -973,9 +1057,11 @@ class ResilientFallbackChatModel(BaseChatModel):
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    kind = classify_llm_failure(exc)
+                    if kind == "raise":
                         raise
-                    _PROVIDER_BREAKERS.trip(keys[i])
+                    if kind == "hard":
+                        _PROVIDER_BREAKERS.trip(keys[i])
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
                             attempted_lazy = True
@@ -1050,9 +1136,11 @@ class ResilientFallbackChatModel(BaseChatModel):
         Returns "next" (try the next member), "restart" (Ollama was attached
         lazily; rebuild the order) or "raise".
         """
-        if not is_llm_credit_or_quota_error(exc):
+        kind = classify_llm_failure(exc)
+        if kind == "raise":
             return "raise"
-        _PROVIDER_BREAKERS.trip(keys[index])
+        if kind == "hard":
+            _PROVIDER_BREAKERS.trip(keys[index])
         if pos >= len(order) - 1:
             if not attempted_lazy:
                 self._ensure_lazy_ollama()
