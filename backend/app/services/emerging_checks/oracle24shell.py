@@ -141,8 +141,10 @@ def assess_asset(asset: Asset, *, reported_release: str | None = None,
         if found:
             observations.append(found)
 
-    release = reported_release or next((s.service_version for s in asset.port_services or []
-                                        if s.service_version and "oracle" in ((s.service_product or "") + (s.service_name or "")).lower()), None)
+    fingerprint_release = next((s.service_version for s in asset.port_services or []
+                                if s.service_version and "oracle" in ((s.service_product or "") + (s.service_name or "")).lower()), None)
+    release = reported_release or fingerprint_release
+    release_source = "owner_reported" if reported_release else "service_fingerprint" if fingerprint_release else "unknown"
     release_status = release_assessment(release)
     status = "potential_exposure" if observations else "inconclusive"
     reason = ("Oracle XDB's pre-authentication HTTP surface responded to a benign GET. "
@@ -151,7 +153,8 @@ def assess_asset(asset: Asset, *, reported_release: str | None = None,
     return {
         "status": status, "reason": reason, "observations": observations,
         "ports_checked": [{"kind": kind, "port": port} for kind, port, _ in candidates],
-        "release": release, "release_assessment": release_status,
+        "release": release, "release_source": release_source,
+        "release_assessment": release_status,
         "patch_evidence_reported": (patch_evidence or "").strip() or None,
         "evidence_level": "reachable_surface" if observations else "no_confirmed_surface",
     }

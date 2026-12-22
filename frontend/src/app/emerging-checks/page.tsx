@@ -12,16 +12,19 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/store/auth';
 
 type Asset = { id: number; value: string; name: string };
 type Observation = { vector: string; host: string; port: number; service_name?: string; http_status: number; server: string };
 type CheckRun = { id: number; asset_id: number; cve_id: string; status: string; created_at: string; result: {
   reason: string; observations: Observation[]; ports_checked: { kind: string; port: number }[];
-  release: string | null; release_assessment: string; patch_evidence_reported: string | null;
+  release: string | null; release_source: string; release_assessment: string; patch_evidence_reported: string | null;
 } };
 
 export default function EmergingChecksPage() {
   const { toast } = useToast();
+  const user = useAuth(state => state.user);
+  const canRun = Boolean(user?.is_superuser || user?.role === 'analyst' || user?.role === 'admin');
   const [orgs, setOrgs] = useState<{ id: number; name: string }[]>([]);
   const [orgId, setOrgId] = useState<number | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -82,14 +85,15 @@ export default function EmergingChecksPage() {
           <div className="space-y-2"><Label>Reported Oracle release (optional)</Label><Input value={release} onChange={e => setRelease(e.target.value)} placeholder="e.g. 19.32 or 23.26.4" /></div>
         </div>
         <div className="space-y-2"><Label>Owner supplied patch evidence (optional)</Label><Textarea value={patchEvidence} onChange={e => setPatchEvidence(e.target.value)} maxLength={2000} placeholder="Patch ID, SQL patch registry result, or change record" /></div>
-        <Button disabled={!assetId || running} onClick={runCheck}>{running ? 'Checking…' : 'Run safe check'}</Button>
+        <Button disabled={!canRun || !assetId || running} onClick={runCheck}>{running ? 'Checking…' : 'Run safe check'}</Button>
+        {!canRun && <p className="text-xs text-muted-foreground">An analyst role is required to run a check.</p>}
       </CardContent></Card>
       <Card><CardHeader><CardTitle>Recent assessments</CardTitle></CardHeader><CardContent className="space-y-4">
         {runs.length === 0 && <p className="text-sm text-muted-foreground">No checks run for this organization.</p>}
         {runs.map(run => <div key={run.id} className="rounded border border-border p-4 space-y-2 text-sm">
-          <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{run.status === 'potential_exposure' ? 'Potential exposure' : 'Inconclusive'}</Badge><span>Asset #{run.asset_id}</span><span className="text-muted-foreground">{new Date(run.created_at).toLocaleString()}</span></div>
+          <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{run.status === 'potential_exposure' ? 'XDB reachable · patch unverified' : 'Inconclusive'}</Badge><span>Asset #{run.asset_id}</span><span className="text-muted-foreground">{new Date(run.created_at).toLocaleString()}</span></div>
           <p>{run.result.reason}</p>
-          <p className="text-muted-foreground">Ports checked: {run.result.ports_checked.map(p => `${p.port}/${p.kind}`).join(', ') || 'none'}. Reported release: {run.result.release || 'unknown'} ({run.result.release_assessment}).</p>
+          <p className="text-muted-foreground">Ports checked: {run.result.ports_checked.map(p => `${p.port}/${p.kind}`).join(', ') || 'none'}. Release: {run.result.release || 'unknown'} ({run.result.release_source || 'unknown'}; {run.result.release_assessment}).</p>
           {run.result.observations.map((o, i) => <p key={i}>XDB response: {o.host}:{o.port} via {o.vector}{o.service_name ? ` (${o.service_name})` : ''}; HTTP {o.http_status}; {o.server}</p>)}
           {run.result.patch_evidence_reported && <p>Owner supplied patch evidence: {run.result.patch_evidence_reported}</p>}
         </div>)}

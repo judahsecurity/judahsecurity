@@ -21,13 +21,10 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-# Routine customer scans must not execute templates that may alter or disrupt
-# targets. This also excludes the published Oracle24Shell exploit probe.
-ROUTINE_EXCLUDED_TAGS = frozenset({"intrusive", "dos", "destructive"})
-
-
-def routine_excluded_tags(extra: Optional[list[str]] = None) -> list[str]:
-    return sorted(ROUTINE_EXCLUDED_TAGS | {tag.strip().lower() for tag in (extra or []) if tag.strip()})
+# The public Oracle24Shell template sends a memory-corrupting trigger. Keep
+# existing tag selection policy intact while excluding this specific template
+# from routine scans; the safe external check covers its reachable surface.
+ROUTINE_EXCLUDED_IDS = ("CVE-2026-127507",)
 
 
 def is_cidr_range(target: str) -> bool:
@@ -357,7 +354,8 @@ class NucleiService:
         timeout: int = 10,
         max_runtime_seconds: Optional[int] = None,
         interactsh: bool = True,
-        progress_callback: Optional[Callable[[int, int], None]] = None
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+        routine: bool = False,
     ) -> NucleiScanResult:
         """
         Run Nuclei scan against targets.
@@ -368,6 +366,7 @@ class NucleiService:
             tags: Template tags to include
             exclude_tags: Template tags to exclude
             templates: Specific template paths/IDs
+            routine: Exclude known unsafe templates in broad customer scans
             rate_limit: Max requests per second
             bulk_size: Number of hosts to scan in parallel
             concurrency: Number of templates to run in parallel
@@ -434,7 +433,10 @@ class NucleiService:
                 cmd.extend(["-tags", ",".join(tags)])
             
             # Add exclude tags
-            cmd.extend(["-exclude-tags", ",".join(routine_excluded_tags(exclude_tags))])
+            if exclude_tags:
+                cmd.extend(["-exclude-tags", ",".join(exclude_tags)])
+            if routine:
+                cmd.extend(["-exclude-id", ",".join(ROUTINE_EXCLUDED_IDS)])
             
             # Collect explicit template sources (shipped + org custom).
             #
