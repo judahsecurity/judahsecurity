@@ -50,6 +50,7 @@ from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
 from app.api.routes import ingestion as ingestion_router
 from app.api.routes import runtime as runtime_router
+from app.api.routes import code_reachability as code_reachability_router
 from app.api.routes import graph as graph_router
 from app.api.routes import reports as reports_router
 from app.api.routes import pentest as pentest_router
@@ -226,6 +227,7 @@ app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
 app.include_router(ingestion_router.router, prefix=settings.API_PREFIX)
 app.include_router(runtime_router.router, prefix=settings.API_PREFIX)
+app.include_router(code_reachability_router.router, prefix=settings.API_PREFIX)
 app.include_router(recon_router.router, prefix=settings.API_PREFIX)
 app.include_router(graph_router.router, prefix=settings.API_PREFIX)
 app.include_router(reports_router.router, prefix=settings.API_PREFIX)
