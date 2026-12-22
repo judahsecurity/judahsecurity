@@ -1,0 +1,705 @@
+//! Stopping repeated work.
+//!
+//! Three rules, each decided by code rather than by the model:
+//!
+//! 1. **No duplicate intents in flight.** A new intent is refused while an
+//!    equivalent one is queued or running. Equivalence is a fingerprint (the
+//!    vulnerability class, host, endpoint with ids collapsed, and parameter)
+//!    when the intent names those; otherwise a strict title-similarity check
+//!    on the same host.
+//! 2. **Dead ends stay dead.** A worker records what it disproved. The record
+//!    must be specific enough to fingerprint and must cite real responses
+//!    from that host, so an untested or overbroad "nothing here" is refused.
+//!    An intent matching a dead end is refused unless it gives a reason and
+//!    new evidence the dead end did not cite.
+//! 3. **One state-changing worker per host.** The first non-read request an
+//!    intent makes to a host takes that host's lease until the intent ends.
+//!
+//! A fingerprint is computed only when the class, host and endpoint are all
+//! known. When any is unclear it is `None`, so nothing is ever matched by
+//! guesswork.
+
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::graph::NodeId;
+
+// ---------- normalization ----------
+
+/// Known vulnerability classes and the words that name them. The first entry
+/// of each row is the canonical name.
+const CLASSES: &[&[&str]] = &[
+    &[
+        "sqli",
+        "sql injection",
+        "sql-injection",
+        "sqlinjection",
+        "sql",
+    ],
+    &["nosqli", "nosql injection", "nosql"],
+    &[
+        "xss",
+        "cross-site scripting",
+        "cross site scripting",
+        "reflected xss",
+        "stored xss",
+        "dom xss",
+    ],
+    &[
+        "idor",
+        "bola",
+        "insecure direct object reference",
+        "broken object level authorization",
+        "object reference",
+    ],
+    &[
+        "ssrf",
+        "server-side request forgery",
+        "server side request forgery",
+    ],
+    &[
+        "lfi",
+        "local file inclusion",
+        "path traversal",
+        "directory traversal",
+        "file inclusion",
+    ],
+    &[
+        "rce",
+        "remote code execution",
+        "command injection",
+        "os command injection",
+        "code execution",
+    ],
+    &[
+        "ssti",
+        "server-side template injection",
+        "template injection",
+    ],
+    &["xxe", "xml external entity"],
+    &["open-redirect", "open redirect", "unvalidated redirect"],
+    &[
+        "csrf",
+        "cross-site request forgery",
+        "cross site request forgery",
+    ],
+    &[
+        "auth-bypass",
+        "authentication bypass",
+        "auth bypass",
+        "login bypass",
+        "broken authentication",
+    ],
+    &[
+        "access-control",
+        "broken access control",
+        "privilege escalation",
+        "authorization bypass",
+        "bfla",
+    ],
+    &["jwt", "json web token", "jwt alg"],
+    &["cors", "cors misconfiguration"],
+    &["race", "race condition", "toctou"],
+    &["deserialization", "insecure deserialization"],
+    &["file-upload", "file upload", "unrestricted upload"],
+    &[
+        "info-disclosure",
+        "information disclosure",
+        "info disclosure",
+        "sensitive data exposure",
+        "stack trace",
+    ],
+    &["misconfig", "misconfiguration", "security misconfiguration"],
+    &["graphql", "graphql introspection"],
+    &[
+        "smuggling",
+        "request smuggling",
+        "http request smuggling",
+        "desync",
+    ],
+    &["cache-poisoning", "cache poisoning", "web cache poisoning"],
+    &["prototype-pollution", "prototype pollution"],
+];
+
+/// Canonical class for an explicit class name, such as `"SQL Injection"` -> `sqli`.
+/// Unknown names are kept, lowercased and hyphenated, so a class the table
+/// does not know still matches itself.
+pub fn normalize_class(raw: &str) -> Option<String> {
+    let r = raw.trim().to_ascii_lowercase().replace('_', "-");
+    if r.is_empty() {
+        return None;
+    }
+    for row in CLASSES {
+        if row
+            .iter()
+            .any(|alias| r == *alias || r.replace('-', " ") == *alias)
+        {
+            return Some(row[0].to_string());
+        }
+    }
+    Some(r.split_whitespace().collect::<Vec<_>>().join("-"))
+}
+
+/// Class named in free text, such as a title. Only returns a class when
+/// exactly one known class is named, so a title mentioning two never guesses.
+pub fn infer_class(text: &str) -> Option<String> {
+    let t = format!(
+        " {} ",
+        text.to_ascii_lowercase()
+            .replace(['-', '_', '/', ',', '(', ')', ':'], " ")
+    );
+    let mut found: BTreeSet<&str> = BTreeSet::new();
+    for row in CLASSES {
+        for alias in row.iter().skip(1).chain(std::iter::once(&row[0])) {
+            let a = alias.replace('-', " ");
+            // Bare "sql" alone is too loose to infer from prose.
+            if a == "sql" {
+                continue;
+            }
+            if t.contains(&format!(" {a} ")) {
+                found.insert(row[0]);
+            }
+        }
+    }
+    if found.len() == 1 {
+        found.into_iter().next().map(str::to_string)
+    } else {
+        None
+    }
+}
+
+fn is_id_segment(seg: &str) -> bool {
+    if seg.is_empty() {
+        return false;
+    }
+    let all_digits = seg.chars().all(|c| c.is_ascii_digit());
+    let uuid = seg.len() == 36 && seg.chars().filter(|c| *c == '-').count() == 4;
+    let long_hex = seg.len() >= 12 && seg.chars().all(|c| c.is_ascii_hexdigit());
+    all_digits || uuid || long_hex
+}
+
+/// Path with the query and fragment dropped, ids collapsed to `{id}`, lowercase,
+/// no trailing slash. Accepts a full URL or a path.
+pub fn normalize_endpoint(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.split_once("://").map(|x| x.1) {
+        s = rest.find('/').map(|i| &rest[i..]).unwrap_or("/");
+    }
+    let s = s.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<String> = s
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            if is_id_segment(p) {
+                "{id}".to_string()
+            } else {
+                p.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    Some(format!("/{}", segs.join("/")))
+}
+
+/// What an intent or dead end is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub class: Option<String>,
+    pub host: Option<String>,
+    pub endpoint: Option<String>,
+    pub parameter: Option<String>,
+}
+
+impl Target {
+    /// Builds a target from explicit fields, inferring the class from `title`
+    /// only when no class is given.
+    pub fn new(
+        class: Option<&str>,
+        host: Option<&str>,
+        endpoint: Option<&str>,
+        parameter: Option<&str>,
+        title: &str,
+    ) -> Self {
+        let class = class
+            .and_then(normalize_class)
+            .or_else(|| infer_class(title));
+        Self {
+            class,
+            host: host
+                .map(crate::scope::normalize_host)
+                .filter(|h| !h.is_empty()),
+            endpoint: endpoint.and_then(normalize_endpoint),
+            parameter: parameter
+                .map(|p| p.trim().to_ascii_lowercase())
+                .filter(|p| !p.is_empty()),
+        }
+    }
+
+    /// `class|host|endpoint|parameter`, or `None` unless class, host and
+    /// endpoint are all known.
+    pub fn fingerprint(&self) -> Option<String> {
+        Some(format!(
+            "{}|{}|{}|{}",
+            self.class.as_ref()?,
+            self.host.as_ref()?,
+            self.endpoint.as_ref()?,
+            self.parameter.as_deref().unwrap_or("")
+        ))
+    }
+}
+
+// ---------- title similarity ----------
+
+const STOPWORDS: &[&str] = &[
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "into",
+    "via",
+    "test",
+    "tests",
+    "testing",
+    "check",
+    "checks",
+    "try",
+    "probe",
+    "look",
+    "see",
+    "whether",
+    "any",
+    "all",
+    "its",
+    "this",
+    "that",
+    "using",
+    "against",
+    "parameter",
+    "param",
+    "endpoint",
+    "on",
+    "of",
+    "in",
+    "to",
+    "a",
+    "an",
+];
+
+fn tokens(title: &str) -> BTreeSet<String> {
+    title
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            if is_id_segment(w) {
+                "#".to_string()
+            } else {
+                w.to_string()
+            }
+        })
+        .filter(|w| w.len() >= 2 && !STOPWORDS.contains(&w.as_str()))
+        .collect()
+}
+
+/// Jaccard similarity of two titles' content words.
+pub fn title_similarity(a: &str, b: &str) -> f64 {
+    let (ta, tb) = (tokens(a), tokens(b));
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    inter / union
+}
+
+/// Titles at or above this similarity on the same host are the same intent.
+pub const SIMILAR_TITLE: f64 = 0.8;
+
+/// Whether two intents are the same work. Fingerprints decide when both have
+/// one; otherwise near-identical titles on the same host.
+pub fn same_work(a: &Target, a_title: &str, b: &Target, b_title: &str) -> bool {
+    match (a.fingerprint(), b.fingerprint()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.host == b.host && title_similarity(a_title, b_title) >= SIMILAR_TITLE,
+    }
+}
+
+// ---------- dead ends ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeadEnd {
+    pub id: usize,
+    pub target: Target,
+    pub fingerprint: String,
+    /// What was disproved, in the worker's words.
+    pub claim: String,
+    pub reason: String,
+    /// Request ids that show the testing happened.
+    pub evidence: Vec<String>,
+    pub intent: NodeId,
+    /// Set when an intent was let through with new evidence.
+    pub reopened_by: Option<NodeId>,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DeadEnds {
+    pub items: Vec<DeadEnd>,
+}
+
+/// Why a dead end was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeadEndError {
+    TooBroad(String),
+    NoEvidence(String),
+}
+
+impl std::fmt::Display for DeadEndError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeadEndError::TooBroad(m) | DeadEndError::NoEvidence(m) => f.write_str(m),
+        }
+    }
+}
+
+impl DeadEnds {
+    /// Records a dead end. `evidence_ok` says whether each cited request
+    /// exists, got a response, and went to the dead end's host.
+    pub fn record(
+        &mut self,
+        target: Target,
+        claim: &str,
+        reason: &str,
+        evidence: Vec<String>,
+        intent: NodeId,
+        evidence_ok: impl Fn(&str, &str) -> bool,
+    ) -> Result<&DeadEnd, DeadEndError> {
+        let Some(fingerprint) = target.fingerprint() else {
+            let mut missing = Vec::new();
+            if target.class.is_none() {
+                missing.push("the vulnerability class");
+            }
+            if target.host.is_none() {
+                missing.push("the host");
+            }
+            if target.endpoint.is_none() {
+                missing.push("the endpoint");
+            }
+            return Err(DeadEndError::TooBroad(format!(
+                "a dead end must name {}; a claim that broad cannot close anything",
+                missing.join(" and ")
+            )));
+        };
+        let host = target.host.clone().unwrap_or_default();
+        if evidence.is_empty() {
+            return Err(DeadEndError::NoEvidence(
+                "cite the request ids that tested this; untested is not disproved".into(),
+            ));
+        }
+        if let Some(bad) = evidence.iter().find(|id| !evidence_ok(id, &host)) {
+            return Err(DeadEndError::NoEvidence(format!(
+                "request {bad} does not exist, got no response, or did not go to {host}"
+            )));
+        }
+        let id = self.items.len() + 1;
+        self.items.push(DeadEnd {
+            id,
+            target,
+            fingerprint,
+            claim: claim.trim().to_string(),
+            reason: reason.trim().to_string(),
+            evidence,
+            intent,
+            reopened_by: None,
+            at: Utc::now(),
+        });
+        Ok(self.items.last().expect("just pushed"))
+    }
+
+    /// The live (not reopened) dead end matching `target`, if any.
+    pub fn matching(&self, target: &Target) -> Option<&DeadEnd> {
+        let fp = target.fingerprint()?;
+        self.items
+            .iter()
+            .rev()
+            .find(|d| d.reopened_by.is_none() && d.fingerprint == fp)
+    }
+
+    /// Decides whether an intent may reopen a dead end. `new_evidence` must
+    /// hold at least one id that exists (`exists`) and that the dead end did
+    /// not already cite.
+    pub fn check_reopen(
+        dead: &DeadEnd,
+        reopen_reason: Option<&str>,
+        new_evidence: &[String],
+        exists: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let reason_ok = reopen_reason.is_some_and(|r| r.trim().len() >= 10);
+        let fresh: Vec<&String> = new_evidence
+            .iter()
+            .filter(|e| !dead.evidence.contains(e) && exists(e))
+            .collect();
+        if reason_ok && !fresh.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "this repeats dead end d{} ({}), disproved by {}: {}. To reopen it, give \
+             reopen_reason and new_evidence: request or fact ids that it did not cite",
+            dead.id,
+            dead.fingerprint,
+            dead.evidence.join(", "),
+            dead.claim
+        ))
+    }
+
+    pub fn mark_reopened(&mut self, dead_id: usize, by: NodeId) {
+        if let Some(d) = self.items.iter_mut().find(|d| d.id == dead_id) {
+            d.reopened_by = Some(by);
+        }
+    }
+
+    pub fn live(&self) -> impl Iterator<Item = &DeadEnd> {
+        self.items.iter().filter(|d| d.reopened_by.is_none())
+    }
+}
+
+// ---------- mutation leases ----------
+
+/// Which intent may change state on each host.
+#[derive(Debug, Default)]
+pub struct MutationLeases {
+    holders: HashMap<String, NodeId>,
+}
+
+impl MutationLeases {
+    /// Takes the host's lease for `intent`, or returns the current holder.
+    /// Re-entrant: an intent that holds the lease gets it again.
+    pub fn try_acquire(&mut self, host: &str, intent: NodeId) -> Result<(), NodeId> {
+        let host = crate::scope::normalize_host(host);
+        match self.holders.get(&host) {
+            Some(&h) if h != intent => Err(h),
+            _ => {
+                self.holders.insert(host, intent);
+                Ok(())
+            }
+        }
+    }
+
+    /// Releases every lease `intent` holds. Returns whether it held any.
+    pub fn release_all(&mut self, intent: NodeId) -> bool {
+        let before = self.holders.len();
+        self.holders.retain(|_, h| *h != intent);
+        self.holders.len() != before
+    }
+
+    pub fn holder(&self, host: &str) -> Option<NodeId> {
+        self.holders
+            .get(&crate::scope::normalize_host(host))
+            .copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classes_normalize() {
+        assert_eq!(normalize_class("SQL Injection").as_deref(), Some("sqli"));
+        assert_eq!(normalize_class("sqli").as_deref(), Some("sqli"));
+        assert_eq!(normalize_class("Path Traversal").as_deref(), Some("lfi"));
+        assert_eq!(normalize_class("BOLA").as_deref(), Some("idor"));
+        assert_eq!(
+            normalize_class("weird thing").as_deref(),
+            Some("weird-thing")
+        );
+        assert_eq!(normalize_class("  "), None);
+    }
+
+    #[test]
+    fn class_inferred_only_when_unambiguous() {
+        assert_eq!(
+            infer_class("Test id for SQL injection").as_deref(),
+            Some("sqli")
+        );
+        assert_eq!(
+            infer_class("Check /api/orders for IDOR").as_deref(),
+            Some("idor")
+        );
+        assert_eq!(infer_class("SQL injection or XSS in search"), None);
+        assert_eq!(infer_class("Map the login flow"), None);
+        assert_eq!(infer_class("Run a sql query audit"), None);
+    }
+
+    #[test]
+    fn endpoints_collapse_ids() {
+        assert_eq!(
+            normalize_endpoint("https://app.example.com/API/orders/1234/items?x=1").as_deref(),
+            Some("/api/orders/{id}/items")
+        );
+        assert_eq!(
+            normalize_endpoint("/users/3f2a9c1e-1b2c-4d5e-8f90-123456789abc/").as_deref(),
+            Some("/users/{id}")
+        );
+        assert_eq!(normalize_endpoint("https://x.com").as_deref(), Some("/"));
+        assert_eq!(normalize_endpoint(""), None);
+    }
+
+    #[test]
+    fn fingerprint_needs_class_host_endpoint() {
+        let t = Target::new(
+            Some("sqli"),
+            Some("App.Example.com"),
+            Some("/item?id=1"),
+            Some("ID"),
+            "",
+        );
+        assert_eq!(
+            t.fingerprint().as_deref(),
+            Some("sqli|app.example.com|/item|id")
+        );
+        let no_endpoint = Target::new(Some("sqli"), Some("a.com"), None, None, "");
+        assert_eq!(no_endpoint.fingerprint(), None);
+        let inferred = Target::new(
+            None,
+            Some("a.com"),
+            Some("/x"),
+            None,
+            "Test x for SQL injection",
+        );
+        assert_eq!(inferred.fingerprint().as_deref(), Some("sqli|a.com|/x|"));
+    }
+
+    #[test]
+    fn same_work_by_fingerprint_or_title() {
+        let a = Target::new(Some("sqli"), Some("a.com"), Some("/item/1"), Some("id"), "");
+        let b = Target::new(
+            Some("SQL injection"),
+            Some("A.com"),
+            Some("/item/2"),
+            Some("id"),
+            "",
+        );
+        let other_param = Target::new(
+            Some("sqli"),
+            Some("a.com"),
+            Some("/item/1"),
+            Some("name"),
+            "",
+        );
+        assert!(same_work(&a, "x", &b, "y"));
+        assert!(!same_work(&a, "x", &other_param, "x"));
+
+        let h = Target::new(None, Some("a.com"), None, None, "");
+        let h2 = Target::new(None, Some("b.com"), None, None, "");
+        assert!(same_work(
+            &h,
+            "Map the login flow on the app",
+            &h,
+            "map the LOGIN flow of the app"
+        ));
+        assert!(!same_work(
+            &h,
+            "Map the login flow",
+            &h,
+            "Map the password reset flow"
+        ));
+        assert!(!same_work(
+            &h,
+            "Map the login flow",
+            &h2,
+            "Map the login flow"
+        ));
+    }
+
+    #[test]
+    fn dead_end_requires_specific_claim_and_real_evidence() {
+        let mut d = DeadEnds::default();
+        let ok = |id: &str, host: &str| id == "r1" && host == "a.com";
+        let broad = Target::new(Some("sqli"), Some("a.com"), None, None, "");
+        assert!(matches!(
+            d.record(broad, "no sqli", "", vec!["r1".into()], 1, ok),
+            Err(DeadEndError::TooBroad(_))
+        ));
+        let t = Target::new(Some("sqli"), Some("a.com"), Some("/item"), Some("id"), "");
+        assert!(matches!(
+            d.record(t.clone(), "no sqli", "", vec![], 1, ok),
+            Err(DeadEndError::NoEvidence(_))
+        ));
+        assert!(matches!(
+            d.record(t.clone(), "no sqli", "", vec!["r9".into()], 1, ok),
+            Err(DeadEndError::NoEvidence(_))
+        ));
+        let de = d
+            .record(
+                t.clone(),
+                "no sqli in id",
+                "parameterized",
+                vec!["r1".into()],
+                1,
+                ok,
+            )
+            .unwrap();
+        assert_eq!(de.id, 1);
+        assert!(d.matching(&t).is_some());
+    }
+
+    #[test]
+    fn reopen_needs_reason_and_fresh_evidence() {
+        let mut d = DeadEnds::default();
+        let t = Target::new(Some("sqli"), Some("a.com"), Some("/item"), None, "");
+        d.record(t.clone(), "no sqli", "", vec!["r1".into()], 1, |_, _| true)
+            .unwrap();
+        let dead = d.matching(&t).unwrap().clone();
+        let exists = |id: &str| matches!(id, "r1" | "r5" | "n7");
+        assert!(DeadEnds::check_reopen(&dead, None, &["r5".into()], exists).is_err());
+        assert!(
+            DeadEnds::check_reopen(
+                &dead,
+                Some("found a second-order sink"),
+                &["r1".into()],
+                exists
+            )
+            .is_err()
+        );
+        assert!(
+            DeadEnds::check_reopen(
+                &dead,
+                Some("found a second-order sink"),
+                &["r99".into()],
+                exists
+            )
+            .is_err()
+        );
+        assert!(
+            DeadEnds::check_reopen(
+                &dead,
+                Some("found a second-order sink"),
+                &["n7".into()],
+                exists
+            )
+            .is_ok()
+        );
+        d.mark_reopened(dead.id, 9);
+        assert!(d.matching(&t).is_none());
+        assert_eq!(d.live().count(), 0);
+    }
+
+    #[test]
+    fn leases() {
+        let mut l = MutationLeases::default();
+        assert_eq!(l.try_acquire("A.com", 1), Ok(()));
+        assert_eq!(l.try_acquire("a.com", 1), Ok(()), "re-entrant");
+        assert_eq!(l.try_acquire("a.com", 2), Err(1));
+        assert_eq!(l.try_acquire("b.com", 2), Ok(()));
+        assert_eq!(l.holder("a.com"), Some(1));
+        assert!(l.release_all(1));
+        assert!(!l.release_all(1));
+        assert_eq!(l.try_acquire("a.com", 2), Ok(()));
+    }
+}

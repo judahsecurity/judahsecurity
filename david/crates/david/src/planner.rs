@@ -7,7 +7,7 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam,
 };
 use anyhow::{Result, bail};
-use david_core::{IntentStatus, NodeKind};
+use david_core::{DeadEnds, IntentStatus, NodeKind, Target};
 
 use crate::run::Run;
 use crate::tools::*;
@@ -130,6 +130,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
 fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let host = match i
         .host
+        .as_deref()
         .map(|h| h.trim().to_ascii_lowercase())
         .filter(|h| !h.is_empty())
     {
@@ -139,6 +140,14 @@ fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         }
         None => None,
     };
+    let target = Target::new(
+        i.vuln_class.as_deref(),
+        host.as_deref(),
+        i.endpoint.as_deref(),
+        i.parameter.as_deref(),
+        &i.title,
+    );
+
     let mut g = run.graph.lock().expect("graph poisoned");
     let from = g
         .node(i.from_node)
@@ -149,11 +158,52 @@ fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
             i.from_node
         ));
     }
+
+    if let Some(dup) = g.in_flight_duplicate(&target, &i.title) {
+        let status = g
+            .node(dup)
+            .and_then(|n| n.status)
+            .map(|s| format!("{s:?}").to_lowercase())
+            .unwrap_or_default();
+        return Err(format!(
+            "not queued: intent n{dup} ({status}) already does this work"
+        ));
+    }
+
+    let mut reopened = None;
+    if let Some(dead) = g.dead_ends.matching(&target).cloned() {
+        let exists = |id: &str| evidence_exists(run, &g, id);
+        DeadEnds::check_reopen(&dead, i.reopen_reason.as_deref(), &i.new_evidence, exists)
+            .map_err(|e| format!("not queued: {e}"))?;
+        reopened = Some(dead.id);
+    }
+
     let id = g
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
+    g.set_target(id, target);
+    let note = match reopened {
+        Some(d) => {
+            g.dead_ends.mark_reopened(d, id);
+            format!(" (reopens dead end d{d})")
+        }
+        None => String::new(),
+    };
     drop(g);
     run.intent_ready.notify_one();
-    tracing::info!(intent = id, "dispatched: {}", i.title);
-    Ok(format!("queued intent n{id}"))
+    tracing::info!(intent = id, "dispatched: {}{note}", i.title);
+    Ok(format!("queued intent n{id}{note}"))
+}
+
+/// Whether `id` names evidence that exists: a request with a response (`r12`)
+/// or a fact or finding node (`n7`).
+fn evidence_exists(run: &Run, g: &david_core::ExplorationGraph, id: &str) -> bool {
+    let id = id.trim();
+    if id.starts_with('r') {
+        return run.ledger.get(id).is_some_and(|e| e.status.is_some());
+    }
+    id.strip_prefix('n')
+        .and_then(|n| n.parse::<usize>().ok())
+        .and_then(|n| g.node(n))
+        .is_some_and(|n| matches!(n.kind, NodeKind::Fact | NodeKind::Finding))
 }

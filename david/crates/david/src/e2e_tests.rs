@@ -15,8 +15,8 @@ use anthropic::Client;
 use anthropic::transport::mock::MockHttpClient;
 use anthropic::transport::{AttemptOptions, Body, TransportError, http};
 use david_core::{
-    Boundary, Budget, BudgetLimits, ExplorationGraph, IntentStatus, Scope, TrafficLedger,
-    Verification,
+    Boundary, Budget, BudgetLimits, ExplorationGraph, IntentStatus, MutationLeases, Scope,
+    TrafficLedger, Verification,
 };
 use david_judah::{JudahClient, JudahConfig};
 use serde_json::{Value, json};
@@ -132,11 +132,25 @@ fn reply(body: Value) -> Reply {
 /// time, so each request takes the next reply of its own role, whichever role
 /// asks first.
 fn script(mock: &MockHttpClient, planner: Vec<Reply>, worker: Vec<Reply>) {
-    let total = planner.len() + worker.len();
-    let planner = Arc::new(Mutex::new(VecDeque::from(planner)));
-    let worker = Arc::new(Mutex::new(VecDeque::from(worker)));
+    script_routes(mock, vec![("You are the planner", planner), ("", worker)]);
+}
+
+/// A marker and the replies for requests whose body contains it.
+type Route = (&'static str, Mutex<VecDeque<Reply>>);
+
+/// Like `script`, with one reply queue per route. A request takes the next
+/// reply of the first route whose marker its body contains ("" matches all),
+/// so concurrent workers can be told apart by "Your intent [nN]".
+fn script_routes(mock: &MockHttpClient, routes: Vec<(&'static str, Vec<Reply>)>) {
+    let total: usize = routes.iter().map(|(_, r)| r.len()).sum();
+    let routes: Arc<Vec<Route>> = Arc::new(
+        routes
+            .into_iter()
+            .map(|(m, r)| (m, Mutex::new(VecDeque::from(r))))
+            .collect(),
+    );
     for _ in 0..total {
-        let (planner, worker) = (planner.clone(), worker.clone());
+        let routes = routes.clone();
         mock.push_handler(
             move |req: http::Request<Body>, _: AttemptOptions| async move {
                 let body = req
@@ -144,19 +158,15 @@ fn script(mock: &MockHttpClient, planner: Vec<Reply>, worker: Vec<Reply>) {
                     .as_bytes()
                     .map(|b| String::from_utf8_lossy(b).into_owned())
                     .unwrap_or_default();
-                let next = if body.contains("You are the planner") {
-                    planner
-                        .lock()
-                        .unwrap()
-                        .pop_front()
-                        .expect("planner script ran out")
-                } else {
-                    worker
-                        .lock()
-                        .unwrap()
-                        .pop_front()
-                        .expect("worker script ran out")
-                };
+                let (marker, queue) = routes
+                    .iter()
+                    .find(|(m, _)| body.contains(m))
+                    .expect("no route matches the request");
+                let next = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| panic!("script for {marker:?} ran out"));
                 if let Some(n) = &next.signal {
                     n.notify_one();
                 }
@@ -186,9 +196,22 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    writes: WritePolicy,
     judah_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
+}
+
+impl Setup {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            writes: WritePolicy::Deny,
+            judah_url: None,
+            max_workers: 1,
+            out_dir: std::env::temp_dir(),
+        }
+    }
 }
 
 fn make_run(s: Setup) -> Arc<Run> {
@@ -209,6 +232,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
+        leases: Mutex::new(MutationLeases::default()),
+        lease_released: Notify::new(),
         net: Net::new(scope.clone(), true, Duration::ZERO).unwrap(),
         llm: Llm::from_client(s.client, "claude-opus-5-5"),
         judah: JudahClient::new(JudahConfig {
@@ -218,11 +243,12 @@ fn make_run(s: Setup) -> Arc<Run> {
             sink: None,
         })
         .unwrap(),
-        approver: Approver::new(WritePolicy::Deny),
+        approver: Approver::new(s.writes),
         cfg: RunConfig {
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
+            lease_wait: Duration::from_millis(50),
             planner_effort: effort_from_str("high").unwrap(),
             worker_effort: effort_from_str("medium").unwrap(),
             out_dir: s.out_dir,
@@ -311,6 +337,7 @@ async fn planner_worker_evidence_and_report() {
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
         client: mock.client(),
+        writes: WritePolicy::Deny,
         judah_url: Some(judah_url),
         max_workers: 1,
         out_dir: out_dir.clone(),
@@ -430,6 +457,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
     );
     let run = make_run(Setup {
         client: mock.client(),
+        writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
@@ -493,6 +521,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 2,
         out_dir: std::env::temp_dir(),
@@ -551,6 +580,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
@@ -576,4 +606,336 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
     assert_eq!(g.count_status(IntentStatus::Done), 1);
     assert_eq!(g.count_status(IntentStatus::Skipped), 1);
     assert_eq!(g.count_status(IntentStatus::Queued), 0);
+}
+
+fn real_timer_client(mock: &MockHttpClient) -> Client {
+    Client::builder()
+        .api_key("test-key")
+        .http_client(mock.clone())
+        .build()
+        .unwrap()
+}
+
+async fn run_to_end(run: &Arc<Run>) {
+    tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
+        .await
+        .expect("run did not finish")
+        .unwrap();
+}
+
+/// The planner rewording work that is already queued or running is refused;
+/// the graph keeps one intent.
+#[tokio::test]
+async fn duplicate_in_flight_intent_is_refused() {
+    let mock = MockHttpClient::new();
+    let dedup_decided = Arc::new(Notify::new());
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({
+                    "from_node": 0, "title": "Test id on /item for SQL injection",
+                    "rationale": "", "host": "127.0.0.1",
+                    "vuln_class": "sqli", "endpoint": "/item?id=1", "parameter": "id"
+                }),
+            )),
+            reply(tool_use(
+                "p2",
+                "dispatch_intent",
+                json!({
+                    "from_node": 0, "title": "Check whether item id is injectable",
+                    "rationale": "", "host": "127.0.0.1",
+                    "vuln_class": "SQL Injection", "endpoint": "http://127.0.0.1/Item?id=2", "parameter": "ID"
+                }),
+            )),
+            // Requested after the refusal was decided; releases the worker.
+            Reply {
+                body: end_turn("p3", "ok"),
+                signal: Some(dedup_decided.clone()),
+                wait_for: None,
+            },
+            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        // The worker on the first intent stays in flight until then.
+        vec![Reply {
+            body: tool_use(
+                "w1",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            ),
+            signal: None,
+            wait_for: Some(dedup_decided.clone()),
+        }],
+    );
+    let run = make_run(Setup::new(real_timer_client(&mock)));
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+
+    let intents = run
+        .graph
+        .lock()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter(|n| n.kind == david_core::NodeKind::Intent)
+        .count();
+    assert_eq!(intents, 1, "the duplicate was not queued");
+    let planner_reqs = requests_of(&mock, "You are the planner");
+    // Whether n1 was still queued or already claimed depends on timing; both are in flight.
+    let refusal = planner_reqs[2].to_string();
+    assert!(
+        refusal.contains("not queued: intent n1 (running) already does this work")
+            || refusal.contains("not queued: intent n1 (queued) already does this work"),
+        "{refusal}"
+    );
+}
+
+/// A worker disproves an idea with evidence. The planner's reworded repeat
+/// is refused, a reopen citing the same request is refused, and a reopen
+/// with a new fact goes through.
+#[tokio::test]
+async fn dead_end_blocks_repeats_until_new_evidence() {
+    let (target_url, _) = serve(|_| (200, "text/html", "<p>item 1</p>".into())).await;
+    let mock = MockHttpClient::new();
+    let same = json!({
+        "from_node": 0, "rationale": "", "host": "127.0.0.1",
+        "vuln_class": "sqli", "endpoint": "/item", "parameter": "id"
+    });
+    let with = |title: &str, extra: Value| {
+        let mut v = same.clone();
+        v["title"] = json!(title);
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        v
+    };
+    script(
+        &mock,
+        vec![
+            // Round 1.
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                with("SQLi in item id", json!({})),
+            )),
+            reply(end_turn("p2", "ok")),
+            // Round 2, after the dead end.
+            reply(tool_use(
+                "p3",
+                "dispatch_intent",
+                with("Retry SQL injection on item id", json!({})),
+            )),
+            reply(tool_use(
+                "p4",
+                "dispatch_intent",
+                with(
+                    "Retry SQL injection on item id",
+                    json!({
+                        "reopen_reason": "trying again with the same request",
+                        "new_evidence": ["r1"]
+                    }),
+                ),
+            )),
+            reply(tool_use(
+                "p5",
+                "dispatch_intent",
+                with(
+                    "Second-order SQL injection via item id",
+                    json!({
+                        "reopen_reason": "fact n2 shows id is stored and reused in a report query",
+                        "new_evidence": ["n2"]
+                    }),
+                ),
+            )),
+            reply(end_turn("p6", "ok")),
+            // Round 3.
+            reply(tool_use("p7", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            // Worker on n1.
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1'") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "record_fact",
+                json!({ "title": "id is stored and reused by /report", "detail": "seen in r1", "host": "127.0.0.1" }),
+            )),
+            // Too broad: no endpoint. Refused.
+            reply(tool_use(
+                "w3",
+                "record_dead_end",
+                json!({
+                    "claim": "no SQL injection anywhere", "vuln_class": "sqli",
+                    "host": "127.0.0.1", "endpoint": "", "request_ids": ["r1"], "reason": "x"
+                }),
+            )),
+            reply(tool_use(
+                "w4",
+                "record_dead_end",
+                json!({
+                    "claim": "id on /item is not injectable", "vuln_class": "sqli",
+                    "host": "127.0.0.1", "endpoint": "/item", "parameter": "id",
+                    "request_ids": ["r1"], "reason": "quote returns the normal page"
+                }),
+            )),
+            reply(tool_use(
+                "w5",
+                "finish_intent",
+                json!({ "summary": "disproved", "status": "done" }),
+            )),
+            // Worker on the reopened intent.
+            reply(tool_use(
+                "w6",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    assert!(
+        worker_reqs[3]
+            .to_string()
+            .contains("a claim that broad cannot close anything")
+    );
+    assert!(
+        worker_reqs[4]
+            .to_string()
+            .contains("recorded dead end d1 (sqli|127.0.0.1|/item|id)")
+    );
+
+    let planner_reqs = requests_of(&mock, "You are the planner");
+    // Round 2 saw the dead end in its overview.
+    assert!(planner_reqs[2].to_string().contains("DEAD ENDS (1)"));
+    assert!(
+        planner_reqs[3]
+            .to_string()
+            .contains("not queued: this repeats dead end d1")
+    );
+    assert!(
+        planner_reqs[4]
+            .to_string()
+            .contains("not queued: this repeats dead end d1")
+    );
+    assert!(
+        planner_reqs[5]
+            .to_string()
+            .contains("(reopens dead end d1)")
+    );
+
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.dead_ends.items.len(), 1);
+    assert_eq!(g.dead_ends.items[0].reopened_by, Some(3));
+    assert_eq!(g.count_status(IntentStatus::Done), 2);
+}
+
+/// Two workers write to the same host: the second waits for the first's
+/// mutation lease, gives up after lease_wait, and its write never reaches
+/// the target.
+#[tokio::test]
+async fn one_state_changing_worker_per_host() {
+    let (target_url, target_seen) = serve(|_| (200, "text/plain", "saved".into())).await;
+    let mock = MockHttpClient::new();
+    let b_refused = Arc::new(Notify::new());
+    let a_posted = Arc::new(Notify::new());
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    reply(tool_use(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "Update profile name", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(tool_use(
+                        "p2",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "title": "Upload avatar file", "rationale": "", "host": "127.0.0.1" }),
+                    )),
+                    reply(end_turn("p3", "ok")),
+                    reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            (
+                "Your intent [n1]",
+                vec![
+                    reply(tool_use(
+                        "a1",
+                        "http_request",
+                        json!({ "method": "POST", "url": format!("{target_url}/profile"), "body": "name=x" }),
+                    )),
+                    // A has posted and holds the lease; it keeps it until B has been refused.
+                    Reply {
+                        body: tool_use(
+                            "a2",
+                            "finish_intent",
+                            json!({ "summary": "ok", "status": "done" }),
+                        ),
+                        signal: Some(a_posted.clone()),
+                        wait_for: Some(b_refused.clone()),
+                    },
+                ],
+            ),
+            (
+                "Your intent [n2]",
+                vec![
+                    // B asks to write only once A holds the lease.
+                    Reply {
+                        body: tool_use(
+                            "b1",
+                            "http_request",
+                            json!({ "method": "POST", "url": format!("{target_url}/avatar"), "body": "f=1" }),
+                        ),
+                        signal: None,
+                        wait_for: Some(a_posted.clone()),
+                    },
+                    Reply {
+                        body: tool_use(
+                            "b2",
+                            "finish_intent",
+                            json!({ "summary": "blocked", "status": "done" }),
+                        ),
+                        signal: Some(b_refused.clone()),
+                        wait_for: None,
+                    },
+                ],
+            ),
+        ],
+    );
+    let mut setup = Setup::new(real_timer_client(&mock));
+    setup.writes = WritePolicy::Allow;
+    setup.max_workers = 2;
+    let run = make_run(setup);
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+
+    let posts: Vec<String> = target_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(posts.len(), 1, "only one write reached the host: {posts:?}");
+    let b_second = mock
+        .requests()
+        .iter()
+        .map(|r| r.json().to_string())
+        .filter(|b| b.contains("Your intent [n2]"))
+        .nth(1)
+        .unwrap();
+    assert!(b_second.contains("is changing state on 127.0.0.1"));
+    assert!(
+        run.leases.lock().unwrap().holder("127.0.0.1").is_none(),
+        "lease released"
+    );
 }

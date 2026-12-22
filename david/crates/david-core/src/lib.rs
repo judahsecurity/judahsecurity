@@ -7,6 +7,7 @@
 
 pub mod boundary;
 pub mod budget;
+pub mod dedup;
 pub mod evidence;
 pub mod finding;
 pub mod graph;
@@ -15,6 +16,7 @@ pub mod scope;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
+pub use dedup::{DeadEnd, DeadEnds, MutationLeases, Target};
 pub use evidence::{Exchange, TrafficLedger};
 pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind};

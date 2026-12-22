@@ -69,6 +69,24 @@ pub struct RecordFindingInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordDeadEndInput {
+    /// What was disproved, such as "id on /api/orders/{id} is not injectable: values are bound".
+    pub claim: String,
+    /// Vulnerability class that was ruled out.
+    pub vuln_class: String,
+    pub host: String,
+    /// Path or URL that was tested.
+    pub endpoint: String,
+    /// Parameter that was tested, if one.
+    #[serde(default)]
+    pub parameter: Option<String>,
+    /// Ids of the requests that tested it (r3, r4). They must have gone to this host.
+    pub request_ids: Vec<String>,
+    /// Why the evidence rules it out.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct FinishIntentInput {
     /// What was tried, what was learned, what was proved, and what is left open.
     pub summary: String,
@@ -90,6 +108,11 @@ pub fn worker_tools() -> Vec<BetaTool> {
             "Record a vulnerability you demonstrated, citing the requests that prove it. \
              Returns whether the evidence checked out.",
         ),
+        BetaTool::for_type::<RecordDeadEndInput>("record_dead_end").description(
+            "Record an idea you disproved by testing, so no worker repeats it. Name the class, \
+             host and endpoint exactly, and cite the requests that tested it. Only what those \
+             requests covered is closed: other parameters, methods and accounts stay open.",
+        ),
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ]
@@ -108,6 +131,23 @@ pub struct DispatchIntentInput {
     /// The in-scope host the intent is about, if one.
     #[serde(default)]
     pub host: Option<String>,
+    /// Vulnerability class being tested, such as sqli, xss, idor, ssrf, auth-bypass. Give it
+    /// whenever the intent tests one class: with host and endpoint it identifies the intent, so
+    /// duplicates and disproved ideas are caught.
+    #[serde(default)]
+    pub vuln_class: Option<String>,
+    /// Path or URL being tested, such as /api/orders/{id}.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// Parameter being tested, if one.
+    #[serde(default)]
+    pub parameter: Option<String>,
+    /// Only to retry a dead end: what changed since it was disproved.
+    #[serde(default)]
+    pub reopen_reason: Option<String>,
+    /// Only to retry a dead end: request ids (r12) or fact ids (n7) the dead end did not cite.
+    #[serde(default)]
+    pub new_evidence: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -124,8 +164,10 @@ pub struct ProveGoalInput {
 
 pub fn planner_tools() -> Vec<BetaTool> {
     vec![
-        BetaTool::for_type::<DispatchIntentInput>("dispatch_intent")
-            .description("Queue one intent for a worker."),
+        BetaTool::for_type::<DispatchIntentInput>("dispatch_intent").description(
+            "Queue one intent for a worker. Refused if the same work is already queued or \
+             running, or if it repeats a dead end without new evidence.",
+        ),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")

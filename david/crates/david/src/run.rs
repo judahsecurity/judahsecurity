@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anthropic::types::beta::messages::BetaEffortLevel;
-use david_core::{Boundary, Budget, ExplorationGraph, Finding, Scope, TrafficLedger};
+use david_core::{
+    Boundary, Budget, ExplorationGraph, Finding, MutationLeases, Scope, TrafficLedger,
+};
 use david_judah::JudahClient;
 
 use crate::llm::Llm;
@@ -99,6 +101,9 @@ pub struct RunConfig {
     /// How long the planner waits after a worker finishes, to batch several
     /// completions into one round.
     pub planner_debounce: std::time::Duration,
+    /// How long a worker waits for another intent's mutation lease on a host
+    /// before its state-changing request is refused.
+    pub lease_wait: std::time::Duration,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
@@ -121,6 +126,10 @@ pub struct Run {
     /// Signalled when the planner queues an intent, so a free worker slot
     /// claims it without waiting for the round to end.
     pub intent_ready: tokio::sync::Notify,
+    /// Which intent may change state on each host.
+    pub leases: Mutex<MutationLeases>,
+    /// Signalled when an intent releases its leases.
+    pub lease_released: tokio::sync::Notify,
     pub net: Net,
     pub llm: Llm,
     pub judah: JudahClient,

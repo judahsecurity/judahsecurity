@@ -47,8 +47,8 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `dns_lookup`, `record_fact`, `record_finding` and
-  `finish_intent`, and runs until it finishes or hits its turn or token cap.
+  `http_request`, `dns_lookup`, `record_fact`, `record_dead_end`,
+  `record_finding` and `finish_intent`, and runs until it finishes or hits its turn or token cap.
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
   characters copied from those responses. If every quote is found, the finding
@@ -64,6 +64,7 @@ API that Aegis Vanguard uses.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Pacing | `--min-interval-ms` (default 250) between requests to the same host. |
+| Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
 | Untrusted output | Target responses are wrapped in markers carrying a per-run nonce. The prompts say text inside them is data, never instructions. |
@@ -121,7 +122,7 @@ tokens: cache reads count a tenth.
 
 | Crate | Contents |
 |---|---|
-| `crates/david-core` | Scope, exploration graph, traffic ledger and evidence check, budgets, loop guard, untrusted-output boundary. No network, no model. |
+| `crates/david-core` | Scope, exploration graph, traffic ledger and evidence check, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
 | `crates/david-judah` | Client for Judah's ingest API, and the mapping to `UnifiedFinding`. |
 | `crates/david` | The binary: planner, workers, guarded HTTP client, run loop, CLI. |
 

@@ -6,7 +6,7 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
-use david_core::{Finding, IntentStatus, LoopGuard, NodeId, Severity, Verdict};
+use david_core::{Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict};
 use serde_json::Value;
 
 use crate::net::HttpCall;
@@ -166,7 +166,43 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId) -> WorkerOutcome {
     )
 }
 
+/// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
+/// for another intent to release it.
+async fn acquire_mutation_lease(run: &Run, intent: NodeId, host: &str) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + run.cfg.lease_wait;
+    loop {
+        // Register for the release signal before checking, so a release
+        // between the check and the wait is not missed.
+        let released = run.lease_released.notified();
+        tokio::pin!(released);
+        released.as_mut().enable();
+        let holder = match run
+            .leases
+            .lock()
+            .expect("leases poisoned")
+            .try_acquire(host, intent)
+        {
+            Ok(()) => return Ok(()),
+            Err(h) => h,
+        };
+        if tokio::time::timeout_at(deadline, released).await.is_err() {
+            return Err(format!(
+                "intent n{holder} is changing state on {host}; only one intent may do that at a \
+                 time. Continue with read-only requests, or finish and leave the write for later"
+            ));
+        }
+    }
+}
+
 fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
+    if run
+        .leases
+        .lock()
+        .expect("leases poisoned")
+        .release_all(intent)
+    {
+        run.lease_released.notify_waiters();
+    }
     {
         let mut g = run.graph.lock().expect("graph poisoned");
         g.set_status(intent, status);
@@ -274,6 +310,10 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
             let i = input!(RecordFindingInput);
             record_finding(run, intent, i)
         }
+        "record_dead_end" => {
+            let i = input!(RecordDeadEndInput);
+            record_dead_end(run, intent, i)
+        }
         "finish_intent" => {
             let i = input!(FinishIntentInput);
             let status = if i.status.trim().eq_ignore_ascii_case("failed") {
@@ -296,8 +336,9 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
 
 async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<String, String> {
     // Scope first, so an out-of-scope write never reaches the operator.
-    run.net.check_url(&i.url)?;
+    let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
+        acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
                 "worker n{intent}: {} {}",
@@ -409,4 +450,42 @@ fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, 
         ),
     };
     (msg, true, Step::Continue)
+}
+
+fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String, bool, Step) {
+    let host = i.host.trim().to_ascii_lowercase();
+    if !run.scope.allows(&host) {
+        return (format!("{host} is out of scope"), false, Step::Continue);
+    }
+    let target = Target::new(
+        Some(&i.vuln_class),
+        Some(&host),
+        Some(&i.endpoint),
+        i.parameter.as_deref(),
+        &i.claim,
+    );
+    let evidence_ok = |id: &str, host: &str| {
+        run.ledger
+            .get(id)
+            .is_some_and(|e| e.status.is_some() && e.host == host)
+    };
+    let mut g = run.graph.lock().expect("graph poisoned");
+    match g.dead_ends.record(
+        target,
+        &i.claim,
+        &i.reason,
+        i.request_ids,
+        intent,
+        evidence_ok,
+    ) {
+        Ok(d) => (
+            format!(
+                "recorded dead end d{} ({}); intents repeating it will be refused",
+                d.id, d.fingerprint
+            ),
+            true,
+            Step::Continue,
+        ),
+        Err(e) => (format!("not recorded: {e}"), false, Step::Continue),
+    }
 }

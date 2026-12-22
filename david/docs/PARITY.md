@@ -15,10 +15,10 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Planner never blocks workers; debounced, coalesced wake-ups | Idle worker slots | **done**: `scheduler.rs`, `engine.rs`; tested by `worker_starts_while_planner_round_is_still_running` |
-| Refuse duplicate in-flight intents | Repeated work | missing |
-| One state-changing worker per host at a time (mutation lease) | Workers clashing | missing |
-| Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | missing |
-| Audit of overbroad negative claims | Closing areas that were not really tested | missing |
+| Refuse duplicate in-flight intents | Repeated work | **done**: fingerprint (class, host, endpoint with ids collapsed, parameter), else strict title similarity on the same host; `dedup.rs`, `planner.rs` |
+| One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken on the first non-read request, held to the end of the intent; waiters give up after `--lease-wait-secs` |
+| Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
+| Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
 | Coverage frontier and discovery gate | Testing blind, missed surface | partial: per-run asset coverage, no gate |
 
 ## Context and tokens

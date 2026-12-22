@@ -17,6 +17,8 @@ use std::fmt::Write as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::dedup::{DeadEnds, Target};
+
 pub type NodeId = usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,9 @@ pub struct Node {
     pub status: Option<IntentStatus>,
     /// For an intent: the worker's closing summary.
     pub outcome: Option<String>,
+    /// For an intent: what it tests, used to refuse duplicates and dead ends.
+    #[serde(default)]
+    pub target: Option<Target>,
     pub at: DateTime<Utc>,
 }
 
@@ -82,6 +87,9 @@ pub struct ExplorationGraph {
     /// following and which steps wait on which facts.
     pub plan: String,
     pub goal_proved: Option<String>,
+    /// Ideas a worker disproved with evidence.
+    #[serde(default)]
+    pub dead_ends: DeadEnds,
 }
 
 impl ExplorationGraph {
@@ -92,6 +100,7 @@ impl ExplorationGraph {
             assets: BTreeMap::new(),
             plan: String::new(),
             goal_proved: None,
+            dead_ends: DeadEnds::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -116,6 +125,7 @@ impl ExplorationGraph {
             asset,
             status,
             outcome: None,
+            target: None,
             at: Utc::now(),
         });
         id
@@ -151,6 +161,30 @@ impl ExplorationGraph {
         );
         self.link(from, id, EdgeKind::Spawns);
         Some(id)
+    }
+
+    /// Records what an intent tests.
+    pub fn set_target(&mut self, intent: NodeId, target: Target) {
+        if let Some(n) = self.nodes.get_mut(intent)
+            && n.kind == NodeKind::Intent
+        {
+            n.target = Some(target);
+        }
+    }
+
+    /// A queued or running intent doing the same work, if any.
+    pub fn in_flight_duplicate(&self, target: &Target, title: &str) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| matches!(n.status, Some(IntentStatus::Queued | IntentStatus::Running)))
+            .find(|n| {
+                let other = n.target.clone().unwrap_or_else(|| Target {
+                    host: n.asset.clone(),
+                    ..Target::default()
+                });
+                crate::dedup::same_work(target, title, &other, &n.title)
+            })
+            .map(|n| n.id)
     }
 
     pub fn add_fact(
@@ -293,6 +327,27 @@ impl ExplorationGraph {
                 .map(|a| format!(" @{a}"))
                 .unwrap_or_default();
             let _ = writeln!(s, "- [n{}]{asset} {}", n.id, n.title);
+        }
+
+        let dead: Vec<_> = self.dead_ends.live().collect();
+        if !dead.is_empty() {
+            let _ = writeln!(
+                s,
+                "\nDEAD ENDS ({}): disproved with evidence; an intent repeating one is refused \
+                 unless it brings new evidence:",
+                dead.len()
+            );
+            for d in dead {
+                let _ = writeln!(
+                    s,
+                    "- [d{}] {} (by n{}, evidence {}): {}",
+                    d.id,
+                    d.fingerprint,
+                    d.intent,
+                    d.evidence.join(", "),
+                    clip(&d.claim, 200)
+                );
+            }
         }
 
         let _ = writeln!(s, "\nASSET COVERAGE:");
