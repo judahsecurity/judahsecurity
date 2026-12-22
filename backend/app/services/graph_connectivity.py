@@ -240,7 +240,7 @@ SET i.name = 'Internet', i.value = 'Internet'
 EXPOSURE_IP_QUERY = """
 MATCH (i:Internet {organization_id: $org_id})
 UNWIND $rows AS row
-MATCH (ip:IP {address: row.ip})
+MATCH (ip:IP {organization_id: $org_id, address: row.ip})
 MERGE (i)-[r:CAN_REACH {key: row.key}]->(ip)
 WITH r, row
 WHERE coalesce(r.sync_id, '') <> $sync_id OR row.rank >= coalesce(r.evidence_rank, -1)
@@ -259,7 +259,7 @@ RETURN count(r) AS written
 
 HOST_QUERY = """
 UNWIND $rows AS row
-MATCH (ip:IP {address: row.ip})
+MATCH (ip:IP {organization_id: $org_id, address: row.ip})
 MATCH (a:Asset {asset_id: row.asset_id, organization_id: $org_id})
 MERGE (ip)-[r:CAN_REACH {key: row.key}]->(a)
 SET r += row.props, r.sync_id = $sync_id
