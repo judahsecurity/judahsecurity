@@ -125,6 +125,15 @@ pub async fn build_run(
 pub fn final_answer(run: &Run) -> String {
     let g = run.graph.lock().expect("graph poisoned");
     let mut s = String::new();
+    if let Some(why) = run
+        .control
+        .failure
+        .lock()
+        .expect("failure poisoned")
+        .as_ref()
+    {
+        s.push_str(&format!("**Could not start:** {why}\n\n"));
+    }
     if run.control.stopping() {
         s.push_str("**Stopped by the operator.**\n\n");
     }

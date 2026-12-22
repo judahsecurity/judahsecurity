@@ -76,6 +76,12 @@ pub struct RunCommandInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReloginInput {
+    /// The test account whose session expired.
+    pub identity: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct BrowseInput {
     /// In-scope page to open.
     pub url: String,
@@ -224,7 +230,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -269,6 +275,13 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              record each response with its own request id, and compare them with the owner's: \
              status, similarity, and whether the owner's markers appear in another account's \
              response. Use it on any endpoint that names an object.",
+        ));
+    }
+    if logins {
+        tools.push(BetaTool::for_type::<ReloginInput>("relogin").description(
+            "Log a test account in again with its username and password, when its session \
+             expired (401s, a login page where data was before). You never see the password. \
+             A few logins per account per run.",
         ));
     }
     if sandbox {
@@ -357,8 +370,8 @@ pub fn planner_tools() -> Vec<BetaTool> {
 
 /// Tools for the retester: testing tools, plus retest_verdict instead of the
 /// record and finish tools.
-pub fn retest_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
-    let mut tools: Vec<BetaTool> = worker_tools(sandbox, identities)
+pub fn retest_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTool> {
+    let mut tools: Vec<BetaTool> = worker_tools(sandbox, identities, logins)
         .into_iter()
         .filter(|t| {
             !matches!(

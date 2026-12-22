@@ -115,11 +115,19 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
     let (system, tools) = match &run.retest {
         Some(r) => (
             crate::prompts::retester(&run.prompt_context(), &r.finding.brief()),
-            retest_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            retest_tools(
+                run.sandbox.is_some(),
+                !run.identities.is_empty(),
+                run.identities.any_login(),
+            ),
         ),
         None => (
             crate::prompts::worker(&run.prompt_context()),
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            worker_tools(
+                run.sandbox.is_some(),
+                !run.identities.is_empty(),
+                run.identities.any_login(),
+            ),
         ),
     };
     let mut params = run
@@ -351,6 +359,16 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "relogin" => {
+            let i = input!(ReloginInput);
+            let r = match run.identities.resolve_name(Some(&i.identity)) {
+                Ok(Some(id)) => crate::login::login(run, id, Some(intent)).await,
+                Ok(None) => Err("anonymous has no session to renew".into()),
+                Err(e) => Err(e),
+            };
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -911,6 +929,8 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
         headers,
         cookies,
         settle_ms: 3_000,
+        dump_cookies: false,
+        storage_key: None,
     });
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {

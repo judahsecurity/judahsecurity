@@ -2593,6 +2593,7 @@ fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
         cookies: Default::default(),
         notes: format!("{name}, a normal customer"),
         markers: vec![format!("{name}@example.com")],
+        login: None,
     }
 }
 
@@ -2781,6 +2782,7 @@ async fn unknown_identity_and_bad_specs_are_refused() {
                 cookies: Default::default(),
                 notes: String::new(),
                 markers: vec![],
+                login: None,
             }],
             false,
         )
@@ -3462,6 +3464,7 @@ async fn resume_needs_the_same_accounts_and_has_a_limit() {
             cookies: Default::default(),
             notes: String::new(),
             markers: vec![],
+            login: None,
         }],
         false,
     )
@@ -3494,6 +3497,7 @@ async fn resume_needs_the_same_accounts_and_has_a_limit() {
             cookies: Default::default(),
             notes: String::new(),
             markers: vec![],
+            login: None,
         }],
         false,
     )
@@ -3554,6 +3558,7 @@ async fn service_resumes_unfinished_runs_on_start() {
             cookies: Default::default(),
             notes: String::new(),
             markers: vec![],
+            login: None,
         }],
         false,
     )
@@ -3915,4 +3920,365 @@ async fn browse_through_the_real_sandbox() {
     );
     assert!(!api.request_raw.contains(BROWSE_TOKEN));
     assert!(api.response_body.contains("1001"));
+}
+
+// ---------- password login ----------
+
+const ALICE_PASSWORD: &str = "Corr3ct-horse!battery";
+const ALICE_LOGIN_TOKEN: &str = "tok-alice-123456789";
+const BOB_SESSION: &str = "sess-bob-987654321";
+
+/// A login service: JSON login returning a token, a form login setting a
+/// cookie, and /api/me that needs either. Records each request (head and body).
+async fn login_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                // Read the head, then the body by content-length.
+                let (head, mut body) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_string();
+                        break (head, buf[p + 4..].to_vec());
+                    }
+                };
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while body.len() < len {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&tmp[..n]);
+                }
+                let body = String::from_utf8_lossy(&body).to_string();
+                seen.lock().unwrap().push(format!("{head}\n\n{body}"));
+                let lower = head.to_ascii_lowercase();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, extra, out) = match path.as_str() {
+                    "/api/login" => {
+                        let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                        if v["email"] == "alice@example.com" && v["password"] == ALICE_PASSWORD {
+                            (
+                                "200 OK",
+                                String::new(),
+                                json!({"data": {"token": ALICE_LOGIN_TOKEN}}).to_string(),
+                            )
+                        } else {
+                            (
+                                "401 Unauthorized",
+                                String::new(),
+                                "{\"error\":\"bad login\"}".into(),
+                            )
+                        }
+                    }
+                    "/login" => {
+                        if body.contains("user=bob") && body.contains("pass=pw1") {
+                            (
+                                "302 Found",
+                                format!(
+                                    "location: /home\r\nset-cookie: sid={BOB_SESSION}; Path=/; HttpOnly\r\n"
+                                ),
+                                String::new(),
+                            )
+                        } else {
+                            ("200 OK", String::new(), "bad login".into())
+                        }
+                    }
+                    "/api/me" => {
+                        if lower.contains(&format!(
+                            "authorization: bearer {}",
+                            ALICE_LOGIN_TOKEN.to_ascii_lowercase()
+                        )) {
+                            ("200 OK", String::new(), "you are alice@example.com".into())
+                        } else if lower.contains(&format!("sid={BOB_SESSION}")) {
+                            ("200 OK", String::new(), "you are bob@example.com".into())
+                        } else {
+                            ("401 Unauthorized", String::new(), "login required".into())
+                        }
+                    }
+                    _ => ("404 Not Found", String::new(), "no".into()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+fn alice_login(url: &str, password: &str) -> crate::identities::IdentitySpec {
+    crate::identities::IdentitySpec {
+        name: "alice".into(),
+        headers: Default::default(),
+        cookies: Default::default(),
+        notes: "normal customer".into(),
+        markers: vec!["alice@example.com".into()],
+        login: Some(crate::identities::LoginSpec {
+            url: format!("{url}/api/login"),
+            username: "alice@example.com".into(),
+            password: password.into(),
+            kind: Some("json".into()),
+            username_field: Some("email".into()),
+            token_path: Some("data.token".into()),
+            check_url: Some(format!("{url}/api/me")),
+            ..Default::default()
+        }),
+    }
+}
+
+fn bob_login(url: &str) -> crate::identities::IdentitySpec {
+    crate::identities::IdentitySpec {
+        name: "bob".into(),
+        headers: Default::default(),
+        cookies: Default::default(),
+        notes: String::new(),
+        markers: vec![],
+        login: Some(crate::identities::LoginSpec {
+            url: format!("{url}/login"),
+            username: "bob".into(),
+            // Too short to scrub as text: the body is dropped instead.
+            password: "pw1".into(),
+            username_field: Some("user".into()),
+            password_field: Some("pass".into()),
+            ..Default::default()
+        }),
+    }
+}
+
+/// Accounts log in before the planner starts; the session works; a worker
+/// can log one in again; no password or session reaches the model.
+#[tokio::test]
+async fn password_logins_run_first_and_stay_secret() {
+    let (url, seen) = login_server().await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "who am I", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/api/me"), "as_identity": "bob" }),
+            )),
+            reply(tool_use("w2", "relogin", json!({ "identity": "alice" }))),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.identities = vec![alice_login(&url, ALICE_PASSWORD), bob_login(&url)];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    // Logins came first: alice (login, check), bob (form), then the worker.
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen[0].starts_with("POST /api/login"));
+    assert!(
+        seen[0].contains(ALICE_PASSWORD),
+        "the real password reached the login"
+    );
+    assert!(seen[1].starts_with("GET /api/me"));
+    assert!(seen[2].starts_with("POST /login"));
+    assert!(seen[2].contains("user=bob&pass=pw1"));
+    // bob's form login cookie is his session.
+    assert!(seen[3].contains(&format!("sid={BOB_SESSION}")));
+    // relogin: alice logged in again (and was checked again).
+    assert!(seen[4].starts_with("POST /api/login"));
+    assert!(seen[5].starts_with("GET /api/me"));
+
+    let ledger = run.ledger.all();
+    assert_eq!(ledger[0].identity.as_deref(), Some("alice"));
+    assert!(
+        ledger[0]
+            .request_raw
+            .ends_with("[login credentials for alice are not recorded]")
+    );
+    assert!(ledger[0].response_body.contains("[alice: Authorization]"));
+    assert!(
+        ledger[2]
+            .request_raw
+            .ends_with("[login credentials for bob are not recorded]")
+    );
+    for ex in &ledger {
+        let all = format!("{}{}{}", ex.request_raw, ex.response_head, ex.response_body);
+        for secret in [ALICE_PASSWORD, ALICE_LOGIN_TOKEN, BOB_SESSION, "pass=pw1"] {
+            assert!(!all.contains(secret), "{secret} recorded in {}", ex.id);
+        }
+    }
+    for r in mock.requests() {
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        for secret in [ALICE_PASSWORD, ALICE_LOGIN_TOKEN, BOB_SESSION, "pass=pw1"] {
+            assert!(!body.contains(secret), "{secret} reached the model");
+        }
+    }
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    assert!(
+        worker_reqs[1]
+            .to_string()
+            .contains("you are bob@example.com")
+    );
+    let relogin = worker_reqs[2].to_string();
+    assert!(relogin.contains("alice logged in (json login"), "{relogin}");
+    assert!(relogin.contains("a token in Authorization"));
+    assert!(relogin.contains("shows its marker"));
+    assert!(worker_reqs[0]["tools"].to_string().contains("\"relogin\""));
+    assert!(
+        worker_reqs[0]["system"]
+            .to_string()
+            .contains("David logs it in with a password")
+    );
+}
+
+/// A wrong password stops the run before any model call, with the reason.
+#[tokio::test]
+async fn failed_login_stops_the_run_at_the_start() {
+    let (url, _) = login_server().await;
+    let mock = MockHttpClient::new();
+    let mut setup = Setup::new(mock.client());
+    setup.identities = vec![alice_login(&url, "wrong-password-0000")];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert!(mock.requests().is_empty(), "no model call");
+    let answer = crate::setup::final_answer(&run);
+    assert!(answer.starts_with("**Could not start:** test account alice could not log in"));
+    assert!(answer.contains("refused with status 401 (r1)"), "{answer}");
+    assert!(!answer.contains("wrong-password-0000"));
+
+    // A session that works but is someone else's: the check page must show
+    // the account's marker. And logins per account are capped.
+    let mut spec = alice_login(&url, ALICE_PASSWORD);
+    spec.markers = vec!["mallory@example.com".into()];
+    let mut setup = Setup::new(MockHttpClient::new().client());
+    setup.identities = vec![spec];
+    let run = make_run(setup);
+    let id = run.identities.get("alice").unwrap();
+    for _ in 0..crate::login::MAX_LOGINS {
+        let e = crate::login::login(&run, id, None).await.unwrap_err();
+        assert!(e.contains("does not show \"mallory@example.com\""), "{e}");
+    }
+    let e = crate::login::login(&run, id, None).await.unwrap_err();
+    assert!(e.contains("already logged in"), "{e}");
+}
+
+/// A browser login fills the login page in the sandbox and keeps the
+/// browser's cookies as the session.
+#[tokio::test]
+async fn browser_login_keeps_the_browsers_cookies() {
+    let report = json!({
+        "final_url": "http://127.0.0.1/home", "title": "Home", "text": "Welcome",
+        "steps": ["1. fill: ok", "2. fill: ok", "3. press: ok"],
+        "cookies": [{"name": "sid", "value": "browser-session-24680", "domain": "127.0.0.1"},
+                    {"name": "trk", "value": "tracker-elsewhere-1", "domain": ".ads.example.net"}],
+        "error": null
+    });
+    let relay_body = json!({
+        "ok": true, "exit_code": 0,
+        "stdout": format!("===DAVID_BROWSE==={report}===DAVID_BROWSE==="),
+        "stderr": "",
+        "exchanges": [{
+            "request": {"method": "POST", "url": "http://127.0.0.1/login",
+                        "headers": {"Content-Type": "application/x-www-form-urlencoded"},
+                        "body": "csrf=x1&user=carol&pass=br0wser-pass-777", "length": 38},
+            "response": {"status": 302, "url": "http://127.0.0.1/login",
+                         "headers": {"Location": "/home",
+                                     "Set-Cookie": "sid=browser-session-24680; Path=/"},
+                         "elapsed_s": 0.01, "body": "", "length": 0, "truncated": false}
+        }],
+        "exchanges_dropped": 0, "requests_sent": 1
+    })
+    .to_string();
+    let (relay, seen) = serve_full_with(200, relay_body).await;
+    let mock = MockHttpClient::new();
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    setup.identities = vec![crate::identities::IdentitySpec {
+        name: "carol".into(),
+        headers: Default::default(),
+        cookies: Default::default(),
+        notes: String::new(),
+        markers: vec![],
+        login: Some(crate::identities::LoginSpec {
+            url: "http://127.0.0.1/login".into(),
+            username: "carol".into(),
+            password: "br0wser-pass-777".into(),
+            kind: Some("browser".into()),
+            ..Default::default()
+        }),
+    }];
+    let run = make_run(setup);
+    let msg = crate::login::login_all(&run).await.unwrap();
+    assert!(
+        msg[0].contains("carol logged in (browser login, r1): session is cookies sid"),
+        "{msg:?}"
+    );
+
+    let job: Value = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(p, _, _)| p == "/run")
+        .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+        .unwrap();
+    assert_eq!(job["browser"], true);
+    assert_eq!(
+        job["method_policy"]["allow_writes"], true,
+        "the configured login may post"
+    );
+    let script_text = job["script"].as_str().unwrap();
+    assert!(
+        script_text.contains("br0wser-pass-777"),
+        "the password goes to the sandbox's browser"
+    );
+    assert!(script_text.contains("input[type=password]"));
+    // Only in-scope cookies join the jar.
+    let mut applied = Vec::new();
+    run.identities.get("carol").unwrap().apply(&mut applied);
+    let cookie = applied
+        .iter()
+        .find(|(k, _)| k == "Cookie")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(cookie, "sid=browser-session-24680");
+    let ex = run.ledger.get("r1").unwrap();
+    assert!(
+        ex.request_raw
+            .ends_with("[login credentials for carol are not recorded]")
+    );
+    assert!(ex.response_head.contains("[carol: cookie sid]"));
+    assert!(!ex.request_raw.contains("br0wser-pass-777"));
 }

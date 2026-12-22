@@ -173,6 +173,8 @@ pub struct Control {
     pub wake_planner: tokio::sync::Notify,
     stopping: std::sync::atomic::AtomicBool,
     stop: tokio::sync::Notify,
+    /// Why the run could not start (a test account's login failed).
+    pub failure: Mutex<Option<String>>,
 }
 
 impl Control {
@@ -203,6 +205,13 @@ impl Control {
             return;
         }
         n.await;
+    }
+
+    /// Records why the run cannot go on.
+    pub fn fail(&self, why: &str) {
+        *self.failure.lock().expect("failure poisoned") = Some(why.to_string());
+        self.events
+            .thinking("planning", &format!("Could not start: {why}"));
     }
 
     /// Adds an operator note and wakes the planner.

@@ -470,3 +470,28 @@ async def test_retest_asks_david_and_returns_its_verdict():
         with pytest.raises(david_bridge.DavidError, match="429"):
             await david_bridge.retest(validation_id=13, finding={"title": "x", "target": "a.com"},
                                       proof=None, authorized_by="u", client=client)
+
+
+def test_identities_may_log_in_with_a_password():
+    ok = david_bridge.clean_identities([{
+        "name": "Alice", "markers": ["alice@example.com"],
+        "login": {"url": "https://app.example.com/api/login", "username": "alice@example.com",
+                  "password": "s3cret-pass", "kind": "json", "token_path": "data.token",
+                  "check_url": "https://app.example.com/api/me", "extra": {"remember": "1"}},
+    }])
+    assert ok[0]["login"]["password"] == "s3cret-pass" and ok[0]["login"]["kind"] == "json"
+    assert ok[0]["headers"] == {} and ok[0]["login"]["extra"] == {"remember": "1"}
+    base = {"url": "https://a.com/login", "username": "u", "password": "p-123456"}
+    for bad in (
+        {**base, "password": ""},
+        {**base, "password": "env:ALICE_PASSWORD"},
+        {**base, "username": "env:USER"},
+        {**base, "kind": "magic"},
+        {**base, "url": "ftp://a.com/x"},
+        {**base, "nope": "x"},
+        {**base, "extra": {"a": "env:X"}},
+        "https://a.com/login",
+    ):
+        with pytest.raises(david_bridge.DavidError) as e:
+            david_bridge.clean_identities([{"name": "a", "login": bad}])
+        assert "p-123456" not in str(e.value), "a secret in an error message"

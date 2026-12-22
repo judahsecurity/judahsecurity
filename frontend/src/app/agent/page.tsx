@@ -1948,20 +1948,26 @@ function AgentPageContent() {
   // Parses David's test accounts: one per line,
   // "name; Header: value; cookie: name=value; marker: text; notes: text".
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    type DavidLogin = { url?: string; username?: string; password?: string; kind?: string; token_path?: string; check_url?: string };
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string; login?: DavidLogin }[] = [];
+    const loginKeys: Record<string, keyof DavidLogin> = {
+      login: 'url', username: 'username', password: 'password', 'login-kind': 'kind', 'token-path': 'token_path', check: 'check_url',
+    };
     for (const [index, raw] of text.split('\n').entries()) {
       const line = raw.trim();
       if (!line) continue;
       const [name, ...parts] = line.split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
-      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const account: (typeof accounts)[number] = { name, headers: {}, cookies: {}, markers: [], notes: '' };
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
         const key = part.slice(0, colon).trim();
         const value = part.slice(colon + 1).trim();
         const lower = key.toLowerCase();
-        if (lower === 'marker') account.markers.push(value);
+        if (lower in loginKeys) {
+          account.login = { ...account.login, [loginKeys[lower]]: value };
+        } else if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
         else if (lower === 'cookie') {
           const eq = value.indexOf('=');
@@ -1969,8 +1975,11 @@ function AgentPageContent() {
           account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
-      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
-        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+      if (account.login && !(account.login.url && account.login.username && account.login.password)) {
+        throw new Error(`Line ${index + 1}: a login needs login (its URL), username and password`);
+      }
+      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length && !account.login) {
+        throw new Error(`Line ${index + 1}: give a session header, cookie or login for ${name}`);
       }
       accounts.push(account);
     }
@@ -2496,7 +2505,7 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Or let David log in: <code>alice; login: https://app/api/login; username: alice@example.com; password: …; login-kind: form|json|browser; token-path: data.token; check: https://app/api/me; marker: alice@example.com</code>. Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
                 placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}

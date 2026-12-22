@@ -175,6 +175,47 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Logging test accounts in
+
+Instead of pasting a session, give an account a username and password and
+David logs it in itself, before the planner starts (and again when a resumed
+run starts):
+
+```json
+[{"name": "alice", "markers": ["alice@example.com"],
+  "login": {"url": "https://app.example.com/api/login", "kind": "json",
+            "username": "alice@example.com", "password": "env:ALICE_PASSWORD",
+            "username_field": "email", "token_path": "data.token",
+            "check_url": "https://app.example.com/api/me"}}]
+```
+
+- **form** (default) posts `username=…&password=…` (field names and extra
+  fields configurable) and keeps the cookies it sets. **json** posts a JSON
+  object and keeps the cookies, or with `token_path` the token at that path
+  in the answer, sent as `Authorization: Bearer …` (`token_header` and
+  `token_scheme` change that). **browser** opens the login page in the
+  sandbox's Chromium, fills the email/username and password fields (or the
+  selectors given), submits, and keeps the browser's cookies (HttpOnly ones
+  too), or with `token_path` that localStorage value. Use it for login pages
+  with CSRF tokens or JavaScript; it needs the probe sandbox.
+- **Checked.** With `check_url`, the session must open that page and the page
+  must show `check_marker` (default the account's first marker), so a login
+  that lands on someone else's account, or nowhere, is caught. Without it,
+  the login must at least set a cookie or a token.
+- **A failed login stops the run at the start** with the reason; nothing is
+  sent to the model.
+- **Secret.** The model is told only that David logs the account in. The
+  password goes only into the login request; every recorded request that
+  carried it keeps its head but not its body, and it is scrubbed everywhere
+  else. The new session is scrubbed like any other.
+- **Expired sessions.** Workers have `relogin` (at most 6 logins per account
+  per run).
+- On the /agent page: `alice; login: https://app/api/login; username: …;
+  password: …; login-kind: json; token-path: data.token; check:
+  https://app/api/me; marker: alice@example.com`. Over the service API,
+  values are literal (no `env:`); they are passed to David for the run and
+  never saved.
+
 ## Browser capture
 
 With the probe sandbox configured, workers have `browse`: it opens an
@@ -347,9 +388,7 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Logging accounts in from a username and password (today an account is
-  given as session material; `browse` can log in through a form, but the
-  password is then visible to the model).
+- Logging in through multi-factor or single sign-on flows.
 - Importing traffic captured in Caido (or Judah's Caido ingest) into a run.
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.

@@ -39,6 +39,14 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             .is_some(),
     );
     checkpoint::save(&run, checkpoint::State::Running).await;
+    // Test accounts with a password log in before anything else, on every
+    // start (a resumed run's sessions are fresh too).
+    if let Err(why) = crate::login::login_all(&run).await {
+        tracing::error!("{why}");
+        run.control.fail(&why);
+        checkpoint::save(&run, checkpoint::State::Finished).await;
+        return Ok(());
+    }
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
 

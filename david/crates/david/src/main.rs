@@ -15,6 +15,7 @@ mod events;
 mod governor;
 mod identities;
 mod llm;
+mod login;
 mod net;
 mod planner;
 mod pricing;

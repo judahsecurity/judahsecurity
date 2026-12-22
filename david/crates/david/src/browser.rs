@@ -43,6 +43,22 @@ pub struct PageReport {
     pub dialogs: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// With `dump_cookies`: the browser's cookies after the steps.
+    #[serde(default)]
+    pub cookies: Vec<BrowserCookie>,
+    /// With `storage_key`: that localStorage value, if set.
+    #[serde(default)]
+    pub storage: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct BrowserCookie {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub domain: String,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -73,6 +89,10 @@ pub struct Params<'a> {
     pub cookies: Vec<(String, String)>,
     /// How long to let the network settle after each step.
     pub settle_ms: u64,
+    /// Report the browser's cookies at the end (for logins).
+    pub dump_cookies: bool,
+    /// Report this localStorage value at the end (for logins).
+    pub storage_key: Option<&'a str>,
 }
 
 /// The fixed script, with `p` embedded as JSON data.
@@ -101,6 +121,8 @@ pub fn script(p: &Params<'_>) -> String {
             .collect::<serde_json::Map<_, _>>(),
         "cookies": p.cookies,
         "settle_ms": p.settle_ms,
+        "dump_cookies": p.dump_cookies,
+        "storage_key": p.storage_key,
         "nav_ms": 20_000,
         "text_max": TEXT_MAX,
     });
@@ -185,6 +207,11 @@ try:
             inputs: Array.from(f.elements).filter(e => e.name).slice(0, 30)
                 .map(e => ({name: e.name, type: e.type || e.tagName.toLowerCase()}))}))""")
         out["dialogs"] = dialogs[:10]
+        if P["dump_cookies"]:
+            out["cookies"] = [{"name": c["name"], "value": c["value"], "domain": c["domain"]}
+                              for c in page.context.cookies()][:50]
+        if P["storage_key"]:
+            out["storage"] = page.evaluate("k => window.localStorage.getItem(k)", P["storage_key"])
 except Exception as e:
     out["error"] = first_line(e)
 print(MARK + json.dumps(out) + MARK)
@@ -242,6 +269,8 @@ mod tests {
             headers: vec![],
             cookies: vec![],
             settle_ms: 1000,
+            dump_cookies: false,
+            storage_key: None,
         });
         // The only code is the fixed template; the parameters are one JSON
         // string literal on one line.

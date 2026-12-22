@@ -50,6 +50,46 @@ class DavidError(Exception):
 MAX_IDENTITIES = 10
 
 
+_LOGIN_TEXT = ("url", "username", "password", "kind", "username_field", "password_field",
+               "submit", "token_path", "token_header", "token_scheme", "check_url", "check_marker")
+
+
+def _clean_login(name: str, login: Any) -> Dict[str, Any]:
+    """A test account's username/password login. Values are secrets: never
+    stored or logged here, and never put in an error message."""
+    if not isinstance(login, dict):
+        raise DavidError(f"identity {name}: login must be an object")
+    unknown = set(login) - set(_LOGIN_TEXT) - {"extra"}
+    if unknown:
+        raise DavidError(f"identity {name}: unknown login fields {sorted(unknown)}")
+    out: Dict[str, Any] = {}
+    for key in _LOGIN_TEXT:
+        value = login.get(key)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or len(value) > 2000:
+            raise DavidError(f"identity {name}: login {key} must be text")
+        if value.strip().startswith("env:"):
+            raise DavidError(f"identity {name}: env: references are not allowed here")
+        out[key] = value
+    for key in ("url", "username", "password"):
+        if not out.get(key, "").strip():
+            raise DavidError(f"identity {name}: login needs {key}")
+    if out.get("kind", "form") not in ("form", "json", "browser"):
+        raise DavidError(f"identity {name}: login kind must be form, json or browser")
+    for key in ("url", "check_url"):
+        if key in out and not out[key].startswith(("http://", "https://")):
+            raise DavidError(f"identity {name}: login {key} must be an http(s) URL")
+    extra = login.get("extra") or {}
+    if not isinstance(extra, dict) or len(extra) > 10 or not all(
+            isinstance(k, str) and isinstance(v, str) and not v.strip().startswith("env:")
+            for k, v in extra.items()):
+        raise DavidError(f"identity {name}: login extra must be up to 10 text fields")
+    if extra:
+        out["extra"] = dict(extra)
+    return out
+
+
 def clean_identities(raw: Any) -> List[Dict[str, Any]]:
     """Validates test accounts sent from the page for David.
 
@@ -79,8 +119,11 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
                 if v.strip().startswith("env:"):
                     raise DavidError(f"identity {name}: env: references are not allowed here")
             clean[key] = {k: v for k, v in values.items()}
-        if not clean["headers"] and not clean["cookies"]:
-            raise DavidError(f"identity {name} has no headers or cookies")
+        login = item.get("login")
+        if login is not None:
+            clean["login"] = _clean_login(name, login)
+        if not clean["headers"] and not clean["cookies"] and "login" not in clean:
+            raise DavidError(f"identity {name} has no headers, cookies or login")
         notes = item.get("notes") or ""
         markers = item.get("markers") or []
         if not isinstance(notes, str) or not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
