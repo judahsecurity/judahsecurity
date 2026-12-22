@@ -7,6 +7,7 @@
 
 pub mod boundary;
 pub mod budget;
+pub mod coverage;
 pub mod dedup;
 pub mod evidence;
 pub mod finding;

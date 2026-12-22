@@ -206,6 +206,7 @@ struct Setup {
     judah_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
+    coverage_gate: bool,
 }
 
 impl Setup {
@@ -220,6 +221,7 @@ impl Setup {
             judah_url: None,
             max_workers: 1,
             out_dir: std::env::temp_dir(),
+            coverage_gate: false,
         }
     }
 }
@@ -272,6 +274,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
+            // Scripted runs conclude early on purpose; the gate has its own tests.
+            coverage_gate: s.coverage_gate,
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -379,6 +383,7 @@ async fn planner_worker_evidence_and_report() {
         judah_url: Some(judah_url),
         max_workers: 1,
         out_dir: out_dir.clone(),
+        coverage_gate: false,
     });
 
     crate::engine::execute(run.clone()).await.unwrap();
@@ -513,6 +518,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
+        coverage_gate: false,
     });
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -581,6 +587,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         judah_url: None,
         max_workers: 2,
         out_dir: std::env::temp_dir(),
+        coverage_gate: false,
     });
     tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
         .await
@@ -644,6 +651,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
+        coverage_gate: false,
     });
     // Release the worker once the planner has concluded.
     {
@@ -1797,6 +1805,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
+        coverage_gate: false,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -4655,4 +4664,115 @@ async fn race_probe_counts_what_took_effect() {
 
     let (out, _) = probe_once(&notes_server(true).await).await;
     assert!(out.contains("No race seen: 1 of 5"), "{out}");
+}
+
+// ---------- coverage gate ----------
+
+/// The planner may not conclude while an in-scope host was never tested,
+/// unless it says why; the reason goes into the conclusion.
+#[tokio::test]
+async fn conclusion_waits_for_untested_hosts_unless_the_planner_says_why() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "prove_goal",
+                json!({ "summary": "nothing found" }),
+            )),
+            reply(tool_use(
+                "p2",
+                "prove_goal",
+                json!({ "summary": "nothing found", "override_reason": "the client withdrew the host" }),
+            )),
+        ],
+        vec![],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.coverage_gate = true;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let planner = requests_of(&mock, "planner");
+    let refusal = planner.last().unwrap().to_string();
+    assert!(refusal.contains("not concluded"), "{refusal}");
+    assert!(refusal.contains("1 in-scope host(s) never tested: 127.0.0.1"));
+    let proved = run.graph.lock().unwrap().goal_proved.clone().unwrap();
+    assert!(proved.starts_with("nothing found"));
+    assert!(proved.contains("Left untested on purpose (the client withdrew the host): 1 in-scope host(s) never tested: 127.0.0.1"));
+}
+
+/// An endpoint that answered in traffic but no intent covers is on the
+/// planner's frontier and holds the conclusion; one an intent covers is not.
+#[tokio::test]
+async fn endpoints_seen_but_untested_hold_the_conclusion() {
+    let (target, _) = serve(|_| (200, "text/html", "<p>ok</p>".to_string())).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "items", "rationale": "", "host": "127.0.0.1", "endpoint": "/item" }),
+            )),
+            reply(end_turn("p2", "waiting")),
+            reply(tool_use(
+                "p3",
+                "prove_goal",
+                json!({ "summary": "items are fine" }),
+            )),
+            reply(tool_use(
+                "p4",
+                "prove_goal",
+                json!({ "summary": "items are fine", "override_reason": "admin is a static page" }),
+            )),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/admin") }),
+            )),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "nothing", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.coverage_gate = true;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let planner = requests_of(&mock, "planner");
+    let after_worker = planner
+        .iter()
+        .map(|r| r.to_string())
+        .find(|r| r.contains("COVERAGE FRONTIER"))
+        .expect("the planner saw the frontier");
+    assert!(after_worker.contains("/admin"));
+    assert!(
+        !after_worker.contains("127.0.0.1/item"),
+        "the intent covers /item"
+    );
+    let refusal = planner.last().unwrap().to_string();
+    assert!(
+        refusal.contains("1 endpoint(s) seen in traffic but never tested"),
+        "{refusal}"
+    );
+    assert!(
+        !refusal.contains("in-scope host(s) never tested"),
+        "the host was worked"
+    );
+    let proved = run.graph.lock().unwrap().goal_proved.clone().unwrap();
+    assert!(proved.contains("Left untested on purpose (admin is a static page)"));
+    assert!(proved.contains("/admin"));
 }

@@ -429,6 +429,10 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Only when hosts or endpoints are still untested: why they need no
+    /// testing. It is recorded in the conclusion.
+    #[serde(default)]
+    pub override_reason: Option<String>,
 }
 
 pub fn planner_tools() -> Vec<BetaTool> {

@@ -152,6 +152,9 @@ struct RunArgs {
     max_workers: usize,
     #[arg(long, default_value_t = 30)]
     max_planner_rounds: u32,
+    /// Let the planner conclude with in-scope hosts or seen endpoints untested.
+    #[arg(long)]
+    no_coverage_gate: bool,
     /// After a worker finishes, how long the planner waits for more
     /// completions before its next round.
     #[arg(long, default_value_t = 1500)]
@@ -323,6 +326,7 @@ async fn main() -> Result<()> {
                     specialists: Arc::new(specialists::Specialists::load(
                         args.skills_dir.as_deref(),
                     )?),
+                    coverage_gate: true,
                 },
             )
             .await
@@ -359,6 +363,7 @@ async fn run(args: RunArgs) -> Result<()> {
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
+            coverage_gate: !args.no_coverage_gate,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
             get_cache_ttl: Duration::from_secs(args.get_cache_secs),

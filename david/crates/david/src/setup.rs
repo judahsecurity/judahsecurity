@@ -53,6 +53,10 @@ pub struct RunParams {
     /// again (the specialist of each intent is saved with the graph).
     #[serde(skip, default = "crate::specialists::Specialists::builtin_arc")]
     pub specialists: Arc<crate::specialists::Specialists>,
+    /// Refuse to conclude while in-scope hosts or endpoints seen in traffic
+    /// are untested (unless the planner says why). On for real runs.
+    #[serde(default = "yes")]
+    pub coverage_gate: bool,
     /// Autonomy limits on writes (default for runs saved before they existed).
     #[serde(default)]
     pub write_limits: crate::run::WriteLimits,
@@ -256,6 +260,7 @@ fn assemble(
             }
         },
         cfg: RunConfig {
+            coverage_gate: p.coverage_gate,
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
@@ -330,4 +335,8 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }
+}
+
+fn yes() -> bool {
+    true
 }

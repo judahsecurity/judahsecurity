@@ -47,7 +47,9 @@ parameters, methods and accounts on the same endpoint remain open.
 {specialists}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
-or the budget is in its reserve, call prove_goal.
+or the budget is in its reserve, call prove_goal. It is refused while an in-scope host was never \
+tested or the coverage frontier lists endpoints no intent covers: test them, or give \
+override_reason saying why they need no testing.
 
 Write policy for workers: {writes}.
 

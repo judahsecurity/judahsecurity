@@ -216,6 +216,18 @@ hit them again. David remembers them for the whole run:
 - **Hosts that answer everything alike** are flagged by the
   `constant-response` signal (see passive signals).
 
+## Coverage gate
+
+Each planner round shows the coverage frontier: endpoints that answered in
+the recorded traffic (static files and 404s left out) that no intent or dead
+end names. The planner cannot conclude while an in-scope host was never
+tested or an endpoint is still on the frontier: `prove_goal` is refused with
+what is left, until the planner dispatches intents for it or gives
+`override_reason`, which is written into the conclusion. When the budget is
+down to its reserve the run may conclude anyway, and the conclusion lists
+what was left untested. `--no-coverage-gate` turns the gate off for a CLI
+run.
+
 ## Specialists
 
 Each intent is worked by a specialist: a methodology for one family of

@@ -399,6 +399,8 @@ pub struct RunConfig {
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
+    /// Refuse to conclude while in-scope hosts or seen endpoints are untested.
+    pub coverage_gate: bool,
 }
 
 pub struct Run {

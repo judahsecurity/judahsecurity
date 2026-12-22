@@ -56,6 +56,8 @@ pub struct ServiceConfig {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Skill packs for specialist workers.
     pub specialists: Arc<crate::specialists::Specialists>,
+    /// Refuse to conclude with untested hosts or endpoints (on in production).
+    pub coverage_gate: bool,
 }
 
 struct Inner {
@@ -272,6 +274,7 @@ async fn start_run(
         allow_internal: false,
         max_workers,
         max_planner_rounds: 30,
+        coverage_gate: state.0.cfg.coverage_gate,
         planner_debounce: state.0.cfg.planner_debounce,
         lease_wait: Duration::from_secs(30),
         get_cache_ttl: Duration::from_secs(15),

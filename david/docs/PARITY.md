@@ -19,7 +19,7 @@ Status: **done**, **partial**, or **missing**.
 | One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken on the first non-read request, held to the end of the intent; waiters give up after `--lease-wait-secs` |
 | Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
 | Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
-| Coverage frontier and discovery gate | Testing blind, missed surface | partial: per-run asset coverage, no gate |
+| Coverage frontier and discovery gate | Testing blind, missed surface | **done**: the planner sees the frontier (endpoints that answered in traffic, static files and 404s left out, that no intent or dead end covers) each round; `prove_goal` is refused while an in-scope host or a frontier endpoint is untested, unless `override_reason` says why (recorded in the conclusion) or the budget is in its reserve; `--no-coverage-gate` turns it off |
 
 ## Context and tokens
 
