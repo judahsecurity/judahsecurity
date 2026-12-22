@@ -18,6 +18,7 @@ mod identities;
 mod llm;
 mod login;
 mod net;
+mod openai;
 mod planner;
 mod pricing;
 mod prompts;
@@ -389,7 +390,10 @@ async fn run(args: RunArgs) -> Result<()> {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(path))?,
         None => Llm::from_env(args.model)?,
     };
-    let decider = (!args.no_decision_model).then(|| Decider::new(args.decision_model));
+    let decider = Decider::for_llm(
+        (!args.no_decision_model).then_some(args.decision_model),
+        &llm,
+    );
 
     let run = setup::build_run(
         setup::RunParams {
@@ -467,7 +471,10 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
         None => Llm::from_env(args.model)?,
     };
-    let decider = (!args.no_decision_model).then(|| Decider::new(args.decision_model));
+    let decider = Decider::for_llm(
+        (!args.no_decision_model).then_some(args.decision_model),
+        &llm,
+    );
     let run = setup::build_run(params, llm, decider, judah, events::Events::none()).await?;
     let requeued = checkpoint::apply(&run, cp);
     tracing::info!(

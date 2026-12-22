@@ -68,8 +68,17 @@ pub fn effort_from_str(s: &str) -> Option<BetaEffortLevel> {
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     pub name: String,
+    /// anthropic (default), openai, deepseek or ollama.
+    #[serde(default)]
+    pub provider: Option<String>,
     /// Environment variable holding the API key. Keys never go in the file.
-    pub api_key_env: String,
+    /// Not needed for ollama.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// openai, deepseek, ollama: send the effort as reasoning_effort (only
+    /// reasoning models accept it).
+    #[serde(default)]
+    pub reasoning: bool,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -89,6 +98,8 @@ pub struct Profile {
     pub name: String,
     client: Client,
     model: Option<String>,
+    /// Served by Anthropic (false: translated to another provider).
+    claude: bool,
 }
 
 impl Profile {
@@ -97,6 +108,15 @@ impl Profile {
             name: name.into(),
             client,
             model,
+            claude: true,
+        }
+    }
+
+    /// A profile whose requests go to OpenAI, DeepSeek or Ollama.
+    pub fn translated(name: impl Into<String>, client: Client, model: Option<String>) -> Self {
+        Self {
+            claude: false,
+            ..Self::new(name, client, model)
         }
     }
 }
@@ -151,13 +171,39 @@ impl Llm {
         })
     }
 
-    /// One profile from the standard environment (`ANTHROPIC_API_KEY`, or a
-    /// stored `ant auth login` profile).
+    /// One profile from the environment. `DAVID_PROVIDER` picks the
+    /// provider: anthropic (default: `ANTHROPIC_API_KEY`, or a stored
+    /// `ant auth login` profile), openai (`OPENAI_API_KEY`), deepseek
+    /// (`DEEPSEEK_API_KEY`) or ollama (no key); `DAVID_PROVIDER_URL` overrides
+    /// its base URL and `DAVID_REASONING=1` sends the effort to reasoning models.
     pub fn from_env(model: impl Into<String>) -> Result<Self> {
-        let client = anthropic::ClientBuilder::from_env()
-            .max_retries(1)
-            .build()?;
-        Self::new(model, vec![Profile::new("default", client, None)])
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let provider = var("DAVID_PROVIDER").unwrap_or_else(|| "anthropic".into());
+        if provider.eq_ignore_ascii_case("anthropic") {
+            let client = anthropic::ClientBuilder::from_env()
+                .max_retries(1)
+                .build()?;
+            return Self::new(model, vec![Profile::new("default", client, None)]);
+        }
+        let flavor = crate::openai::Flavor::parse(&provider).with_context(|| {
+            format!("DAVID_PROVIDER {provider:?} must be anthropic, openai, deepseek or ollama")
+        })?;
+        let key = match flavor {
+            crate::openai::Flavor::OpenAi => var("OPENAI_API_KEY"),
+            crate::openai::Flavor::DeepSeek => var("DEEPSEEK_API_KEY"),
+            crate::openai::Flavor::Ollama => var("OLLAMA_API_KEY"),
+        };
+        let reasoning = var("DAVID_REASONING").is_some_and(|v| v == "1" || v == "true");
+        let transport =
+            crate::openai::ChatTransport::new(flavor, var("DAVID_PROVIDER_URL"), key, reasoning)?;
+        Self::new(
+            model,
+            vec![Profile::translated(
+                flavor.name(),
+                crate::openai::client(transport)?,
+                None,
+            )],
+        )
     }
 
     /// Profiles from a JSON config file.
@@ -168,10 +214,39 @@ impl Llm {
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let mut profiles = Vec::new();
         for p in cfg.profiles {
-            let key = std::env::var(&p.api_key_env)
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-                .with_context(|| format!("profile {}: {} is not set", p.name, p.api_key_env))?;
+            let key = match &p.api_key_env {
+                Some(env) => Some(
+                    std::env::var(env)
+                        .ok()
+                        .filter(|k| !k.trim().is_empty())
+                        .with_context(|| format!("profile {}: {env} is not set", p.name))?,
+                ),
+                None => None,
+            };
+            let provider = p.provider.as_deref().unwrap_or("anthropic");
+            if !provider.eq_ignore_ascii_case("anthropic") {
+                let flavor = crate::openai::Flavor::parse(provider).with_context(|| {
+                    format!(
+                        "profile {}: provider {provider:?} must be anthropic, openai, deepseek or ollama",
+                        p.name
+                    )
+                })?;
+                if p.workspace_id.is_some() {
+                    bail!("profile {}: workspace_id is for anthropic profiles", p.name);
+                }
+                let transport =
+                    crate::openai::ChatTransport::new(flavor, p.base_url.clone(), key, p.reasoning)
+                        .with_context(|| format!("profile {}", p.name))?;
+                profiles.push(Profile::translated(
+                    p.name,
+                    crate::openai::client(transport)?,
+                    p.model,
+                ));
+                continue;
+            }
+            let key = key.with_context(|| {
+                format!("profile {}: an anthropic profile needs api_key_env", p.name)
+            })?;
             let mut b = Client::builder().api_key(key).max_retries(1);
             if let Some(url) = &p.base_url {
                 b = b.base_url(url.clone());
@@ -189,6 +264,11 @@ impl Llm {
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Whether any profile can serve a Claude model.
+    pub fn serves_claude(&self) -> bool {
+        self.profiles.iter().any(|p| p.claude)
     }
 
     pub fn profile_names(&self) -> Vec<&str> {

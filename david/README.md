@@ -405,6 +405,41 @@ one. A rate limit, overload, server error, timeout, connection failure or
 exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
 turn is retried on the next one.
 
+**Other providers: OpenAI, DeepSeek, Ollama.** A profile can be served by any
+OpenAI-compatible Chat Completions API. A translating transport sits under the
+SDK, so tools, retries, failover, budgets and costs work the same:
+
+```json
+{"profiles": [
+  {"name": "claude", "api_key_env": "ANTHROPIC_API_KEY"},
+  {"name": "gpt", "provider": "openai", "api_key_env": "OPENAI_API_KEY", "model": "gpt-5", "reasoning": true},
+  {"name": "deepseek", "provider": "deepseek", "api_key_env": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
+  {"name": "local", "provider": "ollama", "base_url": "http://localhost:11434/v1", "model": "qwen3:32b"}
+]}
+```
+
+Or, for one provider, `DAVID_PROVIDER=openai|deepseek|ollama` with
+`OPENAI_API_KEY` / `DEEPSEEK_API_KEY`, `DAVID_PROVIDER_URL` and `--model`.
+
+- Translated: system prompt, text, tools and tool calls, tool results (as
+  `tool` messages), tool choice, structured output (as `response_format`),
+  the token limit (`max_completion_tokens` for OpenAI, `max_tokens` for
+  DeepSeek and Ollama), and effort as `reasoning_effort` for profiles marked
+  `reasoning`. Thinking, prompt caching and server-side fallbacks are
+  Anthropic features and are dropped.
+- Context clearing is Anthropic server-side; for other providers the adapter
+  applies the same edit itself before sending (same trigger, kept results and
+  excluded tools).
+- Errors keep their status and `Retry-After`, so a 429 or 5xx from OpenAI
+  pauses that profile and fails over like one from Anthropic.
+- Usage is counted per model; models without a known price show their cost
+  as unknown.
+- The decision model defaults to a Claude model: on a run with no Anthropic
+  profile it is turned off unless `--decision-model` names a model the
+  provider serves.
+- Tool calling quality varies a lot between models; small local models may
+  not follow David's tools well.
+
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
 whether a borderline new intent repeats one already in flight, and whether a

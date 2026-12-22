@@ -444,6 +444,14 @@ DAVID_SERVICE_TOKEN=<24 or more random characters, e.g. openssl rand -hex 24>
 then start it with `docker compose --profile david up -d david backend`.
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
+
+Other model providers: `DAVID_PROVIDER=openai` (with `OPENAI_API_KEY`),
+`deepseek` (with `DEEPSEEK_API_KEY`) or `ollama` (no key), plus `DAVID_MODEL`
+set to one of that provider's models. `DAVID_PROVIDER_URL` overrides the
+provider's base URL (for Ollama in Docker:
+`http://host.docker.internal:11434/v1`); `DAVID_REASONING=1` sends the effort
+to reasoning models. Set `DAVID_DECISION_MODEL` to a model the provider serves,
+or the decision model is turned off.
 See `david/README.md`.
 
 ---

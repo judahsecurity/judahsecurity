@@ -4665,3 +4665,294 @@ async fn run_command_as_an_account_through_the_real_sandbox() {
     assert!(!ex.request_raw.contains(BROWSE_TOKEN));
     assert_eq!(run.ledger.get("r2").unwrap().status, Some(401));
 }
+
+// ---------- OpenAI-compatible providers ----------
+
+type ChatScript = Arc<Mutex<VecDeque<(u16, Value)>>>;
+
+/// A fake OpenAI-compatible server: answers /v1/chat/completions from a
+/// planner queue or a worker queue (by the system prompt), recording bodies.
+async fn chat_server(
+    planner: Vec<(u16, Value)>,
+    worker: Vec<(u16, Value)>,
+) -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let queues: (ChatScript, ChatScript) = (
+        Arc::new(Mutex::new(planner.into())),
+        Arc::new(Mutex::new(worker.into())),
+    );
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (seen, queues) = (seen2.clone(), queues.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 65536];
+                let (head, mut body) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (
+                            String::from_utf8_lossy(&buf[..p]).to_string(),
+                            buf[p + 4..].to_vec(),
+                        );
+                    }
+                };
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while body.len() < len {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&tmp[..n]);
+                }
+                let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+                seen.lock().unwrap().push((head.clone(), req.clone()));
+                let planner = req["messages"][0]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("You are the planner");
+                let q = if planner { &queues.0 } else { &queues.1 };
+                let (status, answer) = q
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or((500, json!({"error": {"message": "script ran out"}})));
+                let text = answer.to_string();
+                let extra = if status == 429 {
+                    "retry-after: 0\r\n"
+                } else {
+                    ""
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), seen)
+}
+
+fn chat_call(name: &str, args: Value) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "id": "chatcmpl-1", "model": "qwen-test",
+            "choices": [{ "finish_reason": "tool_calls", "message": { "content": null, "tool_calls": [{
+                "id": format!("call_{}", rand::random::<u32>()), "type": "function",
+                "function": { "name": name, "arguments": args.to_string() } }] } }],
+            "usage": { "prompt_tokens": 900, "completion_tokens": 40 }
+        }),
+    )
+}
+
+fn chat_text(text: &str) -> (u16, Value) {
+    (
+        200,
+        json!({ "id": "chatcmpl-2", "model": "qwen-test",
+                "choices": [{ "finish_reason": "stop", "message": { "content": text } }],
+                "usage": { "prompt_tokens": 500, "completion_tokens": 10 } }),
+    )
+}
+
+fn translated_client(flavor: crate::openai::Flavor, url: &str, key: Option<&str>) -> Client {
+    crate::openai::client(
+        crate::openai::ChatTransport::new(flavor, Some(url.into()), key.map(str::to_string), false)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// A whole engagement on an Ollama-style model: the planner and the worker
+/// speak Chat Completions, tool calls and results round-trip, and the
+/// finding is confirmed from the recorded traffic as with Claude.
+#[tokio::test]
+async fn an_engagement_runs_on_an_openai_compatible_model() {
+    let (target, _) = serve(|path| {
+        if path.contains("%27") {
+            (
+                500,
+                "text/plain",
+                "You have an error in your SQL syntax near '1''".into(),
+            )
+        } else {
+            (200, "text/plain", "ok".into())
+        }
+    })
+    .await;
+    let (url, seen) = chat_server(
+        vec![
+            chat_call("dispatch_intent", json!({ "from_node": 0, "title": "SQLi in item id", "rationale": "", "host": "127.0.0.1" })),
+            chat_text("Waiting for the worker."),
+            chat_call("prove_goal", json!({ "summary": "SQL injection in item id" })),
+        ],
+        vec![
+            chat_call("http_request", json!({ "method": "GET", "url": format!("{target}/item?id=1'") })),
+            chat_call("record_finding", json!({
+                "title": "SQL injection in item id", "severity": "high", "vuln_type": "sqli",
+                "host": "127.0.0.1", "description": "error-based", "reproduction": "r1",
+                "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+            })),
+            chat_call("finish_intent", json!({ "summary": "proved", "status": "done" })),
+        ],
+    )
+    .await;
+    let mut setup = Setup::new(translated_client(crate::openai::Flavor::Ollama, &url, None));
+    setup.max_workers = 1;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let f = run.findings.lock().unwrap().clone();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].verification, Verification::Verified);
+    assert_eq!(
+        run.graph.lock().unwrap().goal_proved.as_deref(),
+        Some("SQL injection in item id")
+    );
+
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 6);
+    for (head, body) in &seen {
+        assert!(head.starts_with("POST /v1/chat/completions"), "{head}");
+        assert!(
+            !head.to_ascii_lowercase().contains("x-api-key"),
+            "no Anthropic key header"
+        );
+        assert!(
+            body["max_tokens"].as_u64().is_some(),
+            "Ollama gets max_tokens"
+        );
+        for gone in [
+            "thinking",
+            "context_management",
+            "fallbacks",
+            "output_config",
+        ] {
+            assert!(body.get(gone).is_none(), "{gone} sent");
+        }
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["type"] == "function")
+        );
+    }
+    // The worker's second call carries the first tool result as a tool message.
+    let worker: Vec<&Value> = seen
+        .iter()
+        .map(|(_, b)| b)
+        .filter(|b| {
+            b["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("You are a worker")
+        })
+        .collect();
+    let msgs = worker[1]["messages"].as_array().unwrap();
+    let tool = msgs.iter().find(|m| m["role"] == "tool").unwrap();
+    assert!(
+        tool["content"]
+            .as_str()
+            .unwrap()
+            .contains("request r1: GET"),
+        "{tool}"
+    );
+    assert_eq!(
+        tool["tool_call_id"],
+        msgs.iter().find(|m| m["role"] == "assistant").unwrap()["tool_calls"][0]["id"]
+    );
+    // Usage is counted against the model (no price known for it).
+    let costs = run.llm.costs.lock().unwrap();
+    let total_calls: u64 = costs.by_model.values().map(|u| u.calls).sum();
+    assert_eq!(total_calls, 6);
+    assert_eq!(costs.total_usd(), None);
+}
+
+/// A rate limit from an OpenAI profile fails over to the next profile, as
+/// one from Anthropic would.
+#[tokio::test]
+async fn openai_rate_limits_fail_over_to_the_next_profile() {
+    let limited =
+        json!({ "error": { "message": "Rate limit reached for requests", "type": "requests" } });
+    let (busy, busy_seen) = chat_server(
+        vec![
+            (429, limited.clone()),
+            (429, limited.clone()),
+            (429, limited),
+        ],
+        vec![],
+    )
+    .await;
+    let (ok, ok_seen) = chat_server(
+        vec![chat_call(
+            "prove_goal",
+            json!({ "summary": "nothing to do" }),
+        )],
+        vec![],
+    )
+    .await;
+    let mut setup = Setup::new(translated_client(
+        crate::openai::Flavor::OpenAi,
+        &busy,
+        Some("sk-test-0000"),
+    ));
+    setup.more_clients = vec![translated_client(crate::openai::Flavor::Ollama, &ok, None)];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(
+        run.graph.lock().unwrap().goal_proved.as_deref(),
+        Some("nothing to do")
+    );
+    let busy_seen = busy_seen.lock().unwrap().clone();
+    assert!(!busy_seen.is_empty());
+    assert!(
+        busy_seen[0]
+            .0
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-test-0000")
+    );
+    assert!(
+        busy_seen[0].1.get("max_completion_tokens").is_some(),
+        "OpenAI gets max_completion_tokens"
+    );
+    assert_eq!(ok_seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_claude_decision_model_is_off_without_a_claude_profile() {
+    let foreign = Llm::new(
+        "qwen-test",
+        vec![Profile::translated(
+            "ollama",
+            translated_client(crate::openai::Flavor::Ollama, "http://127.0.0.1:9/v1", None),
+            None,
+        )],
+    )
+    .unwrap();
+    assert!(crate::decide::Decider::for_llm(Some("claude-haiku-5-5".into()), &foreign).is_none());
+    assert!(crate::decide::Decider::for_llm(Some("qwen-small".into()), &foreign).is_some());
+    assert!(crate::decide::Decider::for_llm(None, &foreign).is_none());
+    let claude = Llm::new(
+        "claude-opus-5-5",
+        vec![Profile::new("a", MockHttpClient::new().client(), None)],
+    )
+    .unwrap();
+    assert!(crate::decide::Decider::for_llm(Some("claude-haiku-5-5".into()), &claude).is_some());
+}

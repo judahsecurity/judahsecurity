@@ -253,7 +253,7 @@ async fn start_run(
             );
         }
     };
-    let decider = state.0.cfg.decision_model.clone().map(Decider::new);
+    let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);
     let out_dir = state.0.cfg.out_root.join(&req.run_id);
     let judah = match JudahClient::new(JudahConfig {
         base_url: None,
@@ -718,7 +718,7 @@ async fn resume_one(
         crate::identities::Identities::default(),
     )?;
     let llm = (state.0.cfg.llm)().map_err(|e| anyhow::anyhow!("model client: {e:#}"))?;
-    let decider = state.0.cfg.decision_model.clone().map(Decider::new);
+    let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);
     let judah = JudahClient::new(JudahConfig {
         base_url: None,
         api_key: None,

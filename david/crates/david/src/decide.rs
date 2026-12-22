@@ -41,6 +41,21 @@ pub struct Decider {
 }
 
 impl Decider {
+    /// The decider for a run: none when turned off, or when the decision
+    /// model is a Claude model that no profile can serve (an OpenAI, DeepSeek
+    /// or Ollama run without DAVID_DECISION_MODEL set to one of its models).
+    pub fn for_llm(model: Option<String>, llm: &crate::llm::Llm) -> Option<Self> {
+        let model = model?;
+        if model.starts_with("claude-") && !llm.serves_claude() {
+            tracing::warn!(
+                "decision model {model} needs an Anthropic profile; borderline decisions use the \
+                 deterministic rules alone (set DAVID_DECISION_MODEL to a model your provider serves)"
+            );
+            return None;
+        }
+        Some(Self::new(model))
+    }
+
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
