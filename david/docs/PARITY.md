@@ -50,7 +50,7 @@ Status: **done**, **partial**, or **missing**.
 |---|---|---|
 | Findings verified against recorded traffic | False positives | **done** |
 | Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | **done**: `governor.rs` (bucket, in-flight cap, jitter, Retry-After or exponential backoff, refusal past `max_wait`), `--noise quiet/balanced/aggressive`; identical GET/HEAD answered from the earlier exchange for `--get-cache-secs` (headers in the key, so users never share) |
-| Recording proxy for all agent traffic | Lost evidence | partial: every request David sends goes through one recorded path; a proxy is needed once workers run external tools, so it lands with sandboxed tool execution |
+| Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | missing |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
 
@@ -69,7 +69,7 @@ Status: **done**, **partial**, or **missing**.
 |---|---|
 | Launch from the /agent page, stream events over its WebSocket | **done**: `david serve` + backend bridge (`david_bridge.py`, `routes/david.py`); David option, target and write toggle on the page; thinking, tool calls, cost, steering and the final answer stream to the page; stop and steer reach the run |
 | Sessions and findings stored against the user's organization | **done**: the session is an `AgentConversation` (mode `david`) for the user's organization; findings are ingested under the session's organization, never one David names. Run state itself is not resumable after a restart |
-| Tool execution through `probe-runner` / `probe-egress` | missing |
+| Tool execution through `probe-runner` / `probe-egress` | **done**: `run_command` (sqlmap, ffuf, nmap -sT, curl, python3...) with exact scope rules the relay enforces, write policy, refused flags, per-worker workspaces, and every exchange recorded as evidence |
 | Traffic through Caido | missing |
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
 | Multi-account testing (identities) | missing |

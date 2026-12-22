@@ -41,6 +41,17 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunCommandInput {
+    /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
+    /// Tools: curl, wget, jq, sqlmap, ffuf, python3, nmap (TCP connect scans via
+    /// `proxychains4 nmap -sT -Pn`), nc. Files persist between your commands.
+    pub command: String,
+    /// Seconds before the command is killed, 3 to 120. Default 60.
+    #[serde(default)]
+    pub timeout_sec: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadResponseInput {
     /// Request id, such as r12. Any worker's requests can be read.
     pub request_id: String,
@@ -139,8 +150,8 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools() -> Vec<BetaTool> {
-    vec![
+pub fn worker_tools(sandbox: bool) -> Vec<BetaTool> {
+    let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
              request id, status, headers and the first 4,000 bytes of the body; read_response \
@@ -177,7 +188,16 @@ pub fn worker_tools() -> Vec<BetaTool> {
         ),
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
-    ]
+    ];
+    if sandbox {
+        tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
+            "Run a shell command in the isolated sandbox. Its network reaches only in-scope hosts \
+             through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \
+             exchange it makes is recorded with its own request id, citable in findings. Returns \
+             the exit code, output, and the recorded requests.",
+        ));
+    }
+    tools
 }
 
 // ---------- planner tools ----------

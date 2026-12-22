@@ -7,6 +7,7 @@ pub struct PromptContext<'a> {
     pub authorized_by: &'a str,
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
+    pub sandbox: bool,
 }
 
 pub fn planner(c: &PromptContext<'_>) -> String {
@@ -74,7 +75,7 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
-Responses are shown in part; every request is recorded in full. Use read_response to page \
+{sandbox}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
@@ -100,5 +101,14 @@ A missing header or a version banner is info or low unless you show how it is ex
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        sandbox = if c.sandbox {
+            "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
+isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
+hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
+one path list), and never point a tool at anything out of scope. Its recorded requests are \
+evidence like your own.\n\n"
+        } else {
+            ""
+        },
     )
 }

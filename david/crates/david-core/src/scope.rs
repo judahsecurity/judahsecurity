@@ -15,6 +15,27 @@ enum Rule {
     Ip(IpAddr),
 }
 
+/// Scope rules in the form the sandbox relay accepts (`scope_rules`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SandboxRules {
+    pub exact: Vec<String>,
+    pub subdomains: Vec<String>,
+    pub exclude_exact: Vec<String>,
+    pub exclude_subdomains: Vec<String>,
+}
+
+impl SandboxRules {
+    /// The `allowed_hosts` list older relays need: every exact host and every
+    /// subdomain apex. A relay that understands `scope_rules` ignores it.
+    pub fn allowed_hosts(&self) -> Vec<String> {
+        self.exact
+            .iter()
+            .chain(self.subdomains.iter())
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Scope {
     allow: Vec<Rule>,
@@ -118,6 +139,29 @@ impl Scope {
         }
     }
 
+    /// The scope as exact rules for the sandbox relay: exact hosts and IPs,
+    /// subdomain rules (apex excluded), and the matching exclusions. The relay
+    /// matches these exactly, so a sandboxed command is held to the same scope
+    /// as David's own requests.
+    pub fn sandbox_rules(&self) -> SandboxRules {
+        let mut r = SandboxRules::default();
+        for rule in &self.allow {
+            match rule {
+                Rule::Exact(h) => r.exact.push(h.clone()),
+                Rule::Ip(ip) => r.exact.push(ip.to_string()),
+                Rule::Subdomains(a) => r.subdomains.push(a.clone()),
+            }
+        }
+        for rule in &self.deny {
+            match rule {
+                Rule::Exact(h) => r.exclude_exact.push(h.clone()),
+                Rule::Ip(ip) => r.exclude_exact.push(ip.to_string()),
+                Rule::Subdomains(a) => r.exclude_subdomains.push(a.clone()),
+            }
+        }
+        r
+    }
+
     /// Human- and model-readable summary of the rules.
     pub fn describe(&self) -> String {
         let fmt_rules = |rules: &[Rule]| {
@@ -190,5 +234,22 @@ mod tests {
         assert!(Scope::new(["*.com"], [""; 0]).is_err());
         assert!(Scope::new(["https://x.com/"], [""; 0]).is_err());
         assert!(Scope::new(Vec::<String>::new(), Vec::<String>::new()).is_err());
+    }
+
+    #[test]
+    fn sandbox_rules_keep_scope_exact() {
+        let s = scope(
+            &["app.example.com", "*.api.example.com", "10.0.0.5"],
+            &["vpn.api.example.com", "*.corp.api.example.com"],
+        );
+        let r = s.sandbox_rules();
+        assert_eq!(r.exact, vec!["app.example.com", "10.0.0.5"]);
+        assert_eq!(r.subdomains, vec!["api.example.com"]);
+        assert_eq!(r.exclude_exact, vec!["vpn.api.example.com"]);
+        assert_eq!(r.exclude_subdomains, vec!["corp.api.example.com"]);
+        assert_eq!(
+            r.allowed_hosts(),
+            vec!["app.example.com", "10.0.0.5", "api.example.com"]
+        );
     }
 }

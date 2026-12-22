@@ -21,4 +21,4 @@ pub use evidence::{Exchange, TrafficLedger};
 pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
 pub use loop_guard::{LoopGuard, Verdict};
-pub use scope::Scope;
+pub use scope::{SandboxRules, Scope};

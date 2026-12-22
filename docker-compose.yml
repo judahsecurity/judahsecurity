@@ -572,6 +572,10 @@ services:
       - DAVID_LISTEN=0.0.0.0:8790
       - DAVID_CALLBACK_BASE=http://backend:8000
       - DAVID_MAX_RUNS=${DAVID_MAX_RUNS:-4}
+      # Sandboxed tools (run_command) through the probe sandbox, the same relay
+      # and token the backend uses. Empty URL leaves workers with HTTP and DNS.
+      - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
+      - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}

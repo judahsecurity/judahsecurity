@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
-use crate::run::{Run, is_safe_method};
+use crate::run::{Run, WritePolicy, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -108,7 +108,7 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
         .llm
         .start(
             &system,
-            worker_tools(),
+            worker_tools(run.sandbox.is_some()),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -335,6 +335,12 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "run_command" => {
+            let i = input!(RunCommandInput);
+            let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "race_requests" => {
             let i = input!(RaceRequestsInput);
             let r = race_requests(run, intent, i).await;
@@ -547,6 +553,185 @@ fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String
         shown.push_str("\n[the response was longer than the recorder keeps]");
     }
     format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown))
+}
+
+/// Lines of command output and recorded requests shown to the model.
+const COMMAND_OUTPUT_MAX: usize = 6_000;
+const COMMAND_STDERR_MAX: usize = 1_500;
+const COMMAND_REQUESTS_LISTED: usize = 25;
+
+async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
+    let sandbox = run
+        .sandbox
+        .as_ref()
+        .ok_or("the sandbox is not configured for this run")?;
+    let violations = crate::sandbox::command_violations(&i.command);
+    if !violations.is_empty() {
+        return Err(format!("command refused: {}", violations.join("; ")));
+    }
+
+    // The host the intent is about, for the write lock and backoff.
+    let host = run
+        .graph
+        .lock()
+        .expect("graph poisoned")
+        .node(intent)
+        .and_then(|n| n.asset.clone())
+        .unwrap_or_else(|| run.target.clone());
+
+    let mut note = String::new();
+    let allow_writes = match run.approver.policy() {
+        WritePolicy::Deny => false,
+        WritePolicy::Allow => true,
+        WritePolicy::Ask => match run
+            .approver
+            .approve(format!(
+                "worker n{intent}: run_command may send state-changing requests: {}",
+                i.command
+            ))
+            .await
+        {
+            Ok(()) => true,
+            Err(why) => {
+                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
+                false
+            }
+        },
+    };
+    if allow_writes {
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    // Waits out any backoff the host asked for before the tool starts; the
+    // tool's requests are counted as they come back recorded.
+    run.net.governor().wait_until_clear(&host).await?;
+
+    let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
+    let rules = run.scope.sandbox_rules();
+    let job = crate::sandbox::Job {
+        command: &i.command,
+        rules: &rules,
+        allow_writes,
+        timeout_secs: i.timeout_sec.unwrap_or(60.0),
+        workspace: &workspace,
+    };
+    let res = sandbox.run(&job).await?;
+
+    // Every exchange the sandbox recorded becomes citable evidence.
+    let gov = run.net.governor();
+    let mut recorded = Vec::new();
+    for raw in &res.exchanges {
+        let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+            continue;
+        };
+        gov.note_burst(&ex.host, 1);
+        gov.record(&ex.host, ex.status, None);
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&ex.host, Some(intent));
+        let line = format!(
+            "{} {} -> {}",
+            ex.method,
+            ex.url,
+            ex.status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "no response".into())
+        );
+        let id = run.ledger.record(ex);
+        recorded.push(format!("{id}: {line}"));
+    }
+
+    let mut out = note;
+    out.push_str(&format!(
+        "exit code {}{}\n",
+        res.exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "none".into()),
+        if res.timed_out { " (timed out)" } else { "" }
+    ));
+    if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
+        out.push_str(&format!("sandbox error: {e}\n"));
+    }
+    let mut shown = format!(
+        "--- stdout ---\n{}",
+        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX)
+    );
+    if res.stdout.len() > COMMAND_OUTPUT_MAX {
+        shown.push_str("\n[stdout truncated]");
+    }
+    if !res.stderr.trim().is_empty() {
+        shown.push_str(&format!(
+            "\n--- stderr ---\n{}",
+            slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
+        ));
+    }
+    out.push_str(&run.boundary.wrap("sandbox", &shown));
+    out.push_str(&format!(
+        "\n{} HTTP request(s) recorded{}:\n",
+        recorded.len(),
+        if res.exchanges_dropped > 0 {
+            format!(" ({} more sent but not recorded)", res.exchanges_dropped)
+        } else {
+            String::new()
+        }
+    ));
+    for line in recorded.iter().take(COMMAND_REQUESTS_LISTED) {
+        out.push_str(&format!("- {line}\n"));
+    }
+    if recorded.len() > COMMAND_REQUESTS_LISTED {
+        let rest: Vec<&str> = recorded[COMMAND_REQUESTS_LISTED..]
+            .iter()
+            .filter_map(|l| l.split(':').next())
+            .collect();
+        out.push_str(&format!(
+            "- ... and {} more ({}); read_response reads any of them\n",
+            rest.len(),
+            rest.join(", ")
+        ));
+    }
+    if let Some(sent) = res.requests_sent
+        && sent as usize != recorded.len()
+    {
+        out.push_str(&format!(
+            "The sandbox sent {sent} HTTP request(s) in all.\n"
+        ));
+    }
+    let tcp_total = res
+        .tcp
+        .get("connections")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if tcp_total > 0 {
+        let dests: Vec<String> = res.tcp["destinations"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .take(10)
+                    .map(|d| {
+                        format!(
+                            "{}:{} x{}{}",
+                            d["host"].as_str().unwrap_or("?"),
+                            d["port"],
+                            d["count"],
+                            if d["allowed"].as_bool() == Some(false) {
+                                " (refused)"
+                            } else {
+                                ""
+                            }
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{tcp_total} raw TCP connection(s): {}\n",
+            dests.join(", ")
+        ));
+    }
+    if !res.ok && res.error.is_some() && res.exit_code.is_none() {
+        return Err(out);
+    }
+    Ok(out)
 }
 
 async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Result<String, String> {

@@ -18,6 +18,7 @@ mod pricing;
 mod prompts;
 mod race;
 mod run;
+mod sandbox;
 mod scheduler;
 mod server;
 mod setup;
@@ -116,6 +117,13 @@ struct RunArgs {
     /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
+    /// Judah's probe sandbox relay (probe-egress), such as
+    /// http://probe-egress:9000. Enables run_command; without it workers have
+    /// HTTP and DNS only.
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
     /// Small model for borderline yes/no decisions (duplicate intents and findings).
     #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
     decision_model: String,
@@ -216,6 +224,10 @@ async fn main() -> Result<()> {
                 None => Llm::from_env(model.clone()),
             });
             factory()?;
+            let sandbox = sandbox::SandboxClient::from_env()?;
+            if sandbox.is_none() {
+                tracing::warn!("the sandbox is not configured: workers have HTTP and DNS only");
+            }
             server::serve(
                 args.listen,
                 server::ServiceConfig {
@@ -226,6 +238,7 @@ async fn main() -> Result<()> {
                     llm: factory,
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
+                    sandbox,
                 },
             )
             .await
@@ -288,6 +301,7 @@ async fn run(args: RunArgs) -> Result<()> {
                 ..BudgetLimits::default()
             },
             out_dir: out_dir.clone(),
+            sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
         },
         llm,
         decider,

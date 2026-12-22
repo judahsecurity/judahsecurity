@@ -50,6 +50,7 @@ pub struct ServiceConfig {
     pub decision_model: Option<String>,
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
+    pub sandbox: Option<crate::sandbox::SandboxClient>,
 }
 
 struct Inner {
@@ -276,6 +277,7 @@ async fn start_run(
             ..BudgetLimits::default()
         },
         out_dir,
+        sandbox: state.0.cfg.sandbox.clone(),
     };
     let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
         Ok(r) => r,

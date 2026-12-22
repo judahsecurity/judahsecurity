@@ -196,6 +196,7 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
     decider: bool,
@@ -209,6 +210,7 @@ impl Setup {
     fn new(client: Client) -> Self {
         Self {
             client,
+            sandbox: None,
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
@@ -240,6 +242,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
+        sandbox: s.sandbox,
+        sandbox_nonce: "0123456789abcdef".into(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
@@ -354,6 +358,7 @@ async fn planner_worker_evidence_and_report() {
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
         client: mock.client(),
+        sandbox: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -476,6 +481,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
     );
     let run = make_run(Setup {
         client: mock.client(),
+        sandbox: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -542,6 +548,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        sandbox: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -603,6 +610,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        sandbox: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -1657,8 +1665,13 @@ async fn decision_model_merges_duplicate_findings() {
 type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
 
 /// Like `serve`, recording (path, request head, body) and replying with
-/// `status` to everything.
+/// `status` and an empty JSON object to everything.
 async fn serve_full(status: u16) -> (String, Seen) {
+    serve_full_with(status, "{}".into()).await
+}
+
+/// `serve_full` with a fixed JSON reply body.
+async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -1667,6 +1680,7 @@ async fn serve_full(status: u16) -> (String, Seen) {
         loop {
             let (mut sock, _) = listener.accept().await.unwrap();
             let seen = seen2.clone();
+            let reply = reply.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
@@ -1696,9 +1710,16 @@ async fn serve_full(status: u16) -> (String, Seen) {
                         }
                         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
                         let body = String::from_utf8_lossy(&buf[p + 4..]).to_string();
+                        // A sandbox relay's health check: it supports exact scope rules.
+                        let reply = if path == "/healthz" {
+                            json!({ "ok": true, "features": ["scope_rules"] }).to_string()
+                        } else {
+                            reply
+                        };
                         seen.lock().unwrap().push((path, head, body));
                         let resp = format!(
-                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                            reply.len()
                         );
                         let _ = sock.write_all(resp.as_bytes()).await;
                         return;
@@ -1728,6 +1749,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         }),
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
+        sandbox: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2191,4 +2213,291 @@ async fn service_refuses_bad_requests() {
         "unknown fields are refused"
     );
     assert_eq!(mock.requests().len(), 0, "nothing reached the model");
+}
+
+// ---------- sandboxed tools ----------
+
+const RELAY_TOKEN: &str = "relay-token-0123456789-abcdef";
+
+/// What probe-egress returns for a sqlmap run that hit a SQL error.
+fn relay_reply() -> String {
+    json!({
+        "ok": true,
+        "exit_code": 0,
+        "stdout": "[INFO] GET parameter 'id' appears to be injectable",
+        "stderr": "",
+        "exchanges": [{
+            "request": {"method": "GET", "url": "http://127.0.0.1/item?id=1'",
+                        "headers": {"User-Agent": "sqlmap/1.8"}, "body": "", "length": 0},
+            "response": {"status": 500, "url": "http://127.0.0.1/item?id=1'",
+                         "headers": {"Content-Type": "text/html"}, "elapsed_s": 0.05,
+                         "body": "You have an error in your SQL syntax near '1''", "length": 46,
+                         "truncated": false}
+        }],
+        "exchanges_dropped": 0,
+        "requests_sent": 1
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn sandboxed_tool_traffic_becomes_evidence() {
+    let (relay, seen) = serve_full_with(200, relay_reply()).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "sqlmap the item id", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "run_command",
+                json!({ "command": "sqlmap -u 'http://127.0.0.1/item?id=1' --batch", "timeout_sec": 90 }),
+            )),
+            reply(tool_use(
+                "w2",
+                "record_finding",
+                json!({
+                    "title": "SQL injection in item id (sqlmap)", "severity": "high", "vuln_type": "sqli",
+                    "host": "127.0.0.1", "description": "sqlmap confirmed an error-based injection",
+                    "reproduction": "r1", "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                }),
+            )),
+            reply(tool_use(
+                "w3",
+                "run_command",
+                json!({ "command": "sqlmap -u 'http://127.0.0.1/item?id=1' --os-shell" }),
+            )),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "confirmed with sqlmap", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    // One job reached the relay, with the token, exact scope and read-only policy.
+    let jobs: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _, _)| p == "/run")
+        .cloned()
+        .collect();
+    assert_eq!(jobs.len(), 1, "the refused command never reached the relay");
+    let (path, head, body) = &jobs[0];
+    assert_eq!(path, "/run");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {RELAY_TOKEN}"))
+    );
+    let job: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        job["command"],
+        "sqlmap -u 'http://127.0.0.1/item?id=1' --batch"
+    );
+    assert_eq!(job["scope_rules"]["exact"], json!(["127.0.0.1"]));
+    assert_eq!(job["scope_rules"]["subdomains"], json!([]));
+    assert_eq!(job["method_policy"]["allow_writes"], false);
+    assert_eq!(job["workspace"], "dv-0123456789abcdef-1");
+    assert_eq!(job["timeout_sec"], 90.0);
+
+    // The recorded exchange is r1 and proves the finding.
+    assert_eq!(run.ledger.len(), 1);
+    let ex = run.ledger.get("r1").unwrap();
+    assert_eq!(ex.status, Some(500));
+    assert!(ex.request_raw.contains("User-Agent: sqlmap/1.8"));
+    let findings = run.findings.lock().unwrap().clone();
+    assert_eq!(findings[0].verification, Verification::Verified);
+    assert_eq!(run.net.governor().all_stats()[0].1.sent, 1);
+
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    // The tool is offered, and the prompt explains it.
+    let tool_names: Vec<String> = worker_reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(tool_names.contains(&"run_command".to_string()));
+    assert!(
+        worker_reqs[0]["system"]
+            .to_string()
+            .contains("isolated sandbox")
+    );
+    let after_run = worker_reqs[1].to_string();
+    assert!(after_run.contains("exit code 0"));
+    assert!(after_run.contains("appears to be injectable"));
+    assert!(after_run.contains("1 HTTP request(s) recorded"));
+    assert!(after_run.contains("r1: GET http://127.0.0.1/item?id=1%27 -> 500"));
+    assert!(after_run.contains(&format!("untrusted-{}", run.boundary.nonce())));
+    assert!(
+        worker_reqs[3]
+            .to_string()
+            .contains("command refused: blocked flag or tool: --os-shell")
+    );
+}
+
+/// Without a sandbox, workers are not offered run_command at all.
+#[tokio::test]
+async fn no_sandbox_no_run_command() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![reply(tool_use(
+            "w1",
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        ))],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    let w = &requests_of(&mock, "You are a worker")[0];
+    let names = w["tools"].to_string();
+    assert!(!names.contains("run_command"));
+    assert!(!w["system"].to_string().contains("isolated sandbox"));
+}
+
+/// With writes allowed, the job may write and the worker holds the host's lock.
+#[tokio::test]
+async fn sandbox_writes_follow_the_write_policy() {
+    let (relay, seen) = serve_full_with(
+        200,
+        json!({ "ok": true, "exit_code": 0, "stdout": "", "exchanges": [] }).to_string(),
+    )
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "post a form", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "run_command",
+                json!({ "command": "curl -s -X POST -d a=1 http://127.0.0.1/form" }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    let body = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(p, _, _)| p == "/run")
+        .map(|(_, _, b)| b.clone())
+        .unwrap();
+    let job: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(job["method_policy"]["allow_writes"], true);
+    // The lock was taken for the intent's host and released when it finished.
+    assert!(run.leases.lock().unwrap().holder("127.0.0.1").is_none());
+}
+
+/// A relay that does not advertise exact scope rules gets no job: it would
+/// match every allowed host's subdomains, wider than the run's scope.
+#[tokio::test]
+async fn old_relay_without_exact_scope_gets_no_job() {
+    // Answers every path, /healthz included, with a reply that has no features.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let paths2 = paths.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let paths = paths2.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                paths
+                    .lock()
+                    .unwrap()
+                    .push(head.split_whitespace().nth(1).unwrap_or("/").to_string());
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "run_command",
+                json!({ "command": "curl -s http://127.0.0.1/" }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox =
+        Some(crate::sandbox::SandboxClient::new(format!("http://{addr}"), RELAY_TOKEN).unwrap());
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(
+        paths.lock().unwrap().clone(),
+        vec!["/healthz".to_string()],
+        "no /run was sent"
+    );
+    assert!(
+        requests_of(&mock, "You are a worker")[1]
+            .to_string()
+            .contains("does not support exact scope rules")
+    );
 }

@@ -37,6 +37,7 @@ pub struct RunParams {
     pub worker_effort: BetaEffortLevel,
     pub limits: BudgetLimits,
     pub out_dir: PathBuf,
+    pub sandbox: Option<crate::sandbox::SandboxClient>,
 }
 
 /// Validates the parameters and assembles the run. `out_dir` is created.
@@ -89,6 +90,8 @@ pub async fn build_run(
         net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
         llm,
         decider,
+        sandbox: p.sandbox,
+        sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         judah,
         approver: Approver::new(p.writes),
         cfg: RunConfig {

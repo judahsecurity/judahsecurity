@@ -206,6 +206,29 @@ impl Governor {
         });
     }
 
+    /// Waits until `host` is not paused by a 429/503 backoff, without using
+    /// a request slot (for work whose requests are counted as they are
+    /// recorded, such as a sandboxed tool run). Refuses a pause past `max_wait`.
+    pub async fn wait_until_clear(&self, host: &str) -> Result<(), String> {
+        loop {
+            let now = Instant::now();
+            let wait = self.with_host(host, |st| {
+                st.paused_until.filter(|u| *u > now).map(|u| u - now)
+            });
+            match wait {
+                None => return Ok(()),
+                Some(w) if w > self.limits.max_wait => {
+                    return Err(format!(
+                        "{host} is throttling David (it answered 429 or 503); not retrying for \
+                         another {}s. Work on something else and come back later",
+                        w.as_secs().max(1)
+                    ));
+                }
+                Some(w) => tokio::time::sleep(w).await,
+            }
+        }
+    }
+
     /// Counts `extra` requests sent under one ticket (a race burst).
     pub fn note_burst(&self, host: &str, extra: u64) {
         self.with_host(host, |st| st.sent += extra);
@@ -403,5 +426,18 @@ mod tests {
         );
         assert!(q.rate < b.rate && b.rate < a.rate);
         assert!(q.max_in_flight < b.max_in_flight && b.max_in_flight < a.max_in_flight);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_until_clear_does_not_count_a_request() {
+        let g = Governor::new(limits(100.0, 100.0, 10));
+        g.wait_until_clear("h").await.unwrap();
+        assert_eq!(g.stats("h").sent, 0);
+        g.record("h", Some(429), Some(Duration::from_secs(3)));
+        let t0 = Instant::now();
+        g.wait_until_clear("h").await.unwrap();
+        assert!(t0.elapsed() >= Duration::from_secs(3));
+        g.record("h", Some(429), Some(Duration::from_secs(50)));
+        assert!(g.wait_until_clear("h").await.is_err());
     }
 }

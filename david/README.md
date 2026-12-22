@@ -119,6 +119,33 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
+## Sandboxed tools
+
+With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from
+`AGENT_PROBE_RUNNER_URL` and `AGENT_PROBE_RUNNER_TOKEN`), workers get
+`run_command`: a shell command run in Judah's probe sandbox, with curl, wget,
+jq, sqlmap, ffuf, python3, nmap (TCP connect scans through `proxychains4`) and
+nc. Each worker has its own workspace, so files persist between its commands.
+
+- The command runs as an unprivileged user in `probe-runner`, on a network
+  whose only way out is `probe-egress`.
+- David sends the run's scope as exact rules (`scope_rules`): exact hosts,
+  subdomain rules without the apex, and exclusions. The relay matches them
+  exactly, so a tool can reach no more than David's own requests can. David
+  checks the relay's `/healthz` for this feature first and sends no job to a
+  relay without it.
+- With writes denied, the relay lets only GET and HEAD out and closes the
+  raw-TCP lane. With writes allowed, the worker first takes the host's write
+  lock. In `ask` mode the operator is asked once per command, and a "no" runs
+  it read-only.
+- Commands that are destructive or cannot work are refused before they are
+  sent: sqlmap's OS-shell, file-write and `--risk 3` options, `--dump-all`,
+  brute-force tools, nmap's brute/dos/exploit scripts, and raw-packet scans.
+- Every HTTP exchange the tool makes is recorded by the relay (HTTPS
+  included) and added to the traffic ledger with its own request id, so a
+  finding found with sqlmap is cited and verified like any other. The
+  exchanges count toward the host's traffic statistics and 429/503 backoff.
+
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.
@@ -202,11 +229,11 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Command execution in a sandbox (nuclei, httpx, sqlmap...). Workers only have
-  HTTP and DNS today.
-- A recording MITM proxy and browser capture for authenticated targets.
+- Browser capture and multi-account testing for authenticated targets.
 - Retest mode, which re-runs a finding to check whether it is fixed.
-- Launching runs from the Judah UI, and a run view there.
+- Resuming a run after a restart, and David runs in the /agent page's ledger,
+  attack-graph and replay panels.
+- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
 
 ## Provenance
 

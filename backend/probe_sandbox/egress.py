@@ -81,10 +81,56 @@ def _norm_host(value: str) -> str:
     return (value or "").strip().lower().rstrip(".").strip("[]")
 
 
-def host_in_scope(host: str, allowed: list[str], oob: list[str]) -> bool:
+MAX_SCOPE_RULES = 200
+
+
+def parse_scope_rules(raw) -> dict | None:
+    """Exact scope rules a job may send instead of relying on ``allowed_hosts``.
+
+    ``allowed_hosts`` entries match a host and all its subdomains. A caller
+    whose scope is narrower (an exact host, subdomains but not the apex, or
+    excluded hosts) sends ``scope_rules``: ``exact`` hosts match only
+    themselves, ``subdomains`` entries match strict subdomains only, and
+    ``exclude_exact`` / ``exclude_subdomains`` are refused even when another
+    rule matches. None means the job did not send rules.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("scope_rules must be an object")
+    out = {}
+    for key in ("exact", "subdomains", "exclude_exact", "exclude_subdomains"):
+        values = raw.get(key) or []
+        if not isinstance(values, list) or len(values) > MAX_SCOPE_RULES:
+            raise ValueError(f"scope_rules.{key} must be a short list")
+        cleaned = set()
+        for value in values:
+            if not isinstance(value, str) or any(c in value for c in "/*@ \t\r\n"):
+                raise ValueError(f"invalid host in scope_rules.{key}")
+            host = _norm_host(value)
+            if host:
+                cleaned.add(host)
+        out[key] = cleaned
+    if not out["exact"] and not out["subdomains"]:
+        raise ValueError("scope_rules allows no host")
+    return out
+
+
+def _rules_match(host: str, rules: dict) -> bool:
+    if host in rules["exclude_exact"] or any(host.endswith("." + d) for d in rules["exclude_subdomains"]):
+        return False
+    return host in rules["exact"] or any(host.endswith("." + d) for d in rules["subdomains"])
+
+
+def host_in_scope(host: str, allowed: list[str], oob: list[str], rules: dict | None = None) -> bool:
     host = _norm_host(host)
     if not host:
         return False
+    if rules is not None:
+        if _rules_match(host, rules):
+            return True
+        # Out-of-band callback hosts keep working; nothing else in allowed_hosts does.
+        allowed = []
     for raw in list(allowed) + list(oob):
         item = _norm_host(raw).lstrip(".")
         if item and (host == item or host.endswith("." + item)):
@@ -761,7 +807,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             entry.update(allowed=False, reason="request budget exhausted")
             self._deny(429, entry["reason"])
             return None, None, None
-        if not host_in_scope(host, job["allowed"], job["oob"]):
+        if not host_in_scope(host, job["allowed"], job["oob"], job.get("rules")):
             entry.update(allowed=False, reason="host not in scope")
             self._deny(403, "host not in engagement scope")
             return None, None, None
@@ -1065,7 +1111,7 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, False, tcp_reason)
                 client.sendall(_socks_reply(2))
                 return
-            if not host_in_scope(host, job["allowed"], job["oob"]):
+            if not host_in_scope(host, job["allowed"], job["oob"], job.get("rules")):
                 _tcp_note(job, host, port, False, "host not in scope")
                 client.sendall(_socks_reply(2))
                 return
@@ -1123,7 +1169,10 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/healthz":
-            self._json(200, {"ok": True})
+            # Callers that need exact scope matching (David) check for
+            # "scope_rules" before sending a job: an older relay ignores the
+            # field and would match every allowed host's subdomains.
+            self._json(200, {"ok": True, "features": ["scope_rules"]})
         else:
             self._json(404, {"error": "not found"})
 
@@ -1147,6 +1196,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
+            rules = parse_scope_rules(req.get("scope_rules"))
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
             max_requests = req.get("max_requests")
@@ -1168,7 +1218,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "scope and a bounded script are required"})
             return
         token = secrets.token_urlsafe(24)
-        job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
+        job = {"allowed": allowed, "oob": oob, "rules": rules, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
                "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer,
                "replay": replay, "replayed": 0}
