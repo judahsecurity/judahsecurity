@@ -373,3 +373,20 @@ def test_removed_apps_are_pruned_and_apps_stay_in_their_org(graph):
     sync_business(graph, [vm], [])  # Payments retired in ServiceNow
     assert graph.query("MATCH (b:BusinessApplication) RETURN count(b) AS n") == [{"n": 0}]
     assert supports(graph, 2) == []
+
+
+def test_runtime_connection_extends_a_path_to_an_internal_host(graph):
+    web = make_asset(80, value="portal.example.com", ips=["8.8.8.8"], ports=[make_port(180, 443, "8.8.8.8")])
+    db_host = make_asset(81, asset_type=AssetType.OTHER, value="orders-db", ips=["10.3.0.7"], vulns=[make_vuln(281)])
+    edge = {"from_asset_id": 80, "to_asset_id": 81, "port": 5432, "count": 12, "last_seen": SEEN.isoformat()}
+
+    sync(graph, [web, db_host], full=True, runtime_edges=[edge])
+
+    paths = graph.get_attack_paths(ORG)
+    assert [p["assets"] for p in paths] == [["Internet", "8.8.8.8", "portal.example.com", "orders-db"]]
+    last = paths[0]["relationships"][-1]
+    assert (last["hop"], last["source_system"], last["evidence"], last["port"]) == \
+        ("runtime_connection", "runtime_agent", "observed", 5432)
+
+    sync(graph, [web, db_host], full=True)  # the agent stopped reporting the connection
+    assert graph.get_attack_paths(ORG) == []

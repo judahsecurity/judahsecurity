@@ -46,6 +46,7 @@ VALIDATION_KIND = "preconditions"
 READ_ONLY = "read_only"
 NEEDS_APPROVAL = "needs_approval"
 NEEDS_HOST = "needs_host_evidence"
+RUNTIME_AGENT = "runtime_agent"
 MANUAL = "manual"
 OUT_OF_SCOPE = "out_of_scope"
 
@@ -53,6 +54,7 @@ TIER_REASONS = {
     READ_ONLY: "Checked automatically with a plain request (read-only, in scope)",
     NEEDS_APPROVAL: "Active check: runs only after an analyst approves it",
     NEEDS_HOST: "Needs evidence from the host (EDR, eBPF agent or an engineer)",
+    RUNTIME_AGENT: "Answered passively by the runtime agent on this host at its next report",
     MANUAL: "No automated check for this signal yet",
     OUT_OF_SCOPE: "Asset is not in approved scan scope: never tested",
 }
@@ -60,6 +62,9 @@ TIER_REASONS = {
 _READ_ONLY_EXACT = {"network.internet_facing", "network.waf", "auth.required", "auth.method"}
 _HOST_PREFIXES = ("runtime_flags.", "container.", "tenant.", "fs.")
 _ACTIVE_COMPONENT_STATES = {"enabled", "used", "executing", "attacker_reachable", "idle_on_demand"}
+# Component states the runtime agent answers (docs/RUNTIME_AGENT.md).
+_RUNTIME_STATES = {"installed", "used", "executing"}
+RUNTIME_AGENT_FRESH = timedelta(hours=2)
 
 # Response header markers → WAF / edge security product.
 _WAF_HEADERS = (
@@ -78,9 +83,21 @@ _AUTH_SCHEMES = ("basic", "bearer", "digest", "ntlm", "negotiate")
 
 # ── Planning ────────────────────────────────────────────────────────────────
 
-def classify(task: dict[str, Any], in_scope: bool) -> str:
+def has_runtime_agent(asset: Any, now: datetime | None = None) -> bool:
+    """A runtime agent on this asset reported recently."""
+    meta = getattr(asset, "metadata_", None) or {}
+    info = meta.get("runtime_agent") if isinstance(meta, dict) else None
+    reported = _parse((info or {}).get("last_report_at"))
+    return reported is not None and (now or _now()) - reported < RUNTIME_AGENT_FRESH
+
+
+def classify(task: dict[str, Any], in_scope: bool, runtime_agent: bool = False) -> str:
     signal = str(task.get("expected_signal_path") or "").strip()
     kind = str(task.get("task_kind") or "").strip()
+    parts = signal.split(".")
+    if runtime_agent and len(parts) == 3 and parts[0] == "components" and parts[2] in _RUNTIME_STATES:
+        # Passive host evidence: no traffic to the target, so scope does not gate it.
+        return RUNTIME_AGENT
     if kind in ("container_inspect", "config_check") or signal.startswith(_HOST_PREFIXES):
         tier = NEEDS_HOST
     elif kind == "nuclei_run":
@@ -121,6 +138,7 @@ def plan(vuln: Any, asset: Any) -> list[dict[str, Any]]:
     # a re-analysis must not look like new, never-checked work.
     previous = {t.get("key"): t for t in ((meta.get("verification") or {}).get("tasks") or [])}
     in_scope = bool(getattr(asset, "in_scope", False)) if asset is not None else False
+    runtime_agent = asset is not None and has_runtime_agent(asset)
     out = []
     for task in tasks:
         if not isinstance(task, dict) or (task.get("status") or "open") != "open":
@@ -128,7 +146,7 @@ def plan(vuln: Any, asset: Any) -> list[dict[str, Any]]:
         task_id = str(task.get("id") or task.get("precondition_id") or "")
         if not task_id:
             continue
-        tier = classify(task, in_scope)
+        tier = classify(task, in_scope, runtime_agent)
         key = f"{task.get('precondition_id') or task_id}|{task.get('expected_signal_path') or ''}"
         entry = {
             "id": task_id,

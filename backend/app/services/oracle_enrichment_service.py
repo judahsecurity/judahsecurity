@@ -333,6 +333,10 @@ def _context_hash(vuln: Vulnerability, asset_payload: Optional[Dict[str, Any]]) 
     return hashlib.sha256(encoded).hexdigest()[:24]
 
 
+# Component states Oracle's ComponentObservation carries (aegis-oracle/pkg/schema/contextual.go).
+_COMPONENT_STATES = ("installed", "enabled", "used", "idle_on_demand", "executing", "attacker_reachable")
+
+
 def _component_key(name: str) -> str:
     """Return the canonical signal-path token for a detected component."""
     return re.sub(r"[^a-z0-9]+", "", name.lower())
@@ -629,13 +633,16 @@ def _apply_verified_signals(
                 entry = {"name": name, "confidence": 0.95}
                 tech_stack.append(entry)
             entry["version"] = value
-        elif path.startswith("components.") and path.endswith(".installed"):
+        elif path.startswith("components.") and path.count(".") == 2 and \
+                path.rsplit(".", 1)[1] in _COMPONENT_STATES and value in ("true", "false"):
+            # Read-only checks answer "installed"; the runtime agent also
+            # answers "used" and "executing" (docs/RUNTIME_AGENT.md).
             key = _component_key(path.split(".")[1])
             entry = next((c for c in components if c.get("name") == key), None)
             if entry is None:
                 entry = {"name": key, "evidence": []}
                 components.append(entry)
-            entry["installed"] = value == "true"
+            entry[path.rsplit(".", 1)[1]] = value == "true"
         elif path.startswith("extra."):
             extra[path.split(".", 1)[1]] = value
         else:
