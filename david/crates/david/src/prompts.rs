@@ -110,7 +110,9 @@ authentication scheme, a parameter that reflects input). Facts are what the plan
 next intents from, so make the title specific.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
-saves every later worker from repeating it.
+saves every later worker from repeating it. It is audited: the claim may not reach beyond it \
+(no \"anywhere\" or \"the whole application\"), the cited requests must have gone to that endpoint \
+with that parameter as that account, and an injection class needs at least two of them.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
 control_request_id: a harmless version of the same request, such as a normal value in the same \

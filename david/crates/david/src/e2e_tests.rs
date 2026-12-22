@@ -829,6 +829,11 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                 json!({ "method": "GET", "url": format!("{target_url}/item?id=1'") }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1%22") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_fact",
                 json!({ "title": "id is stored and reused by /report", "detail": "seen in r1", "host": "127.0.0.1" }),
@@ -848,7 +853,7 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                 json!({
                     "claim": "id on /item is not injectable", "vuln_class": "sqli",
                     "host": "127.0.0.1", "endpoint": "/item", "parameter": "id",
-                    "request_ids": ["r1"], "reason": "quote returns the normal page"
+                    "request_ids": ["r1", "r2"], "reason": "quotes return the normal page"
                 }),
             )),
             reply(tool_use(
@@ -870,12 +875,12 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
 
     let worker_reqs = requests_of(&mock, "You are a worker");
     assert!(
-        worker_reqs[3]
+        worker_reqs[4]
             .to_string()
             .contains("a claim that broad cannot close anything")
     );
     assert!(
-        worker_reqs[4]
+        worker_reqs[5]
             .to_string()
             .contains("recorded dead end d1 (sqli|127.0.0.1|/item|id)")
     );
@@ -4865,4 +4870,89 @@ async fn a_blind_injection_is_confirmed_by_difference() {
         .unwrap()
         .to_string();
     assert!(tool_result.contains("CONFIRMED"), "{tool_result}");
+}
+
+// ---------- audit of negative claims ----------
+
+/// A dead end that claims more than its evidence tested is refused; the
+/// same area, stated as tested, is recorded.
+#[tokio::test]
+async fn overbroad_dead_ends_are_refused() {
+    let (target, _) = serve(|_| (200, "text/html", "<p>item 1</p>".into())).await;
+    let dead_end = |id: &str, claim: &str, ids: Value| {
+        reply(tool_use(
+            id,
+            "record_dead_end",
+            json!({
+                "claim": claim, "vuln_class": "sqli", "host": "127.0.0.1",
+                "endpoint": "/item", "parameter": "id", "request_ids": ids,
+                "reason": "quotes return the normal page"
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "SQLi in item id", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "waiting")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1'") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1%22") }),
+            )),
+            reply(tool_use(
+                "w3",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/search?q=1'") }),
+            )),
+            dead_end(
+                "w4",
+                "no SQL injection anywhere in the application",
+                json!(["r1", "r2"]),
+            ),
+            dead_end("w5", "id on /item is not injectable", json!(["r3"])),
+            dead_end("w6", "id on /item is not injectable", json!(["r1"])),
+            dead_end("w7", "id on /item is not injectable", json!(["r1", "r2"])),
+            reply(tool_use(
+                "w8",
+                "finish_intent",
+                json!({ "summary": "disproved", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let w = requests_of(&mock, "You are a worker");
+    let result = |k: usize| w[k].to_string();
+    assert!(
+        result(4).contains("not recorded: the claim says \\\"anywhere\\\""),
+        "{}",
+        result(4)
+    );
+    assert!(
+        result(5).contains("none of the cited requests went to /item"),
+        "{}",
+        result(5)
+    );
+    assert!(
+        result(6).contains("one request cannot rule out sqli"),
+        "{}",
+        result(6)
+    );
+    assert!(result(7).contains("recorded dead end d1"), "{}", result(7));
+    assert_eq!(run.graph.lock().unwrap().dead_ends.items.len(), 1);
 }

@@ -2072,6 +2072,18 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
             .get(id)
             .is_some_and(|e| e.status.is_some() && e.host == host)
     };
+    let cited: Vec<david_core::Exchange> = i
+        .request_ids
+        .iter()
+        .filter_map(|id| run.ledger.get(id))
+        .filter(|e| e.status.is_some())
+        .collect();
+    // A record without a full fingerprint is refused by the graph, with its own reason.
+    if target.fingerprint().is_some()
+        && let Err(e) = david_core::audit::audit_dead_end(&target, &i.claim, &cited)
+    {
+        return (format!("not recorded: {e}"), false, Step::Continue);
+    }
     let mut g = run.graph.lock().expect("graph poisoned");
     match g.dead_ends.record(
         target,
