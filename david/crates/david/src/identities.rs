@@ -255,8 +255,14 @@ impl Identities {
 
     /// Keeps the session that `login`'s response issued under a name. Returns
     /// the name it is known by, which is the earlier one if the account was
-    /// already there; its session is then replaced by the new one.
-    pub fn save(&self, ex: &Exchange, login: Login<'_>) -> Result<String, String> {
+    /// already there; its session is then replaced by the new one. `issued`
+    /// says whether a value came from the target before it was ever sent.
+    pub fn save(
+        &self,
+        ex: &Exchange,
+        login: Login<'_>,
+        issued: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
         let name = login.name.trim().to_ascii_lowercase();
         if !valid_name(&name) || name == ANONYMOUS {
             return Err(format!(
@@ -292,6 +298,14 @@ impl Identities {
             Some(t) => Some(t.to_string()),
             None => crate::sessions::token_in(&ex.response_body),
         };
+        if token.as_deref().is_some_and(|t| !issued(t)) {
+            return Err(format!(
+                "the token in {} was sent to the target before the target returned it, so the \
+                 target did not issue it. A forged token is not an account: cite the requests \
+                 that carried it as an auth-bypass",
+                ex.id
+            ));
+        }
         let header = login
             .header
             .map(str::trim)
@@ -355,6 +369,18 @@ impl Identities {
             markers,
         };
         new.absorb_set_cookie(&ex.response_head);
+        let usable = {
+            let mut jar = new.cookies.lock().expect("jar poisoned");
+            jar.retain(|_, v| issued(v));
+            !new.headers.is_empty() || !jar.is_empty()
+        };
+        if !usable {
+            return Err(format!(
+                "the cookies in the response to {} only repeat what was sent, so the target did \
+                 not issue a session there",
+                ex.id
+            ));
+        }
 
         let mut list = self.list.lock().expect("identities poisoned");
         if let Some(k) = list.iter().position(|i| i.same_account(&new)) {
@@ -800,7 +826,10 @@ mod tests {
     fn a_login_becomes_an_identity() {
         let ids = Identities::default();
         let ex = login_as("a@x.test", "first-login");
-        assert_eq!(ids.save(&ex, login("Ann", "a@x.test")).unwrap(), "ann");
+        assert_eq!(
+            ids.save(&ex, login("Ann", "a@x.test"), |_| true).unwrap(),
+            "ann"
+        );
         let auth = |ids: &Identities| {
             let mut h = vec![];
             ids.get("ann").unwrap().apply(&mut h);
@@ -814,18 +843,26 @@ mod tests {
 
         // A second login of the same account is still the same identity.
         let again = login_as("a@x.test", "second-login");
-        assert_eq!(ids.save(&again, login("other", "a@x.test")).unwrap(), "ann");
+        assert_eq!(
+            ids.save(&again, login("other", "a@x.test"), |_| true)
+                .unwrap(),
+            "ann"
+        );
         assert_eq!(ids.names(), ["ann"]);
         assert_ne!(auth(&ids), first, "the newer session is used");
 
         // Calling it by another name does not help: the token says whose it is.
         let mut renamed = login_as("a@x.test", "third-login");
         renamed.request_raw.push_str(" b@x.test");
-        assert_eq!(ids.save(&renamed, login("bob", "b@x.test")).unwrap(), "ann");
+        assert_eq!(
+            ids.save(&renamed, login("bob", "b@x.test"), |_| true)
+                .unwrap(),
+            "ann"
+        );
 
         let two = login_as("b@x.test", "x");
-        assert!(ids.save(&two, login("ann", "b@x.test")).is_err());
-        ids.save(&two, login("bob", "b@x.test")).unwrap();
+        assert!(ids.save(&two, login("ann", "b@x.test"), |_| true).is_err());
+        ids.save(&two, login("bob", "b@x.test"), |_| true).unwrap();
         assert_eq!(ids.names(), ["ann", "bob"]);
 
         let back = Identities::default();
@@ -844,22 +881,34 @@ mod tests {
             ..login("ann", "a@x.test")
         };
         assert!(
-            ids.save(&ex, forged)
+            ids.save(&ex, forged, |_| true)
                 .unwrap_err()
                 .contains("does not contain")
         );
-        let e = ids.save(&ex, login("ann", "z@x.test")).unwrap_err();
+        let e = ids
+            .save(&ex, login("ann", "z@x.test"), |_| true)
+            .unwrap_err();
         assert!(e.contains("names z@x.test"), "{e}");
         let none = login_response("welcome a@x.test".into());
-        let e = ids.save(&none, login("ann", "a@x.test")).unwrap_err();
+        let e = ids
+            .save(&none, login("ann", "a@x.test"), |_| true)
+            .unwrap_err();
         assert!(e.contains("no session found"), "{e}");
+        let echoed = |_: &str| false;
+        let e = ids.save(&ex, login("ann", "a@x.test"), echoed).unwrap_err();
+        assert!(e.contains("did not issue it"), "{e}");
         let mut failed = ex.clone();
         failed.status = Some(401);
-        assert!(ids.save(&failed, login("ann", "a@x.test")).is_err());
+        assert!(
+            ids.save(&failed, login("ann", "a@x.test"), |_| true)
+                .is_err()
+        );
 
         // The operator's account stays the operator's.
         let ex = login_as("alice@example.com", "sig");
-        let e = ids.save(&ex, login("me", "alice@example.com")).unwrap_err();
+        let e = ids
+            .save(&ex, login("me", "alice@example.com"), |_| true)
+            .unwrap_err();
         assert!(e.contains("configured account alice"), "{e}");
         assert_eq!(ids.configured(), ["alice"]);
         assert!(ids.saved().is_empty());
@@ -868,7 +917,9 @@ mod tests {
         let mut c = login_response("hello bob".into());
         c.response_head
             .push_str("\nset-cookie: sid=abcdef123456; Path=/");
-        ids.save(&c, login("bob", "bob")).unwrap();
+        let e = ids.save(&c, login("bob", "bob"), echoed).unwrap_err();
+        assert!(e.contains("only repeat what was sent"), "{e}");
+        ids.save(&c, login("bob", "bob"), |_| true).unwrap();
         let mut h = vec![];
         ids.get("bob").unwrap().apply(&mut h);
         assert_eq!(h, [("Cookie".to_string(), "sid=abcdef123456".to_string())]);
@@ -876,7 +927,8 @@ mod tests {
             cookie: Some("token"),
             ..login("ann", "a@x.test")
         };
-        ids.save(&login_as("a@x.test", "sig"), both).unwrap();
+        ids.save(&login_as("a@x.test", "sig"), both, |_| true)
+            .unwrap();
         let mut h = vec![];
         ids.get("ann").unwrap().apply(&mut h);
         assert_eq!(h.len(), 2);

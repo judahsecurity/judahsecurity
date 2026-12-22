@@ -252,7 +252,7 @@ read or change what belongs to another.
 - **Accounts David makes.** With writes allowed, workers can log in or register
   and keep the session with `save_identity`, for themselves and every later
   worker. Code takes the session from the recorded response, so a token the
-  model wrote is refused. A second login of an account it already knows (same
+  model wrote is refused, even if the target echoes it. A second login of an account it already knows (same
   name, or a JWT for the same user) replaces the session and is not a second
   identity. These sessions are saved with the run, in `state.json`.
 - **Code decides.** An access-control finding (IDOR, broken access control,

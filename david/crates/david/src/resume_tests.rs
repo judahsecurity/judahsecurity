@@ -596,6 +596,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
                 account: "dave",
                 ..Default::default()
             },
+            |_| true,
         )
         .unwrap();
     crate::checkpoint::save(&run).await;

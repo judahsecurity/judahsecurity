@@ -206,7 +206,9 @@ impl TrafficLedger {
                 "an access-control finding must cite requests made as two different identities, \
                  and {} carried a token or cookie set by hand, so nothing shows whose session it \
                  was. Call save_identity with the login response of each account, send the \
-                 requests again with as_identity, and cite those",
+                 requests again with as_identity, and cite those. A forged token is no account: \
+                 report it as auth-bypass, cite only requests with it to one path, and give as \
+                 control the same request with an invalid token, refused with 401 or 403",
                 unknown.join(", ")
             ))
         } else {
@@ -218,13 +220,21 @@ impl TrafficLedger {
         }
     }
 
-    /// Whether the target gave out this value in any recorded response.
-    fn issued(&self, value: &str) -> bool {
+    /// Whether the target gave out this value: it was in a response before any
+    /// request carried it. A forged token that the target echoes was not.
+    pub fn issued(&self, value: &str) -> bool {
         self.inner
             .lock()
             .expect("ledger poisoned")
             .iter()
-            .any(|e| e.contains(value))
+            .find_map(|e| {
+                if e.request_raw.contains(value) {
+                    Some(false)
+                } else {
+                    e.contains(value).then_some(true)
+                }
+            })
+            .unwrap_or(false)
     }
 
     /// For an authentication bypass, which one party alone can show: the
@@ -417,6 +427,12 @@ mod tests {
         let real = l.record(with_auth("Bearer real-token", 200));
         let refused = l.record(with_auth("Bearer junk", 401));
         let open = l.record(exchange("public", Some(200)));
+        // The target sets the forged token as a cookie; it still did not issue it.
+        let mut echo = with_auth("Bearer forged-token", 200);
+        echo.request_raw = "GET / HTTP/1.1\nAuthorization: Bearer forged-token\n".into();
+        echo.response_head = "HTTP/1.1 200\nset-cookie: token=forged-token".into();
+        l.record(echo);
+        assert!(!l.issued("forged-token") && l.issued("real-token"));
         let ok = |id: &String, c: &String| {
             l.shows_auth_bypass(std::slice::from_ref(id), Some(c.as_str()))
         };

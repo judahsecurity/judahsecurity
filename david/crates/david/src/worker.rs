@@ -800,6 +800,7 @@ fn save_identity(run: &Run, i: SaveIdentityInput) -> Result<String, String> {
             notes: i.notes.as_deref().unwrap_or_default(),
             markers: i.markers,
         },
+        |value| run.ledger.issued(value),
     )?;
     let note = if name == wanted {
         String::new()
