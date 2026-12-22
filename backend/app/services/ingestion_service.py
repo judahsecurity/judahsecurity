@@ -169,6 +169,24 @@ def _upsert_port_service(
     return ps, "created"
 
 
+def _keep_david_proof(vuln: Vulnerability, finding: UnifiedFinding) -> None:
+    """Keeps David's latest proof request on the finding, for retests.
+
+    Only the request (secrets already replaced by labels), the quotes that
+    proved it and the class: enough for David to replay it.
+    """
+    if finding.source != "david" or not isinstance(finding.raw_data, dict):
+        return
+    proof = finding.raw_data.get("david_proof")
+    if not isinstance(proof, dict) or not proof.get("url"):
+        return
+    keep = {k: proof.get(k) for k in ("method", "url", "request_raw", "quotes", "identity", "vuln_type")}
+    if isinstance(keep.get("request_raw"), str):
+        keep["request_raw"] = keep["request_raw"][:16384]
+    keep["quotes"] = [q for q in (keep.get("quotes") or []) if isinstance(q, str)][:10]
+    vuln.metadata_ = {**(vuln.metadata_ or {}), "david_proof": keep}
+
+
 def _upsert_vulnerability(
     db: Session,
     asset: Asset,
@@ -194,6 +212,7 @@ def _upsert_vulnerability(
 
     existing = db.query(Vulnerability).filter(and_(*filters)).first()
     if existing:
+        _keep_david_proof(existing, finding)
         old_status = existing.status
         existing.last_detected = datetime.utcnow()
         from app.services.reactivation_service import reactivate_if_closed
@@ -218,6 +237,7 @@ def _upsert_vulnerability(
         first_detected=datetime.utcnow(),
         last_detected=datetime.utcnow(),
     )
+    _keep_david_proof(vuln, finding)
     db.add(vuln)
     db.flush()
 

@@ -247,6 +247,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
+        retest: None,
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
@@ -2802,4 +2803,395 @@ async fn unknown_identity_and_bad_specs_are_refused() {
         "env references are refused over the network"
     );
     assert!(r.text().await.unwrap().contains("identities"));
+}
+
+// ---------- retest mode ----------
+
+async fn retest_run(mock: &MockHttpClient, finding: crate::retest::RetestFinding) -> Arc<Run> {
+    let params = crate::setup::retest_params(
+        format!("rt-{}", rand::random::<u32>()),
+        finding,
+        "unit test".into(),
+        WritePolicy::Deny,
+        Default::default(),
+        None,
+        true,
+        std::env::temp_dir().join("david-retests"),
+    )
+    .unwrap();
+    let llm = Llm::new(
+        "claude-opus-5-5",
+        vec![Profile::new("t", mock.client(), None)],
+    )
+    .unwrap();
+    let judah = JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "t".into(),
+        sink: None,
+    })
+    .unwrap();
+    crate::setup::build_run(params, llm, None, judah, crate::events::Events::none())
+        .await
+        .unwrap()
+}
+
+fn sqli_finding(url: &str) -> crate::retest::RetestFinding {
+    crate::retest::RetestFinding {
+        title: "SQL injection in item id".into(),
+        target: format!("{url}/item?id=1"),
+        vuln_type: Some("sqli".into()),
+        david_proof: Some(crate::retest::DavidProof {
+            method: "GET".into(),
+            url: format!("{url}/item?id=1%27"),
+            request_raw: Some("GET /item?id=1%27 HTTP/1.1\nhost: 127.0.0.1\n\n".into()),
+            quotes: vec!["error in your SQL syntax".into()],
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn retest_replay_reproduces_without_the_model() {
+    let (url, hits) = serve(|_| {
+        (
+            500,
+            "text/plain",
+            "You have an error in your SQL syntax".into(),
+        )
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let run = retest_run(&mock, sqli_finding(&url)).await;
+    let o = crate::retest::execute(run.clone()).await;
+    assert_eq!(o.verdict, "reproduced");
+    assert_eq!(o.by, "replay");
+    assert_eq!(
+        hits.lock().unwrap().len(),
+        1,
+        "one replay is enough to reproduce"
+    );
+    assert!(mock.requests().is_empty(), "no model call");
+    let v = crate::retest::to_validation(&run.retest.as_ref().unwrap().finding, &o, &run);
+    assert_eq!(v["verdict"], "confirmed");
+    assert_eq!(v["still_open"], true);
+    assert_eq!(v["retest"]["verdict"], "reproduced");
+    assert_eq!(v["method"], "david_retest");
+}
+
+#[tokio::test]
+async fn retest_replay_calls_fixed_after_two_agreeing_replies() {
+    let (url, hits) = serve(|_| (200, "text/plain", "item 1: a blue mug".into())).await;
+    let mock = MockHttpClient::new();
+    let run = retest_run(&mock, sqli_finding(&url)).await;
+    let o = crate::retest::execute(run.clone()).await;
+    assert_eq!(o.verdict, "fixed");
+    assert_eq!(hits.lock().unwrap().len(), 2);
+    assert!(mock.requests().is_empty());
+    let v = crate::retest::to_validation(&run.retest.as_ref().unwrap().finding, &o, &run);
+    assert_eq!(v["verdict"], "confirmed");
+    assert_eq!(v["still_open"], false);
+    assert_eq!(v["confidence"], "high");
+}
+
+/// A server error cannot tell fixed from broken: the retester takes over, and
+/// its "fixed" with one cited request is overruled.
+#[tokio::test]
+async fn retest_inconclusive_replay_goes_to_the_retester_whose_claims_are_checked() {
+    let (url, _) = serve(|_| (503, "text/plain", "maintenance".into())).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/item?id=1%27") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "retest_verdict",
+                json!({ "verdict": "fixed", "request_ids": ["r2"], "reason": "no error shown" }),
+            )),
+        ],
+    );
+    let run = retest_run(&mock, sqli_finding(&url)).await;
+    let o = crate::retest::execute(run.clone()).await;
+    assert_eq!(o.verdict, "inconclusive", "{o:?}");
+    assert!(o.reason.contains("two are needed"), "{}", o.reason);
+    assert!(o.reason.contains("replay: status 503"), "{}", o.reason);
+    let first = mock.requests()[0].json();
+    assert!(
+        first["system"]
+            .to_string()
+            .contains("You are David's retester")
+    );
+    let names = first["tools"].to_string();
+    assert!(names.contains("retest_verdict"));
+    assert!(!names.contains("record_finding") && !names.contains("finish_intent"));
+    assert!(
+        first["system"]
+            .to_string()
+            .contains("Original evidence quotes: error in your SQL syntax")
+    );
+}
+
+/// Without a recorded proof the retester decides, and "reproduced" needs
+/// verified evidence from this retest.
+#[tokio::test]
+async fn retest_without_proof_accepts_only_verified_reproduction() {
+    let (url, _) = serve(|_| {
+        (
+            500,
+            "text/plain",
+            "You have an error in your SQL syntax".into(),
+        )
+    })
+    .await;
+    let mut f = sqli_finding(&url);
+    f.david_proof = None;
+    f.steps_to_reproduce = Some("Add a quote to the id parameter.".into());
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/item?id=1'") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "retest_verdict",
+                json!({
+                    "verdict": "reproduced", "request_ids": ["r1"],
+                    "quotes": ["error in your SQL syntax"], "reason": "same error"
+                }),
+            )),
+        ],
+    );
+    let run = retest_run(&mock, f).await;
+    let o = crate::retest::execute(run.clone()).await;
+    assert_eq!(
+        (o.verdict.as_str(), o.by.as_str()),
+        ("reproduced", "retester")
+    );
+
+    // The same claim with a quote the response does not contain is overruled.
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/item?id=1'") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "retest_verdict",
+                json!({
+                    "verdict": "reproduced", "request_ids": ["r1"],
+                    "quotes": ["ORA-00933: SQL command not properly ended"], "reason": "x"
+                }),
+            )),
+        ],
+    );
+    let mut f = sqli_finding(&url);
+    f.david_proof = None;
+    let run = retest_run(&mock, f).await;
+    let o = crate::retest::execute(run).await;
+    assert_eq!(o.verdict, "inconclusive");
+    assert!(o.reason.contains("does not appear"), "{}", o.reason);
+}
+
+/// A proof that needed a test account's session is not replayed without it.
+#[tokio::test]
+async fn retest_does_not_replay_a_proof_that_needed_an_account() {
+    let (url, hits) = serve(|_| (200, "text/plain", "ok".into())).await;
+    let mut f = sqli_finding(&url);
+    f.david_proof.as_mut().unwrap().request_raw =
+        Some("GET /orders/1001 HTTP/1.1\nAuthorization: [bob: Authorization]\n\n".into());
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![reply(tool_use(
+            "w1",
+            "retest_verdict",
+            json!({ "verdict": "cannot_confirm", "request_ids": [], "reason": "needs bob's account" }),
+        ))],
+    );
+    let run = retest_run(&mock, f).await;
+    let o = crate::retest::execute(run).await;
+    assert_eq!(o.verdict, "inconclusive");
+    assert!(o.reason.contains("test account"), "{}", o.reason);
+    assert!(hits.lock().unwrap().is_empty(), "nothing was replayed");
+}
+
+#[tokio::test]
+async fn service_retest_answers_with_the_verdict() {
+    let (backend, _) = serve_full(200).await;
+    let (target, target_hits) = serve(|_| {
+        (
+            500,
+            "text/plain",
+            "You have an error in your SQL syntax".into(),
+        )
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![reply(tool_use(
+            "w1",
+            "retest_verdict",
+            json!({ "verdict": "cannot_confirm", "request_ids": [], "reason": "target unreachable" }),
+        ))],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let http = reqwest::Client::new();
+    let body = json!({
+        "retest_id": "vuln-42",
+        "finding": sqli_finding(&target),
+        "authorized_by": "Judah validation 42",
+    });
+    let r = http
+        .post(format!("{svc}/v1/retests"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = http
+        .post(format!("{svc}/v1/retests"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    // The service never tests internal addresses, so this local target is
+    // refused before anything is sent: the replay cannot run, the retester
+    // cannot confirm, and the answer says so.
+    let status = r.status();
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["method"], "david_retest");
+    assert_eq!(v["verdict"], "needs_more_evidence");
+    assert_eq!(v["retest"]["verdict"], "inconclusive");
+    assert!(
+        target_hits.lock().unwrap().is_empty(),
+        "internal target was not contacted"
+    );
+    assert_eq!(mock.remaining(), 0);
+    let mut bad = body.clone();
+    bad["writes"] = json!("ask");
+    let r = http
+        .post(format!("{svc}/v1/retests"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&bad)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+}
+
+/// Replies that disagree are not a fix: the first replay looks clean, the
+/// second shows the error again.
+#[tokio::test]
+async fn retest_disagreeing_replays_are_not_a_fix() {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let (url, hits) = serve(|_| {
+        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            (200, "text/plain", "item 1: a blue mug".into())
+        } else {
+            (
+                500,
+                "text/plain",
+                "You have an error in your SQL syntax".into(),
+            )
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![reply(tool_use(
+            "w1",
+            "retest_verdict",
+            json!({ "verdict": "cannot_confirm", "request_ids": [], "reason": "flaky" }),
+        ))],
+    );
+    let run = retest_run(&mock, sqli_finding(&url)).await;
+    let o = crate::retest::execute(run).await;
+    assert_eq!(hits.lock().unwrap().len(), 2);
+    assert_eq!(o.verdict, "inconclusive", "{o:?}");
+    assert_eq!(o.replays.len(), 2);
+}
+
+/// The retester's "fixed" needs two distinct normal, clean requests to the
+/// finding's path: one request cited twice is refused.
+#[tokio::test]
+async fn retest_fixed_needs_two_distinct_clean_requests() {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let (url, _) = serve(|_| {
+        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            (503, "text/plain", "maintenance".into())
+        } else {
+            (200, "text/plain", "item 1: a blue mug".into())
+        }
+    })
+    .await;
+    let get = |id: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": format!("{url}/item?id=1%27") }),
+        ))
+    };
+    let claim = |id: &str, ids: Value| {
+        reply(tool_use(
+            id,
+            "retest_verdict",
+            json!({ "verdict": "fixed", "request_ids": ids, "reason": "the error is gone" }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![get("w1"), claim("w2", json!(["r2", "r2"]))],
+    );
+    let run = retest_run(&mock, sqli_finding(&url)).await;
+    let o = crate::retest::execute(run).await;
+    assert_eq!(o.verdict, "inconclusive", "{o:?}");
+    assert!(o.reason.contains("only 1 cited request"), "{}", o.reason);
+
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![],
+        vec![get("w1"), get("w2"), claim("w3", json!(["r1", "r2"]))],
+    );
+    // r1 is this run's first request now (the replay is skipped: no proof).
+    let mut f = sqli_finding(&url);
+    f.david_proof.as_mut().unwrap().request_raw = None;
+    f.david_proof.as_mut().unwrap().quotes = vec![];
+    let run = retest_run(&mock, f).await;
+    let o = crate::retest::execute(run.clone()).await;
+    assert_eq!(
+        (o.verdict.as_str(), o.by.as_str()),
+        ("fixed", "retester"),
+        "{o:?}"
+    );
+    let v = crate::retest::to_validation(&run.retest.as_ref().unwrap().finding, &o, &run);
+    assert_eq!(
+        v["confidence"], "medium",
+        "a retester's fix is weaker than a replay's"
+    );
 }

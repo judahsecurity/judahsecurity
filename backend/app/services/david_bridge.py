@@ -319,3 +319,78 @@ def response_payload(done: Dict[str, Any]) -> Dict[str, Any]:
         "cost_usd": done.get("cost_usd"),
         "price_limit_usd": None,
     }
+
+
+RETEST_TIMEOUT_S = 900
+
+
+def retest_available() -> bool:
+    return enabled()
+
+
+def retest_finding_body(finding: Dict[str, Any], proof: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The finding as David's retest expects it, from the validator payload."""
+    title = str(finding.get("title") or "Untitled finding")
+    if title.startswith("[CONFIRMED] "):
+        title = title[len("[CONFIRMED] "):]
+    body: Dict[str, Any] = {
+        "id": finding.get("id"),
+        "title": title,
+        "target": str(finding.get("target") or finding.get("asset") or ""),
+    }
+    for key in ("description", "steps_to_reproduce", "proof_of_concept", "evidence", "cwe_id"):
+        value = finding.get(key)
+        if isinstance(value, str) and value.strip():
+            body[key] = value
+    if isinstance(proof, dict) and proof.get("url"):
+        body["david_proof"] = {
+            "method": str(proof.get("method") or "GET"),
+            "url": str(proof["url"]),
+            "request_raw": proof.get("request_raw") if isinstance(proof.get("request_raw"), str) else None,
+            "quotes": [q for q in proof.get("quotes") or [] if isinstance(q, str)],
+        }
+        if isinstance(proof.get("vuln_type"), str):
+            body["vuln_type"] = proof["vuln_type"]
+        # The proof's URL is the most exact target there is.
+        if not body["target"] or "://" not in body["target"]:
+            body["target"] = str(proof["url"])
+    return body
+
+
+async def retest(
+    *,
+    validation_id: int,
+    finding: Dict[str, Any],
+    proof: Optional[Dict[str, Any]],
+    authorized_by: str,
+    client: Optional[httpx.AsyncClient] = None,
+) -> Dict[str, Any]:
+    """Asks David to retest one finding; returns a validator verdict dict.
+
+    David replays its recorded proof when it can and otherwise retests from
+    the write-up; the answer is in the validator's format
+    (confirmed / needs_more_evidence, with a ``retest`` block).
+    """
+    if not enabled():
+        raise DavidError("the David service is not configured")
+    body = {
+        "retest_id": f"validation-{validation_id}",
+        "finding": retest_finding_body(finding, proof),
+        "authorized_by": authorized_by,
+        "writes": "deny",
+        "timeout_secs": RETEST_TIMEOUT_S,
+    }
+    c = client or httpx.AsyncClient(timeout=RETEST_TIMEOUT_S + 60)
+    try:
+        resp = await c.post(_service_url("/v1/retests"), json=body, headers=_headers())
+    except httpx.HTTPError as exc:
+        raise DavidError(f"David is not reachable: {exc}") from exc
+    finally:
+        if client is None:
+            await c.aclose()
+    if resp.status_code != 200:
+        raise DavidError(f"David refused the retest ({resp.status_code}): {resp.text[:300]}")
+    verdict = resp.json()
+    if not isinstance(verdict, dict) or "verdict" not in verdict:
+        raise DavidError("David answered without a verdict")
+    return verdict

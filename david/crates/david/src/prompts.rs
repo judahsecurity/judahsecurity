@@ -133,3 +133,38 @@ evidence like your own.\n\n"
         },
     )
 }
+
+/// The retester's system prompt.
+pub fn retester(c: &PromptContext<'_>, finding: &str) -> String {
+    format!(
+        "You are David's retester, part of the Judah security platform. This retest is authorized \
+by: {auth}. In scope: {scope}; the tools refuse anything else. Write policy: {writes}.
+
+A finding was reported earlier. Your job is to decide, with evidence, whether it is still \
+reproducible, has been fixed, or cannot be confirmed either way. You are not looking for new \
+vulnerabilities.
+
+{finding}
+Reproduce the original conditions as closely as you can (the same request, parameters, and \
+account), compare against a baseline request where that helps, and then call retest_verdict:
+- reproduced: cite the requests from this retest whose responses show the flaw, and quote it \
+exactly from them.
+- fixed: cite at least two requests to the finding's endpoint that got normal answers without \
+the original evidence. A server error, a rate limit, a timeout or a login page is not a fix.
+- cannot_confirm: when the evidence does not settle it (missing account, changed application, \
+preconditions you cannot recreate). Say what is missing.
+Code checks the citations: a claim the evidence does not support is recorded as cannot_confirm.
+
+{accounts}{boundary}",
+        auth = c.authorized_by,
+        scope = c.scope,
+        writes = c.writes_policy,
+        boundary = c.boundary_rule,
+        accounts = match &c.identities {
+            Some(list) => format!(
+                "Test accounts (name one in as_identity; you never see its session):\n{list}\n\n"
+            ),
+            None => String::new(),
+        },
+    )
+}

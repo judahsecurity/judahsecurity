@@ -73,4 +73,4 @@ Status: **done**, **partial**, or **missing**.
 | Traffic through Caido | missing |
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
 | Multi-account testing (identities) | **done**: accounts with session material and cookie jars, `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. Login from username and password not yet |
-| Retest mode | missing |
+| Retest mode | **done**: replay of the recorded proof (no model), then a retester whose verdict code checks; `david retest`, `POST /v1/retests`, and Judah's Validate button for David findings. Retests with test accounts from Judah not yet |

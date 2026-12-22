@@ -445,6 +445,9 @@ services:
       - AWS_REGION=${AWS_REGION:-us-east-1}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      # Retests of David's findings go to David when it is enabled.
+      - DAVID_SERVICE_URL=${DAVID_SERVICE_URL:-}
+      - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
       # ProjectDiscovery Cloud API Key (optional - for Chaos subdomain dataset)
       - PDCP_API_KEY=${PDCP_API_KEY:-}
       # IP geolocation / ASN enrichment performed after discovery

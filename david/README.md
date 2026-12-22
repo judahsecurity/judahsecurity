@@ -175,6 +175,42 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Retest mode
+
+A retest answers one question about a known finding: is it still there,
+fixed, or impossible to tell? It does not look for anything new.
+
+```bash
+david retest --finding finding.json --authorized-by "Retest of finding 42"
+```
+
+prints the verdict as JSON. In Judah, the **Validate** button on a David
+finding does the same through the service (`POST /v1/retests`), when
+`DAVID_SERVICE_URL` is set for the scanner; other tools' findings keep the
+usual validator.
+
+1. **Replay.** Judah keeps David's proof on each finding: the request that
+   proved it (secrets already replaced by labels) and the quotes. If it can
+   be sent safely (a read, or writes allowed, and no test account's session
+   needed), David sends it again. Every quote back is **reproduced**, whatever
+   the status (SQL errors are often 500s). No quote, in two agreeing normal
+   answers, is **fixed**. Anything else (no answer, a 5xx or 429 without the
+   quotes, some quotes, replies that disagree) is inconclusive. No model is
+   used when the replay decides.
+2. **Retester.** Otherwise, or after an inconclusive replay, one worker
+   retests from the write-up and ends with `retest_verdict`. Code checks it:
+   reproduced needs verified quotes from this retest's responses (and two
+   identities for access control); fixed needs two distinct requests to the
+   finding's host and path that answered normally without the original
+   evidence. Anything less is recorded as cannot confirm.
+
+Judah records the result in the finding's retest history (by `david_retest`,
+with whether the replay or the retester decided) and, when
+`AGENT_RETEST_UPDATES_STATUS` is on, closes a fixed finding. A retest from
+the Validate button never writes and has no test accounts: a finding proved
+with an account's session ends as cannot confirm until it is retested with
+that account.
+
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.
@@ -260,7 +296,6 @@ platform features. In short:
 
 - Browser capture for authenticated targets, and logging accounts in from a
   username and password (today an account is given as session material).
-- Retest mode, which re-runs a finding to check whether it is fixed.
 - Resuming a run after a restart, and David runs in the /agent page's ledger,
   attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.

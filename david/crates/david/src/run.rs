@@ -145,11 +145,18 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
+    /// Set for a retest run: the finding, and the retester's checked verdict.
+    pub retest: Option<RetestContext>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
+}
+
+pub struct RetestContext {
+    pub finding: crate::retest::RetestFinding,
+    pub outcome: Mutex<Option<crate::retest::Outcome>>,
 }
 
 /// How a run is watched and steered while it runs.

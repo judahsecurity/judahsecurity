@@ -78,6 +78,7 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/v1/runs/{id}", get(run_status))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/retests", post(retest_finding))
         .with_state(state)
 }
 
@@ -287,6 +288,7 @@ async fn start_run(
         out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
         identities,
+        retest: None,
     };
     let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
         Ok(r) => r,
@@ -453,4 +455,137 @@ async fn run_status(
         .into_response(),
         None => err(StatusCode::NOT_FOUND, "no such run in progress"),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartRetest {
+    pub retest_id: String,
+    pub finding: crate::retest::RetestFinding,
+    pub authorized_by: String,
+    /// "deny" (default) or "allow".
+    #[serde(default)]
+    pub writes: Option<String>,
+    #[serde(default)]
+    pub identities: Vec<crate::identities::IdentitySpec>,
+    /// Longest the retest may take, 60 to 1800 seconds. Default 900.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+/// Retests one finding and answers with the verdict when it is done, in the
+/// backend's validation format. A retest counts toward the run limit and can
+/// be stopped like a run (`POST /v1/runs/{retest_id}/stop`).
+async fn retest_finding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<StartRetest>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&req.retest_id) {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "retest_id must be 1-128 letters, digits, - or _",
+        );
+    }
+    let writes = match req.writes.as_deref().map(write_policy) {
+        None => WritePolicy::Deny,
+        Some(Some(w @ (WritePolicy::Deny | WritePolicy::Allow))) => w,
+        _ => return err(StatusCode::BAD_REQUEST, "writes must be deny or allow"),
+    };
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
+    {
+        let runs = state.0.runs.lock().expect("runs poisoned");
+        if runs.contains_key(&req.retest_id) {
+            return err(
+                StatusCode::CONFLICT,
+                "a run with this id is already in progress",
+            );
+        }
+        if runs.len() >= state.0.cfg.max_runs {
+            return err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "the service is running as many runs as it allows",
+            );
+        }
+    }
+    let params = match crate::setup::retest_params(
+        req.retest_id.clone(),
+        req.finding,
+        req.authorized_by,
+        writes,
+        identities,
+        state.0.cfg.sandbox.clone(),
+        false,
+        state.0.cfg.out_root.join(&req.retest_id),
+    ) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    let llm = match (state.0.cfg.llm)() {
+        Ok(l) => l,
+        Err(e) => {
+            return err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("model client: {e:#}"),
+            );
+        }
+    };
+    let judah = match JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "david-retest".into(),
+        sink: None,
+    }) {
+        Ok(j) => j,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let run = match build_run(params, llm, None, judah, crate::events::Events::none()).await {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    {
+        let mut runs = state.0.runs.lock().expect("runs poisoned");
+        if runs.contains_key(&req.retest_id) {
+            return err(
+                StatusCode::CONFLICT,
+                "a run with this id is already in progress",
+            );
+        }
+        runs.insert(req.retest_id.clone(), run.clone());
+    }
+    let limit = Duration::from_secs(req.timeout_secs.unwrap_or(900).clamp(60, 1800));
+    let outcome = match tokio::time::timeout(limit, crate::retest::execute(run.clone())).await {
+        Ok(o) => o,
+        Err(_) => {
+            run.control.request_stop();
+            crate::retest::Outcome {
+                verdict: "inconclusive".into(),
+                reason: format!("the retest did not finish within {}s", limit.as_secs()),
+                by: "retester".into(),
+                request_ids: vec![],
+                replays: vec![],
+            }
+        }
+    };
+    if let Err(e) = crate::engine::write_artifacts(&run).await {
+        tracing::warn!(retest = %run.id, "writing artifacts failed: {e:#}");
+    }
+    state
+        .0
+        .runs
+        .lock()
+        .expect("runs poisoned")
+        .remove(&req.retest_id);
+    let finding = &run.retest.as_ref().expect("retest run").finding;
+    (
+        StatusCode::OK,
+        Json(crate::retest::to_validation(finding, &outcome, &run)),
+    )
+        .into_response()
 }

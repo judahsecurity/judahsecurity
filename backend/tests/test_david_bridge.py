@@ -387,3 +387,86 @@ async def test_start_passes_identities_to_david():
             identities=[{"name": "alice", "headers": {"Authorization": "env:SECRET"}}],
         )
     assert not david_bridge.is_active("s10")
+
+
+# ---------- retests ----------
+
+def _david_finding(**raw):
+    from app.schemas.unified_results import ResultType, UnifiedFinding
+
+    return UnifiedFinding(type=ResultType.VULNERABILITY, source="david", target="shop.example.com",
+                          title="[CONFIRMED] SQL injection", raw_data=raw)
+
+
+def test_ingestion_keeps_davids_latest_proof():
+    from app.models.vulnerability import Vulnerability
+    from app.schemas.unified_results import ResultType, UnifiedFinding
+    from app.services.ingestion_service import _keep_david_proof
+
+    proof = {"method": "GET", "url": "https://shop.example.com/item?id=1%27",
+             "request_raw": "GET /item?id=1%27 HTTP/1.1\nhost: shop.example.com\n\n",
+             "quotes": ["error in your SQL syntax", 5], "identity": None, "vuln_type": "sqli",
+             "response": "not kept"}
+    vuln = Vulnerability(metadata_={"oracle": {"x": 1}})
+    _keep_david_proof(vuln, _david_finding(david_proof=proof))
+    kept = vuln.metadata_["david_proof"]
+    assert kept["url"] == proof["url"] and kept["quotes"] == ["error in your SQL syntax"]
+    assert "response" not in kept and vuln.metadata_["oracle"] == {"x": 1}
+
+    # A later run's proof replaces it.
+    _keep_david_proof(vuln, _david_finding(david_proof={**proof, "url": "https://shop.example.com/v2"}))
+    assert vuln.metadata_["david_proof"]["url"] == "https://shop.example.com/v2"
+
+    # Other sources, and David findings without a proof, change nothing.
+    other = Vulnerability(metadata_={})
+    _keep_david_proof(other, UnifiedFinding(type=ResultType.VULNERABILITY, source="nuclei",
+                                            target="a.com", raw_data={"david_proof": proof}))
+    _keep_david_proof(other, _david_finding())
+    assert other.metadata_ == {}
+
+
+def test_retest_body_from_the_validator_payload():
+    body = david_bridge.retest_finding_body(
+        {"id": 7, "title": "[CONFIRMED] SQL injection", "target": "shop.example.com",
+         "description": "quote breaks the query", "steps_to_reproduce": "", "evidence": None},
+        {"method": "GET", "url": "https://shop.example.com/item?id=1%27", "quotes": ["error in", 3],
+         "request_raw": "GET /item HTTP/1.1\n\n", "vuln_type": "sqli"},
+    )
+    assert body["title"] == "SQL injection"
+    assert body["target"] == "https://shop.example.com/item?id=1%27", "the proof URL is more exact"
+    assert body["vuln_type"] == "sqli"
+    assert body["david_proof"]["quotes"] == ["error in"]
+    assert "steps_to_reproduce" not in body and "evidence" not in body
+    plain = david_bridge.retest_finding_body({"title": "x", "target": "https://a.com/p"}, None)
+    assert plain == {"id": None, "title": "x", "target": "https://a.com/p"}
+
+
+@pytest.mark.asyncio
+async def test_retest_asks_david_and_returns_its_verdict():
+    seen = {}
+    verdict = {"verdict": "confirmed", "still_open": False, "method": "david_retest",
+               "retest": {"verdict": "fixed", "by": "replay", "reason": "gone", "proofs": []}}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=verdict)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        got = await david_bridge.retest(
+            validation_id=12, finding={"id": 7, "title": "SQLi", "target": "a.example.com"},
+            proof=None, authorized_by="Judah validation 12", client=client)
+    assert got == verdict
+    assert seen["url"] == "http://david:8790/v1/retests"
+    assert seen["auth"] == "Bearer svc-token-0123456789-abcdef"
+    assert seen["body"]["retest_id"] == "validation-12"
+    assert seen["body"]["writes"] == "deny", "a retest from the Validate button never writes"
+
+    def refuse(request):
+        return httpx.Response(429, text="the service is running as many runs as it allows")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        with pytest.raises(david_bridge.DavidError, match="429"):
+            await david_bridge.retest(validation_id=13, finding={"title": "x", "target": "a.com"},
+                                      proof=None, authorized_by="u", client=client)

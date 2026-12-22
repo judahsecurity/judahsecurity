@@ -185,6 +185,15 @@ pub fn to_unified(
     let exchanges: Vec<Exchange> = f.request_ids.iter().filter_map(|id| traffic(id)).collect();
     let primary = exchanges.first();
     let verified = f.verification == Verification::Verified;
+    // The request to replay in a retest: the first cited response that holds
+    // every quote. Its secrets were already replaced by labels when recorded.
+    let proof = exchanges
+        .iter()
+        .find(|e| {
+            let text = format!("{}\n{}", e.response_head, e.response_body);
+            !f.quotes.is_empty() && f.quotes.iter().all(|q| text.contains(q.as_str()))
+        })
+        .or(primary);
 
     let poc = json!({
         "vuln_type": f.vuln_type,
@@ -256,6 +265,14 @@ pub fn to_unified(
             })).collect::<Vec<_>>(),
             "run_id": run_id,
             "intent_node": f.intent,
+            "david_proof": proof.map(|e| json!({
+                "method": e.method,
+                "url": e.url,
+                "request_raw": clip(&e.request_raw),
+                "quotes": f.quotes,
+                "identity": e.identity,
+                "vuln_type": f.vuln_type,
+            })),
         },
     });
     if let Some(url) = &f.url {
@@ -323,5 +340,15 @@ mod tests {
                 .contains("SQL syntax")
         );
         assert_eq!(v["raw_data"]["exchanges"][0]["id"], id);
+        assert_eq!(
+            v["raw_data"]["david_proof"]["quotes"][0],
+            "error in your SQL syntax"
+        );
+        assert!(
+            v["raw_data"]["david_proof"]["request_raw"]
+                .as_str()
+                .unwrap()
+                .starts_with("GET ")
+        );
     }
 }

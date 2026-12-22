@@ -39,6 +39,8 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     pub identities: crate::identities::Identities,
+    /// Makes this a retest of one finding instead of an engagement.
+    pub retest: Option<crate::retest::RetestFinding>,
 }
 
 /// Validates the parameters and assembles the run. `out_dir` is created.
@@ -93,6 +95,10 @@ pub async fn build_run(
         decider,
         sandbox: p.sandbox,
         identities: p.identities,
+        retest: p.retest.map(|finding| crate::run::RetestContext {
+            finding,
+            outcome: Mutex::new(None),
+        }),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         judah,
         approver: Approver::new(p.writes),
@@ -159,4 +165,51 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }
+}
+
+/// Parameters for a retest of one finding: the finding's host is the whole
+/// scope, one worker, a smaller budget.
+#[allow(clippy::too_many_arguments)]
+pub fn retest_params(
+    id: String,
+    finding: crate::retest::RetestFinding,
+    authorized_by: String,
+    writes: WritePolicy,
+    identities: crate::identities::Identities,
+    sandbox: Option<crate::sandbox::SandboxClient>,
+    allow_internal: bool,
+    out_dir: PathBuf,
+) -> Result<RunParams> {
+    let Some(host) = finding.host() else {
+        bail!("the finding's target {:?} has no host", finding.target);
+    };
+    Ok(RunParams {
+        id,
+        target: host.clone(),
+        scope: vec![host],
+        exclude: vec![],
+        authorized_by,
+        goal: Some(format!("Retest: {}", finding.title)),
+        writes,
+        noise: NoiseProfile::Balanced,
+        allow_internal,
+        max_workers: 1,
+        max_planner_rounds: 1,
+        planner_debounce: Duration::from_millis(0),
+        lease_wait: Duration::from_secs(30),
+        get_cache_ttl: Duration::from_secs(0),
+        planner_effort: crate::llm::effort_from_str("high").expect("valid"),
+        worker_effort: crate::llm::effort_from_str("high").expect("valid"),
+        limits: BudgetLimits {
+            run_tokens: 600_000,
+            run_turns: 40,
+            intent_tokens: 500_000,
+            intent_turns: 30,
+            reserve_tokens: 20_000,
+        },
+        out_dir,
+        sandbox,
+        identities,
+        retest: Some(finding),
+    })
 }

@@ -18,6 +18,7 @@ mod planner;
 mod pricing;
 mod prompts;
 mod race;
+mod retest;
 mod run;
 mod sandbox;
 mod scheduler;
@@ -51,6 +52,9 @@ struct Cli {
 enum Command {
     /// Run an engagement against one target.
     Run(Box<RunArgs>),
+    /// Retest one finding: still reproducible, fixed, or cannot confirm.
+    /// Prints the verdict as JSON.
+    Retest(Box<RetestArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
     /// Check a scope against hosts or URLs without sending anything.
@@ -61,6 +65,33 @@ enum Command {
         exclude: Vec<String>,
         hosts: Vec<String>,
     },
+}
+
+#[derive(Parser)]
+struct RetestArgs {
+    /// JSON file with the finding: {"title", "target", "description",
+    /// "steps_to_reproduce", "vuln_type", "david_proof": {"method", "url",
+    /// "request_raw", "quotes"}}.
+    #[arg(long)]
+    finding: PathBuf,
+    #[arg(long, env = "DAVID_AUTHORIZED_BY")]
+    authorized_by: String,
+    #[arg(long, value_enum, default_value_t = WritePolicy::Deny)]
+    writes: WritePolicy,
+    #[arg(long, env = "DAVID_IDENTITIES")]
+    identities: Option<String>,
+    #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
+    model: String,
+    #[arg(long, env = "DAVID_LLM_CONFIG")]
+    llm_config: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
+    #[arg(long)]
+    allow_internal: bool,
+    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
+    out: PathBuf,
 }
 
 #[derive(Parser)]
@@ -221,6 +252,49 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run(args) => run(*args).await,
+        Command::Retest(args) => {
+            let a = *args;
+            let finding: retest::RetestFinding = serde_json::from_str(
+                &std::fs::read_to_string(&a.finding)
+                    .with_context(|| format!("reading {}", a.finding.display()))?,
+            )
+            .context("parsing the finding")?;
+            let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+            let llm = match non_empty(a.llm_config) {
+                Some(path) => Llm::from_config(a.model, std::path::Path::new(&path))?,
+                None => Llm::from_env(a.model)?,
+            };
+            let id = format!("retest-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+            let out_dir = a.out.join(&id);
+            let params = setup::retest_params(
+                id,
+                finding,
+                a.authorized_by,
+                a.writes,
+                match non_empty(a.identities) {
+                    Some(p) => identities::Identities::load_file(std::path::Path::new(&p))?,
+                    None => identities::Identities::default(),
+                },
+                sandbox::SandboxClient::optional(a.sandbox_url, a.sandbox_token)?,
+                a.allow_internal,
+                out_dir,
+            )?;
+            let judah = JudahClient::new(JudahConfig {
+                base_url: None,
+                api_key: None,
+                agent_id: "david-retest".into(),
+                sink: None,
+            })?;
+            let run = setup::build_run(params, llm, None, judah, events::Events::none()).await?;
+            let outcome = retest::execute(run.clone()).await;
+            engine::write_artifacts(&run).await?;
+            let finding = &run.retest.as_ref().expect("retest").finding;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&retest::to_validation(finding, &outcome, &run))?
+            );
+            Ok(())
+        }
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
@@ -308,6 +382,7 @@ async fn run(args: RunArgs) -> Result<()> {
                 ..BudgetLimits::default()
             },
             out_dir: out_dir.clone(),
+            retest: None,
             sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
             identities: match non_empty(args.identities) {
                 Some(path) => identities::Identities::load_file(std::path::Path::new(&path))

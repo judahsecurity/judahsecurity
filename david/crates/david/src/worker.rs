@@ -112,15 +112,19 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
         )
     };
 
-    let system = crate::prompts::worker(&run.prompt_context());
+    let (system, tools) = match &run.retest {
+        Some(r) => (
+            crate::prompts::retester(&run.prompt_context(), &r.finding.brief()),
+            retest_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+        ),
+        None => (
+            crate::prompts::worker(&run.prompt_context()),
+            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+        ),
+    };
     let mut params = run
         .llm
-        .start(
-            &system,
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
-            brief,
-            run.cfg.worker_effort.clone(),
-        )
+        .start(&system, tools, brief, run.cfg.worker_effort.clone())
         .add_beta("context-management-2025-06-27")
         .context_management(
             BetaContextManagementConfig::new().add_edit(
@@ -429,6 +433,34 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
         "record_dead_end" => {
             let i = input!(RecordDeadEndInput);
             record_dead_end(run, intent, i)
+        }
+        "retest_verdict" => {
+            let i = input!(RetestVerdictInput);
+            let Some(ctx) = &run.retest else {
+                return (
+                    "retest_verdict is only for retests".into(),
+                    false,
+                    Step::Continue,
+                );
+            };
+            let outcome = crate::retest::check_verdict(
+                run,
+                &ctx.finding,
+                &i.verdict,
+                &i.request_ids,
+                &i.quotes,
+                &i.reason,
+            );
+            let msg = format!("recorded: {} ({})", outcome.verdict, outcome.reason);
+            *ctx.outcome.lock().expect("retest poisoned") = Some(outcome);
+            (
+                msg.clone(),
+                true,
+                Step::Finish {
+                    status: IntentStatus::Done,
+                    summary: msg,
+                },
+            )
         }
         "finish_intent" => {
             let i = input!(FinishIntentInput);
