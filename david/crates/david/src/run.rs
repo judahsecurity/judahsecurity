@@ -231,6 +231,15 @@ impl Run {
         self.sandbox.as_ref().is_some_and(|s| s.has_browser())
     }
 
+    /// The kind of worker `intent` is for.
+    pub fn specialist(
+        &self,
+        intent: david_core::NodeId,
+    ) -> &'static crate::specialists::Specialist {
+        let g = self.graph.lock().expect("graph poisoned");
+        crate::specialists::find(g.node(intent).and_then(|n| n.specialist.as_deref()))
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,

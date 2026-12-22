@@ -1,6 +1,8 @@
 //! System prompts. Kept short: the model is told what the job is, what the
 //! rules are and what a good result looks like, not how to think.
 
+use crate::specialists::Specialist;
+
 pub struct PromptContext<'a> {
     pub target: &'a str,
     pub scope: &'a str,
@@ -31,6 +33,9 @@ broad area. Spawn it from the goal (n0) or from the fact that motivates it, so t
 readable. When an intent tests one vulnerability class on one endpoint, give vuln_class, \
 endpoint and parameter: that is how duplicates of queued or running work, and repeats of dead \
 ends, are recognised and refused.
+- Each intent goes to one kind of worker, with guidance and tools for its lane:
+{specialists}Name one in specialist, or give vuln_class and it follows from that. Use recon and \
+exposure to find what to test, and hand their leads to the lane they belong to.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
@@ -56,6 +61,7 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        specialists = crate::specialists::describe(),
         accounts = match &c.identities {
             Some(list) => format!(
                 "Test accounts are available for access-control testing:\n{list}\nPlan intents that \
@@ -68,7 +74,7 @@ found as one identity leaves the others open.\n\n"
     )
 }
 
-pub fn worker(c: &PromptContext<'_>) -> String {
+pub fn worker(c: &PromptContext<'_>, s: &Specialist) -> String {
     format!(
         "You are a worker of David, the autonomous penetration-testing agent of the Judah security \
 platform. This engagement is authorized by: {auth}. Target: {target}. In scope: {scope}. You may \
@@ -79,15 +85,11 @@ You carry out exactly one intent, given in the first message, then call finish_i
 a careful human tester: observe first, form a hypothesis, test it with the smallest request that \
 can confirm or refute it, and compare against a baseline request. Do not run destructive \
 payloads, do not attempt denial of service, do not change or delete other users' data, and stop \
-pushing on anything that looks like it could harm production. Write policy: {writes}. Only one intent at a time may change state on a host; if another \
+pushing on anything that looks like it could harm production. Write policy: {writes}{read_only}. Only one intent at a time may change state on a host; if another \
 holds that host, your state-changing request waits briefly and is then refused, and you can \
 continue with read-only requests.
 
-For a suspected race condition, use race_requests rather than sending requests one after \
-another: sequential requests cannot show a race. A race on a state-changing request follows the \
-same write policy and per-host lock as any other write.
-
-{sandbox}{browser}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{race}{sandbox}{browser}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
@@ -112,7 +114,7 @@ cannot be confirmed this way: record it anyway and explain it.
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.
 
-{boundary}",
+{lane}{boundary}",
         auth = c.authorized_by,
         target = c.target,
         scope = c.scope,
@@ -121,15 +123,40 @@ A missing header or a version banner is info or low unless you show how it is ex
         accounts = match &c.identities {
             Some(list) => format!(
                 "Test accounts (you never see their passwords or tokens; name one in as_identity and \
-its session is added for you):\n{list}\nUse compare_identities on endpoints that name an object \
-to see whether one account can read or change another's. An access-control finding is confirmed \
+its session is added for you):\n{list}\n{compare}An access-control finding is confirmed \
 only when it cites requests made as two different identities (anonymous counts as one) and quotes \
 exposed data that is in both responses, ideally the owner's marker. As its control, use a request \
-the other account is allowed to make, such as reading its own object.\n\n"
+the other account is allowed to make, such as reading its own object.\n\n",
+                compare = if s.allows("compare_identities") {
+                    "Use compare_identities on endpoints that name an object to see whether one \
+account can read or change another's. "
+                } else {
+                    ""
+                }
             ),
             None => String::new(),
         },
-        browser = if c.browser {
+        read_only = match s.read_only {
+            true => ", but you only read: GET and HEAD, whatever the run allows",
+            false => "",
+        },
+        race = if s.allows("race_requests") {
+            "For a suspected race condition, use race_requests rather than sending requests one after \
+another: sequential requests cannot show a race. A race on a state-changing request follows the \
+same write policy and per-host lock as any other write.\n\n"
+        } else {
+            ""
+        },
+        lane = match s.guide {
+            "" => String::new(),
+            guide => format!(
+                "You are the {} specialist. {guide}\nStay with your intent: if you see a sign of \
+something outside it, record a fact with the endpoint and what you saw, so that the planner can \
+send the right worker.\n\n",
+                s.name
+            ),
+        },
+        browser = if c.browser && s.allows("browse") {
             "browse opens a page in a real browser. It is slower than http_request, so use it where \
 scripts matter: apps that render in the browser, and XSS. To prove XSS, have the payload open a \
 dialog with a distinctive text, such as alert('david-4821'), and quote that text from the dialog. \
@@ -139,7 +166,7 @@ behind it: test that with http_request.\n\n"
         } else {
             ""
         },
-        sandbox = if c.sandbox {
+        sandbox = if c.sandbox && s.allows("run_command") {
             "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \

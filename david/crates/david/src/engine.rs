@@ -388,9 +388,10 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
     md.push_str("## Intents\n\n");
     for n in graph.nodes.iter().filter(|n| n.status.is_some()) {
         md.push_str(&format!(
-            "- n{} ({:?}) {}: {}\n",
+            "- n{} ({:?}, {}) {}: {}\n",
             n.id,
             n.status.unwrap(),
+            crate::specialists::find(n.specialist.as_deref()).name,
             n.title,
             n.outcome
                 .as_deref()

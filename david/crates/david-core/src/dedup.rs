@@ -123,6 +123,11 @@ const CLASSES: &[&[&str]] = &[
     &["prototype-pollution", "prototype pollution"],
 ];
 
+/// The canonical name of every class in the table.
+pub fn known_classes() -> impl Iterator<Item = &'static str> {
+    CLASSES.iter().map(|row| row[0])
+}
+
 /// Canonical class for an explicit class name, such as `"SQL Injection"` -> `sqli`.
 /// Unknown names are kept, lowercased and hyphenated, so a class the table
 /// does not know still matches itself.

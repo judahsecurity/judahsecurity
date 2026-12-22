@@ -62,6 +62,9 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the kind of worker it is for.
+    #[serde(default)]
+    pub specialist: Option<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -126,6 +129,7 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            specialist: None,
             at: Utc::now(),
         });
         id
@@ -169,6 +173,15 @@ impl ExplorationGraph {
             && n.kind == NodeKind::Intent
         {
             n.target = Some(target);
+        }
+    }
+
+    /// Records which kind of worker an intent is for.
+    pub fn set_specialist(&mut self, intent: NodeId, name: &str) {
+        if let Some(n) = self.nodes.get_mut(intent)
+            && n.kind == NodeKind::Intent
+        {
+            n.specialist = Some(name.to_string());
         }
     }
 
