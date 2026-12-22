@@ -62,6 +62,12 @@ pub struct RaceRequestsInput {
     /// Send every copy as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
+    /// last_byte (default): HTTP/1.1, one connection per copy, final bytes
+    /// released together. single_packet: HTTP/2, every copy on one
+    /// connection and all their final frames in one TCP packet (a tighter
+    /// window; https servers that offer HTTP/2 only).
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -78,6 +84,35 @@ pub struct RunCommandInput {
     /// yourself. "anonymous" or empty for none.
     #[serde(default)]
     pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RaceProbeInput {
+    /// The state-changing method under test, such as POST.
+    pub method: String,
+    /// In-scope URL. Put {{canary}} in the URL, a header or the body where the
+    /// request leaves a value of your choosing (a note, a name, a reference).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Copies to race, 2 to 20.
+    pub copies: usize,
+    /// A read-only request on the same host whose response shows the state
+    /// this request changes (the list of notes, redemptions, transfers).
+    pub readback_url: String,
+    /// GET (default), HEAD or OPTIONS.
+    #[serde(default)]
+    pub readback_method: Option<String>,
+    /// How many times a correct app lets this take effect. Default 1.
+    #[serde(default)]
+    pub allowed: Option<u32>,
+    /// last_byte (default) or single_packet (HTTP/2).
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -287,7 +322,14 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
              at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
-             correct server allows.",
+             correct server allows. mode single_packet uses HTTP/2 and one packet for an even \
+             tighter window.",
+        ),
+        BetaTool::for_type::<RaceProbeInput>("race_probe").description(
+            "Measure a race instead of reading its responses: read the state, race copies of a \
+             state-changing request that each carry their own canary ({{canary}}), read the state \
+             again, and count the canaries that landed against how many times a correct app \
+             allows the action. Landed canaries are quotable evidence in the readback.",
         ),
         BetaTool::for_type::<BlindDiffInput>("blind_diff").description(
             "Test for blind injection: send one request with payloads in place of {{p}}: a \

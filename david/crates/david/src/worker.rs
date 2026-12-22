@@ -268,6 +268,16 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
 
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
 /// for another intent to release it.
+/// The host's write lock, for other modules.
+pub(crate) async fn acquire_lease(run: &Run, intent: NodeId, host: &str) -> Result<(), String> {
+    acquire_mutation_lease(run, intent, host).await
+}
+
+/// An identity's exchange settled (cookies absorbed, secrets scrubbed), for other modules.
+pub(crate) fn settle(run: &Run, id: &crate::identities::Identity, ex: &mut david_core::Exchange) {
+    settle_identity(run, id, ex)
+}
+
 async fn acquire_mutation_lease(run: &Run, intent: NodeId, host: &str) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + run.cfg.lease_wait;
     loop {
@@ -413,6 +423,12 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "race_probe" => {
+            let i = input!(RaceProbeInput);
+            let r = crate::probe::race_probe(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1518,8 +1534,22 @@ async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Resul
         headers,
         body: i.body,
         copies: i.copies,
+        canaries: vec![],
     };
-    let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
+    let out = match i
+        .mode
+        .as_deref()
+        .map(|m| m.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("last_byte") => {
+            crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?
+        }
+        Some("single_packet") => {
+            crate::h2race::race_h2(&spec, run.net.allow_internal(), Some(intent)).await?
+        }
+        Some(m) => return Err(format!("mode {m:?} must be last_byte or single_packet")),
+    };
     let gov = run.net.governor();
     gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
 

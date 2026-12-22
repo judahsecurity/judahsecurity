@@ -34,6 +34,7 @@ use anyhow::{Context, Result, bail};
 pub const WORKER_TOOLS: &[&str] = &[
     "http_request",
     "race_requests",
+    "race_probe",
     "blind_diff",
     "read_response",
     "search_graph",

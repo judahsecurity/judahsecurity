@@ -52,14 +52,14 @@ Status: **done**, **partial**, or **missing**.
 | Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | **done**: `governor.rs` (bucket, in-flight cap, jitter, Retry-After or exponential backoff, refusal past `max_wait`), `--noise quiet/balanced/aggressive`; identical GET/HEAD answered from the earlier exchange for `--get-cache-secs` (headers in the key, so users never share) |
 | Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done**: passive signals on every recorded exchange (errors, leaked keys, listings, internal addresses, banners, CORS, cookie flags, missing HSTS/framing, unencoded reflection), shown to workers and the planner; `blind_diff` with baseline noise, status, content and timing checks; identity diffs (`compare_identities`) |
-| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
+| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` with last-byte sync over HTTP/1.1 and TLS, or `single_packet` over HTTP/2 (every final frame in one write), 2 to 20 copies, every copy recorded |
 
 ## Prowl features to carry over
 
 | Feature | Status |
 |---|---|
 | Independent verifier, typed proof, receipts, replay | **done**: quote and differential proofs checked by code, two-identity rule for access control, SHA-256 receipts of cited exchanges, and an independent replay by David of read-only proofs before reporting (not reproduced: unverified; writes and no answer: skipped) |
-| Scoped race probe with canaries and readback | missing |
+| Scoped race probe with canaries and readback | **done**: `race_probe` reads the state, races copies each carrying its own canary, reads it back, and counts the canaries that landed against the allowed number; a write per copy under the write policy, limits and host lock |
 | Specialists with skill packs and tool allowlists | **done**: nine built-in packs (recon, sqli, xss, access-control, auth, server-side, api, logic, http) with tool allowlists, chosen by the planner or by vulnerability class, kept across resumes; operators add or replace packs with `--skills-dir` |
 | Governance: approvals, write ledger, autonomy limits | **done**: write policy deny/ask/allow with approvals on the terminal or on the /agent page (only the run's user, 5-minute timeout); write limits per run and per host, DELETE off by default; a ledger of every write decision in `writes.json` and the report; `--authorized-by` recorded |
 

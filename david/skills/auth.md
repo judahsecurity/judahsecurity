@@ -2,7 +2,7 @@
 name: auth
 description: Authentication and session flaws: login, registration, password reset, sessions, JWTs, CSRF and missing rate limits.
 classes: jwt, csrf
-tools: http_request, browse, race_requests, blind_diff, relogin
+tools: http_request, browse, race_requests, race_probe, blind_diff, relogin
 ---
 Test the flows, not the passwords: never brute-force or spray credentials.
 

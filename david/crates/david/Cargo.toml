@@ -17,6 +17,7 @@ david-core.workspace = true
 david-judah.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+loona-hpack.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 schemars.workspace = true
@@ -29,5 +30,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+h2 = "0.4"
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 anthropic = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["test-util"] }

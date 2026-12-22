@@ -5599,3 +5599,138 @@ async fn a_state_changing_proof_is_not_replayed() {
     assert!(r.reason.contains("POST request"), "{}", r.reason);
     assert_eq!(hits.lock().unwrap().len(), 1, "the POST was sent once");
 }
+
+// ---------- race probe: canaries and readback ----------
+
+/// A coupon that records a note per redemption. Buggy: check, pause, act.
+/// Fixed: the check and the act happen under one lock.
+async fn notes_server(fixed: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(tokio::sync::Mutex::new((false, Vec::<String>::new())));
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let state = state.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body) = if let Some(note) = path.strip_prefix("/redeem?note=") {
+                    let note = note.to_string();
+                    if fixed {
+                        let mut st = state.lock().await;
+                        if st.0 {
+                            ("409 Conflict", "already used".to_string())
+                        } else {
+                            st.0 = true;
+                            st.1.push(note);
+                            ("200 OK", "redeemed".to_string())
+                        }
+                    } else {
+                        let used = state.lock().await.0;
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        if used {
+                            ("409 Conflict", "already used".to_string())
+                        } else {
+                            let mut st = state.lock().await;
+                            st.0 = true;
+                            st.1.push(note);
+                            ("200 OK", "redeemed".to_string())
+                        }
+                    }
+                } else {
+                    (
+                        "200 OK",
+                        format!("redemptions: {}", state.lock().await.1.join(", ")),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn probe_once(url: &str) -> (String, Arc<Run>) {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "coupon race", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "race_probe",
+                json!({ "method": "POST", "url": format!("{url}/redeem?note={{{{canary}}}}"), "copies": 5,
+                        "readback_url": format!("{url}/history"), "allowed": 1 }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({ "summary": "probed", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    let msgs = requests_of(&mock, "You are a worker")[1]["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    (msgs.last().unwrap().to_string(), run)
+}
+
+#[tokio::test]
+async fn race_probe_counts_what_took_effect() {
+    let (out, run) = probe_once(&notes_server(false).await).await;
+    assert!(out.contains("RACE: "), "{out}");
+    assert!(out.contains("readback before: r1; after: r7"), "{out}");
+    // The landed canaries are in the readback, so they can be quoted.
+    let after = run.ledger.get("r7").unwrap().response_body;
+    let landed: Vec<&str> = after
+        .trim_start_matches("redemptions: ")
+        .split(", ")
+        .collect();
+    assert!(landed.len() >= 2, "{after}");
+    assert!(landed.iter().all(|c| c.starts_with("dvd")));
+    // Each copy carried its own canary.
+    let raws: Vec<String> = (2..=6)
+        .map(|k| run.ledger.get(&format!("r{k}")).unwrap().request_raw)
+        .collect();
+    let mut notes: Vec<String> = raws
+        .iter()
+        .map(|r| r.split("note=").nth(1).unwrap()[..12].to_string())
+        .collect();
+    notes.sort();
+    notes.dedup();
+    assert_eq!(notes.len(), 5);
+    assert_eq!(run.approver.writes_used(), 5, "each copy is a write");
+
+    let (out, _) = probe_once(&notes_server(true).await).await;
+    assert!(out.contains("No race seen: 1 of 5"), "{out}");
+}
