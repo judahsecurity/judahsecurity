@@ -47,8 +47,16 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `dns_lookup`, `record_fact`, `record_dead_end`,
-  `record_finding` and `finish_intent`, and runs until it finishes or hits its turn or token cap.
+  `http_request`, `read_response`, `dns_lookup`, `search_graph`,
+  `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
+  `finish_intent`, and runs until it finishes or hits its turn or token cap.
+- **Context.** A response is shown as a 4,000-byte preview; the full response
+  stays in the traffic ledger, and `read_response` pages through or searches
+  it, for any worker's request. The overview keeps live work, findings and dead
+  ends in full and collapses older history to one-line summaries and counts;
+  `search_graph` and `graph_detail` read it back. In a worker's conversation,
+  the API clears old tool results once input passes 60,000 tokens, keeping the
+  newest six and never the records.
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
   characters copied from those responses. If every quote is found, the finding

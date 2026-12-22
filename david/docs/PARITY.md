@@ -26,12 +26,13 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Shared cached prompt prefix across workers | Re-read tokens | partial: identical system prompt and tools per role |
-| Digests of old graph sections | Growing planner input | missing |
-| Spill large tool output to a file, recall on demand | Context size | missing |
-| Worker transcript compaction | Context size | missing |
+| Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
+| Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
+| Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
 | Tool schemas loaded on demand, ranked by relevance | Prompt size | not needed yet (5 tools) |
 | Small model for closed yes/no decisions | Big-model calls | missing |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
+| Workers reuse each other's results | Re-discovery | partial: any worker can search the graph and read any recorded response; no search over raw worker transcripts |
 
 ## Loop health
 

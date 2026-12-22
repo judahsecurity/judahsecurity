@@ -79,6 +79,26 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "search_graph" => match call.parse_input::<SearchGraphInput>() {
+                            Ok(i) => (
+                                run.graph
+                                    .lock()
+                                    .expect("graph poisoned")
+                                    .search(&i.query, 20),
+                                true,
+                            ),
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "graph_detail" => match call.parse_input::<GraphDetailInput>() {
+                            Ok(i) => {
+                                let ids: Vec<_> = i.node_ids.into_iter().take(10).collect();
+                                (
+                                    run.graph.lock().expect("graph poisoned").node_detail(&ids),
+                                    true,
+                                )
+                            }
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").plan = i.notes;

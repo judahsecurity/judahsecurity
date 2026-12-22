@@ -262,58 +262,127 @@ impl ExplorationGraph {
             .filter_map(|e| self.nodes.get(e.to))
     }
 
-    /// Short text the planner reads at the start of each round.
+    /// Short text the planner (and each worker's brief) reads. Live work,
+    /// findings and dead ends are always shown in full; history is shown in
+    /// full only for the most recent items and collapses to one line, then to
+    /// counts, so the text stays bounded however long the run goes. Anything
+    /// collapsed can be read back with `node_detail` or `search`.
     pub fn overview(&self) -> String {
+        self.overview_with(OverviewLimits::default())
+    }
+
+    pub fn overview_with(&self, lim: OverviewLimits) -> String {
         let mut s = String::new();
         let goal = &self.nodes[Self::GOAL];
         let _ = writeln!(s, "GOAL [n0]: {}", goal.title);
         if !self.plan.is_empty() {
-            let _ = writeln!(s, "\nYOUR PLAN NOTES (from earlier rounds):\n{}", self.plan);
+            let _ = writeln!(
+                s,
+                "\nYOUR PLAN NOTES (from earlier rounds):\n{}",
+                clip_keep_lines(&self.plan, lim.plan_chars)
+            );
         }
 
-        let _ = writeln!(s, "\nINTENTS:");
-        let mut any = false;
-        for n in self.nodes.iter().filter(|n| n.kind == NodeKind::Intent) {
-            any = true;
-            let status = n
-                .status
-                .map(|st| format!("{st:?}").to_lowercase())
-                .unwrap_or_default();
-            let asset = n
-                .asset
+        let at = |n: &Node| {
+            n.asset
                 .as_deref()
                 .map(|a| format!(" @{a}"))
-                .unwrap_or_default();
-            let _ = writeln!(s, "- [n{}] ({status}){asset} {}", n.id, n.title);
+                .unwrap_or_default()
+        };
+
+        // Intents: live ones in full, then recent history, then older history.
+        let intents: Vec<&Node> = self
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Intent)
+            .collect();
+        let live: Vec<&&Node> = intents
+            .iter()
+            .filter(|n| matches!(n.status, Some(IntentStatus::Queued | IntentStatus::Running)))
+            .collect();
+        let closed: Vec<&&Node> = intents
+            .iter()
+            .filter(|n| !matches!(n.status, Some(IntentStatus::Queued | IntentStatus::Running)))
+            .collect();
+        let _ = writeln!(
+            s,
+            "\nINTENTS ({} live, {} closed):",
+            live.len(),
+            closed.len()
+        );
+        if intents.is_empty() {
+            let _ = writeln!(s, "(none yet)");
+        }
+        for n in &live {
+            let _ = writeln!(s, "- [n{}] ({}){} {}", n.id, status_word(n), at(n), n.title);
+        }
+        let split = closed.len().saturating_sub(lim.recent_closed_full);
+        let (older, recent) = closed.split_at(split);
+        let one_line_start = older.len().saturating_sub(lim.older_closed_lines);
+        if one_line_start > 0 {
+            let _ = writeln!(
+                s,
+                "- {} older closed intents (n{}..n{}); search_graph or graph_detail to read them",
+                one_line_start,
+                older[0].id,
+                older[one_line_start - 1].id
+            );
+        }
+        for n in &older[one_line_start..] {
+            let _ = writeln!(
+                s,
+                "- [n{}] ({}){} {}",
+                n.id,
+                status_word(n),
+                at(n),
+                clip(&n.title, 120)
+            );
+        }
+        for n in recent {
+            let _ = writeln!(s, "- [n{}] ({}){} {}", n.id, status_word(n), at(n), n.title);
             if let Some(o) = &n.outcome {
                 let _ = writeln!(s, "    outcome: {}", clip(o, 400));
             }
         }
-        if !any {
-            let _ = writeln!(s, "(none yet)");
-        }
 
-        let facts: Vec<_> = self
+        // Facts: recent in full, older as titles, oldest as counts per host.
+        let facts: Vec<&Node> = self
             .nodes
             .iter()
             .filter(|n| n.kind == NodeKind::Fact)
             .collect();
         let _ = writeln!(s, "\nFACTS ({}):", facts.len());
-        for n in &facts {
-            let asset = n
-                .asset
-                .as_deref()
-                .map(|a| format!(" @{a}"))
-                .unwrap_or_default();
+        let split = facts.len().saturating_sub(lim.recent_facts_full);
+        let (older, recent) = facts.split_at(split);
+        let title_start = older.len().saturating_sub(lim.older_fact_titles);
+        if title_start > 0 {
+            let mut by_host: BTreeMap<String, (usize, NodeId, NodeId)> = BTreeMap::new();
+            for n in &older[..title_start] {
+                let e = by_host
+                    .entry(n.asset.clone().unwrap_or_else(|| "(no host)".into()))
+                    .or_insert((0, n.id, n.id));
+                e.0 += 1;
+                e.2 = n.id;
+            }
+            for (host, (count, first, last)) in by_host {
+                let _ = writeln!(s, "- {host}: {count} older facts (n{first}..n{last})");
+            }
+        }
+        for n in &older[title_start..] {
+            let _ = writeln!(s, "- [n{}]{} {}", n.id, at(n), clip(&n.title, 120));
+        }
+        for n in recent {
             let _ = writeln!(
                 s,
-                "- [n{}]{asset} {}: {}",
+                "- [n{}]{} {}: {}",
                 n.id,
+                at(n),
                 n.title,
                 clip(&n.detail, 300)
             );
         }
 
+        // Findings and dead ends are what the planner must never lose sight of.
         let findings: Vec<_> = self
             .nodes
             .iter()
@@ -321,12 +390,7 @@ impl ExplorationGraph {
             .collect();
         let _ = writeln!(s, "\nFINDINGS ({}):", findings.len());
         for n in &findings {
-            let asset = n
-                .asset
-                .as_deref()
-                .map(|a| format!(" @{a}"))
-                .unwrap_or_default();
-            let _ = writeln!(s, "- [n{}]{asset} {}", n.id, n.title);
+            let _ = writeln!(s, "- [n{}]{} {}", n.id, at(n), clip(&n.title, 160));
         }
 
         let dead: Vec<_> = self.dead_ends.live().collect();
@@ -350,25 +414,189 @@ impl ExplorationGraph {
             }
         }
 
+        // Coverage: every untested asset matters; tested ones are summarized.
         let _ = writeln!(s, "\nASSET COVERAGE:");
         if self.assets.is_empty() {
             let _ = writeln!(s, "(no assets seen yet)");
         }
-        for (host, cov) in &self.assets {
-            if cov.tested_by.is_empty() {
-                let _ = writeln!(s, "- {host}: UNTESTED");
+        let (untested, tested): (Vec<_>, Vec<_>) = self
+            .assets
+            .iter()
+            .partition(|(_, c)| c.tested_by.is_empty());
+        for (host, _) in untested.iter().take(lim.untested_assets) {
+            let _ = writeln!(s, "- {host}: UNTESTED");
+        }
+        if untested.len() > lim.untested_assets {
+            let _ = writeln!(
+                s,
+                "- ... and {} more untested",
+                untested.len() - lim.untested_assets
+            );
+        }
+        for (host, cov) in tested.iter().take(lim.tested_assets) {
+            let ids: Vec<String> = cov
+                .tested_by
+                .iter()
+                .rev()
+                .take(5)
+                .map(|i| format!("n{i}"))
+                .collect();
+            let more = cov.tested_by.len().saturating_sub(5);
+            let more = if more > 0 {
+                format!(" and {more} more")
             } else {
-                let ids: Vec<String> = cov.tested_by.iter().map(|i| format!("n{i}")).collect();
-                let _ = writeln!(
-                    s,
-                    "- {host}: {} requests by {}",
-                    cov.requests,
-                    ids.join(", ")
-                );
-            }
+                String::new()
+            };
+            let _ = writeln!(
+                s,
+                "- {host}: {} requests by {}{more}",
+                cov.requests,
+                ids.join(", ")
+            );
+        }
+        if tested.len() > lim.tested_assets {
+            let _ = writeln!(
+                s,
+                "- ... and {} more tested hosts",
+                tested.len() - lim.tested_assets
+            );
         }
         s
     }
+
+    /// Everything known about some nodes: the full text an overview may have
+    /// collapsed, plus lineage.
+    pub fn node_detail(&self, ids: &[NodeId]) -> String {
+        let mut s = String::new();
+        for &id in ids {
+            let Some(n) = self.nodes.get(id) else {
+                let _ = writeln!(s, "[n{id}] does not exist\n");
+                continue;
+            };
+            let _ = writeln!(s, "[n{}] {:?}: {}", n.id, n.kind, n.title);
+            if let Some(st) = n.status {
+                let _ = writeln!(s, "status: {}", format!("{st:?}").to_lowercase());
+            }
+            if let Some(a) = &n.asset {
+                let _ = writeln!(s, "host: {a}");
+            }
+            if let Some(fp) = n.target.as_ref().and_then(|t| t.fingerprint()) {
+                let _ = writeln!(s, "fingerprint: {fp}");
+            }
+            if !n.detail.is_empty() {
+                let _ = writeln!(s, "detail: {}", n.detail);
+            }
+            if let Some(o) = &n.outcome {
+                let _ = writeln!(s, "outcome: {o}");
+            }
+            let parents: Vec<String> = self
+                .edges
+                .iter()
+                .filter(|e| e.to == id)
+                .map(|e| format!("n{} ({:?})", e.from, e.kind).to_lowercase())
+                .collect();
+            let children: Vec<String> = self
+                .edges
+                .iter()
+                .filter(|e| e.from == id)
+                .map(|e| format!("n{} ({:?})", e.to, e.kind).to_lowercase())
+                .collect();
+            if !parents.is_empty() {
+                let _ = writeln!(s, "from: {}", parents.join(", "));
+            }
+            if !children.is_empty() {
+                let _ = writeln!(s, "led to: {}", children.join(", "));
+            }
+            s.push('\n');
+        }
+        s
+    }
+
+    /// Nodes whose title, detail or outcome contains every word of `query`
+    /// (case-insensitive), newest first, one line each.
+    pub fn search(&self, query: &str, limit: usize) -> String {
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(|w| w.to_ascii_lowercase())
+            .collect();
+        if words.is_empty() {
+            return "empty query".into();
+        }
+        let hits: Vec<&Node> = self
+            .nodes
+            .iter()
+            .rev()
+            .filter(|n| {
+                let hay = format!(
+                    "{} {} {} {}",
+                    n.title,
+                    n.detail,
+                    n.outcome.as_deref().unwrap_or(""),
+                    n.asset.as_deref().unwrap_or("")
+                )
+                .to_ascii_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect();
+        if hits.is_empty() {
+            return format!("no node matches {query:?}");
+        }
+        let mut s = format!("{} nodes match {query:?}:\n", hits.len());
+        for n in hits.iter().take(limit) {
+            let st = n
+                .status
+                .map(|_| format!(" ({})", status_word(n)))
+                .unwrap_or_default();
+            let _ = writeln!(s, "- [n{}] {:?}{st}: {}", n.id, n.kind, clip(&n.title, 160));
+        }
+        if hits.len() > limit {
+            let _ = writeln!(s, "- ... {} more; narrow the query", hits.len() - limit);
+        }
+        s
+    }
+}
+
+/// How much of the history `overview_with` shows in full.
+#[derive(Debug, Clone, Copy)]
+pub struct OverviewLimits {
+    pub plan_chars: usize,
+    pub recent_closed_full: usize,
+    pub older_closed_lines: usize,
+    pub recent_facts_full: usize,
+    pub older_fact_titles: usize,
+    pub untested_assets: usize,
+    pub tested_assets: usize,
+}
+
+impl Default for OverviewLimits {
+    fn default() -> Self {
+        Self {
+            plan_chars: 4_000,
+            recent_closed_full: 8,
+            older_closed_lines: 30,
+            recent_facts_full: 25,
+            older_fact_titles: 40,
+            untested_assets: 60,
+            tested_assets: 30,
+        }
+    }
+}
+
+fn status_word(n: &Node) -> String {
+    n.status
+        .map(|st| format!("{st:?}").to_lowercase())
+        .unwrap_or_default()
+}
+
+fn clip_keep_lines(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[plan notes truncated: keep them shorter]", &s[..end])
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -426,5 +654,92 @@ mod tests {
         let o = g.overview();
         assert!(o.contains("a.example.com: UNTESTED"));
         assert!(o.contains("b.example.com: 1 requests by n0"));
+    }
+
+    fn big_graph() -> ExplorationGraph {
+        let mut g = ExplorationGraph::new("goal");
+        for i in 0..200 {
+            let host = format!("h{}.example.com", i % 40);
+            let id = g
+                .add_intent(
+                    ExplorationGraph::GOAL,
+                    &format!("intent {i} on {host}"),
+                    "r",
+                    Some(host.clone()),
+                )
+                .unwrap();
+            g.set_status(id, IntentStatus::Done);
+            g.set_outcome(id, &"long outcome text ".repeat(40));
+            for f in 0..3 {
+                g.add_fact(
+                    id,
+                    &format!("fact {i}.{f}"),
+                    &"detail ".repeat(80),
+                    Some(host.clone()),
+                );
+            }
+            g.touch_asset(&host, Some(id));
+        }
+        for i in 0..100 {
+            g.discover_asset(&format!("new{i}.example.com"));
+        }
+        let live = g
+            .add_intent(ExplorationGraph::GOAL, "LIVE-INTENT", "", None)
+            .unwrap();
+        g.claim_next();
+        let _ = live;
+        let fin = g
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Intent)
+            .unwrap()
+            .id;
+        g.add_finding(fin, "FINDING-ONE", Some("h0.example.com".into()));
+        g
+    }
+
+    #[test]
+    fn overview_stays_bounded_and_keeps_what_matters() {
+        let g = big_graph();
+        let o = g.overview();
+        assert!(o.len() < 25_000, "overview is {} chars", o.len());
+        assert!(o.contains("LIVE-INTENT"));
+        assert!(o.contains("(running)"));
+        assert!(o.contains("FINDING-ONE"));
+        assert!(o.contains("older closed intents"));
+        assert!(o.contains("older facts"));
+        assert!(o.contains("more untested"));
+        // The most recent closed intent is shown with its outcome.
+        assert!(o.contains("intent 199 on"));
+        assert!(o.contains("outcome: long outcome text"));
+        // A full dump would be far larger.
+        let full = g.overview_with(OverviewLimits {
+            plan_chars: usize::MAX,
+            recent_closed_full: usize::MAX,
+            older_closed_lines: 0,
+            recent_facts_full: usize::MAX,
+            older_fact_titles: 0,
+            untested_assets: usize::MAX,
+            tested_assets: usize::MAX,
+        });
+        assert!(full.len() > 4 * o.len());
+    }
+
+    #[test]
+    fn detail_and_search_recover_collapsed_history() {
+        let g = big_graph();
+        let d = g.node_detail(&[1, 99999]);
+        assert!(d.contains("[n1] Intent: intent 0 on h0.example.com"));
+        assert!(d.contains("outcome: long outcome"));
+        assert!(d.contains("from: n0 (spawns)"));
+        assert!(d.contains("led to: n2 (yields)"));
+        assert!(d.contains("[n99999] does not exist"));
+        let hits = g.search("fact 3.1", 50);
+        assert!(hits.contains("Fact: fact 3.1\n"), "{hits}");
+        assert!(
+            g.search("intent h5.example.com", 3)
+                .contains("more; narrow the query")
+        );
+        assert!(g.search("zzz", 3).contains("no node matches"));
     }
 }

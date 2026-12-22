@@ -27,6 +27,37 @@ pub struct HttpRequestInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadResponseInput {
+    /// Request id, such as r12. Any worker's requests can be read.
+    pub request_id: String,
+    /// Case-insensitive text to find in the response headers and body. Returns each match with
+    /// some context instead of a slice.
+    #[serde(default)]
+    pub find: Option<String>,
+    /// Byte offset into the body to read from. Default 0.
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// Bytes to read, at most 12000. Default 4000.
+    #[serde(default)]
+    pub length: Option<usize>,
+    /// Also show the request as it was sent.
+    #[serde(default)]
+    pub include_request: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphDetailInput {
+    /// Node numbers to read in full, such as [12, 40]. At most 10.
+    pub node_ids: Vec<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchGraphInput {
+    /// Words that must all appear in a node's title, detail, outcome or host.
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DnsLookupInput {
     /// In-scope host name to resolve.
     pub host: String,
@@ -98,8 +129,18 @@ pub fn worker_tools() -> Vec<BetaTool> {
     vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
-             request id, status, headers and up to 12,000 characters of the body.",
+             request id, status, headers and the first 4,000 bytes of the body; read_response \
+             reads or searches the rest.",
         ),
+        BetaTool::for_type::<ReadResponseInput>("read_response").description(
+            "Read more of a recorded response: a byte range of the body, or every match of some \
+             text with context. Use it instead of repeating a request to see the rest.",
+        ),
+        BetaTool::for_type::<SearchGraphInput>("search_graph").description(
+            "Find intents, facts and findings by words, including history the overview collapsed.",
+        ),
+        BetaTool::for_type::<GraphDetailInput>("graph_detail")
+            .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
         BetaTool::for_type::<RecordFactInput>("record_fact")
@@ -168,6 +209,11 @@ pub fn planner_tools() -> Vec<BetaTool> {
             "Queue one intent for a worker. Refused if the same work is already queued or \
              running, or if it repeats a dead end without new evidence.",
         ),
+        BetaTool::for_type::<SearchGraphInput>("search_graph").description(
+            "Find intents, facts and findings by words, including history the overview collapsed.",
+        ),
+        BetaTool::for_type::<GraphDetailInput>("graph_detail")
+            .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")

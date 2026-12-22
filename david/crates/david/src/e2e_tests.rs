@@ -939,3 +939,104 @@ async fn one_state_changing_worker_per_host() {
         "lease released"
     );
 }
+
+/// Large responses come back as a short preview; the worker reads the rest
+/// from the ledger with read_response, its requests ask the API to clear old
+/// tool results, and the planner reads collapsed history with graph_detail.
+#[tokio::test]
+async fn context_stays_small() {
+    let (target_url, _) = serve(|_| {
+        let body = format!(
+            "{}SECRET-TOKEN-123{}",
+            "A".repeat(10_000),
+            "B".repeat(10_000)
+        );
+        (200, "text/plain", body)
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Read the big page", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "graph_detail", json!({ "node_ids": [1] }))),
+            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/big") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "read_response",
+                json!({ "request_id": "r1", "find": "secret-token" }),
+            )),
+            reply(tool_use(
+                "w3",
+                "read_response",
+                json!({ "request_id": "r1", "offset": 9990, "length": 40 }),
+            )),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "read it", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    // The preview: 4,000 bytes, a pointer to the rest, and not the buried token.
+    let after_get = worker_reqs[1].to_string();
+    assert!(
+        after_get.contains("showing bytes 0..4000 of 20016"),
+        "{after_get}"
+    );
+    assert!(!after_get.contains("SECRET-TOKEN"));
+    // Search finds it in the recorded body.
+    let after_find = worker_reqs[2].to_string();
+    assert!(
+        after_find.contains("1 matches of \\\"secret-token\\\""),
+        "{after_find}"
+    );
+    assert!(after_find.contains("SECRET-TOKEN-123"));
+    // An exact slice.
+    let after_slice = worker_reqs[3].to_string();
+    assert!(after_slice.contains("body bytes 9990..10030 of 20016"));
+    assert!(after_slice.contains("AAAAAAAAAASECRET-TOKEN-123BBBBBBBBBBBBBB"));
+
+    // Workers ask the API to clear old tool results; the planner does not need to.
+    let edit = &worker_reqs[0]["context_management"]["edits"][0];
+    assert_eq!(edit["type"], "clear_tool_uses_20250919");
+    assert_eq!(edit["trigger"]["value"], 60_000);
+    assert_eq!(edit["keep"]["value"], 6);
+    assert!(
+        edit["exclude_tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("record_finding"))
+    );
+    let worker_beta = mock
+        .requests()
+        .iter()
+        .find(|r| r.json()["system"].to_string().contains("You are a worker"))
+        .and_then(|r| r.header("anthropic-beta").map(str::to_string))
+        .unwrap();
+    assert!(worker_beta.contains("context-management-2025-06-27"));
+    let planner_reqs = requests_of(&mock, "You are the planner");
+    assert!(planner_reqs[0].get("context_management").is_none());
+
+    // The planner read the closed intent in full.
+    let after_detail = planner_reqs[3].to_string();
+    assert!(after_detail.contains("[n1] Intent: Read the big page"));
+    assert!(after_detail.contains("outcome: read it"));
+}

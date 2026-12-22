@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use anthropic::types::beta::messages::{
+    BetaClearToolUses20250919Edit, BetaClearToolUses20250919EditKeep,
+    BetaClearToolUses20250919EditTrigger, BetaContextManagementConfig, BetaInputTokensClearAtLeast,
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
@@ -14,7 +16,31 @@ use crate::run::{Run, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
-const BODY_SHOW_MAX: usize = 12_000;
+/// Bytes of a response body shown with the request. The rest stays in the
+/// ledger, where `read_response` can page through or search it.
+const BODY_PREVIEW: usize = 4_000;
+/// Largest slice `read_response` returns at once.
+const READ_MAX: usize = 12_000;
+/// Matches `read_response` returns for a search.
+const FIND_MAX: usize = 20;
+/// Bytes of context on each side of a match.
+const FIND_CONTEXT: usize = 160;
+
+/// Server-side clearing of old tool results in a worker's conversation:
+/// once input passes `CLEAR_TRIGGER` tokens, all but the newest `CLEAR_KEEP`
+/// tool results are cleared, in steps of at least `CLEAR_AT_LEAST` tokens so
+/// the prompt cache is not invalidated for small gains. Small records are
+/// never cleared. Responses stay in the ledger for `read_response`.
+const CLEAR_TRIGGER: i64 = 60_000;
+const CLEAR_KEEP: i64 = 6;
+const CLEAR_AT_LEAST: i64 = 15_000;
+const NEVER_CLEARED: &[&str] = &[
+    "record_fact",
+    "record_dead_end",
+    "record_finding",
+    "finish_intent",
+    "graph_detail",
+];
 
 pub struct WorkerOutcome {
     pub intent: NodeId,
@@ -30,12 +56,17 @@ enum Step {
     },
 }
 
-fn clip_chars(s: &str, max: usize) -> (String, bool) {
-    if s.chars().count() <= max {
-        (s.to_string(), false)
-    } else {
-        (s.chars().take(max).collect(), true)
+/// `s[start..start+len]`, moved inward to character boundaries.
+fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
+    let mut a = start.min(s.len());
+    while !s.is_char_boundary(a) {
+        a += 1;
     }
+    let mut b = a.saturating_add(len).min(s.len());
+    while !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    &s[a..b]
 }
 
 fn parse_severity(s: &str) -> Option<Severity> {
@@ -68,12 +99,31 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId) -> WorkerOutcome {
     };
 
     let system = crate::prompts::worker(&run.prompt_context());
-    let mut params = run.llm.start(
-        &system,
-        worker_tools(),
-        brief,
-        run.cfg.worker_effort.clone(),
-    );
+    let mut params = run
+        .llm
+        .start(
+            &system,
+            worker_tools(),
+            brief,
+            run.cfg.worker_effort.clone(),
+        )
+        .add_beta("context-management-2025-06-27")
+        .context_management(
+            BetaContextManagementConfig::new().add_edit(
+                BetaClearToolUses20250919Edit::new()
+                    .trigger(BetaClearToolUses20250919EditTrigger::input_tokens(
+                        CLEAR_TRIGGER,
+                    ))
+                    .keep(BetaClearToolUses20250919EditKeep::tool_uses(CLEAR_KEEP))
+                    .clear_at_least(BetaInputTokensClearAtLeast::new(CLEAR_AT_LEAST))
+                    .exclude_tools(
+                        NEVER_CLEARED
+                            .iter()
+                            .map(|t| t.to_string())
+                            .collect::<Vec<_>>(),
+                    ),
+            ),
+        );
     let limits = run.budget.limits();
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
@@ -267,6 +317,27 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "read_response" => {
+            let i = input!(ReadResponseInput);
+            let r = read_response(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "search_graph" => {
+            let i = input!(SearchGraphInput);
+            let out = run
+                .graph
+                .lock()
+                .expect("graph poisoned")
+                .search(&i.query, 20);
+            (out, true, Step::Continue)
+        }
+        "graph_detail" => {
+            let i = input!(GraphDetailInput);
+            let ids: Vec<_> = i.node_ids.into_iter().take(10).collect();
+            let out = run.graph.lock().expect("graph poisoned").node_detail(&ids);
+            (out, true, Step::Continue)
+        }
         "dns_lookup" => {
             let i = input!(DnsLookupInput);
             match run.net.resolve(&i.host).await {
@@ -371,12 +442,92 @@ async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<
     if ex.status.is_none() {
         return Err(summary);
     }
-    let (body, cut) = clip_chars(&ex.response_body, BODY_SHOW_MAX);
+    let body = slice_bytes(&ex.response_body, 0, BODY_PREVIEW);
     let mut shown = format!("{}\n{body}", ex.response_head);
-    if cut || ex.body_truncated {
-        shown.push_str("\n[body truncated]");
+    if body.len() < ex.response_body.len() {
+        shown.push_str(&format!(
+            "\n[showing bytes 0..{} of {}; read_response request_id={id} with offset or find \
+             for the rest]",
+            body.len(),
+            ex.response_body.len()
+        ));
+    }
+    if ex.body_truncated {
+        shown.push_str("\n[the response was longer than the recorder keeps]");
     }
     Ok(format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown)))
+}
+
+fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
+    let id = i.request_id.trim();
+    let ex = run
+        .ledger
+        .get(id)
+        .ok_or_else(|| format!("request {id} does not exist"))?;
+    let mut out = format!(
+        "request {id}: {} {} -> {}\n",
+        ex.method,
+        ex.url,
+        ex.status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "no response".into())
+    );
+    if i.include_request {
+        out.push_str(&format!(
+            "--- request ---\n{}\n",
+            slice_bytes(&ex.request_raw, 0, 4_000)
+        ));
+    }
+    let text = format!("{}\n{}", ex.response_head, ex.response_body);
+    let shown = if let Some(find) = i.find.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        let hay = text.to_ascii_lowercase();
+        let needle = find.to_ascii_lowercase();
+        let mut hits = Vec::new();
+        let mut from = 0;
+        while let Some(pos) = hay[from..].find(&needle) {
+            let at = from + pos;
+            hits.push(at);
+            from = at + needle.len().max(1);
+            if hits.len() > FIND_MAX {
+                break;
+            }
+        }
+        if hits.is_empty() {
+            format!("{find:?} does not appear in the response")
+        } else {
+            let mut s = format!(
+                "{}{} matches of {find:?} (byte offsets into headers + body):\n",
+                hits.len().min(FIND_MAX),
+                if hits.len() > FIND_MAX { "+" } else { "" }
+            );
+            for at in hits.iter().take(FIND_MAX) {
+                let start = at.saturating_sub(FIND_CONTEXT);
+                let ctx = slice_bytes(&text, start, FIND_CONTEXT * 2 + needle.len());
+                s.push_str(&format!("@{at}: ...{}...\n", ctx.replace('\n', " ")));
+            }
+            s
+        }
+    } else {
+        let offset = i.offset.unwrap_or(0);
+        let len = i.length.unwrap_or(BODY_PREVIEW).clamp(1, READ_MAX);
+        let body = &ex.response_body;
+        if offset >= body.len() {
+            format!(
+                "offset {offset} is past the end of the body ({} bytes)",
+                body.len()
+            )
+        } else {
+            let part = slice_bytes(body, offset, len);
+            let end = offset + part.len();
+            let mut s = format!("body bytes {offset}..{end} of {}:\n{part}", body.len());
+            if end < body.len() {
+                s.push_str(&format!("\n[more from offset {end}]"));
+            }
+            s
+        }
+    };
+    out.push_str(&run.boundary.wrap(&ex.url, &shown));
+    Ok(out)
 }
 
 fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, bool, Step) {

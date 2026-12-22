@@ -31,6 +31,8 @@ ends, are recognised and refused.
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
 - prove_goal ends the engagement with a summary of what was established.
+- search_graph and graph_detail read history the overview shows only in summary: older intents \
+and their outcomes, older facts in full.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -67,6 +69,11 @@ payloads, do not attempt denial of service, do not change or delete other users'
 pushing on anything that looks like it could harm production. Write policy: {writes}. Only one intent at a time may change state on a host; if another \
 holds that host, your state-changing request waits briefly and is then refused, and you can \
 continue with read-only requests.
+
+Responses are shown in part; every request is recorded in full. Use read_response to page \
+through or search a response instead of sending the request again, and search_graph or \
+graph_detail to look up what other workers learned. Older tool results in this conversation \
+may be cleared to keep it short; their request ids still work with read_response.
 
 Record what you learn as you go:
 - record_fact for things worth knowing later (an endpoint, a technology and version, an \
