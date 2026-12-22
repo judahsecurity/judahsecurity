@@ -27,6 +27,20 @@ pub struct HttpRequestInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RaceRequestsInput {
+    /// HTTP method, usually the state-changing one under test, such as POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Copies to send at the same moment, 2 to 20.
+    pub copies: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadResponseInput {
     /// Request id, such as r12. Any worker's requests can be read.
     pub request_id: String,
@@ -131,6 +145,13 @@ pub fn worker_tools() -> Vec<BetaTool> {
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
              request id, status, headers and the first 4,000 bytes of the body; read_response \
              reads or searches the rest.",
+        ),
+        BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
+            "Test a race condition: send identical copies of one request so they reach the server \
+             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
+             with its own request id. Use it where a server checks then acts (single-use codes, \
+             balances, limits, one-time votes); compare the copies' outcomes against what a \
+             correct server allows.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \

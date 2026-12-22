@@ -317,6 +317,12 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "race_requests" => {
+            let i = input!(RaceRequestsInput);
+            let r = race_requests(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "read_response" => {
             let i = input!(ReadResponseInput);
             let r = read_response(run, i);
@@ -523,6 +529,93 @@ fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String
         shown.push_str("\n[the response was longer than the recorder keeps]");
     }
     format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown))
+}
+
+async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Result<String, String> {
+    let (url, host) = run.net.check_url(&i.url)?;
+    if !(2..=crate::race::MAX_COPIES).contains(&i.copies) {
+        return Err(format!(
+            "copies must be between 2 and {}",
+            crate::race::MAX_COPIES
+        ));
+    }
+    if !is_safe_method(&i.method) {
+        acquire_mutation_lease(run, intent, &host).await?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: race of {} x {} {}",
+                i.copies,
+                i.method.to_ascii_uppercase(),
+                i.url
+            ))
+            .await?;
+    }
+    // One ticket for the burst: it waits out any backoff on the host. The
+    // burst itself is the point of the test, so it is not spread out.
+    let _ticket = run.net.governor().acquire(&host).await?;
+    let spec = crate::race::RaceSpec {
+        method: i.method,
+        url,
+        host: host.clone(),
+        headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        body: i.body,
+        copies: i.copies,
+    };
+    let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
+    let gov = run.net.governor();
+    gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
+
+    // Record every copy, then group identical outcomes.
+    let mut groups: Vec<(Option<u16>, String, Vec<String>)> = Vec::new();
+    let mut previews: Vec<(String, String)> = Vec::new();
+    for ex in out.exchanges {
+        gov.record(&host, ex.status, None);
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&host, Some(intent));
+        let key = ex.error.clone().unwrap_or_else(|| ex.response_body.clone());
+        let id = run.ledger.record(ex.clone());
+        match groups
+            .iter_mut()
+            .find(|(st, k, _)| *st == ex.status && *k == key)
+        {
+            Some(g) => g.2.push(id),
+            None => {
+                let preview = match &ex.error {
+                    Some(e) => format!("error: {e}"),
+                    None => format!(
+                        "{}\n{}",
+                        ex.response_head.lines().next().unwrap_or(""),
+                        slice_bytes(&ex.response_body, 0, 600)
+                    ),
+                };
+                previews.push((id.clone(), preview));
+                groups.push((ex.status, key, vec![id]));
+            }
+        }
+    }
+    let mut s = format!(
+        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        groups.iter().map(|g| g.2.len()).sum::<usize>(),
+        spec.method.to_ascii_uppercase(),
+        spec.url,
+        out.release_spread.as_micros(),
+        groups.len()
+    );
+    for (status, _, ids) in &groups {
+        let st = status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "no response".into());
+        s.push_str(&format!("- {} x {st}: {}\n", ids.len(), ids.join(", ")));
+    }
+    let shown: String = previews
+        .iter()
+        .map(|(id, p)| format!("--- {id} ---\n{p}\n"))
+        .collect();
+    s.push_str(&run.boundary.wrap(spec.url.as_str(), &shown));
+    s.push_str("\nread_response reads any copy in full.");
+    Ok(s)
 }
 
 fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {

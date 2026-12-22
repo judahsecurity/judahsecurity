@@ -141,6 +141,10 @@ impl Net {
         Ok((url, host))
     }
 
+    pub fn allow_internal(&self) -> bool {
+        self.allow_internal
+    }
+
     pub fn governor(&self) -> &Governor {
         &self.governor
     }

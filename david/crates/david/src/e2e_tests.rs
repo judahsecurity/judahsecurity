@@ -1141,3 +1141,170 @@ async fn throttled_host_is_backed_off() {
     let stats = net.governor().all_stats();
     assert_eq!(stats[0].1.throttled, 1);
 }
+
+/// Timing and outcome seen by the coupon server.
+#[derive(Default)]
+struct CouponLog {
+    accepted: usize,
+    first_bytes: Vec<std::time::Instant>,
+    completed: Vec<std::time::Instant>,
+    redeemed: usize,
+}
+
+/// A single-use coupon endpoint with a check-then-act race: it checks
+/// whether the coupon was used, pauses, then marks it used.
+async fn coupon_server() -> (String, Arc<Mutex<CouponLog>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(CouponLog::default()));
+    let used = Arc::new(Mutex::new(false));
+    let log2 = log.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            log2.lock().unwrap().accepted += 1;
+            let (log, used) = (log2.clone(), used.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut first = true;
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    if first {
+                        log.lock()
+                            .unwrap()
+                            .first_bytes
+                            .push(std::time::Instant::now());
+                        first = false;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= p + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                log.lock()
+                    .unwrap()
+                    .completed
+                    .push(std::time::Instant::now());
+                // Check, pause, act: the bug a race exposes.
+                let was_used = *used.lock().unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let (status, body) = if was_used {
+                    ("409 Conflict", "coupon already used")
+                } else {
+                    *used.lock().unwrap() = true;
+                    log.lock().unwrap().redeemed += 1;
+                    ("200 OK", "coupon redeemed")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), log)
+}
+
+fn race_script(mock: &MockHttpClient, url: &str) {
+    script(
+        mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Race the coupon", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "race_requests",
+                json!({
+                    "method": "POST", "url": format!("{url}/redeem"),
+                    "headers": [{ "name": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+                    "body": "code=ONCE", "copies": 5
+                }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({ "summary": "raced", "status": "done" }),
+            )),
+        ],
+    );
+}
+
+/// Last-byte synchronisation: every copy is primed before any completes, the
+/// copies finish arriving together, the race bug is exposed, and each copy is
+/// recorded as its own exchange.
+#[tokio::test]
+async fn race_requests_arrive_together_and_expose_the_bug() {
+    let (url, log) = coupon_server().await;
+    let mock = MockHttpClient::new();
+    race_script(&mock, &url);
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let log = log.lock().unwrap();
+    assert_eq!(log.completed.len(), 5);
+    let last_primed = *log.first_bytes.iter().max().unwrap();
+    let first_done = *log.completed.iter().min().unwrap();
+    assert!(
+        last_primed < first_done,
+        "every copy was primed before any completed"
+    );
+    let spread = *log.completed.iter().max().unwrap() - first_done;
+    assert!(
+        spread < Duration::from_millis(25),
+        "copies completed {spread:?} apart"
+    );
+    assert!(
+        log.redeemed >= 2,
+        "the race redeemed the single-use coupon {} times",
+        log.redeemed
+    );
+
+    assert_eq!(run.ledger.len(), 5);
+    let statuses: Vec<_> = run.ledger.all().iter().map(|e| e.status).collect();
+    assert!(
+        statuses.iter().all(|s| matches!(s, Some(200 | 409))),
+        "{statuses:?}"
+    );
+    let result = requests_of(&mock, "You are a worker")[1].to_string();
+    assert!(result.contains("race: 5 copies of POST"), "{result}");
+    assert!(result.contains("x 200: r"));
+    assert!(result.contains("coupon redeemed"));
+}
+
+/// Without write permission a state-changing race sends nothing.
+#[tokio::test]
+async fn race_obeys_write_policy() {
+    let (url, log) = coupon_server().await;
+    let mock = MockHttpClient::new();
+    race_script(&mock, &url);
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(log.lock().unwrap().accepted, 0, "no connection was made");
+    assert!(run.ledger.is_empty());
+    let result = requests_of(&mock, "You are a worker")[1].to_string();
+    assert!(result.contains("state-changing requests are disabled"));
+}

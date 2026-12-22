@@ -13,6 +13,7 @@ mod llm;
 mod net;
 mod planner;
 mod prompts;
+mod race;
 mod run;
 mod scheduler;
 mod tools;

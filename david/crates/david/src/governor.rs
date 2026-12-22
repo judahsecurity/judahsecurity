@@ -206,6 +206,11 @@ impl Governor {
         });
     }
 
+    /// Counts `extra` requests sent under one ticket (a race burst).
+    pub fn note_burst(&self, host: &str, extra: u64) {
+        self.with_host(host, |st| st.sent += extra);
+    }
+
     /// Statistics for every host contacted, sorted by host.
     pub fn all_stats(&self) -> Vec<(String, HostStats)> {
         let map = self.hosts.lock().expect("governor poisoned");
