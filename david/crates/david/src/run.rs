@@ -143,6 +143,8 @@ pub struct Run {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
+    /// Test accounts for access-control testing; may be empty.
+    pub identities: crate::identities::Identities,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
@@ -217,6 +219,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
         }
     }
 }

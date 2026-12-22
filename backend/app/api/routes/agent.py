@@ -1822,6 +1822,13 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if writes not in ("deny", "allow"):
                         await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
                         continue
+                    # Test accounts carry session secrets: validated, passed to
+                    # David, never saved with the conversation or logged.
+                    try:
+                        accounts = david_bridge.clean_identities(data.get("identities"))
+                    except david_bridge.DavidError as exc:
+                        await websocket.send_json({"type": "error", "message": str(exc)})
+                        continue
                     db_check = SessionLocal()
                     try:
                         _check_pilot_session(db_check, session_id, user_id, mode)
@@ -1838,6 +1845,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
+                        accts=accounts,
                     ):
                         try:
                             await david_bridge.start(
@@ -1849,6 +1857,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 goal=q,
                                 scope=hosts,
                                 writes=w,
+                                identities=accts,
                             )
                             await ws_manager.send_message(session_id, {
                                 "type": "thinking",

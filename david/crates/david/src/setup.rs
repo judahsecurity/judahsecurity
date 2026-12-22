@@ -38,6 +38,7 @@ pub struct RunParams {
     pub limits: BudgetLimits,
     pub out_dir: PathBuf,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    pub identities: crate::identities::Identities,
 }
 
 /// Validates the parameters and assembles the run. `out_dir` is created.
@@ -91,6 +92,7 @@ pub async fn build_run(
         llm,
         decider,
         sandbox: p.sandbox,
+        identities: p.identities,
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         judah,
         approver: Approver::new(p.writes),

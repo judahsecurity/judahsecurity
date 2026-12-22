@@ -212,6 +212,10 @@ pub struct Target {
     pub host: Option<String>,
     pub endpoint: Option<String>,
     pub parameter: Option<String>,
+    /// The test account the work is done as; part of the fingerprint, so a
+    /// dead end found as one identity does not close the others.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 impl Target {
@@ -236,19 +240,33 @@ impl Target {
             parameter: parameter
                 .map(|p| p.trim().to_ascii_lowercase())
                 .filter(|p| !p.is_empty()),
+            identity: None,
         }
     }
 
-    /// `class|host|endpoint|parameter`, or `None` unless class, host and
-    /// endpoint are all known.
+    /// Sets the identity the work is done as ("anonymous" means none).
+    pub fn with_identity(mut self, identity: Option<&str>) -> Self {
+        self.identity = identity
+            .map(|i| i.trim().to_ascii_lowercase())
+            .filter(|i| !i.is_empty() && i != "anonymous");
+        self
+    }
+
+    /// `class|host|endpoint|parameter`, plus `|as:<identity>` when the work is
+    /// done as a test account; `None` unless class, host and endpoint are all
+    /// known.
     pub fn fingerprint(&self) -> Option<String> {
-        Some(format!(
+        let mut fp = format!(
             "{}|{}|{}|{}",
             self.class.as_ref()?,
             self.host.as_ref()?,
             self.endpoint.as_ref()?,
             self.parameter.as_deref().unwrap_or("")
-        ))
+        );
+        if let Some(id) = &self.identity {
+            fp.push_str(&format!("|as:{id}"));
+        }
+        Some(fp)
     }
 }
 
@@ -319,6 +337,15 @@ pub fn title_similarity(a: &str, b: &str) -> f64 {
 
 /// Titles at or above this similarity on the same host are the same intent.
 pub const SIMILAR_TITLE: f64 = 0.8;
+
+/// Classes whose findings are about who may see or do what, and so need
+/// evidence from more than one identity.
+pub fn is_access_control(class: &str) -> bool {
+    matches!(
+        normalize_class(class).as_deref(),
+        Some("idor" | "access-control" | "auth-bypass")
+    )
+}
 
 /// Whether two intents are the same work. Fingerprints decide when both have
 /// one; otherwise near-identical titles on the same host.
@@ -701,5 +728,51 @@ mod tests {
         assert!(l.release_all(1));
         assert!(!l.release_all(1));
         assert_eq!(l.try_acquire("a.com", 2), Ok(()));
+    }
+
+    #[test]
+    fn identity_is_part_of_the_fingerprint() {
+        let base = Target::new(
+            Some("idor"),
+            Some("a.com"),
+            Some("/orders/7"),
+            Some("id"),
+            "",
+        );
+        let alice = base.clone().with_identity(Some("Alice"));
+        let anon = base.clone().with_identity(Some("anonymous"));
+        assert_eq!(
+            alice.fingerprint().as_deref(),
+            Some("idor|a.com|/orders/{id}|id|as:alice")
+        );
+        assert_eq!(
+            anon.fingerprint(),
+            base.fingerprint(),
+            "anonymous is no identity"
+        );
+        let mut d = DeadEnds::default();
+        d.record(
+            alice.clone(),
+            "alice cannot read others' orders",
+            "",
+            vec!["r1".into()],
+            1,
+            |_, _| true,
+        )
+        .unwrap();
+        assert!(d.matching(&alice).is_some());
+        let bob = base.with_identity(Some("bob"));
+        assert!(
+            d.matching(&bob).is_none(),
+            "a dead end as alice leaves bob open"
+        );
+    }
+
+    #[test]
+    fn access_control_classes() {
+        assert!(is_access_control("IDOR"));
+        assert!(is_access_control("broken access control"));
+        assert!(is_access_control("auth bypass"));
+        assert!(!is_access_control("sqli"));
     }
 }

@@ -24,6 +24,27 @@ pub struct HttpRequestInput {
     /// Request body, sent as is.
     #[serde(default)]
     pub body: Option<String>,
+    /// Send as this test account (its session is added for you), or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CompareIdentitiesInput {
+    /// HTTP method; GET unless writes are allowed.
+    pub method: String,
+    /// Absolute URL on an in-scope host, usually one naming an object (an order id, a user id).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Identities to send it as, 2 to 6, such as ["alice", "bob", "anonymous"].
+    pub identities: Vec<String>,
+    /// The identity that owns the object; its response and markers are the
+    /// reference. Defaults to the first identity.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -38,6 +59,9 @@ pub struct RaceRequestsInput {
     pub body: Option<String>,
     /// Copies to send at the same moment, 2 to 20.
     pub copies: usize,
+    /// Send every copy as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -140,6 +164,9 @@ pub struct RecordDeadEndInput {
     pub request_ids: Vec<String>,
     /// Why the evidence rules it out.
     pub reason: String,
+    /// The test account it was disproved as, if one: other accounts stay open.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -150,7 +177,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -189,6 +216,14 @@ pub fn worker_tools(sandbox: bool) -> Vec<BetaTool> {
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
+    if identities {
+        tools.push(BetaTool::for_type::<CompareIdentitiesInput>("compare_identities").description(
+            "Test access control: send the same request as several test accounts (and anonymous), \
+             record each response with its own request id, and compare them with the owner's: \
+             status, similarity, and whether the owner's markers appear in another account's \
+             response. Use it on any endpoint that names an object.",
+        ));
+    }
     if sandbox {
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
             "Run a shell command in the isolated sandbox. Its network reaches only in-scope hosts \
@@ -224,6 +259,9 @@ pub struct DispatchIntentInput {
     /// Parameter being tested, if one.
     #[serde(default)]
     pub parameter: Option<String>,
+    /// The test account the worker should act as, if the intent is about one.
+    #[serde(default)]
+    pub identity: Option<String>,
     /// Only to retry a dead end: what changed since it was disproved.
     #[serde(default)]
     pub reopen_reason: Option<String>,

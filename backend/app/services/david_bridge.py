@@ -47,6 +47,50 @@ class DavidError(Exception):
     """The David service refused or could not be reached."""
 
 
+MAX_IDENTITIES = 10
+
+
+def clean_identities(raw: Any) -> List[Dict[str, Any]]:
+    """Validates test accounts sent from the page for David.
+
+    Values are session material (tokens, cookies). They are passed to David
+    and never stored or logged here. ``env:`` references are refused: they
+    would make David read its own environment.
+    """
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_IDENTITIES:
+        raise DavidError(f"identities must be a list of at most {MAX_IDENTITIES} accounts")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DavidError("each identity must be an object")
+        name = str(item.get("name") or "").strip().lower()
+        if not name or len(name) > 32 or name == "anonymous":
+            raise DavidError("each identity needs a name (not 'anonymous')")
+        clean = {"name": name}
+        for key in ("headers", "cookies"):
+            values = item.get(key) or {}
+            if not isinstance(values, dict) or len(values) > 20:
+                raise DavidError(f"identity {name}: {key} must be a small object")
+            for k, v in values.items():
+                if not isinstance(k, str) or not isinstance(v, str) or not v.strip():
+                    raise DavidError(f"identity {name}: {key} values must be text")
+                if v.strip().startswith("env:"):
+                    raise DavidError(f"identity {name}: env: references are not allowed here")
+            clean[key] = {k: v for k, v in values.items()}
+        if not clean["headers"] and not clean["cookies"]:
+            raise DavidError(f"identity {name} has no headers or cookies")
+        notes = item.get("notes") or ""
+        markers = item.get("markers") or []
+        if not isinstance(notes, str) or not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+            raise DavidError(f"identity {name}: notes must be text and markers a list of text")
+        clean["notes"] = notes[:500]
+        clean["markers"] = [m for m in markers if m.strip()][:10]
+        out.append(clean)
+    return out
+
+
 @dataclass
 class DavidRun:
     session_id: str
@@ -103,6 +147,7 @@ async def start(
     goal: str,
     scope: Optional[List[str]] = None,
     writes: str = "deny",
+    identities: Any = None,
     client: Optional[httpx.AsyncClient] = None,
 ) -> DavidRun:
     if not enabled():
@@ -115,6 +160,7 @@ async def start(
     hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
     if writes not in ("deny", "allow"):
         raise DavidError("writes must be 'deny' or 'allow'")
+    accounts = clean_identities(identities)
 
     run = DavidRun(
         session_id=session_id,
@@ -132,6 +178,8 @@ async def start(
         "writes": writes,
         "callback_token": run.token,
     }
+    if accounts:
+        body["identities"] = accounts
     own_client = client is None
     c = client or httpx.AsyncClient(timeout=30)
     try:

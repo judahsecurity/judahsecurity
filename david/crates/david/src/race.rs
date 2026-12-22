@@ -293,6 +293,7 @@ pub async fn race(
             body_truncated: false,
             error: None,
             elapsed_ms: 0,
+            identity: None,
             at: sent_at,
         };
         match res {

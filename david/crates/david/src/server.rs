@@ -160,6 +160,10 @@ pub struct StartRun {
     pub run_tokens: Option<u64>,
     /// Token the backend issued for this run's callbacks.
     pub callback_token: String,
+    /// Test accounts for access-control testing. Literal values only: env:
+    /// references are refused over the network.
+    #[serde(default)]
+    pub identities: Vec<crate::identities::IdentitySpec>,
 }
 
 async fn start_run(
@@ -200,6 +204,10 @@ async fn start_run(
                 "noise must be quiet, balanced or aggressive",
             );
         }
+    };
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
     };
     let max_workers = req.max_workers.unwrap_or(2).clamp(1, 8);
     let target = req.target.trim().to_ascii_lowercase();
@@ -278,6 +286,7 @@ async fn start_run(
         },
         out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
+        identities,
     };
     let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
         Ok(r) => r,

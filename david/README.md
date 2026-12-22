@@ -146,6 +146,35 @@ nc. Each worker has its own workspace, so files persist between its commands.
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
 
+## Multi-account testing
+
+Give David test accounts and it tests access control: whether one account can
+read or change what belongs to another.
+
+- **Accounts.** Each has a name, session material (headers such as
+  `Authorization`, and cookies), notes, and markers: non-secret strings that
+  belong to it, such as its email or an order number it owns. On the CLI,
+  `--identities accounts.json` (values may be `env:NAME`); on the /agent
+  page, the **Test accounts** box in David mode. Over the service API only
+  literal values are accepted.
+- **Secrets stay out of the model.** Workers name an account
+  (`as_identity`), and its session is added when the request is sent. Every
+  recorded request and response has the values replaced with labels such as
+  `[alice: Authorization]`, including session cookies the target issues and
+  tokens it echoes back, even in anonymous responses. The page sends accounts
+  with the query only; they are never saved with the conversation.
+- **Cookie jars.** Each account's cookies follow `Set-Cookie`, so a login
+  made as an account keeps its session.
+- **`compare_identities`** sends one request as 2 to 6 accounts (and
+  anonymous), records each response, and reports deterministic signals:
+  EXPOSED when another account's response contains the owner's marker, SAME
+  CONTENT when it matches the owner's, DENIED when it was refused.
+- **Code decides.** An access-control finding (IDOR, broken access control,
+  auth bypass) is confirmed only when its cited requests were made as at least
+  two identities (anonymous counts as one) and its quotes appear in them.
+  Intents and dead ends carry the identity in their fingerprint, so a dead end
+  found as one account leaves the others open.
+
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.
@@ -229,7 +258,8 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Browser capture and multi-account testing for authenticated targets.
+- Browser capture for authenticated targets, and logging accounts in from a
+  username and password (today an account is given as session material).
 - Retest mode, which re-runs a finding to check whether it is fixed.
 - Resuming a run after a restart, and David runs in the /agent page's ledger,
   attack-graph and replay panels.

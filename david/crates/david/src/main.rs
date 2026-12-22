@@ -11,6 +11,7 @@ mod e2e_tests;
 mod engine;
 mod events;
 mod governor;
+mod identities;
 mod llm;
 mod net;
 mod planner;
@@ -124,6 +125,12 @@ struct RunArgs {
     sandbox_url: Option<String>,
     #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
     sandbox_token: Option<String>,
+    /// JSON file of test accounts for access-control testing:
+    /// [{"name": "alice", "headers": {"Authorization": "env:ALICE_TOKEN"},
+    ///   "cookies": {"session": "env:ALICE_SESSION"}, "notes": "owns order 1001",
+    ///   "markers": ["alice@example.com"]}]. Values may be env:NAME references.
+    #[arg(long, env = "DAVID_IDENTITIES")]
+    identities: Option<String>,
     /// Small model for borderline yes/no decisions (duplicate intents and findings).
     #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
     decision_model: String,
@@ -302,6 +309,11 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+            identities: match non_empty(args.identities) {
+                Some(path) => identities::Identities::load_file(std::path::Path::new(&path))
+                    .with_context(|| format!("loading identities from {path}"))?,
+                None => identities::Identities::default(),
+            },
         },
         llm,
         decider,
