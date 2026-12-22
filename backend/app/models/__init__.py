@@ -5,6 +5,7 @@ from app.models.organization import Organization
 from app.models.netblock import Netblock  # Must be imported BEFORE Asset due to FK reference
 from app.models.business_application import BusinessApplication  # before Asset/Vulnerability (FK)
 from app.models.asset import Asset, AssetType, AssetStatus
+from app.models.emerging_check_run import EmergingCheckRun
 from app.models.sitemap_entry import SitemapEntry, SitemapEvidence
 from app.models.app_graph import AppGraphEdge, AppGraphNode
 from app.models.finding_exception import FindingException, ExceptionType, ExceptionStatus
@@ -79,6 +80,7 @@ __all__ = [
     "Organization",
     "Netblock",
     "Asset",
+    "EmergingCheckRun",
     "AssetType",
     "AssetStatus",
     "SitemapEntry",

@@ -20,23 +20,45 @@ Endpoints:
 import hashlib
 import logging
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 import httpx
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_active_user, get_db
+from app.api.deps import get_current_active_user, get_db, require_analyst
 from app.core.config import settings
 from app.models.custom_nuclei_template import CustomNucleiTemplate
 from app.models.api_config import ExternalService, resolve_api_key
 from app.services.custom_template_store import remove_template_file, sync_template_file
+from app.services.emerging_checks.oracle24shell import CVE_ID as ORACLE24SHELL_CVE
 from app.services import custom_template_ai as ai
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/nuclei-templates", tags=["nuclei-templates"])
+
+
+def _require_org(user, organization_id: int) -> None:
+    if not user.is_superuser and user.organization_id != organization_id:
+        raise HTTPException(status_code=403, detail="Organization access denied")
+
+
+def _unsafe_template_tag(template_yaml: str) -> str | None:
+    try:
+        doc = yaml.safe_load(template_yaml)
+    except yaml.YAMLError:
+        return None  # nuclei -validate returns the syntax error
+    if not isinstance(doc, dict):
+        return None
+    info = doc.get("info") or {}
+    tags = info.get("tags", "") if isinstance(info, dict) else ""
+    tags = tags.split(",") if isinstance(tags, str) else tags
+    if not isinstance(tags, list):
+        return None
+    return next((str(tag).strip() for tag in tags if str(tag).strip().lower() in {"intrusive", "dos", "destructive"}), None)
 
 
 def _content_digest(template_yaml: str) -> str:
@@ -152,6 +174,7 @@ def list_templates(
     db: Session = Depends(get_db),
     _user=Depends(get_current_active_user),
 ):
+    _require_org(_user, organization_id)
     q = db.query(CustomNucleiTemplate).filter(
         CustomNucleiTemplate.organization_id == organization_id
     )
@@ -170,8 +193,11 @@ def list_templates(
 def create_template(
     payload: TemplateCreate,
     db: Session = Depends(get_db),
-    user=Depends(get_current_active_user),
+    user=Depends(require_analyst),
 ):
+    _require_org(user, payload.organization_id)
+    if payload.status != "draft":
+        raise HTTPException(status_code=422, detail="New templates must start as drafts")
     t = CustomNucleiTemplate(
         organization_id=payload.organization_id,
         template_id=payload.template_id,
@@ -203,6 +229,7 @@ def get_template(
     t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Template not found")
+    _require_org(_user, t.organization_id)
     return _template_response(t)
 
 
@@ -211,13 +238,23 @@ def update_template(
     template_id: int,
     payload: TemplateUpdate,
     db: Session = Depends(get_db),
-    user=Depends(get_current_active_user),
+    user=Depends(require_analyst),
 ):
     t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Template not found")
+    _require_org(user, t.organization_id)
+    if payload.status == "active":
+        raise HTTPException(status_code=422, detail="Use the activate endpoint after review and validation")
+    if payload.validated and payload.template_yaml is not None and payload.template_yaml != t.template_yaml:
+        raise HTTPException(status_code=422, detail="Review the revised YAML in a separate step")
+    if payload.template_yaml is not None and payload.template_yaml != t.template_yaml:
+        t.validated = False
+        t.validated_at = None
+        t.validated_by_user_id = None
+        if t.status == "active":
+            t.status = "draft"
 
-    becoming_active = payload.status == "active" and t.status != "active"
     for field, val in payload.model_dump(exclude_none=True).items():
         if field == "cve_ids" and val:
             val = [c.upper() for c in val]
@@ -226,7 +263,7 @@ def update_template(
             t.validated_by_user_id = getattr(user, "id", None)
         setattr(t, field, val)
 
-    _record_lifecycle(t, becoming_active=becoming_active)
+    _record_lifecycle(t)
     t.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(t)
@@ -238,11 +275,12 @@ def update_template(
 def delete_template(
     template_id: int,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    _user=Depends(require_analyst),
 ):
     t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Template not found")
+    _require_org(_user, t.organization_id)
     org_id, tid = t.organization_id, t.template_id
     db.delete(t)
     db.commit()
@@ -253,38 +291,29 @@ def delete_template(
 @router.post("/{template_id}/activate")
 async def activate_template(
     template_id: int,
-    skip_validation: bool = False,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    _user=Depends(require_analyst),
 ):
     """Activate a template so it is materialized to disk and run by the scanner.
 
-    The template's YAML is validated with `nuclei -validate` first; activation is
-    blocked if validation fails. Pass `skip_validation=true` to override (e.g. when
-    nuclei is unavailable in this environment and you accept the risk). If the
-    nuclei binary is not installed, validation fails open with a warning.
+    Requires analyst review and a successful `nuclei -validate` result.
     """
     t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Template not found")
-
-    if not skip_validation:
-        v = await ai.validate_template_yaml(t.template_yaml)
-        if v.get("ran") and not v.get("valid"):
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error": "template_validation_failed",
-                    "message": "nuclei -validate rejected this template; fix it before activating.",
-                    "validation_output": v.get("output"),
-                    "hint": "Pass skip_validation=true to activate anyway.",
-                },
-            )
-        if not v.get("ran"):
-            logger.warning(
-                "Activating template %s without validation (%s)",
-                t.template_id, v.get("error"),
-            )
+    _require_org(_user, t.organization_id)
+    if not t.validated:
+        raise HTTPException(status_code=422, detail="An analyst must mark the template reviewed before activation")
+    unsafe_tag = _unsafe_template_tag(t.template_yaml)
+    if unsafe_tag:
+        raise HTTPException(status_code=422, detail=f"Template tag '{unsafe_tag}' is excluded from routine scans")
+    v = await ai.validate_template_yaml(t.template_yaml)
+    if not v.get("ran") or not v.get("valid"):
+        raise HTTPException(status_code=422, detail={
+            "error": "template_validation_failed",
+            "message": "nuclei -validate must succeed before activation.",
+            "validation_output": v.get("output") or v.get("error"),
+        })
 
     _record_lifecycle(t, becoming_active=t.status != "active")
     t.status = "active"
@@ -298,11 +327,12 @@ async def activate_template(
 def disable_template(
     template_id: int,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    _user=Depends(require_analyst),
 ):
     t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Template not found")
+    _require_org(_user, t.organization_id)
     t.status = "disabled"
     t.updated_at = datetime.utcnow()
     db.commit()
@@ -340,7 +370,7 @@ def _build_generation_prompt(req: GenerateRequest, cve_ctx: dict) -> str:
         parts.append("Generate a Nuclei detection template for the following vulnerability:")
 
     if cve_ctx:
-        parts.append(f"\n## CVE Enrichment Data")
+        parts.append("\n## CVE Enrichment Data")
         if cve_ctx.get("name"):
             parts.append(f"Name: {cve_ctx['name']}")
         if cve_ctx.get("description"):
@@ -455,8 +485,9 @@ def _find_existing_nuclei_template(
 async def generate_template(
     req: GenerateRequest,
     db: Session = Depends(get_db),
-    user=Depends(get_current_active_user),
+    user=Depends(require_analyst),
 ):
+    _require_org(user, req.organization_id)
     """
     Generate a Nuclei YAML detection template using the configured LLM.
 
@@ -472,6 +503,15 @@ async def generate_template(
             status_code=422,
             detail="Provide either cve_id or vulnerability_description",
         )
+
+    # This CVE has no known safe remote response that distinguishes patched
+    # from vulnerable XDB. Its public Nuclei template is tagged intrusive.
+    if req.cve_id and req.cve_id.upper() == ORACLE24SHELL_CVE:
+        raise HTTPException(status_code=409, detail={
+            "error": "external_check_available",
+            "message": "Use the safe Oracle XDB exposure check. A remote XDB response does not verify patch status.",
+            "path": "/emerging-checks",
+        })
 
     # Fetch CVE context from PDCP for richer generation
     cve_ctx = {}
@@ -561,8 +601,9 @@ async def generate_template(
 async def refine_template_endpoint(
     req: RefineRequest,
     db: Session = Depends(get_db),
-    user=Depends(get_current_active_user),
+    user=Depends(require_analyst),
 ):
+    _require_org(user, req.organization_id)
     """Generate a more accurate template from a confirmed mis-detection.
 
     Closes the validate → diagnose → refine loop: given the original template and
