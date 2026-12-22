@@ -176,6 +176,11 @@ impl Scheduler {
         Idle::Finish
     }
 
+    /// Drops a pending wake-up, when the budget allows no more rounds.
+    pub fn cancel_wake(&mut self) {
+        self.wake_at = None;
+    }
+
     /// Forces a wake-up now (used with `Idle::WakePlanner`).
     pub fn wake_now(&mut self, now: Instant) {
         if self.can_plan() {

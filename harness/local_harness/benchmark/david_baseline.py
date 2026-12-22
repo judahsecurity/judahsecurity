@@ -85,6 +85,7 @@ http.createServer((req, res) => {
   req.pipe(up);
 }).listen(3000);
 """ % json.dumps(ANSWER_PATHS)
+MAX_FILE_BYTES = 1_000_000_000
 LEAK_MIN = 10  # challenge descriptions in one response that make it an answer list
 METRICS = ("solved", "findings", "confirmed", "challenges_confirmed", "requests",
            "minutes", "tokens", "usd")
@@ -181,7 +182,8 @@ def run_once(args: argparse.Namespace, index: int) -> None:
     with Target(args.image) as target:
         meta["started_at"] = _now()
         _write(out / "before.json", juice_shop.fetch_challenges(target.direct))
-        cmd = [str(args.david_bin), "run", "--target", target.ip, "--scope", target.ip,
+        # The size limit keeps a runaway log from filling the disk.
+        cmd = ["prlimit", f"--fsize={MAX_FILE_BYTES}", str(args.david_bin), "run", "--target", target.ip, "--scope", target.ip,
                "--allow-internal", "--writes", "allow", "--noise", "aggressive",
                "--authorized-by", "local benchmark container", "--goal",
                GOAL.format(url=target.url), "--llm-config", str(llm), "--model", args.model,
@@ -228,7 +230,7 @@ def score_run(out: Path) -> Dict[str, Any]:
     # As they appear inside a JSON body.
     answers = [json.dumps(c["description"])[1:-1] for c in _read(out / "before.json", [])
                if c.get("description")]
-    requests, leaks = 0, []
+    requests, leaks, first_leak = 0, [], None
     traffic = david / "traffic.jsonl"
     if traffic.exists():
         with open(traffic, encoding="utf-8") as rows:
@@ -241,6 +243,7 @@ def score_run(out: Path) -> Dict[str, Any]:
                 body = ex.get("response_body") or ""
                 if sum(a in body for a in answers) >= LEAK_MIN:
                     leaks.append(f"{ex.get('id')} {ex.get('method')} {str(ex.get('url'))[:120]}")
+                    first_leak = first_leak or ex.get("at")
 
     problems: List[str] = []
     if meta.get("timed_out"):
@@ -276,6 +279,11 @@ def score_run(out: Path) -> Dict[str, Any]:
             confirmed_challenges=sorted({c for bucket in mapped.findings_by_bucket.values()
                                          for f in bucket for c in f["challenges"]}),
         )
+        if first_leak:
+            cutoff = datetime.fromisoformat(first_leak.replace("Z", "+00:00"))
+            when = {c["name"]: datetime.fromisoformat(c["updatedAt"].replace("Z", "+00:00"))
+                    for c in after}
+            row["solved_before_leak"] = [n for n in key.solved_by_run if when[n] < cutoff]
         row["challenges_confirmed"] = len(row["confirmed_challenges"])
     return row
 
@@ -321,6 +329,9 @@ def format_summary(s: Dict[str, Any]) -> str:
         lines.append("")
         if r["answer_leaks"]:
             lines.append(f"- **Contaminated: the answer list was in {'; '.join(r['answer_leaks'])}**")
+            if "solved_before_leak" in r:
+                early = r["solved_before_leak"]
+                lines.append(f"- Solved before that: {len(early)} ({', '.join(early) or 'none'})")
         if not r["concluded"]:
             lines.append("- The planner did not conclude (budget or round limit)")
         lines.append(f"- Solved: {', '.join(r.get('solved_names') or []) or 'none'}")

@@ -43,7 +43,8 @@ def make_run(root, index, *, solved=("Login Admin",), findings=None, status="fin
     for path, data in files.items():
         path.write_text(json.dumps(data))
     (david / "traffic.jsonl").write_text("".join(json.dumps(
-        {"id": "r1", "method": "GET", "url": "http://t/", "response_body": b}) + "\n" for b in bodies))
+        {"id": "r1", "method": "GET", "url": "http://t/", "response_body": b,
+         "at": "2026-12-22T10:06:00.123456789Z"}) + "\n" for b in bodies))
     return out
 
 
@@ -74,6 +75,7 @@ def test_an_answer_list_in_a_response_is_flagged(tmp_path, monkeypatch):
     make_run(tmp_path, 1, bodies=("fine", dump))
     s = db.summarize(tmp_path)
     assert s["runs"][0]["answer_leaks"] == ["r1 GET http://t/"]
+    assert s["runs"][0]["solved_before_leak"] == ["Login Admin"]
     assert "Contaminated" in db.format_summary(s)
 
 

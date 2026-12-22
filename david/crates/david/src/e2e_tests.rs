@@ -590,6 +590,50 @@ async fn worker_starts_while_planner_round_is_still_running() {
     assert_eq!(g.goal_proved.as_deref(), Some("done"));
 }
 
+/// The last turn of the budget goes to a worker, whose end makes a planner round
+/// due. That round can never start, so the run has to end instead of waiting.
+#[tokio::test]
+async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "done for now")),
+        ],
+        vec![reply(tool_use(
+            "w1",
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        ))],
+    );
+    let run = make_run(Setup {
+        client: real_timer_client(&mock),
+        identities: Vec::new(),
+        sandbox: None,
+        more_clients: Vec::new(),
+        decider: false,
+        writes: WritePolicy::Deny,
+        judah_url: None,
+        max_workers: 1,
+        out_dir: std::env::temp_dir(),
+    });
+    // Leaves exactly the three scripted turns.
+    for _ in 0..run.budget.limits().run_turns - 3 {
+        run.budget.charge(0);
+    }
+    tokio::time::timeout(Duration::from_secs(5), crate::engine::execute(run.clone()))
+        .await
+        .expect("the run kept waiting for a planner round it cannot afford")
+        .unwrap();
+    assert!(run.budget.exhausted());
+    assert_eq!(mock.remaining(), 0);
+}
+
 /// Intents still queued when the planner concludes are marked skipped, not
 /// left looking pending. The only worker slot is held on intent "a" until the
 /// planner has concluded, so "b" is still queued at that point.

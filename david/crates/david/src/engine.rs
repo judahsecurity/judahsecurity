@@ -47,6 +47,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     flush(&run).await;
     checkpoint::save(&run).await;
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
+    let mut told_exhausted = false;
 
     loop {
         if run.control.stopping() {
@@ -64,7 +65,12 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         let now = Instant::now();
         let exhausted = run.budget.exhausted();
         if exhausted {
-            tracing::warn!("run budget exhausted: {}", run.budget.summary());
+            if !std::mem::replace(&mut told_exhausted, true) {
+                tracing::warn!("run budget exhausted: {}", run.budget.summary());
+            }
+            // A round that is due can no longer start; waiting for it would
+            // never end.
+            sched.cancel_wake();
         }
 
         // Fill free worker slots first, whatever the planner is doing.
