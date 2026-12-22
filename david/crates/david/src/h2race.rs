@@ -523,7 +523,10 @@ mod server_tests {
             cfg.alpn_protocols = vec![b"h2".to_vec()];
         }
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Where the race will connect: the first address "localhost" resolves
+        // to (::1 on some machines, 127.0.0.1 on others).
+        let ip = crate::race::target_addr(&spec(1), true).await.unwrap().ip();
+        let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen2 = seen.clone();
