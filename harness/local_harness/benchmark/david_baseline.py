@@ -416,9 +416,19 @@ def write_summary(directory: Path) -> Dict[str, Any]:
     return summary
 
 
+def load_summary(directory: Path) -> Dict[str, Any]:
+    """Scores the saved runs again, or reads a summary kept without its runs."""
+    if any(directory.glob("run-*")):
+        return write_summary(directory)
+    summary = _read(directory / "summary.json")
+    if not summary:
+        raise SystemExit(f"no runs and no summary.json in {directory}")
+    return summary
+
+
 def cmd_report(args: argparse.Namespace) -> int:
-    summary = write_summary(args.dir)
-    print(compare(summary, summarize(args.compare)) if args.compare else format_summary(summary))
+    summary = load_summary(args.dir)
+    print(compare(summary, load_summary(args.compare)) if args.compare else format_summary(summary))
     return 0
 
 

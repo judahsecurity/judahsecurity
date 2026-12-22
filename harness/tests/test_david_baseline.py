@@ -143,3 +143,15 @@ def test_run_refuses_without_a_key_or_with_a_used_label(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
     (tmp_path / "x").mkdir()
     assert db.main(argv) == 2
+
+
+def test_a_kept_summary_can_be_compared_without_its_runs(tmp_path, capsys):
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    for i in (1, 2, 3):
+        make_run(tmp_path / "a", i)
+    summary = db.write_summary(tmp_path / "a")
+    (kept / "summary.json").write_text(json.dumps(summary))
+    assert db.main(["report", str(kept), "--compare", str(tmp_path / "a")]) == 0
+    assert "| solved | 1" in capsys.readouterr().out
+    assert json.loads((kept / "summary.json").read_text()) == summary

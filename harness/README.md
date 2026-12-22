@@ -497,8 +497,13 @@ python -m local_harness.benchmark.david_baseline run --label baseline --runs 3
 under another label with the same model and compare:
 
 ```bash
-python -m local_harness.benchmark.david_baseline report runs/david/baseline --compare runs/david/with-skills
+python -m local_harness.benchmark.david_baseline report \
+  local_harness/benchmark/baselines/david-deepseek-2026-12-22 --compare runs/david/with-skills
 ```
+
+That folder holds the first baseline (DeepSeek V4 Pro, three runs). Its target was
+Juice Shop v20.5.0 built from source, so a comparison against the Docker Hub image
+says the image differs.
 
 - A metric counts as changed only when the two ranges do not overlap, and only
   with at least three counted runs on each side. That is a coarse rule: small
