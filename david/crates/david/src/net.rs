@@ -80,6 +80,9 @@ pub struct HttpCall {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// Secret values (an identity's session) and the labels that replace them
+    /// in the recorded request and response.
+    pub redact: Vec<(String, String)>,
 }
 
 pub struct Net {
@@ -197,6 +200,7 @@ impl Net {
             body_truncated: false,
             error: None,
             elapsed_ms: 0,
+            identity: None,
             at: Utc::now(),
         };
 
@@ -245,6 +249,12 @@ impl Net {
             }
         }
         ex.elapsed_ms = started.elapsed().as_millis() as u64;
+        if !call.redact.is_empty() {
+            let scrub = |t: &str| crate::identities::scrub(t, &call.redact);
+            ex.request_raw = scrub(&ex.request_raw);
+            ex.response_head = scrub(&ex.response_head);
+            ex.response_body = scrub(&ex.response_body);
+        }
         Ok(ex)
     }
 
@@ -331,6 +341,7 @@ mod tests {
             url: "https://evil.com/".into(),
             headers: vec![],
             body: None,
+            redact: vec![],
         };
         assert!(n.send(&call, None).await.is_err());
         let call = HttpCall {
@@ -338,6 +349,7 @@ mod tests {
             url: "https://app.example.com/".into(),
             headers: vec![("Host".into(), "evil.com".into())],
             body: None,
+            redact: vec![],
         };
         assert!(n.send(&call, None).await.is_err());
     }

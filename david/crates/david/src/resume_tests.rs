@@ -26,6 +26,7 @@ fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> RunParams {
         limits: BudgetLimits::default(),
         out_dir: dir.to_path_buf(),
         sandbox: None,
+        identities: Default::default(),
     }
 }
 
@@ -176,6 +177,7 @@ async fn a_cut_off_worker_goes_on_without_repeating_its_request() {
         saved,
         "tester",
         None,
+        Default::default(),
         llm(&mock),
         None,
         dry(),
@@ -276,7 +278,18 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
         vec![reply(end_turn("p3", "waiting")), conclude("p4")],
         vec![finish_worker("w3")],
     );
-    let run = setup::resume_run(cp, saved, "t", None, llm(&mock), None, dry(), none()).unwrap();
+    let run = setup::resume_run(
+        cp,
+        saved,
+        "t",
+        None,
+        Default::default(),
+        llm(&mock),
+        None,
+        dry(),
+        none(),
+    )
+    .unwrap();
     run_to_end(&run).await;
     let first = &requests_of(&mock, "You are a worker")[0];
     let last = first["messages"].as_array().unwrap().last().unwrap();
@@ -325,6 +338,11 @@ fn resume_body() -> Value {
     json!({ "resumed_by": "Judah user 9 (org 3)", "callback_token": "a-second-callback-token" })
 }
 
+/// The start of each worker's brief, as JSON. By title, not number: a finding
+/// recorded in between takes the next number.
+const FIRST: &str = r"]: First\nRationale";
+const SECOND: &str = r"]: Second\nRationale";
+
 /// The backend forgot the run (404), which stops it. Another service process
 /// on the same directory resumes it, and the finding is delivered then.
 #[tokio::test]
@@ -346,7 +364,7 @@ async fn service_resumes_a_stopped_run_and_resends_its_finding() {
                 ],
             ),
             (
-                "Your intent [n1]",
+                FIRST,
                 vec![
                     reply(tool_use(
                         "w1",
@@ -361,7 +379,7 @@ async fn service_resumes_a_stopped_run_and_resends_its_finding() {
                 ],
             ),
             (
-                "Your intent [n2]",
+                SECOND,
                 vec![Reply {
                     body: end_turn("w3", "never"),
                     signal: None,
@@ -386,7 +404,7 @@ async fn service_resumes_a_stopped_run_and_resends_its_finding() {
                 "You are the planner",
                 vec![reply(end_turn("q1", "waiting")), conclude("q2")],
             ),
-            ("Your intent [n2]", vec![finish_worker("x1")]),
+            (SECOND, vec![finish_worker("x1")]),
         ],
     );
     let svc = start_service(&mock, &backend).await;
@@ -499,9 +517,122 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
     checkpoint::save(&run).await;
     drop(run);
     let (cp, saved) = Checkpoint::open(&dir).unwrap();
-    let run = setup::resume_run(cp, saved, "t", None, llm(&mock), None, dry(), none()).unwrap();
+    let run = setup::resume_run(
+        cp,
+        saved,
+        "t",
+        None,
+        Default::default(),
+        llm(&mock),
+        None,
+        dry(),
+        none(),
+    )
+    .unwrap();
     assert_eq!(run.findings.lock().unwrap().len(), 2);
     let outbox: Vec<_> = run.outbox.lock().unwrap().iter().map(|f| f.node).collect();
     assert_eq!(outbox, [2]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Test accounts' sessions are not on disk, so a resume needs them again.
+#[tokio::test]
+async fn test_accounts_are_not_saved_and_must_be_given_again() {
+    let (target, _) = serve(|_| (200, "text/plain", "hello".into())).await;
+    let dir = fresh_dir("accounts");
+    let none = crate::events::Events::none;
+    let accounts = |names: &[(&str, &str)]| {
+        let specs = names.iter().map(|(n, t)| account(n, t)).collect();
+        crate::identities::Identities::from_specs(specs, false).unwrap()
+    };
+    let both = [("alice", ALICE_TOKEN), ("bob", BOB_TOKEN)];
+    let get = |id: &str, who: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": format!("{target}/{id}"), "as_identity": who }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            dispatch("p1", "Look around", "127.0.0.1"),
+            reply(end_turn("p2", "ok")),
+        ],
+        vec![
+            get("w1", "alice"),
+            Reply {
+                body: end_turn("w2", "never"),
+                signal: None,
+                wait_for: Some(Arc::new(Notify::new())),
+            },
+        ],
+    );
+    let mut p = params("accounts", &dir, WritePolicy::Deny);
+    p.identities = accounts(&both);
+    let run = build_run(p, llm(&mock), None, dry(), none()).await.unwrap();
+    let engine = tokio::spawn(crate::engine::execute(run.clone()));
+    for _ in 0..400 {
+        if requests_of(&mock, "You are a worker").len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    engine.abort();
+    let _ = engine.await;
+    assert_eq!(run.ledger.len(), 1);
+    drop(run);
+
+    let files = [
+        dir.join("state.json"),
+        dir.join("traffic.jsonl"),
+        dir.join("workers/n1.json"),
+    ];
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            !text.contains(ALICE_TOKEN) && !text.contains(BOB_TOKEN),
+            "{f:?}"
+        );
+    }
+
+    let extra = [both[0], both[1], ("carol", "carol-token-xyz-0003")];
+    for given in [&both[..0], &both[..1], &extra[..]] {
+        let (cp, saved) = Checkpoint::open(&dir).unwrap();
+        let r = setup::resume_run(
+            cp,
+            saved,
+            "t",
+            None,
+            accounts(given),
+            llm(&mock),
+            None,
+            dry(),
+            none(),
+        );
+        let e = r.err().expect("other accounts are refused").to_string();
+        assert!(e.contains("alice, bob"), "{e}");
+    }
+
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![reply(end_turn("p3", "waiting")), conclude("p4")],
+        vec![get("w3", "bob"), finish_worker("w4")],
+    );
+    let (cp, saved) = Checkpoint::open(&dir).unwrap();
+    let ids = accounts(&both);
+    let run = setup::resume_run(cp, saved, "t", None, ids, llm(&mock), None, dry(), none());
+    let run = run.unwrap();
+    run_to_end(&run).await;
+    let who: Vec<_> = run
+        .ledger
+        .all()
+        .iter()
+        .map(|e| e.identity.clone())
+        .collect();
+    assert_eq!(who, [Some("alice".into()), Some("bob".into())]);
+    drop(run);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -194,10 +194,15 @@ pub async fn run_intent(
     saved: Option<WorkerState>,
     resumed: bool,
 ) -> WorkerOutcome {
-    let (title, rationale, asset) = {
+    let (title, rationale, asset, acting_as) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
-        (n.title.clone(), n.detail.clone(), n.asset.clone())
+        (
+            n.title.clone(),
+            n.detail.clone(),
+            n.asset.clone(),
+            n.target.as_ref().and_then(|t| t.identity.clone()),
+        )
     };
     let verb = if resumed { "resumed" } else { "started" };
     tracing::info!(intent, "worker {verb}: {title}");
@@ -208,9 +213,13 @@ pub async fn run_intent(
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut brief = format!(
-            "Your intent [n{intent}]: {title}\nRationale: {rationale}\nHost: {}\n\n\
+            "Your intent [n{intent}]: {title}\nRationale: {rationale}\nHost: {}\n{}\n\
              What the engagement knows so far:\n{}",
             asset.as_deref().unwrap_or("(any in scope)"),
+            acting_as
+                .as_deref()
+                .map(|a| format!("Act as identity: {a} (pass as_identity on your requests)\n"))
+                .unwrap_or_default(),
             g.overview()
         );
         if resumed {
@@ -229,7 +238,7 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some()),
+            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -510,6 +519,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "compare_identities" => {
+            let i = input!(CompareIdentitiesInput);
+            let r = compare_identities(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "race_requests" => {
             let i = input!(RaceRequestsInput);
             let r = race_requests(run, intent, i).await;
@@ -621,11 +636,18 @@ async fn http_request(
             ))
             .await?;
     }
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let mut headers: Vec<(String, String)> =
+        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    if let Some(id) = identity {
+        id.apply(&mut headers);
+    }
     let call = HttpCall {
         method: i.method,
         url: i.url,
-        headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        headers,
         body: i.body,
+        redact: run.identities.secrets(),
     };
 
     // A repeated identical read within the cache window is answered from the
@@ -655,16 +677,24 @@ async fn http_request(
         }
     }
 
-    let ex = run.net.send(&call, Some(intent)).await?;
+    let mut ex = run.net.send(&call, Some(intent)).await?;
+    if let Some(id) = identity {
+        settle_identity(run, id, &mut ex);
+    }
     run.graph
         .lock()
         .expect("graph poisoned")
         .touch_asset(&ex.host, Some(intent));
     let id = run.ledger.record(ex.clone());
 
+    let as_who = ex
+        .identity
+        .as_deref()
+        .map(|i| format!(" as {i}"))
+        .unwrap_or_default();
     let summary = match (ex.status, &ex.error) {
         (Some(s), _) => format!(
-            "request {id}: {} {} -> {s} ({} ms)",
+            "request {id}{as_who}: {} {} -> {s} ({} ms)",
             ex.method, ex.url, ex.elapsed_ms
         ),
         (None, Some(e)) => format!("request {id}: {} {} failed: {e}", ex.method, ex.url),
@@ -907,6 +937,193 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     Ok(out)
 }
 
+/// After a request sent as `id`: takes any new session cookies into its jar,
+/// marks the exchange with the identity, and scrubs the exchange again with
+/// the updated secrets, so a session cookie the target just issued is not
+/// shown to the model either.
+fn settle_identity(run: &Run, id: &crate::identities::Identity, ex: &mut david_core::Exchange) {
+    id.absorb_set_cookie(&ex.response_head);
+    ex.identity = Some(id.name.clone());
+    let secrets = run.identities.secrets();
+    ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
+    ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
+    ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
+}
+
+/// Identities compared in one call.
+const COMPARE_MAX: usize = 6;
+/// Similarity at which two responses count as the same content.
+const SAME_CONTENT: f64 = 0.95;
+
+async fn compare_identities(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: CompareIdentitiesInput,
+) -> Result<String, String> {
+    if run.identities.is_empty() {
+        return Err("no test accounts are configured for this run".into());
+    }
+    let names: Vec<String> = i
+        .identities
+        .iter()
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .fold(Vec::new(), |mut v, n| {
+            if !v.contains(&n) {
+                v.push(n);
+            }
+            v
+        });
+    if names.len() < 2 || names.len() > COMPARE_MAX {
+        return Err(format!("give 2 to {COMPARE_MAX} different identities"));
+    }
+    let mut resolved = Vec::new();
+    for n in &names {
+        resolved.push((n.clone(), run.identities.resolve_name(Some(n))?));
+    }
+    let owner = i
+        .owner
+        .as_deref()
+        .map(|o| o.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| names[0].clone());
+    if !names.contains(&owner) {
+        return Err(format!(
+            "owner {owner} is not one of the identities compared"
+        ));
+    }
+
+    let (_, host) = run.net.check_url(&i.url)?;
+    if !is_safe_method(&i.method) {
+        acquire_mutation_lease(run, intent, &host).await?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: {} {} as {}",
+                i.method.to_ascii_uppercase(),
+                i.url,
+                names.join(", ")
+            ))
+            .await?;
+    }
+
+    let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let secrets = run.identities.secrets();
+    // (name, request id, exchange)
+    let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
+    for (name, identity) in &resolved {
+        let mut headers = base.clone();
+        if let Some(id) = identity {
+            id.apply(&mut headers);
+        } else {
+            headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
+            });
+        }
+        let call = HttpCall {
+            method: i.method.clone(),
+            url: i.url.clone(),
+            headers,
+            body: i.body.clone(),
+            redact: secrets.clone(),
+        };
+        let mut ex = run.net.send(&call, Some(intent)).await?;
+        if let Some(id) = identity {
+            settle_identity(run, id, &mut ex);
+        }
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&ex.host, Some(intent));
+        let rid = run.ledger.record(ex.clone());
+        rows.push((name.clone(), rid, ex));
+    }
+
+    let (owner_rid, owner_ex) = rows
+        .iter()
+        .find(|(n, _, _)| *n == owner)
+        .map(|(_, r, e)| (r.clone(), e.clone()))
+        .expect("owner is compared");
+    let markers: Vec<String> = run
+        .identities
+        .get(&owner)
+        .map(|o| o.markers.clone())
+        .unwrap_or_default();
+
+    let mut out = format!(
+        "{} {} as {}; owner {owner} ({owner_rid}):\n",
+        i.method.to_ascii_uppercase(),
+        i.url,
+        names.join(", ")
+    );
+    let mut signals = Vec::new();
+    for (name, rid, ex) in &rows {
+        let status = ex
+            .status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "no response".into());
+        out.push_str(&format!(
+            "- {name}: {rid} -> {status}, {} bytes",
+            ex.response_body.len()
+        ));
+        if *name == owner {
+            out.push_str(" (owner)\n");
+            continue;
+        }
+        let sim = crate::identities::similarity(&owner_ex.response_body, &ex.response_body);
+        let found: Vec<&String> = markers
+            .iter()
+            .filter(|m| {
+                ex.response_body.contains(m.as_str()) || ex.response_head.contains(m.as_str())
+            })
+            .collect();
+        out.push_str(&format!(", similarity to owner {sim:.2}"));
+        if !found.is_empty() {
+            out.push_str(&format!(
+                ", owner's markers present: {}",
+                found
+                    .iter()
+                    .map(|m| m.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        out.push('\n');
+        let ok = matches!(ex.status, Some(200..=299));
+        let owner_ok = matches!(owner_ex.status, Some(200..=299));
+        if ok && !found.is_empty() {
+            signals.push(format!(
+                "EXPOSED: {name} received {owner}'s marker {:?} ({rid}); cite {owner_rid} and {rid} \
+                 and quote the marker",
+                found[0]
+            ));
+        } else if ok && owner_ok && sim >= SAME_CONTENT {
+            signals.push(format!(
+                "SAME CONTENT: {name} got what {owner} got (similarity {sim:.2}, {rid} vs {owner_rid}); \
+                 check whether it is {owner}'s own data"
+            ));
+        } else if matches!(ex.status, Some(401 | 403 | 404)) {
+            signals.push(format!("DENIED: {name} was refused ({status}, {rid})"));
+        }
+    }
+    if signals.is_empty() {
+        signals.push("No exposure seen: responses differ from the owner's.".into());
+    }
+    out.push_str("Signals:\n");
+    for s in &signals {
+        out.push_str(&format!("- {s}\n"));
+    }
+    let previews: String = rows
+        .iter()
+        .map(|(n, r, e)| {
+            format!(
+                "--- {n} ({r}) ---\n{}\n",
+                slice_bytes(&e.response_body, 0, 400)
+            )
+        })
+        .collect();
+    out.push_str(&run.boundary.wrap(&i.url, &previews));
+    Ok(out)
+}
+
 async fn race_requests(
     run: &Arc<Run>,
     intent: NodeId,
@@ -933,11 +1150,18 @@ async fn race_requests(
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
     let _ticket = run.net.governor().acquire(&host).await?;
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let mut headers: Vec<(String, String)> =
+        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    if let Some(id) = identity {
+        id.apply(&mut headers);
+    }
+    let secrets = run.identities.secrets();
     let spec = crate::race::RaceSpec {
         method: i.method,
         url,
         host: host.clone(),
-        headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        headers,
         body: i.body,
         copies: i.copies,
     };
@@ -948,7 +1172,15 @@ async fn race_requests(
     // Record every copy, then group identical outcomes.
     let mut groups: Vec<(Option<u16>, String, Vec<String>)> = Vec::new();
     let mut previews: Vec<(String, String)> = Vec::new();
-    for ex in out.exchanges {
+    for mut ex in out.exchanges {
+        if !secrets.is_empty() {
+            ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
+            ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
+            ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
+        }
+        if let Some(id) = identity {
+            settle_identity(run, id, &mut ex);
+        }
         gov.record(&host, ex.status, None);
         run.graph
             .lock()
@@ -1089,7 +1321,13 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
             Step::Continue,
         );
     }
-    let verification = run.ledger.verify(&i.request_ids, &i.quotes);
+    let mut verification = run.ledger.verify(&i.request_ids, &i.quotes);
+    if verification == david_core::Verification::Verified
+        && david_core::dedup::is_access_control(&i.vuln_type)
+        && let Err(why) = run.ledger.verify_identities(&i.request_ids)
+    {
+        verification = david_core::Verification::Unverified(why);
+    }
 
     // A retry under the same title replaces the earlier attempt. Otherwise the
     // decision model may judge it the same vulnerability as a finding of the
@@ -1213,13 +1451,17 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
     if !run.scope.allows(&host) {
         return (format!("{host} is out of scope"), false, Step::Continue);
     }
+    if let Err(e) = run.identities.resolve_name(i.identity.as_deref()) {
+        return (e, false, Step::Continue);
+    }
     let target = Target::new(
         Some(&i.vuln_class),
         Some(&host),
         Some(&i.endpoint),
         i.parameter.as_deref(),
         &i.claim,
-    );
+    )
+    .with_identity(i.identity.as_deref());
     let evidence_ok = |id: &str, host: &str| {
         run.ledger
             .get(id)

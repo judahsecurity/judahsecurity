@@ -33,6 +33,9 @@ pub struct Exchange {
     pub body_truncated: bool,
     pub error: Option<String>,
     pub elapsed_ms: u64,
+    /// The test account the request was sent as; `None` is anonymous.
+    #[serde(default)]
+    pub identity: Option<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -95,6 +98,30 @@ impl TrafficLedger {
         self.inner.lock().expect("ledger poisoned").clone()
     }
 
+    /// For an access-control finding: the cited requests must have been made
+    /// as at least two different identities (anonymous counts as one), since
+    /// one account's view alone cannot show that another's data is exposed.
+    pub fn verify_identities(&self, request_ids: &[String]) -> Result<(), String> {
+        let mut seen: Vec<String> = Vec::new();
+        for id in request_ids {
+            if let Some(e) = self.get(id) {
+                let who = e.identity.clone().unwrap_or_else(|| "anonymous".into());
+                if !seen.contains(&who) {
+                    seen.push(who);
+                }
+            }
+        }
+        if seen.len() >= 2 {
+            Ok(())
+        } else {
+            Err(format!(
+                "an access-control finding must cite requests made as two different identities \
+                 (anonymous counts as one); the cited requests were all made as {}",
+                seen.first().map(String::as_str).unwrap_or("nobody")
+            ))
+        }
+    }
+
     /// Checks a finding's citations against the stored traffic.
     pub fn verify(&self, request_ids: &[String], quotes: &[String]) -> Verification {
         if request_ids.is_empty() {
@@ -152,6 +179,7 @@ mod tests {
             body_truncated: false,
             error: None,
             elapsed_ms: 1,
+            identity: None,
             at: Utc::now(),
         }
     }
@@ -196,5 +224,25 @@ mod tests {
             l.verify(&[id], &["anything at all".into()]),
             Verification::Unverified(_)
         ));
+    }
+
+    #[test]
+    fn access_control_needs_two_identities() {
+        let l = TrafficLedger::new();
+        let mut a = exchange("order 1001 for alice@example.com", Some(200));
+        a.identity = Some("alice".into());
+        let mut b = a.clone();
+        b.identity = Some("bob".into());
+        let anon = exchange("order 1001 for alice@example.com", Some(200));
+        let (ra, rb, rn) = (l.record(a.clone()), l.record(b), l.record(anon));
+        let ra2 = l.record(a);
+        assert!(l.verify_identities(&[ra.clone(), rb]).is_ok());
+        assert!(
+            l.verify_identities(&[ra.clone(), rn]).is_ok(),
+            "anonymous counts"
+        );
+        let e = l.verify_identities(&[ra, ra2]).unwrap_err();
+        assert!(e.contains("all made as alice"), "{e}");
+        assert!(l.verify_identities(&[]).is_err());
     }
 }

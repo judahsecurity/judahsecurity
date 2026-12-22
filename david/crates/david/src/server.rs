@@ -179,6 +179,10 @@ pub struct StartRun {
     pub run_tokens: Option<u64>,
     /// Token the backend issued for this run's callbacks.
     pub callback_token: String,
+    /// Test accounts for access-control testing. Literal values only: env:
+    /// references are refused over the network.
+    #[serde(default)]
+    pub identities: Vec<crate::identities::IdentitySpec>,
 }
 
 async fn start_run(
@@ -220,6 +224,10 @@ async fn start_run(
             );
         }
     };
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
     let max_workers = req.max_workers.unwrap_or(2).clamp(1, 8);
     let target = req.target.trim().to_ascii_lowercase();
     let scope = if req.scope.is_empty() {
@@ -259,6 +267,7 @@ async fn start_run(
         },
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
+        identities,
     };
     let events = parts.stream.events.clone();
     match build_run(params, parts.llm, parts.decider, parts.judah, events).await {
@@ -425,6 +434,9 @@ struct ResumeRun {
     resumed_by: String,
     /// A new token for this part of the run's callbacks.
     callback_token: String,
+    /// The run's test accounts again, as when it was started.
+    #[serde(default)]
+    identities: Vec<crate::identities::IdentitySpec>,
 }
 
 /// Goes on with a saved run. Target, scope, write policy and budget come from
@@ -444,6 +456,10 @@ async fn resume_run(
     if req.callback_token.len() < 16 {
         return err(StatusCode::BAD_REQUEST, "callback_token is too short");
     }
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
     if let Some(refusal) = refuse_to_begin(&state, &id) {
         return refusal;
     }
@@ -477,6 +493,7 @@ async fn resume_run(
         saved,
         &req.resumed_by,
         state.0.cfg.sandbox.clone(),
+        identities,
         parts.llm,
         parts.decider,
         parts.judah,
@@ -597,6 +614,7 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
                 "target": s.params.target,
                 "findings": s.findings.len(),
                 "saved_at": s.saved_at,
+                "identities": s.identities,
                 "resumes": s.progress.resumes.len(),
                 "done": s.progress.done,
             }))

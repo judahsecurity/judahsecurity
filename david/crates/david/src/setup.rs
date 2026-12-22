@@ -16,6 +16,7 @@ use crate::checkpoint::{Checkpoint, Saved};
 use crate::decide::Decider;
 use crate::events::Events;
 use crate::governor::NoiseProfile;
+use crate::identities::Identities;
 use crate::llm::Llm;
 use crate::net::Net;
 use crate::run::{Approver, Control, Run, RunConfig, WritePolicy};
@@ -45,6 +46,9 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// The session values are never saved; a resume has to supply them again.
+    #[serde(skip)]
+    pub identities: crate::identities::Identities,
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -91,6 +95,7 @@ pub fn resume_run(
     saved: Saved,
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
@@ -102,6 +107,24 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
+    // The run's plan and findings refer to these accounts, so it goes on with
+    // the same ones: not without them, and not with others added.
+    let (mut need, mut have) = (state.identities, identities.names());
+    need.sort();
+    have.sort();
+    if need != have {
+        let list = |names: &[String]| match names {
+            [] => "none".to_string(),
+            _ => names.join(", "),
+        };
+        bail!(
+            "the run used these test accounts: {}; given now: {}. Their sessions are never saved, \
+             so give the same accounts again",
+            list(&need),
+            list(&have)
+        );
+    }
+    p.identities = identities;
     let scope = check(&p)?;
     checkpoint
         .progress
@@ -211,6 +234,7 @@ fn assemble(
         llm,
         decider,
         sandbox: p.sandbox,
+        identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,
         approver: Approver::new(p.writes),

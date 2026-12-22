@@ -267,7 +267,9 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
     socket = FakeSocket([
         {"type": "init", "token": "t"},
         {"type": "query", "question": "Find auth bugs", "mode": "david",
-         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow"},
+         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow",
+         "identities": [{"name": "Alice", "headers": {"Authorization": "Bearer secret-alice-123"},
+                         "markers": ["alice@example.com"]}]},
         steer_once_started,
         finish_then_disconnect,
     ])
@@ -279,6 +281,11 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         assert start["scope"] == ["api.example.com"]
         assert start["writes"] == "allow"
         assert start["goal"] == "Find auth bugs"
+        assert start["identities"] == [{
+            "name": "alice", "headers": {"Authorization": "Bearer secret-alice-123"},
+            "cookies": {}, "notes": "", "markers": ["alice@example.com"],
+        }]
+        assert "secret-alice-123" not in repr(saved), "session secrets are never saved"
         assert "analyst@example.com" in start["authorized_by"] and "organization id 3" in start["authorized_by"]
         assert calls["steer"] == (session_id, "Look at /admin")
         assert any(m.get("type") == "steer_queued" and m.get("queued") for m in messages)
@@ -338,6 +345,50 @@ async def test_websocket_refuses_david_without_target_or_config(monkeypatch):
     assert any(m.get("message") == "David is not configured on this server" for m in messages)
 
 
+def test_identities_are_validated():
+    ok = david_bridge.clean_identities([
+        {"name": "Bob", "cookies": {"sid": "bob-session"}, "notes": "normal user", "markers": ["bob@x.com", " "]},
+    ])
+    assert ok == [{"name": "bob", "headers": {}, "cookies": {"sid": "bob-session"},
+                   "notes": "normal user", "markers": ["bob@x.com"]}]
+    assert david_bridge.clean_identities(None) == []
+    for bad in (
+        "alice",
+        [{"name": "anonymous", "headers": {"A": "b"}}],
+        [{"name": "a"}],
+        [{"name": "a", "headers": {"Authorization": "env:HOME"}}],
+        [{"name": "a", "headers": {"Authorization": 5}}],
+        [{"name": f"u{i}", "headers": {"A": "b"}} for i in range(11)],
+    ):
+        with pytest.raises(david_bridge.DavidError):
+            david_bridge.clean_identities(bad)
+
+
+@pytest.mark.asyncio
+async def test_start_passes_identities_to_david():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202, json={"run_id": "s9", "status": "started"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await david_bridge.start(
+            session_id="s9", organization_id=1, user_id=1, authorized_by="u",
+            target="a.example.com", goal="g", client=client,
+            identities=[{"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}],
+        )
+    assert seen["body"]["identities"][0]["name"] == "alice"
+
+    with pytest.raises(david_bridge.DavidError, match="env:"):
+        await david_bridge.start(
+            session_id="s10", organization_id=1, user_id=1, authorized_by="u",
+            target="a.example.com", goal="g",
+            identities=[{"name": "alice", "headers": {"Authorization": "env:SECRET"}}],
+        )
+    assert not david_bridge.is_active("s10")
+
+
 # ---------- resuming ----------
 
 
@@ -373,6 +424,8 @@ async def _nothing(_sid, _msg):
 @pytest.mark.asyncio
 async def test_wait_resumes_a_run_that_davids_restart_cut_off(david_service):
     run = _register(session_id="r1")
+    run.identities = [{"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}]
+    assert "t-123456" not in repr(run)
     david_service.status = None  # restarting: not reachable yet
     waiting = asyncio.create_task(david_bridge.wait("r1", timeout_s=10))
     await asyncio.sleep(0.1)
@@ -383,6 +436,7 @@ async def test_wait_resumes_a_run_that_davids_restart_cut_off(david_service):
         await asyncio.sleep(0.005)
     david_service.status = {"status": "running"}
     assert david_service.resumes[0]["callback_token"] == run.token
+    assert david_service.resumes[0]["identities"] == run.identities
     await david_bridge.handle_events("r1", run.token, [{"type": "done", "answer": "A"}], _nothing)
     assert (await waiting)["answer"] == "A"
     assert not david_bridge.is_active("r1")
@@ -437,11 +491,12 @@ async def test_a_refused_resume_leaves_the_earlier_run_in_place(david_service):
 async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
     session_id = str(uuid4())
     messages, saved = [], []
-    david_service.status = {"status": "interrupted", "resumable": True}
+    david_service.status = {"status": "interrupted", "resumable": True, "identities": ["alice"]}
+    alice = {"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}
 
     class FakeSocket:
         def __init__(self):
-            self.script = [{"type": "init", "token": "t"}, {"type": "david_resume"}]
+            self.script = [{"type": "init", "token": "t"}, {"type": "david_resume", "identities": [alice]}]
 
         async def accept(self):
             pass
@@ -493,6 +548,9 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
         offered = any(m.get("type") == "david_resumable" for m in messages)
         if allowed:
             assert offered, "the page is told on connect"
+            assert next(m for m in messages if m.get("type") == "david_resumable")["accounts"] == ["alice"]
+            assert david_service.resumes[0]["identities"][0]["headers"] == alice["headers"]
+            assert "t-123456" not in json.dumps([messages, [a[5] for a, _ in saved]])
             assert "analyst@example.com" in david_service.resumes[0]["resumed_by"]
             assert [a[5] for a, _ in saved] == ["Resumed answer"]
         else:

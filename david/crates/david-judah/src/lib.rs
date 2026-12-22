@@ -251,6 +251,7 @@ pub fn to_unified(
                 "method": e.method,
                 "url": e.url,
                 "status": e.status,
+                "identity": e.identity,
                 "at": e.at,
             })).collect::<Vec<_>>(),
             "run_id": run_id,
@@ -287,6 +288,7 @@ mod tests {
             body_truncated: false,
             error: None,
             elapsed_ms: 3,
+            identity: None,
             at: Utc::now(),
         });
         let f = Finding {

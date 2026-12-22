@@ -8,6 +8,8 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
+    /// Names, notes and markers of the test accounts, if any.
+    pub identities: Option<String>,
 }
 
 pub fn planner(c: &PromptContext<'_>) -> String {
@@ -40,7 +42,7 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -53,6 +55,15 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        accounts = match &c.identities {
+            Some(list) => format!(
+                "Test accounts are available for access-control testing:\n{list}\nPlan intents that \
+compare what one account can see or do with another's (objects one owns, admin functions a \
+normal user calls). Give an intent's identity when it should act as one account; a dead end \
+found as one identity leaves the others open.\n\n"
+            ),
+            None => String::new(),
+        },
     )
 }
 
@@ -75,7 +86,7 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
-{sandbox}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
@@ -101,6 +112,16 @@ A missing header or a version banner is info or low unless you show how it is ex
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        accounts = match &c.identities {
+            Some(list) => format!(
+                "Test accounts (you never see their passwords or tokens; name one in as_identity and \
+its session is added for you):\n{list}\nUse compare_identities on endpoints that name an object \
+to see whether one account can read or change another's. An access-control finding is confirmed \
+only when it cites requests made as two different identities (anonymous counts as one) and quotes \
+the exposed data, ideally the owner's marker as it appears in the other account's response.\n\n"
+            ),
+            None => String::new(),
+        },
         sandbox = if c.sandbox {
             "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \

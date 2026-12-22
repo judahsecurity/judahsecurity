@@ -1788,8 +1788,11 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     await asyncio.sleep(1)
                 if run_in_progress() and wait_s:
                     return
-                if await david_bridge.resumable(session_id):
-                    await ws_manager.send_message(session_id, {"type": "david_resumable"})
+                accounts = await david_bridge.resumable(session_id)
+                if accounts is not None:
+                    await ws_manager.send_message(session_id, {
+                        "type": "david_resumable", "accounts": accounts,
+                    })
                     return
 
         if getattr(existing, "mode", None) == "david" and not run_in_progress():
@@ -1850,6 +1853,13 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if writes not in ("deny", "allow"):
                         await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
                         continue
+                    # Test accounts carry session secrets: validated, passed to
+                    # David, never saved with the conversation or logged.
+                    try:
+                        accounts = david_bridge.clean_identities(data.get("identities"))
+                    except david_bridge.DavidError as exc:
+                        await websocket.send_json({"type": "error", "message": str(exc)})
+                        continue
                     db_check = SessionLocal()
                     try:
                         _check_pilot_session(db_check, session_id, user_id, mode)
@@ -1866,6 +1876,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
+                        accts=accounts,
                     ):
                         try:
                             await david_bridge.start(
@@ -1877,6 +1888,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 goal=q,
                                 scope=hosts,
                                 writes=w,
+                                identities=accts,
                             )
                             await ws_manager.send_message(session_id, {
                                 "type": "thinking",
@@ -2133,6 +2145,12 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         "message": "A run is already in progress. Stop it first.",
                     })
                     continue
+                from app.services import david_bridge as _david
+                try:
+                    resume_accounts = _david.clean_identities(data.get("identities"))
+                except _david.DavidError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    continue
                 # Only a session with a David conversation of this user and
                 # organization; a run id alone is not enough.
                 db_check = SessionLocal()
@@ -2154,13 +2172,13 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     f"organization id {org_id}, resumed from /agent"
                 )
 
-                async def _resume_david(who=resumed_by):
+                async def _resume_david(who=resumed_by, accts=resume_accounts):
                     from app.services import david_bridge
 
                     try:
                         await david_bridge.resume(
                             session_id=session_id, organization_id=org_id,
-                            user_id=user_id, resumed_by=who,
+                            user_id=user_id, resumed_by=who, identities=accts,
                         )
                         await ws_manager.send_message(session_id, {
                             "type": "thinking",

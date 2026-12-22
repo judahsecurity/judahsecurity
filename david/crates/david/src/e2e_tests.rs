@@ -196,6 +196,7 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
@@ -210,6 +211,7 @@ impl Setup {
     fn new(client: Client) -> Self {
         Self {
             client,
+            identities: Vec::new(),
             sandbox: None,
             more_clients: Vec::new(),
             decider: false,
@@ -244,6 +246,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
+        identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
@@ -359,6 +362,7 @@ async fn planner_worker_evidence_and_report() {
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
         client: mock.client(),
+        identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
         decider: false,
@@ -482,6 +486,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
     );
     let run = make_run(Setup {
         client: mock.client(),
+        identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
         decider: false,
@@ -549,6 +554,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
         decider: false,
@@ -611,6 +617,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .unwrap();
     let run = make_run(Setup {
         client,
+        identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
         decider: false,
@@ -1158,6 +1165,7 @@ async fn throttled_host_is_backed_off() {
         url: format!("{url}{p}"),
         headers: vec![],
         body: None,
+        redact: vec![],
     };
     let first = net.send(&call("/slow"), None).await.unwrap();
     assert_eq!(first.status, Some(429));
@@ -2503,6 +2511,300 @@ async fn old_relay_without_exact_scope_gets_no_job() {
             .to_string()
             .contains("does not support exact scope rules")
     );
+}
+
+// ---------- multi-account testing ----------
+
+const ALICE_TOKEN: &str = "alice-token-xyz-0001";
+const BOB_TOKEN: &str = "bob-token-xyz-0002";
+const BOB_NEW_SESSION: &str = "bob-session-777777";
+
+/// An order service with an IDOR: any logged-in user can read order 1001,
+/// which belongs to alice. /me issues a session cookie and echoes the token.
+/// Records each request head.
+async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heads = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heads2 = heads.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let heads = heads2.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                heads.lock().unwrap().push(head.clone());
+                let lower = head.to_ascii_lowercase();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let token = [ALICE_TOKEN, BOB_TOKEN]
+                    .into_iter()
+                    .find(|t| lower.contains(&format!("authorization: bearer {t}")));
+                let (status, extra, body) = match (path.as_str(), token) {
+                    // A debug page that leaks a session to anyone.
+                    ("/leak", _) => (
+                        "200 OK",
+                        String::new(),
+                        format!("debug dump: {ALICE_TOKEN}"),
+                    ),
+                    (_, None) => (
+                        "401 Unauthorized",
+                        String::new(),
+                        "login required".to_string(),
+                    ),
+                    ("/me", Some(t)) => (
+                        "200 OK",
+                        format!("set-cookie: sid={BOB_NEW_SESSION}; Path=/; HttpOnly\r\n"),
+                        format!("your token: {t}"),
+                    ),
+                    // The bug: no ownership check.
+                    (_, Some(_)) => (
+                        "200 OK",
+                        String::new(),
+                        "Order 1001 for alice@example.com, total 42.00".to_string(),
+                    ),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), heads)
+}
+
+fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
+    crate::identities::IdentitySpec {
+        name: name.into(),
+        headers: [("Authorization".to_string(), format!("Bearer {token}"))].into(),
+        cookies: Default::default(),
+        notes: format!("{name}, a normal customer"),
+        markers: vec![format!("{name}@example.com")],
+    }
+}
+
+#[tokio::test]
+async fn identities_expose_idor_without_leaking_sessions() {
+    let (url, heads) = orders_server().await;
+    let finding = |id: &str, ids: Value| {
+        reply(tool_use(
+            id,
+            "record_finding",
+            json!({
+                "title": "IDOR: any customer can read order 1001", "severity": "high",
+                "vuln_type": "idor", "host": "127.0.0.1", "url": format!("{url}/orders/1001"),
+                "description": "bob reads alice's order", "reproduction": "r1 vs r2",
+                "request_ids": ids, "quotes": ["alice@example.com"]
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({
+                    "from_node": 0, "title": "IDOR on orders", "rationale": "", "host": "127.0.0.1",
+                    "vuln_class": "idor", "endpoint": "/orders/1001", "identity": "alice"
+                }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use(
+                "p3",
+                "prove_goal",
+                json!({ "summary": "IDOR on orders" }),
+            )),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "compare_identities",
+                json!({
+                    "method": "GET", "url": format!("{url}/orders/1001"),
+                    "identities": ["alice", "bob", "anonymous"], "owner": "alice"
+                }),
+            )),
+            // Only bob's request: one identity, not enough.
+            finding("w2", json!(["r2"])),
+            finding("w3", json!(["r1", "r2"])),
+            reply(tool_use(
+                "w4",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/me"), "as_identity": "bob" }),
+            )),
+            reply(tool_use(
+                "w5",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/orders/1001?again=1"), "as_identity": "bob" }),
+            )),
+            // Anonymous, so only the network layer's redaction protects it.
+            reply(tool_use(
+                "w6",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/leak") }),
+            )),
+            reply(tool_use(
+                "w7",
+                "finish_intent",
+                json!({ "summary": "IDOR confirmed", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.identities = vec![account("alice", ALICE_TOKEN), account("bob", BOB_TOKEN)];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    // Each identity's session reached the target, and only there.
+    let heads = heads.lock().unwrap().clone();
+    let auth_of = |h: &str| {
+        h.to_ascii_lowercase()
+            .lines()
+            .find_map(|l| l.strip_prefix("authorization: ").map(str::to_string))
+    };
+    assert_eq!(
+        auth_of(&heads[0]).as_deref(),
+        Some(format!("bearer {ALICE_TOKEN}").as_str())
+    );
+    assert_eq!(
+        auth_of(&heads[1]).as_deref(),
+        Some(format!("bearer {BOB_TOKEN}").as_str())
+    );
+    assert_eq!(auth_of(&heads[2]), None, "anonymous");
+    // bob's new session cookie from /me was used on his next request.
+    assert!(
+        heads[4]
+            .to_ascii_lowercase()
+            .contains(&format!("cookie: sid={BOB_NEW_SESSION}"))
+    );
+
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    let compare = worker_reqs[1].to_string();
+    assert!(
+        compare.contains("EXPOSED: bob received alice's marker"),
+        "{compare}"
+    );
+    assert!(compare.contains("DENIED: anonymous was refused (401"));
+    assert!(
+        worker_reqs[2]
+            .to_string()
+            .contains("must cite requests made as two different identities")
+    );
+    assert!(worker_reqs[3].to_string().contains("CONFIRMED"));
+    let f = run.findings.lock().unwrap().clone();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].verification, Verification::Verified);
+
+    // The planner's identity reached the worker's brief and the fingerprint.
+    assert!(
+        worker_reqs[0]
+            .to_string()
+            .contains("Act as identity: alice")
+    );
+    let fp = run.graph.lock().unwrap().nodes[1]
+        .target
+        .as_ref()
+        .unwrap()
+        .fingerprint()
+        .unwrap();
+    assert!(fp.ends_with("|as:alice"), "{fp}");
+
+    // No secret ever reached the model or the ledger.
+    for r in mock.requests() {
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        for secret in [ALICE_TOKEN, BOB_TOKEN, BOB_NEW_SESSION] {
+            assert!(!body.contains(secret), "{secret} was sent to the model");
+        }
+    }
+    for ex in run.ledger.all() {
+        let all = format!("{}{}{}", ex.request_raw, ex.response_head, ex.response_body);
+        for secret in [ALICE_TOKEN, BOB_TOKEN, BOB_NEW_SESSION] {
+            assert!(!all.contains(secret), "{secret} was recorded in {}", ex.id);
+        }
+    }
+    assert!(
+        run.ledger
+            .get("r1")
+            .unwrap()
+            .request_raw
+            .contains("[alice: Authorization]")
+    );
+    assert_eq!(
+        run.ledger.get("r2").unwrap().identity.as_deref(),
+        Some("bob")
+    );
+    assert!(
+        worker_reqs[4]
+            .to_string()
+            .contains("your token: [bob: Authorization]")
+    );
+    assert!(
+        worker_reqs[6]
+            .to_string()
+            .contains("debug dump: [alice: Authorization]")
+    );
+    // The model is told about the accounts, never their values.
+    assert!(
+        worker_reqs[0]["system"]
+            .to_string()
+            .contains("alice@example.com")
+    );
+}
+
+#[tokio::test]
+async fn unknown_identity_and_bad_specs_are_refused() {
+    assert!(
+        crate::identities::Identities::from_specs(
+            vec![crate::identities::IdentitySpec {
+                name: "x".into(),
+                headers: [(
+                    "Authorization".to_string(),
+                    "env:SECRET_FROM_NETWORK".to_string()
+                )]
+                .into(),
+                cookies: Default::default(),
+                notes: String::new(),
+                markers: vec![],
+            }],
+            false,
+        )
+        .is_err()
+    );
+
+    let (backend, _) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    let svc = start_service(&mock, &backend).await;
+    let mut body = start_body("ids-1", "app.example.com");
+    body["identities"] = json!([{ "name": "alice", "headers": { "Authorization": "env:HOME" } }]);
+    let r = reqwest::Client::new()
+        .post(format!("{svc}/v1/runs"))
+        .bearer_auth(SERVICE_TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        400,
+        "env references are refused over the network"
+    );
+    assert!(r.text().await.unwrap().contains("identities"));
 }
 
 #[path = "resume_tests.rs"]

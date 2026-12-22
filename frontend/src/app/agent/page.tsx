@@ -733,7 +733,10 @@ function AgentPageContent() {
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
   const [davidWrites, setDavidWrites] = useState(false);
   // Session whose David run was cut off or stopped and can be resumed.
-  const [davidResumable, setDavidResumable] = useState<string | null>(null);
+  const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
+  // David only: test accounts, one per line. Session secrets: kept in memory,
+  // sent with the query, never saved with the conversation.
+  const [davidAccounts, setDavidAccounts] = useState('');
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
   // budgets (scope and publication gates unchanged).
@@ -1134,7 +1137,7 @@ function AgentPageContent() {
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
     } else if (msgType === 'david_resumable') {
-      setDavidResumable(sid);
+      setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || 'Unknown error';
@@ -1381,6 +1384,15 @@ function AgentPageContent() {
         description: 'Enter the host to test, such as app.example.com.' });
       return;
     }
+    if (!loading && mode === 'david') {
+      try {
+        parseDavidAccounts(davidAccounts);
+      } catch (error) {
+        toast({ variant: 'destructive', title: 'Test accounts',
+          description: error instanceof Error ? error.message : 'Check the test accounts.' });
+        return;
+      }
+    }
     if (!loading && mode === 'pilot' && !target.trim()) {
       toast({ variant: 'destructive', title: 'Pilot preflight incomplete',
         description: 'Enter one FQDN or HTTPS URL with a public IP.' });
@@ -1461,7 +1473,11 @@ function AgentPageContent() {
         if (mode === 'pilot') wsMsg.pilot = { target: target.trim() };
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
-        if (mode === 'david') wsMsg.writes = davidWrites ? 'allow' : 'deny';
+        if (mode === 'david') {
+          wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          const accounts = parseDavidAccounts(davidAccounts);
+          if (accounts.length) wsMsg.identities = accounts;
+        }
         if (mode !== 'pilot' && target.trim()) wsMsg.target = target.trim();
         if (usePreset) wsMsg.playbook_id = selectedPlaybookId;
         if (pendingLoadSessionId) {
@@ -1587,7 +1603,23 @@ function AgentPageContent() {
   };
 
   const handleDavidResume = () => {
-    if (loading || !sendViaWs({ type: 'david_resume' })) {
+    const message: Record<string, unknown> = { type: 'david_resume' };
+    const needed = davidResumable?.accounts ?? [];
+    if (needed.length) {
+      // Account sessions are never saved, so a resume needs them again.
+      setMode('david');
+      try {
+        const accounts = parseDavidAccounts(davidAccounts);
+        const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
+        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
+        message.identities = accounts;
+      } catch (error) {
+        toast({ variant: 'destructive', title: 'Test accounts',
+          description: error instanceof Error ? error.message : 'Check the test accounts.' });
+        return;
+      }
+    }
+    if (loading || !sendViaWs(message)) {
       toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
       return;
     }
@@ -1944,6 +1976,38 @@ function AgentPageContent() {
         )}
       </div>
     );
+  };
+
+  // Parses David's test accounts: one per line,
+  // "name; Header: value; cookie: name=value; marker: text; notes: text".
+  const parseDavidAccounts = (text: string) => {
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    for (const [index, raw] of text.split('\n').entries()) {
+      const line = raw.trim();
+      if (!line) continue;
+      const [name, ...parts] = line.split(';').map((part) => part.trim());
+      if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
+      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      for (const part of parts.filter(Boolean)) {
+        const colon = part.indexOf(':');
+        if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
+        const key = part.slice(0, colon).trim();
+        const value = part.slice(colon + 1).trim();
+        const lower = key.toLowerCase();
+        if (lower === 'marker') account.markers.push(value);
+        else if (lower === 'notes') account.notes = value;
+        else if (lower === 'cookie') {
+          const eq = value.indexOf('=');
+          if (eq < 1) throw new Error(`Line ${index + 1}: cookie must be name=value`);
+          account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
+        } else account.headers[key] = value;
+      }
+      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
+        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+      }
+      accounts.push(account);
+    }
+    return accounts;
   };
 
   // ── Agent picker (one header control, Open WebUI style) ─────
@@ -2461,7 +2525,7 @@ function AgentPageContent() {
           </label>
         )}
 
-        {davidResumable !== null && davidResumable === sessionId && !loading && (
+        {davidResumable?.sessionId === sessionId && !loading && (
           <Button
             type="button"
             variant="outline"
@@ -2473,6 +2537,25 @@ function AgentPageContent() {
             Resume David run
           </Button>
         )}
+        {mode === 'david' && (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Test accounts</summary>
+            <div className="mt-2 w-96 space-y-1">
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <Textarea
+                aria-label="David test accounts"
+                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
+                value={davidAccounts}
+                onChange={(event) => setDavidAccounts(event.target.value)}
+                disabled={loading}
+                spellCheck={false}
+                autoComplete="off"
+                className="min-h-[60px] font-mono text-xs"
+              />
+            </div>
+          </details>
+        )}
+
         {mode !== 'pilot' && mode !== 'david' && <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">Assessment policy</summary>
           <div className="mt-2 space-y-2 w-80">

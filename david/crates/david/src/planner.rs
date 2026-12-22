@@ -189,13 +189,15 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         }
         None => None,
     };
+    run.identities.resolve_name(i.identity.as_deref())?;
     let target = Target::new(
         i.vuln_class.as_deref(),
         host.as_deref(),
         i.endpoint.as_deref(),
         i.parameter.as_deref(),
         &i.title,
-    );
+    )
+    .with_identity(i.identity.as_deref());
 
     // Borderline cases first, outside the graph lock: the decision model
     // settles what fingerprints and wording cannot.

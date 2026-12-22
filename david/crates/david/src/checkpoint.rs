@@ -19,7 +19,7 @@
 //!
 //! The files hold target data and session tokens, like the traffic log always
 //! did, so they are readable by David's user only. The backend's callback
-//! token and model keys are never written.
+//! token, model keys and test accounts' session values are never written.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -105,6 +105,8 @@ pub struct State {
     pub costs: CostLedger,
     pub leases: MutationLeases,
     pub steering: Vec<String>,
+    /// Names of the run's test accounts. Their session values are not saved.
+    pub identities: Vec<String>,
     /// Exchanges recorded when this was saved; the log has at least as many.
     requests: usize,
 }
@@ -401,6 +403,7 @@ impl Checkpoint {
                 .lock()
                 .expect("steering poisoned")
                 .clone(),
+            identities: run.identities.names(),
             requests,
         };
         replace(&self.dir.join(STATE), &serde_json::to_vec(&state)?)
@@ -472,6 +475,7 @@ mod tests {
             body_truncated: false,
             error: None,
             elapsed_ms: 1,
+            identity: None,
             at: Utc::now(),
         };
         serde_json::to_string(&ex).unwrap() + "\n"
