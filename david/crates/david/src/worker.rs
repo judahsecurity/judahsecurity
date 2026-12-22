@@ -327,7 +327,9 @@ async fn run_tool(
     }
     let who = format!("n{intent}");
     run.control.events.tool_start(&who, &call.name, &input);
-    let (result, ok, step) = dispatch(run, intent, call).await;
+    let recorded_before = run.ledger.len();
+    let (mut result, ok, step) = dispatch(run, intent, call).await;
+    result.push_str(&signal_note(run, intent, recorded_before));
     run.control
         .events
         .tool_complete(&who, &call.name, ok, &result);
@@ -338,6 +340,34 @@ async fn run_tool(
         call.error_result(result)
     };
     (block, step)
+}
+
+/// Passive signals in the requests this intent just made, for its tool
+/// result. Quotes are the target's words, so they sit inside the boundary.
+fn signal_note(run: &Run, intent: NodeId, recorded_before: usize) -> String {
+    let fresh: Vec<String> = run
+        .ledger
+        .signals()
+        .into_iter()
+        .filter(|s| {
+            s.request_id[1..]
+                .parse::<usize>()
+                .is_ok_and(|n| n > recorded_before)
+                && run
+                    .ledger
+                    .get(&s.request_id)
+                    .is_some_and(|e| e.intent == Some(intent))
+        })
+        .take(8)
+        .map(|s| format!("{} - {}", s.line(), s.title))
+        .collect();
+    if fresh.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nPassive signals (leads from the responses, not findings; confirm before recording):\n{}",
+        run.boundary.wrap("signals", &fresh.join("\n"))
+    )
 }
 
 async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String, bool, Step) {
@@ -359,6 +389,12 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "blind_diff" => {
+            let i = input!(BlindDiffInput);
+            let r = blind_diff(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1095,6 +1131,100 @@ async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, Str
         out.push_str(&format!("Browsed as {}.\n", id.name));
     }
     Ok(out)
+}
+
+/// Most requests one blind_diff may send.
+const BLIND_MAX_REQUESTS: usize = 25;
+
+async fn blind_diff(run: &Run, intent: NodeId, i: BlindDiffInput) -> Result<String, String> {
+    if !i.url.contains("{{p}}") && !i.body.as_deref().is_some_and(|b| b.contains("{{p}}")) {
+        return Err("put {{p}} in the url or body where the payload goes".into());
+    }
+    if i.variants.is_empty() || i.variants.len() > 6 {
+        return Err("give one to six variants".into());
+    }
+    let repeat = i.repeat.unwrap_or(2).clamp(1, 3) as usize;
+    let base_n = (repeat + 1).max(2);
+    if base_n + repeat * i.variants.len() > BLIND_MAX_REQUESTS {
+        return Err(format!(
+            "that is more than {BLIND_MAX_REQUESTS} requests; fewer variants or repeats"
+        ));
+    }
+    // Every URL must stay in scope whatever the payload.
+    let mut host = String::new();
+    for p in std::iter::once(&i.baseline).chain(i.variants.iter().map(|v| &v.payload)) {
+        let (_, h) = run.net.check_url(&crate::blind::fill(&i.url, p))?;
+        if !host.is_empty() && h != host {
+            return Err("the payload must not change the host".into());
+        }
+        host = h;
+    }
+    if !is_safe_method(&i.method) {
+        acquire_mutation_lease(run, intent, &host).await?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: blind_diff {} {} ({} requests)",
+                i.method.to_ascii_uppercase(),
+                i.url,
+                base_n + repeat * i.variants.len()
+            ))
+            .await?;
+    }
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let headers: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+
+    let send = |payload: String| {
+        let mut headers = headers.clone();
+        if let Some(id) = identity {
+            id.apply(&mut headers);
+        }
+        let call = HttpCall {
+            method: i.method.clone(),
+            url: crate::blind::fill(&i.url, &payload),
+            headers,
+            body: i.body.as_deref().map(|b| crate::blind::fill(b, &payload)),
+            redact: run.identities.secrets(),
+        };
+        async move {
+            let mut ex = run.net.send(&call, Some(intent)).await?;
+            if let Some(id) = identity {
+                settle_identity(run, id, &mut ex);
+            }
+            run.graph
+                .lock()
+                .expect("graph poisoned")
+                .touch_asset(&ex.host, Some(intent));
+            let sample = crate::blind::Sample {
+                request_id: String::new(),
+                status: ex.status,
+                body: ex.response_body.clone(),
+                elapsed_ms: ex.elapsed_ms,
+            };
+            let id = run.ledger.record(ex);
+            Ok::<_, String>(crate::blind::Sample {
+                request_id: id,
+                ..sample
+            })
+        }
+    };
+    // Sent one after another, interleaved, so drift in the server affects
+    // baseline and variants alike.
+    let mut base = Vec::new();
+    let mut per_variant: Vec<(String, Vec<crate::blind::Sample>)> = i
+        .variants
+        .iter()
+        .map(|v| (v.label.clone(), Vec::new()))
+        .collect();
+    for round in 0..base_n {
+        base.push(send(i.baseline.clone()).await?);
+        if round < repeat {
+            for (k, v) in i.variants.iter().enumerate() {
+                per_variant[k].1.push(send(v.payload.clone()).await?);
+            }
+        }
+    }
+    let (noise, verdicts) = crate::blind::analyze(&base, &per_variant);
+    Ok(crate::blind::report(&base, &noise, &verdicts))
 }
 
 /// Identities compared in one call.

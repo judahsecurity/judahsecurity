@@ -13,6 +13,7 @@ pub mod finding;
 pub mod graph;
 pub mod loop_guard;
 pub mod scope;
+pub mod signals;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
@@ -22,3 +23,4 @@ pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
 pub use loop_guard::{LoopGuard, Verdict};
 pub use scope::{SandboxRules, Scope};
+pub use signals::{Signal, SignalBook};

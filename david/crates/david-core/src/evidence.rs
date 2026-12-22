@@ -48,6 +48,8 @@ impl Exchange {
 #[derive(Debug, Default)]
 pub struct TrafficLedger {
     inner: Mutex<Vec<Exchange>>,
+    /// Passive signals found in the recorded traffic.
+    signals: Mutex<crate::signals::SignalBook>,
 }
 
 impl TrafficLedger {
@@ -61,8 +63,33 @@ impl TrafficLedger {
         let mut v = self.inner.lock().expect("ledger poisoned");
         exchange.id = format!("r{}", v.len() + 1);
         let id = exchange.id.clone();
+        self.signals
+            .lock()
+            .expect("signals poisoned")
+            .scan(&exchange);
         v.push(exchange);
         id
+    }
+
+    /// Signals first seen in this exchange.
+    pub fn signals_for(&self, id: &str) -> Vec<crate::signals::Signal> {
+        self.signals
+            .lock()
+            .expect("signals poisoned")
+            .signals
+            .iter()
+            .filter(|s| s.request_id == id)
+            .cloned()
+            .collect()
+    }
+
+    /// Every signal so far, oldest first.
+    pub fn signals(&self) -> Vec<crate::signals::Signal> {
+        self.signals
+            .lock()
+            .expect("signals poisoned")
+            .signals
+            .clone()
     }
 
     /// Replaces the contents with exchanges saved by an earlier process,
@@ -70,8 +97,11 @@ impl TrafficLedger {
     pub fn restore(&self, exchanges: Vec<Exchange>) {
         let mut v = self.inner.lock().expect("ledger poisoned");
         *v = exchanges;
+        let mut book = self.signals.lock().expect("signals poisoned");
+        book.clear();
         for (i, e) in v.iter_mut().enumerate() {
             e.id = format!("r{}", i + 1);
+            book.scan(e);
         }
     }
 

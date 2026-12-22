@@ -241,6 +241,13 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .await?;
     }
 
+    let signals = run.ledger.signals();
+    tokio::fs::write(
+        dir.join("signals.json"),
+        serde_json::to_vec_pretty(&signals)?,
+    )
+    .await?;
+
     let mut md = format!(
         "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Model: {}\n- Budget used: {}\n- Requests sent: {}\n\n",
         run.id,
@@ -279,6 +286,27 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.description,
             f.reproduction,
         ));
+    }
+    md.push_str("## Passive signals\n\n");
+    if signals.is_empty() {
+        md.push_str("None.\n\n");
+    } else {
+        md.push_str(
+            "Leads found in recorded traffic without extra requests; not findings unless a \
+             finding above confirms them.\n\n| Request | Kind | Weight | Where | Quote |\n|---|---|---|---|---|\n",
+        );
+        for s in &signals {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} {} | {} |\n",
+                s.request_id,
+                s.kind,
+                s.weight,
+                s.host,
+                s.endpoint,
+                s.quote.replace('|', "\\|").replace('`', "'"),
+            ));
+        }
+        md.push('\n');
     }
     md.push_str("## Model usage\n\n");
     {

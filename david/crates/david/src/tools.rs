@@ -76,6 +76,35 @@ pub struct RunCommandInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlindDiffInput {
+    /// HTTP method; GET unless writes are allowed.
+    pub method: String,
+    /// In-scope URL; put {{p}} where the payload goes (URL-encode payloads yourself).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// Request body; may hold {{p}} instead of the URL.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// The payload for the baseline, such as `1` or `1 AND 1=1`.
+    pub baseline: String,
+    /// One to six payloads to compare with it.
+    pub variants: Vec<BlindVariant>,
+    /// Sends per variant, 1 to 3 (default 2). The baseline gets one more.
+    #[serde(default)]
+    pub repeat: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlindVariant {
+    /// A short name, such as false or sleep5.
+    pub label: String,
+    pub payload: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReloginInput {
     /// The test account whose session expired.
     pub identity: String,
@@ -243,6 +272,13 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<BlindDiffInput>("blind_diff").description(
+            "Test for blind injection: send one request with payloads in place of {{p}}: a \
+             baseline several times (to measure the page's own variation), then each variant. \
+             Code reports which variants differ from the baseline in status, content beyond its \
+             noise, or time, and whether in every send. Use true/false or sleep(0)/sleep(N) \
+             pairs; every send is recorded and citable.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \

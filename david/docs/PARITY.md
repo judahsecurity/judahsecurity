@@ -51,7 +51,7 @@ Status: **done**, **partial**, or **missing**.
 | Findings verified against recorded traffic | False positives | **done** |
 | Per-host governor: token bucket, concurrency cap, 429/503 backoff, short GET cache | Blocks, duplicate requests | **done**: `governor.rs` (bucket, in-flight cap, jitter, Retry-After or exponential backoff, refusal past `max_wait`), `--noise quiet/balanced/aggressive`; identical GET/HEAD answered from the earlier exchange for `--get-cache-secs` (headers in the key, so users never share) |
 | Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
-| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`); passive signals and blind diffs missing |
+| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done**: passive signals on every recorded exchange (errors, leaked keys, listings, internal addresses, banners, CORS, cookie flags, missing HSTS/framing, unencoded reflection), shown to workers and the planner; `blind_diff` with baseline noise, status, content and timing checks; identity diffs (`compare_identities`) |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
 
 ## Prowl features to carry over

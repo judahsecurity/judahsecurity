@@ -49,6 +49,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        s.push_str(&signals_overview(run));
         s
     };
     run.control
@@ -286,4 +287,39 @@ fn evidence_exists(run: &Run, g: &david_core::ExplorationGraph, id: &str) -> boo
         .and_then(|n| n.parse::<usize>().ok())
         .and_then(|n| g.node(n))
         .is_some_and(|n| matches!(n.kind, NodeKind::Fact | NodeKind::Finding))
+}
+
+/// Signals shown to the planner each round: the weightiest, newest first,
+/// bounded so the prompt stays small.
+pub const PLANNER_SIGNALS: usize = 12;
+
+fn signals_overview(run: &Run) -> String {
+    let all = run.ledger.signals();
+    if all.is_empty() {
+        return String::new();
+    }
+    let rank = |w: &str| match w {
+        "high" => 0,
+        "medium" => 1,
+        "low" => 2,
+        _ => 3,
+    };
+    let mut ordered: Vec<(usize, &david_core::Signal)> = all.iter().enumerate().collect();
+    ordered.sort_by_key(|(i, s)| (rank(&s.weight), std::cmp::Reverse(*i)));
+    let shown: Vec<String> = ordered
+        .iter()
+        .take(PLANNER_SIGNALS)
+        .map(|(_, s)| format!("- {} - {}", s.line(), s.title))
+        .collect();
+    let more = all.len().saturating_sub(shown.len());
+    format!(
+        "\nPASSIVE SIGNALS ({} found in recorded traffic, no extra requests; leads, not findings):\n{}{}\n",
+        all.len(),
+        run.boundary.wrap("signals", &shown.join("\n")),
+        if more > 0 {
+            format!("\n({more} lower-weight signals not shown)")
+        } else {
+            String::new()
+        }
+    )
 }

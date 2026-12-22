@@ -175,6 +175,40 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Passive signals and blind diffs
+
+**Passive signals.** Every exchange the ledger records, from any tool
+(requests, the browser, sandbox tools, logins, retests), is checked by fixed
+rules at no extra request:
+
+- SQL error text, stack traces, debug pages and phpinfo;
+- what looks like a leaked key (AWS, private key, Google, Slack, GitHub,
+  Stripe live);
+- directory listings and internal IP addresses (not on internal lab hosts);
+- version banners in `Server` and `X-Powered-By`;
+- CORS that allows a foreign or `null` origin with credentials;
+- session cookies without HttpOnly (or Secure over HTTPS);
+- HTML pages without HSTS or framing protection (once per host);
+- query parameters with markup that come back unencoded in HTML.
+
+Each signal names the request, host and endpoint and, where there is
+something to quote, the exact text, so a worker can confirm it and cite the
+same request and quote in a finding. Each kind is reported once per host and
+endpoint. A worker sees the signals of its own requests right after the tool
+that made them; the planner sees the weightiest dozen each round. Quotes are
+the target's words and are shown inside the untrusted boundary. Signals are
+leads, not findings: they go to `signals.json` and the report, not to Judah.
+
+**Blind diffs.** `blind_diff` takes one request with `{{p}}` where the
+payload goes, a baseline payload and up to six variants. The baseline is sent
+one more time than each variant (sends interleaved), which measures the
+page's own variation; code then reports, per variant, a different status,
+content less similar to the baseline than the baseline is to itself, or
+responses slower than the slowest baseline by 1.5 s (or three times its
+spread), and whether that holds in every send. One slow or odd response is
+reported as unstable, not as evidence. Every payload must keep the request on
+the same in-scope host; at most 25 requests; writes follow the write policy.
+
 ## Logging test accounts in
 
 Instead of pasting a session, give an account a username and password and
