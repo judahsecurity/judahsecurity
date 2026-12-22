@@ -43,7 +43,6 @@ Status: **done**, **partial**, or **missing**.
 | Constant-response detection | Wasted turns | **done**: a `constant-response` signal when a host answers 8 different requests in a row with the same status and body (digits and tokens ignored, not-found pages excluded), shown to workers and the planner |
 | Stop at environmental failure, remember it per engagement | Fighting a broken tool | **done**: a worker stops after 6 failures in a row; a sandbox tool whose relay fails twice is off for the rest of the run (refused at once, not offered to new workers, shown to the planner); a host with 3 requests in a row unanswered is paused for every worker |
 | Resume a run and its workers' transcripts; operator steering | Lost work, slow correction | **done**: `checkpoint.rs` saves state, traffic and transcripts per run; `david resume`, `POST /v1/runs/{id}/resume`, automatic after a David restart, button on the page; interrupted tool calls are never re-run on their own; tested in `resume_tests.rs`. Steering reaches the planner only |
-| Resume a worker's transcript; operator steering | Lost work, slow correction | partial: steering done; runs resume after a restart from a checkpoint (`david resume`, and the service on start), but an interrupted intent starts over rather than continuing its transcript |
 
 ## Network and evidence
 
@@ -59,7 +58,7 @@ Status: **done**, **partial**, or **missing**.
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
+| Independent verifier, typed proof, receipts, replay | **done**: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Blind and timing bugs are proved by difference (`baseline_request_ids`: two or more requests in each group, one endpoint and account, consistent within each group and different across, in status, content or time), sent again the same way, and retested the same way. A race or one-time effect is recorded but stays unverified |
 | Scoped race probe with canaries and readback | **done**: `race_probe` reads the state, races copies each carrying its own canary, reads it back, and counts the canaries that landed against the allowed number; a write per copy under the write policy, limits and host lock |
 | Specialists with skill packs and tool allowlists | **done**: nine built-in packs (recon, sqli, xss, access-control, auth, server-side, api, logic, http) with tool allowlists, chosen by the planner or by vulnerability class, kept across resumes; operators add or replace packs with `--skills-dir` |
 | Governance: approvals, write ledger, autonomy limits | **done**: write policy deny/ask/allow with approvals on the terminal or on the /agent page (only the run's user, 5-minute timeout); write limits per run and per host, DELETE off by default; a ledger of every write decision in `writes.json` and the report; `--authorized-by` recorded |

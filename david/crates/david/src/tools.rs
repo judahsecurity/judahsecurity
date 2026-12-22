@@ -259,6 +259,11 @@ pub struct RecordFindingInput {
     /// whose normal response does not contain the quotes. Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
+    /// For a bug no quote shows (blind injection, timing): ids of at least two harmless
+    /// requests to the same endpoint. `request_ids` are then at least two requests that show
+    /// the bug, and the proof is that the two groups answer differently; quotes may be empty.
+    #[serde(default)]
+    pub baseline_request_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

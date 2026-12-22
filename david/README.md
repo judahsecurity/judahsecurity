@@ -216,6 +216,19 @@ hit them again. David remembers them for the whole run:
 - **Hosts that answer everything alike** are flagged by the
   `constant-response` signal (see passive signals).
 
+## Proofs by difference
+
+A boolean-blind or time-based injection has no quote to show. Such a finding
+cites, as `request_ids`, two or more requests that show the bug and, as
+`baseline_request_ids`, two or more harmless requests to the same endpoint as
+the same account. Code accepts it only if each group answers consistently and
+the two groups differently, by status, by content beyond their own variation,
+or by time (1.5 s or more). It then sends every request again: the same
+difference confirms the finding; usable answers that no longer differ, with
+the baseline unchanged, count as fixed in a retest; anything else is
+inconclusive. Judah receives the baseline requests as the proof's baseline
+evidence.
+
 ## Coverage gate
 
 Each planner round shows the coverage frontier: endpoints that answered in

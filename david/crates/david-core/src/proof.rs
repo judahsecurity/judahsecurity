@@ -111,6 +111,86 @@ pub struct Plan {
     /// An access-control finding: the exposure is that two identities get the
     /// same thing, so the owner still getting it is not the vulnerability.
     pub two_identities: bool,
+    /// A proof by difference (blind and timing bugs, where no quote shows
+    /// the vulnerability): `proofs` is the variant group, with no quotes,
+    /// and this the baseline group, `control` being its first request.
+    pub baseline: Vec<Exchange>,
+}
+
+/// Token-set similarity of two bodies (alphanumeric words of 3+ characters).
+pub fn similarity(a: &str, b: &str) -> f64 {
+    let tokens = |s: &str| -> BTreeSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 3)
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    let (ta, tb) = (tokens(a), tokens(b));
+    if ta.is_empty() && tb.is_empty() {
+        return if a.trim() == b.trim() { 1.0 } else { 0.0 };
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    inter / union
+}
+
+/// Requests in each group of a differential proof, at least: one answer
+/// alone cannot tell a difference from noise.
+pub const DIFF_MIN_GROUP: usize = 2;
+/// Extra time, in ms, every response of the slower group must take.
+pub const DIFF_SLOW_MS: u64 = 1_500;
+/// How far below the groups' own consistency their similarity must be.
+pub const DIFF_MARGIN: f64 = 0.05;
+
+/// How two groups of responses differ: status, content beyond the groups'
+/// own variation, or time. `Err` says why they do not differ enough.
+pub fn difference(a: &[&Exchange], b: &[&Exchange]) -> Result<String, String> {
+    let within = |g: &[&Exchange]| -> f64 {
+        let mut m: f64 = 1.0;
+        for (i, x) in g.iter().enumerate() {
+            for y in &g[i + 1..] {
+                m = m.min(similarity(&x.response_body, &y.response_body));
+            }
+        }
+        m
+    };
+    let consistency = within(a).min(within(b));
+    let mut across: f64 = 0.0;
+    for x in a {
+        for y in b {
+            across = across.max(similarity(&x.response_body, &y.response_body));
+        }
+    }
+    let statuses =
+        |g: &[&Exchange]| -> BTreeSet<u16> { g.iter().filter_map(|e| e.status).collect() };
+    let (sa, sb) = (statuses(a), statuses(b));
+    let span = |g: &[&Exchange]| {
+        let t = g.iter().map(|e| e.elapsed_ms);
+        (t.clone().min().unwrap_or(0), t.max().unwrap_or(0))
+    };
+    let ((fast_a, slow_a), (fast_b, slow_b)) = (span(a), span(b));
+    let mut why = Vec::new();
+    if sa.is_disjoint(&sb) {
+        why.push(format!("status {sa:?} against {sb:?}"));
+    }
+    if across < consistency - DIFF_MARGIN {
+        why.push(format!(
+            "content: at most {across:.2} alike across the groups, at least {consistency:.2} within them"
+        ));
+    }
+    if fast_b >= slow_a + DIFF_SLOW_MS || fast_a >= slow_b + DIFF_SLOW_MS {
+        why.push(format!(
+            "time: {fast_a}-{slow_a} ms against {fast_b}-{slow_b} ms"
+        ));
+    }
+    if why.is_empty() {
+        return Err(format!(
+            "the groups are not answered differently enough (status {sa:?} against {sb:?}, \
+             {across:.2} alike across against {consistency:.2} within, {fast_a}-{slow_a} ms \
+             against {fast_b}-{slow_b} ms)"
+        ));
+    }
+    Ok(why.join("; "))
 }
 
 fn contains_all(ex: &Exchange, quotes: &[String]) -> bool {
@@ -232,20 +312,123 @@ impl Plan {
             proofs,
             control,
             two_identities,
+            baseline: Vec::new(),
         })
     }
 
-    /// Every request to send, in order: the proofs, then the control.
+    /// A proof by difference: the `variant` requests (the ones that show the
+    /// bug) answered alike, the harmless `baseline` requests alike, and the
+    /// two groups differently. For blind and timing bugs, which no quote shows.
+    pub fn differential(
+        ledger: &TrafficLedger,
+        variant: &[String],
+        baseline: &[String],
+    ) -> Result<Self, String> {
+        let get = |ids: &[String], what: &str| -> Result<Vec<Exchange>, String> {
+            let mut seen = BTreeSet::new();
+            let ids: Vec<&String> = ids.iter().filter(|id| seen.insert(id.as_str())).collect();
+            if ids.len() < DIFF_MIN_GROUP {
+                return Err(format!(
+                    "a proof by difference needs at least {DIFF_MIN_GROUP} {what} requests, so a \
+                     one-off answer cannot pass for a difference"
+                ));
+            }
+            ids.into_iter()
+                .map(|id| match ledger.get(id) {
+                    Some(e) if e.status.is_some() => Ok(e),
+                    Some(_) => Err(format!("request {id} got no response")),
+                    None => Err(format!("request {id} does not exist")),
+                })
+                .collect()
+        };
+        let (v, b) = (get(variant, "variant")?, get(baseline, "baseline")?);
+        if v.len() + b.len() > MAX_PROOF_REQUESTS {
+            return Err(format!(
+                "a proof by difference may cite at most {MAX_PROOF_REQUESTS} requests in all"
+            ));
+        }
+        if let Some(e) = v.iter().find(|e| b.iter().any(|x| x.id == e.id)) {
+            return Err(format!("request {} is in both groups", e.id));
+        }
+        let place = |e: &Exchange| {
+            (
+                e.host.clone(),
+                crate::dedup::normalize_endpoint(&e.url).unwrap_or_default(),
+                e.identity.clone(),
+            )
+        };
+        let p0 = place(&v[0]);
+        if v.iter().chain(&b).any(|e| place(e) != p0) {
+            return Err(
+                "the requests of a proof by difference must go to one host and path, as one \
+                 identity"
+                    .into(),
+            );
+        }
+        difference(&v.iter().collect::<Vec<_>>(), &b.iter().collect::<Vec<_>>())?;
+        for ex in v.iter().chain(&b) {
+            if ex.replay.is_none() {
+                return Err(format!("request {} {NOT_REPEATABLE}", ex.id));
+            }
+        }
+        Ok(Self {
+            proofs: v
+                .into_iter()
+                .map(|original| Proof {
+                    original,
+                    quotes: Vec::new(),
+                })
+                .collect(),
+            control: b[0].clone(),
+            two_identities: false,
+            baseline: b,
+        })
+    }
+
+    /// The plan for a finding's citations: a proof by difference when it
+    /// cites baseline requests, otherwise quotes and a control.
+    pub fn for_citations(
+        ledger: &TrafficLedger,
+        request_ids: &[String],
+        quotes: &[String],
+        control: Option<&str>,
+        baseline: &[String],
+        two_identities: bool,
+    ) -> Result<Self, String> {
+        if baseline.is_empty() {
+            return Self::new(ledger, request_ids, quotes, control, two_identities);
+        }
+        if two_identities {
+            return Err(
+                "an access-control finding is shown by quotes in two identities' responses, not \
+                 by difference"
+                    .into(),
+            );
+        }
+        Self::differential(ledger, request_ids, baseline)
+    }
+
+    pub fn is_differential(&self) -> bool {
+        !self.baseline.is_empty()
+    }
+
+    /// Every request to send, in order: the proofs, then the control (or the
+    /// baseline group).
     pub fn requests(&self) -> impl Iterator<Item = &Exchange> {
-        self.proofs
-            .iter()
-            .map(|p| &p.original)
-            .chain([&self.control])
+        let controls: Vec<&Exchange> = if self.is_differential() {
+            self.baseline.iter().collect()
+        } else {
+            vec![&self.control]
+        };
+        self.proofs.iter().map(|p| &p.original).chain(controls)
     }
 
     /// Judges the responses. `repeats` holds, in the order of `requests`, the
     /// recorded repeat, or why it could not be sent.
     pub fn judge(&self, repeats: &[Result<Exchange, String>]) -> Receipt {
+        if self.is_differential() {
+            return self.judge_difference(repeats);
+        }
         assert_eq!(repeats.len(), self.proofs.len() + 1, "one repeat each");
         let (proof_repeats, control_repeat) = repeats.split_at(self.proofs.len());
         let mut checks: Vec<Check> = self
@@ -267,6 +450,73 @@ impl Plan {
         };
         let (verdict, reason) = self.conclude(&checks, &control);
         checks.push(control);
+        Receipt {
+            verdict,
+            reason,
+            checks,
+            by: None,
+            at: Utc::now(),
+        }
+    }
+
+    /// A proof by difference sent again: the same difference reproduces it;
+    /// usable answers that no longer differ mean fixed.
+    fn judge_difference(&self, repeats: &[Result<Exchange, String>]) -> Receipt {
+        let originals: Vec<&Exchange> = self.requests().collect();
+        assert_eq!(repeats.len(), originals.len(), "one repeat each");
+        let n = self.proofs.len();
+        let mut checks: Vec<Check> = originals
+            .iter()
+            .zip(repeats)
+            .enumerate()
+            .map(|(k, (o, r))| {
+                let role = if k < n { Role::Proof } else { Role::Control };
+                let judged = r.as_ref().map_err(String::clone).map(|r| {
+                    match unusable(r, o.status) {
+                        Some(why) => (Outcome::Unclear, why),
+                        // A baseline that changed (a block page, a logout) is
+                        // no comparison, so nothing reads as fixed through it.
+                        None if role == Role::Control && r.status != o.status => (
+                            Outcome::Unclear,
+                            format!(
+                                "answered {}, and {} when it was recorded",
+                                code(r.status),
+                                code(o.status)
+                            ),
+                        ),
+                        None if role == Role::Proof => (Outcome::Shown, "answered".into()),
+                        None => (Outcome::Absent, "answered".into()),
+                    }
+                });
+                check(role, o, r, judged)
+            })
+            .collect();
+        let (verdict, reason) =
+            if let Some(c) = checks.iter().find(|c| c.outcome == Outcome::Unclear) {
+                (
+                    Verdict::Inconclusive,
+                    format!("request {} could not be checked: {}", c.request, c.note),
+                )
+            } else {
+                let got: Vec<&Exchange> = repeats.iter().filter_map(|r| r.as_ref().ok()).collect();
+                let (v, b) = got.split_at(n);
+                match difference(v, b) {
+                    Ok(how) => (
+                        Verdict::Reproduced,
+                        format!("sent again, the two groups still differ: {how}"),
+                    ),
+                    Err(why) => {
+                        for c in checks.iter_mut().take(n) {
+                            c.outcome = Outcome::Absent;
+                            c.note = "answered like the baseline".into();
+                        }
+                        (
+                            Verdict::Fixed,
+                            format!("sent again, the variant requests no longer stand out: {why}"),
+                        )
+                    }
+                }
+            };
         Receipt {
             verdict,
             reason,
@@ -682,5 +932,143 @@ mod tests {
         );
         assert_eq!(v, Verdict::Inconclusive);
         assert!(why.contains("only part"), "{why}");
+    }
+
+    const ITEM: &str = "Blue mug ceramic holds 350 ml dishwasher safe ships tomorrow";
+    const NONE: &str = "No products match your search try another word";
+
+    fn timed(url: &str, status: u16, body: &str, ms: u64) -> Exchange {
+        Exchange {
+            elapsed_ms: ms,
+            ..ex(url, status, body, None)
+        }
+    }
+
+    fn ids(l: &TrafficLedger, v: Vec<Exchange>) -> Vec<String> {
+        v.into_iter().map(|e| l.record(e)).collect()
+    }
+
+    const TRUE1: &str = "https://a.example.com/item?id=1%20and%201=1";
+    const TRUE2: &str = "https://a.example.com/item?id=1%20and%202=2";
+    const FALSE1: &str = "https://a.example.com/item?id=1%20and%201=2";
+    const FALSE2: &str = "https://a.example.com/item?id=1%20and%202=3";
+
+    /// Boolean blind: true conditions show the item, false ones do not.
+    fn blind(l: &TrafficLedger) -> (Vec<String>, Vec<String>) {
+        let v = ids(
+            l,
+            vec![timed(TRUE1, 200, ITEM, 40), timed(TRUE2, 200, ITEM, 50)],
+        );
+        let b = ids(
+            l,
+            vec![timed(FALSE1, 200, NONE, 45), timed(FALSE2, 200, NONE, 42)],
+        );
+        (v, b)
+    }
+
+    #[test]
+    fn a_difference_is_a_proof_only_when_it_is_consistent_and_large() {
+        let l = TrafficLedger::new();
+        let (v, b) = blind(&l);
+        let p = Plan::differential(&l, &v, &b).unwrap();
+        assert!(p.is_differential());
+        assert_eq!(p.requests().count(), 4);
+        assert!(
+            difference(
+                &p.proofs.iter().map(|p| &p.original).collect::<Vec<_>>(),
+                &p.baseline.iter().collect::<Vec<_>>()
+            )
+            .unwrap()
+            .starts_with("content")
+        );
+
+        let refused = |v: &[String], b: &[String], why: &str| {
+            let e = Plan::differential(&l, v, b).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        };
+        // One answer each could be noise.
+        refused(&v[..1], &b, "at least 2 variant");
+        refused(&v, &[b[0].clone(), b[0].clone()], "at least 2 baseline");
+        // Answered alike.
+        let alike = ids(
+            &l,
+            vec![timed(FALSE1, 200, ITEM, 40), timed(FALSE2, 200, ITEM, 41)],
+        );
+        refused(&v, &alike, "not answered differently enough");
+        // Another endpoint is no comparison.
+        let elsewhere = ids(
+            &l,
+            vec![
+                timed("https://a.example.com/search?q=1", 200, NONE, 1),
+                timed("https://a.example.com/search?q=2", 200, NONE, 1),
+            ],
+        );
+        refused(&v, &elsewhere, "one host and path");
+        // A request in both groups.
+        refused(&v, &[v[0].clone(), b[0].clone()], "in both groups");
+        // Time and status count as differences too.
+        let slow = ids(
+            &l,
+            vec![
+                timed(TRUE1, 200, NONE, 5_100),
+                timed(TRUE2, 200, NONE, 5_050),
+            ],
+        );
+        assert!(Plan::differential(&l, &slow, &b).is_ok());
+        let errors = ids(
+            &l,
+            vec![timed(TRUE1, 500, NONE, 40), timed(TRUE2, 500, NONE, 40)],
+        );
+        assert!(Plan::differential(&l, &errors, &b).is_ok());
+        // Quotes and a control are not needed, and access control is refused.
+        assert!(
+            Plan::for_citations(&l, &v, &[], None, &b, false)
+                .unwrap()
+                .is_differential()
+        );
+        assert!(
+            Plan::for_citations(&l, &v, &[], None, &b, true)
+                .unwrap_err()
+                .contains("not by difference")
+        );
+    }
+
+    #[test]
+    fn a_difference_sent_again_is_reproduced_fixed_or_unclear() {
+        let l = TrafficLedger::new();
+        let (v, b) = blind(&l);
+        let p = Plan::differential(&l, &v, &b).unwrap();
+        let send = |bodies: [(u16, &str); 4]| {
+            let urls = [TRUE1, TRUE2, FALSE1, FALSE2];
+            let repeats: Vec<Result<Exchange, String>> = urls
+                .iter()
+                .zip(bodies)
+                .map(|(u, (s, body))| Ok(timed(u, s, body, 40)))
+                .collect();
+            p.judge(&repeats)
+        };
+        let r = send([(200, ITEM), (200, ITEM), (200, NONE), (200, NONE)]);
+        assert_eq!(r.verdict, Verdict::Reproduced, "{}", r.reason);
+        assert_eq!(r.checks.len(), 4);
+        assert_eq!(r.checks[2].role, Role::Control);
+
+        let r = send([(200, NONE), (200, NONE), (200, NONE), (200, NONE)]);
+        assert_eq!(r.verdict, Verdict::Fixed, "{}", r.reason);
+        assert!(r.checks[..2].iter().all(|c| c.outcome == Outcome::Absent));
+
+        // A block page for everything is not a fix: the baseline changed.
+        let r = send([
+            (403, "blocked"),
+            (403, "blocked"),
+            (403, "blocked"),
+            (403, "blocked"),
+        ]);
+        assert_eq!(r.verdict, Verdict::Inconclusive, "{}", r.reason);
+        // Neither is a server that is down.
+        let r = send([(200, ITEM), (503, "down"), (200, NONE), (200, NONE)]);
+        assert_eq!(r.verdict, Verdict::Inconclusive, "{}", r.reason);
+        let mut repeats: Vec<Result<Exchange, String>> = vec![Ok(timed(TRUE1, 200, ITEM, 1)); 3];
+        repeats.push(Err("timed out".into()));
+        assert_eq!(p.judge(&repeats).verdict, Verdict::Inconclusive);
     }
 }

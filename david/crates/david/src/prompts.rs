@@ -120,6 +120,12 @@ control stays normal; otherwise it is reported as unverified, with the reason. I
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
 or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
 cannot be confirmed this way: record it anyway and explain it.
+- A bug no quote shows (boolean-blind or time-based injection) is proved by difference \
+instead: cite as request_ids at least two requests that show it (blind_diff's true or slow \
+payloads) and as baseline_request_ids at least two harmless requests to the same endpoint, all \
+as the same account; quotes may be empty. It is confirmed only if each group answers \
+consistently and the two differently, in status, content or time, both as recorded and when \
+code sends them all again.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.

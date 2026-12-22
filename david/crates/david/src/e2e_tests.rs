@@ -4776,3 +4776,93 @@ async fn endpoints_seen_but_untested_hold_the_conclusion() {
     assert!(proved.contains("Left untested on purpose (admin is a static page)"));
     assert!(proved.contains("/admin"));
 }
+
+// ---------- proofs by difference ----------
+
+/// A boolean-blind injection shows no quote: it is cited as true and false
+/// groups, and code confirms it by sending both groups again.
+#[tokio::test]
+async fn a_blind_injection_is_confirmed_by_difference() {
+    let (target, seen) = serve(|path| {
+        let body = if path.contains("1=1") || path.contains("2=2") {
+            "Blue mug ceramic holds 350 ml dishwasher safe ships tomorrow"
+        } else {
+            "No products match your search try another word"
+        };
+        (200, "text/html", body.to_string())
+    })
+    .await;
+    let get = |id: &str, q: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": format!("{target}/item?id=1%20and%20{q}") }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "blind SQLi in id", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "waiting")),
+            reply(tool_use(
+                "p3",
+                "prove_goal",
+                json!({ "summary": "blind SQL injection" }),
+            )),
+        ],
+        vec![
+            get("w1", "1=1"),
+            get("w2", "2=2"),
+            get("w3", "1=2"),
+            get("w4", "2=3"),
+            reply(tool_use(
+                "w5",
+                "record_finding",
+                json!({
+                    "title": "Boolean-blind SQL injection in id", "severity": "high",
+                    "vuln_type": "sqli", "host": "127.0.0.1",
+                    "description": "true and false conditions change the page",
+                    "reproduction": "compare id=1 and 1=1 with id=1 and 1=2",
+                    "request_ids": ["r1", "r2"], "quotes": [],
+                    "baseline_request_ids": ["r3", "r4"]
+                }),
+            )),
+            reply(tool_use(
+                "w6",
+                "finish_intent",
+                json!({ "summary": "proved", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let f = run.findings.lock().unwrap().clone();
+    assert_eq!(f.len(), 1);
+    assert_eq!(
+        f[0].verification,
+        Verification::Verified,
+        "{:?}",
+        f[0].verification
+    );
+    assert_eq!(f[0].baseline_ids, vec!["r3", "r4"]);
+    let receipt = f[0].proof.clone().unwrap();
+    assert!(
+        receipt.reason.contains("still differ"),
+        "{}",
+        receipt.reason
+    );
+    assert_eq!(receipt.checks.len(), 4);
+    // Four requests by the worker, four sent again by code.
+    assert_eq!(seen.lock().unwrap().len(), 8);
+    let tool_result = requests_of(&mock, "You are a worker")
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(tool_result.contains("CONFIRMED"), "{tool_result}");
+}

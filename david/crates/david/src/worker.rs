@@ -1832,11 +1832,12 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::new(
+    let plan = david_core::Plan::for_citations(
         &run.ledger,
         &i.request_ids,
         &i.quotes,
         i.control_request_id.as_deref(),
+        &i.baseline_request_ids,
         david_core::dedup::is_access_control(&i.vuln_type),
     )?;
     // A repeat that changes data needs the same leave as the first time.
@@ -2017,6 +2018,7 @@ async fn record_finding(
         request_ids: i.request_ids,
         quotes: i.quotes,
         control_id: i.control_request_id,
+        baseline_ids: i.baseline_request_ids,
         verification: verification.clone(),
         proof,
         retests: Vec::new(),

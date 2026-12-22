@@ -79,6 +79,9 @@ pub struct Finding {
     /// A harmless version of the request, whose response does not show it.
     #[serde(default)]
     pub control_id: Option<String>,
+    /// A proof by difference: the harmless requests `request_ids` differ from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline_ids: Vec<String>,
     pub verification: Verification,
     /// The check that confirmed it, or the last one that failed to.
     #[serde(default)]

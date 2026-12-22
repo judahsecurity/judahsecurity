@@ -137,11 +137,12 @@ async fn check(
     approver: &Approver,
     identities: &Identities,
 ) -> Receipt {
-    let plan = match Plan::new(
+    let plan = match Plan::for_citations(
         recorded,
         &f.request_ids,
         &f.quotes,
         f.control_id.as_deref(),
+        &f.baseline_ids,
         david_core::dedup::is_access_control(&f.vuln_type),
     ) {
         Ok(p) => p,

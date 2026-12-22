@@ -515,6 +515,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         request_ids: vec![],
         quotes: vec![],
         control_id: None,
+        baseline_ids: Vec::new(),
         verification: Verification::Verified,
         proof: None,
         retests: Vec::new(),
