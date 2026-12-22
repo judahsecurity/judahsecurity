@@ -894,6 +894,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "read_source_file": self.read_source_file,
             "grep_source": self.grep_source,
             "list_source_routes": self.list_source_routes,
+            "load_skill": self.load_skill,
             "read_evidence": self.read_evidence,
             "search_evidence": self.search_evidence,
             "run_assessment_workflow": self.run_assessment_workflow,
@@ -3749,11 +3750,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
             from app.services.agent import bot_checkpoint
 
+            from app.services.agent import target_health
+
+            paused = target_health.before_call(self, tool_name, tool_args)
             with bot_checkpoint.collect() as checkpoints:
-                async with mutation_lease(self, tool_name, tool_args) as lease_refusal:
-                    result = (lease_refusal if lease_refusal is not None
-                              else await self._execute_impl(tool_name, tool_args))
+                if paused is not None:
+                    result = paused
+                else:
+                    async with mutation_lease(self, tool_name, tool_args) as lease_refusal:
+                        if lease_refusal is not None:
+                            result = lease_refusal
+                        else:
+                            result = await self._execute_impl(tool_name, tool_args)
             result = bot_checkpoint.annotate(result, checkpoints)
+            result = target_health.after_call(self, tool_name, tool_args, result)
             from app.services.agent.evidence_store import evidence_store
             if tool_name not in ("read_evidence", "search_evidence"):
                 artifact_id = evidence_store(self).record("tool_output", result, success=result.get("success", False))
@@ -4046,6 +4056,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         if guard.blocked:
             logger.warning("Tool guard blocked %s (rule=%s)", tool_name, guard.rule)
             return guard.to_result(tool_name)
+
+        # Rules of Engagement exclusions (scope_out) apply to agent calls too.
+        from app.services.agent import roe_exclusions
+
+        _uid, _org = get_tenant_context()
+        roe_hit = roe_exclusions.excluded(self, _org, tool_args)
+        if roe_hit:
+            logger.warning("RoE exclusion blocked %s (%s)", tool_name, roe_hit[1])
+            return roe_exclusions.refusal(tool_name, roe_hit)
 
         # Custom roles can withhold active testing from a user's agent runs.
         denied = self._active_testing_denied(tool_name)
@@ -14233,6 +14252,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         except (source_leads.SourceAccessError, OSError, ValueError) as exc:
             out = {"error": str(exc)}
         return json.dumps(out, indent=2)[:_tool_output_max_chars()]
+
+    async def load_skill(self, name: str = "", reference: str = "") -> str:
+        """Load a methodology skill pack by name (the tool index lists them).
+
+        Returns the pack's guidance and the names of its references; pass
+        reference=<name> to read one reference in full."""
+        from app.services.agent.skill_md import list_skill_packs, load_skill_md
+
+        packs = list_skill_packs()
+        name = str(name or "").strip().lower()
+        if name not in packs:
+            return json.dumps({"error": "unknown skill pack", "available": packs})
+        pack = load_skill_md(name) or {}
+        refs = pack.get("references") or {}
+        if reference:
+            text = refs.get(str(reference).strip())
+            if text is None:
+                return json.dumps({"error": "unknown reference", "references": sorted(refs)})
+            return json.dumps({"skill": name, "reference": reference, "text": text}, indent=2)
+        return json.dumps({"skill": name, "description": pack.get("description") or "",
+                           "guidance": str(pack.get("body") or "")[:12000],
+                           "references": sorted(refs)}, indent=2)[:_tool_output_max_chars()]
 
     async def list_source_routes(self, limit: int = 100, queue_hypotheses: bool = True) -> str:
         """Every route this run's source checkout declares, unguarded ones first.

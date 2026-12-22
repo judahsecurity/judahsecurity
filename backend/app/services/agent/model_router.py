@@ -804,12 +804,45 @@ def forced_tool_choice_rejected(llm) -> bool:
     return bool(_NO_FORCED_TOOL_CHOICE.search(model))
 
 
+CACHE_KEY_KWARG = "prowl_prompt_cache_key"
+
+
+def is_official_openai(llm: Any) -> bool:
+    """ChatOpenAI talking to api.openai.com (not a compatible gateway)."""
+    if type(llm).__name__ != "ChatOpenAI":
+        return False
+    base = str(getattr(llm, "openai_api_base", None) or "")
+    return not base or "api.openai.com" in base
+
+
+def prompt_cache_kwargs(llm: Any, key: str) -> dict:
+    """Call kwargs that route repeated prompts to the same OpenAI cache shard
+    (``prompt_cache_key``; ARTEX llmpolicy session affinity). Anthropic caches
+    by explicit breakpoints instead (prompt_cache.py); other providers get
+    nothing, so a strict gateway never sees an unknown field."""
+    if not key:
+        return {}
+    if isinstance(llm, ResilientFallbackChatModel):
+        return {CACHE_KEY_KWARG: key}
+    if is_official_openai(llm):
+        extra = dict(getattr(llm, "extra_body", None) or {})
+        extra["prompt_cache_key"] = key[:64]
+        return {"extra_body": extra}
+    return {}
+
+
 def per_model_kwargs(llm, kwargs: dict) -> dict:
-    """Expand a ``decision_tool`` request into this model's tool-call kwargs.
+    """Expand a ``decision_tool`` request into this model's tool-call kwargs,
+    and a prompt-cache key into what this member accepts.
 
     A model that cannot bind tools gets none and answers in text, which the
     planner still parses.
     """
+    if CACHE_KEY_KWARG in kwargs:
+        kwargs = dict(kwargs)
+        key = kwargs.pop(CACHE_KEY_KWARG)
+        kwargs.update(prompt_cache_kwargs(llm, key) if not isinstance(
+            llm, ResilientFallbackChatModel) else {})
     if DECISION_TOOL_KWARG not in kwargs:
         return kwargs
     out = dict(kwargs)

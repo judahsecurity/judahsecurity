@@ -863,6 +863,45 @@ async def agent_run_outcome(
     return await asyncio.to_thread(outcome, org_id, session_id)
 
 
+class SideQuestionRequest(BaseModel):
+    question: str
+
+
+@router.post("/sessions/{session_id}/ask")
+async def ask_side_question(
+    session_id: str,
+    request: SideQuestionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Answer a question about the run from its saved state, without touching
+    the agent's transcript, tools or plan (side_questions.py)."""
+    org_id = _require_session_org(db, current_user, session_id)
+    from app.services.agent import side_questions
+    from app.services.agent.model_router import LLMTask, get_llm_for_task
+    from app.services.agent.run_outcome import raw_snapshot
+
+    snapshot = await asyncio.to_thread(raw_snapshot, org_id, session_id)
+    llm = get_llm_for_task(db, org_id, LLMTask.RECON, temperature=0, max_tokens=800,
+                           timeout=60, max_retries=1)
+    result = await side_questions.ask(llm, session_id, request.question, snapshot)
+    if not result.get("ok"):
+        raise HTTPException(status_code=422, detail=result.get("error") or "no answer")
+    return result
+
+
+@router.get("/sessions/{session_id}/ask")
+async def side_question_history(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_session_org(db, current_user, session_id)
+    from app.services.agent import side_questions
+
+    return {"session_id": session_id, "history": side_questions.history(session_id)}
+
+
 @router.get("/skill-gaps")
 async def agent_skill_gaps(
     limit: int = 50,

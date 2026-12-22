@@ -261,6 +261,10 @@ class Settings(BaseSettings):
     # One state-changing test per host at a time across all specialists
     # (host_lease.py); a second writer waits up to 20 s, then is refused.
     AGENT_HOST_MUTATION_LEASE: bool = True
+    # Opt-in: write every model request/response (redacted, gzip JSON) under
+    # AGENT_LLM_RECORD_DIR/<session>/ for debugging and evals (llm_recorder.py).
+    AGENT_LLM_RECORD: bool = False
+    AGENT_LLM_RECORD_DIR: str = ""
     # Timeout for attaching an external MCP server (Burp/Caido).
     AGENT_MCP_CONNECT_TIMEOUT_SECONDS: float = 8.0
     # External MCP isolation (mcp_client.py): concurrency limits, the bounded
@@ -423,7 +427,7 @@ class Settings(BaseSettings):
     # lists leads the trace shows but that were never submitted, and saves them
     # as pending, evidence-free candidates for the next run's verifier
     # (services/agent/settlement.py). Never publishes anything.
-    AGENT_SETTLEMENT_BACKFILL: bool = False
+    AGENT_SETTLEMENT_BACKFILL: bool = True
     AGENT_SETTLEMENT_TIMEOUT_SECONDS: int = 45
     # End a turn after this many planning steps in a row start no tool, instead
     # of letting the model re-plan until the iteration budget runs out. 0 = off.

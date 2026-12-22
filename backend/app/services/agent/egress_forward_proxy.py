@@ -210,8 +210,18 @@ class ForwardProxy:
         exact = bare in scope
         for address in addresses:
             ip = ipaddress.ip_address(address.split("%", 1)[0])
-            special = (str(ip) in _METADATA_ADDRESSES or ip.is_loopback or ip.is_link_local
-                       or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
+            # Unwrap IPv4-mapped / NAT64 / 6to4 so ::ffff:169.254.169.254 or
+            # 64:ff9b::7f00:1 cannot reach metadata or loopback.
+            inner = ip.ipv4_mapped if ip.version == 6 else None
+            if ip.version == 6 and inner is None:
+                if ip in ipaddress.ip_network("64:ff9b::/96"):
+                    inner = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+                elif ip.sixtofour is not None:
+                    inner = ip.sixtofour
+            special = any(
+                str(x) in _METADATA_ADDRESSES or x.is_loopback or x.is_link_local
+                or x.is_unspecified or x.is_multicast or x.is_reserved
+                for x in (ip, inner) if x is not None)
             if special and not exact:
                 raise _Refused(403, f"{bare} resolves to a special-use address ({ip}); "
                                     "only an exact scope entry admits it")

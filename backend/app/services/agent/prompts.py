@@ -309,8 +309,23 @@ Do NOT write generic security advice, compliance recommendations, or template co
 """
 
 
+def _skill_pack_names() -> str:
+    try:
+        from app.services.agent.skill_md import list_skill_packs
+
+        return ", ".join(list_skill_packs()) or "none installed"
+    except Exception:
+        return "see load_skill"
+
+
 def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type: str = "stateless") -> str:
     """Get available tools description for a phase."""
+    return _get_phase_tools(phase, post_expl_enabled, post_expl_type).replace(
+        "__SKILL_PACKS__", _skill_pack_names())
+
+
+def _get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type: str = "stateless") -> str:
+    """Tool docs for a phase (skill pack names filled in by get_phase_tools)."""
     
     informational_tools = """
 ### Informational Phase Tools
@@ -450,6 +465,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **scan_source_leads**: Source-aware runs only. Scans the run's source checkout (optional paths) and turns each static-analysis hit into an open hypothesis for the live specialist that can prove it, with file:line and the HTTP route that reaches the sink. Leads are not findings; prove them on the live target.
 - **read_source_file**: Source-aware runs only. Args: path (relative to the checkout), start_line, lines. Read the handler, guard or sink behind a lead before testing it live.
 - **grep_source**: Source-aware runs only. Args: pattern (regex), max_results. Find handlers, route declarations, authorization checks or sinks in the checkout.
+- **load_skill**: Load a methodology skill pack mid-run. Args: **name** (one of: __SKILL_PACKS__), reference (optional: one of the pack's references, read in full). Free, read-only.
 - **list_source_routes**: Source-aware runs only. Args: limit, queue_hypotheses (default true). Lists every declared route with method, file:line and an auth hint (auth/public/unknown), unguarded routes first, and queues up to 10 unguarded parameterised or state-changing routes as api_authz hypotheses.
 - **record_verify_verdict**: Verifier-only. Args: candidate_id, verdict, evidence, evidence_ids, proof, severity, severity_rationale. Requires fresh execution records from this verifier and a supported proof rule. When the mission hides the finder's severity, confirmed also needs your own severity from the impact you reproduced.
 - **run_assessment_workflow**: Run captured request steps with explicit identities, JSON field extraction, {{variable}} references, expected statuses, cleanup steps, and resumable workflow_id. Does not itself confirm findings.
@@ -784,6 +800,7 @@ TOOL_PHASE_MAP = {
     "read_source_file": ["informational", "exploitation", "post_exploitation"],
     "grep_source": ["informational", "exploitation", "post_exploitation"],
     "list_source_routes": ["informational", "exploitation", "post_exploitation"],
+    "load_skill": ["informational", "exploitation", "post_exploitation"],
     "record_surface_coverage": ["informational", "exploitation", "post_exploitation"],
     "get_coverage": ["informational", "exploitation", "post_exploitation"],
     

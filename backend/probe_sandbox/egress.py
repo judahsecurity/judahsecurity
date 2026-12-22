@@ -157,7 +157,28 @@ def tcp_allowed(policy: dict | None, port: int) -> tuple[bool, str]:
     return False, "raw TCP is unavailable under the operator method policy"
 
 
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _embedded_v4(ip):
+    """The IPv4 address inside IPv4-mapped, NAT64 (64:ff9b::/96) or 6to4 forms."""
+    if ip.version != 6:
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in ipaddress.ip_network("64:ff9b::/96"):
+        return ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    return None
+
+
 def _public(ip) -> bool:
+    inner = _embedded_v4(ip)
+    if inner is not None and not _public(inner):
+        return False
+    if ip.version == 4 and ip in _CGNAT:  # carrier-grade NAT: provider-internal
+        return False
     return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
                 or ip.is_reserved or ip.is_unspecified)
 

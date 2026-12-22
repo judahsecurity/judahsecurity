@@ -221,7 +221,14 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
     except Exception:
         logger.debug("context telemetry skipped", exc_info=True)
     try:
-        call = llm.ainvoke(messages)
+        from app.services.agent.model_router import prompt_cache_kwargs
+
+        try:
+            cache_kwargs = prompt_cache_kwargs(llm, f"{session_for_telemetry or 'run'}:{kind}")
+        except Exception:
+            cache_kwargs = {}
+        call_started = time.monotonic()
+        call = llm.ainvoke(messages, **cache_kwargs)
         response = await asyncio.wait_for(call, timeout=timeout) if timeout else await call
     except asyncio.CancelledError:
         append_action(run_id, action_id, "interrupted", kind, target=target,
@@ -230,6 +237,11 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
     except Exception as exc:
         await append_action_async(run_id, action_id, "failed", kind, target=target,
                       phase=phase, detail=type(exc).__name__)
+        from app.services.agent import llm_recorder
+
+        if llm_recorder.enabled():
+            await asyncio.to_thread(llm_recorder.record, session_for_telemetry, kind,
+                                    type(llm).__name__, messages, None, f"{type(exc).__name__}: {exc}")
         if context_telemetry.is_context_overflow(exc) and session_for_telemetry:
             # The next planning turn compacts the trace instead of overflowing again.
             from app.services.agent.run_control import request_compact
@@ -238,6 +250,13 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
             logger.warning("model context overflow on %s; next turn compacts", kind)
         raise
     await append_action_async(run_id, action_id, "completed", kind, target=target, phase=phase)
+    from app.services.agent import llm_recorder
+
+    if llm_recorder.enabled():
+        from app.services.agent.model_router import resolved_model_label
+
+        await asyncio.to_thread(llm_recorder.record, session_for_telemetry, kind,
+                                resolved_model_label(llm), messages, response, "", call_started)
     # Inside a hunt, count this call against the hunt's spend limit.
     from app.services.agent.live_hunt import record_llm_spend
 
@@ -703,6 +722,25 @@ class AgentOrchestrator:
         if deadline is None:
             return None
         return deadline - time.monotonic()
+
+    def _run_clock_line(self, state: AgentState) -> str:
+        """'Run clock: 34 min left; $4.10 of $20.00 spent; iteration 12/100' or ""."""
+        parts = []
+        remaining = self._turn_time_remaining()
+        if remaining is not None:
+            parts.append(f"{max(0, int(remaining // 60))} min left" if remaining >= 60
+                         else f"{max(0, int(remaining))} s left")
+        try:
+            spent = float((state.get("token_usage") or {}).get("cost_usd") or 0.0)
+            cap = float(getattr(settings, "AGENT_PRICE_LIMIT_USD", 0) or 0)
+            if cap > 0:
+                parts.append(f"${spent:.2f} of ${cap:.2f} spent")
+        except (TypeError, ValueError):
+            pass
+        iteration, maximum = state.get("current_iteration"), state.get("max_iterations")
+        if iteration and maximum:
+            parts.append(f"iteration {iteration}/{maximum}")
+        return ("Run clock: " + "; ".join(parts)) if parts else ""
 
     def _turn_budget_exceeded(self) -> bool:
         """True once the turn wall-clock budget has been spent."""
@@ -2146,6 +2184,11 @@ class AgentOrchestrator:
                 pending_output = _pending_output_step(merged_trace)
             execution_trace_formatted = format_execution_trace(merged_trace)
             todo_list_formatted = format_todo_list(state.get("todo_list") or [])
+            clock = self._run_clock_line(state)
+            if clock:
+                # The planner sees how much time and spend is left, so it can
+                # finish the most valuable work first (ARTEX taskclock.go).
+                todo_list_formatted = f"{todo_list_formatted}\n{clock}" if todo_list_formatted else clock
             target_info_formatted = json_dumps_safe(state.get("target_info") or {}, indent=2)
             qa_history_formatted = format_qa_history(state.get("qa_history") or [])
             objective_history_formatted = format_objective_history(state.get("objective_history") or [])
