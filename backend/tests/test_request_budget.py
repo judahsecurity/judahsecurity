@@ -148,7 +148,8 @@ async def test_no_budget_means_no_counting_hooks():
     # Nothing counts requests without a budget; writes are still recorded.
     assert "request" not in hooks
     assert [hook.__name__ for hook in hooks.get("response", [])] == ["_record_write_response",
-                                                                     "_guard_redirect_scope"]
+                                                                     "_guard_redirect_scope",
+                                                                     "_note_bot_checkpoint"]
 
 
 def test_urllib_requests_are_counted(budget):

@@ -3632,7 +3632,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         await append_action_async(run_id, action_id, "started", tool_name, target=target,
                       fingerprint=fingerprint)
         try:
-            result = await self._execute_impl(tool_name, tool_args)
+            # One state-changing test per host at a time across specialists.
+            from app.services.agent.host_lease import mutation_lease
+
+            from app.services.agent import bot_checkpoint
+
+            with bot_checkpoint.collect() as checkpoints:
+                async with mutation_lease(self, tool_name, tool_args) as lease_refusal:
+                    result = (lease_refusal if lease_refusal is not None
+                              else await self._execute_impl(tool_name, tool_args))
+            result = bot_checkpoint.annotate(result, checkpoints)
             from app.services.agent.evidence_store import evidence_store
             if tool_name not in ("read_evidence", "search_evidence"):
                 artifact_id = evidence_store(self).record("tool_output", result, success=result.get("success", False))

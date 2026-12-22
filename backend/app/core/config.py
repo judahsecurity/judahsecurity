@@ -258,6 +258,9 @@ class Settings(BaseSettings):
     # Context window of the local Ollama fallback, so a request too large for
     # it goes to another provider instead (model_router._eligible).
     AGENT_OLLAMA_CONTEXT_TOKENS: int = 8192
+    # One state-changing test per host at a time across all specialists
+    # (host_lease.py); a second writer waits up to 20 s, then is refused.
+    AGENT_HOST_MUTATION_LEASE: bool = True
     # Timeout for attaching an external MCP server (Burp/Caido).
     AGENT_MCP_CONNECT_TIMEOUT_SECONDS: float = 8.0
     # External MCP isolation (mcp_client.py): concurrency limits, the bounded

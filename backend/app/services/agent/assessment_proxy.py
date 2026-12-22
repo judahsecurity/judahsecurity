@@ -135,6 +135,31 @@ def _session_scope_hosts() -> set:
     return hosts
 
 
+async def _note_bot_checkpoint(response) -> None:
+    """httpx response hook: record a JS bot challenge for the running tool call."""
+    if response.status_code not in (200, 202, 403, 405, 429, 503):
+        return
+    from app.services.agent import bot_checkpoint
+
+    if not bot_checkpoint.collecting():
+        return  # only inside a tool call, which reports what was seen
+    headers = response.headers
+    body = ""
+    try:
+        length = int(headers.get("content-length") or 0)
+    except ValueError:
+        length = 0
+    if length > 2_000_000:
+        body = ""  # never buffer a large download just to look for a challenge page
+    elif response.status_code != 200 or "text/html" in headers.get("content-type", ""):
+        try:
+            await response.aread()
+            body = response.text[:bot_checkpoint.BODY_SCAN]
+        except Exception:
+            body = ""
+    bot_checkpoint.note_response(str(response.request.url), response.status_code, headers, body)
+
+
 async def _guard_redirect_scope(response) -> None:
     """httpx response hook: never follow a redirect off the session scope.
 
@@ -217,6 +242,7 @@ def assessment_httpx_options(*, governed: bool = True, verify_target: bool = Tru
     # (no body here; the agent's own exchanges record theirs with it).
     hooks.setdefault("response", []).append(_record_write_response)
     hooks["response"].append(_guard_redirect_scope)
+    hooks["response"].append(_note_bot_checkpoint)
     if hooks:
         options["event_hooks"] = hooks
 
