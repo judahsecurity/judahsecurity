@@ -19,7 +19,10 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum NoiseProfile {
     /// About one request a second per host, one at a time.
     Quiet,
@@ -232,6 +235,17 @@ impl Governor {
     /// Counts `extra` requests sent under one ticket (a race burst).
     pub fn note_burst(&self, host: &str, extra: u64) {
         self.with_host(host, |st| st.sent += extra);
+    }
+
+    /// Carries over what an earlier part of the run already sent to `host`.
+    /// Backoff is not carried over: a throttling host says so again.
+    pub fn restore(&self, host: &str, status: Option<u16>) {
+        self.with_host(host, |st| {
+            st.sent += 1;
+            if matches!(status, Some(429 | 503)) {
+                st.throttled += 1;
+            }
+        });
     }
 
     /// Statistics for every host contacted, sorted by host.

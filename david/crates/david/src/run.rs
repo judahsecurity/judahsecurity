@@ -14,7 +14,10 @@ use crate::llm::Llm;
 use crate::net::Net;
 
 /// What a worker may do with requests that can change state on the target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum WritePolicy {
     /// Only GET, HEAD and OPTIONS.
     Deny,
@@ -146,6 +149,8 @@ pub struct Run {
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
+    /// Saves the run's progress so it can be resumed; `None` in unit tests.
+    pub checkpoint: Option<crate::checkpoint::Checkpoint>,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
 }

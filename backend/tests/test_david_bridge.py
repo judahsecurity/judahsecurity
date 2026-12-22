@@ -336,3 +336,168 @@ async def test_websocket_refuses_david_without_target_or_config(monkeypatch):
         FakeSocket([{"type": "init", "token": "t"}, {**query, "target": "a.com"}]), str(uuid4())
     )
     assert any(m.get("message") == "David is not configured on this server" for m in messages)
+
+
+# ---------- resuming ----------
+
+
+@pytest.fixture
+def david_service(monkeypatch):
+    """A stand-in David service: ``status`` is what GET answers, ``resume`` the
+    status code of a resume. Records the resume requests."""
+    svc = SimpleNamespace(status={}, resume=202, resumes=[])
+
+    def handler(request: httpx.Request):
+        assert request.headers["authorization"] == "Bearer svc-token-0123456789-abcdef"
+        if request.method == "GET":
+            if svc.status is None:
+                raise httpx.ConnectError("down")
+            return httpx.Response(200 if svc.status else 404, json=svc.status)
+        assert request.url.path.endswith("/resume")
+        svc.resumes.append(json.loads(request.content))
+        return httpx.Response(svc.resume, json={"error": "the run is still in progress"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        david_bridge.httpx, "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(david_bridge, "STATUS_POLL_S", 0.02)
+    return svc
+
+
+async def _nothing(_sid, _msg):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_wait_resumes_a_run_that_davids_restart_cut_off(david_service):
+    run = _register(session_id="r1")
+    david_service.status = None  # restarting: not reachable yet
+    waiting = asyncio.create_task(david_bridge.wait("r1", timeout_s=10))
+    await asyncio.sleep(0.1)
+    assert not waiting.done() and not david_service.resumes
+
+    david_service.status = {"status": "interrupted", "resumable": True, "done": None}
+    while not david_service.resumes:
+        await asyncio.sleep(0.005)
+    david_service.status = {"status": "running"}
+    assert david_service.resumes[0]["callback_token"] == run.token
+    await david_bridge.handle_events("r1", run.token, [{"type": "done", "answer": "A"}], _nothing)
+    assert (await waiting)["answer"] == "A"
+    assert not david_bridge.is_active("r1")
+
+
+@pytest.mark.asyncio
+async def test_wait_gives_up_on_a_run_that_keeps_being_cut_off(david_service):
+    _register(session_id="r2")
+    david_service.status = {"status": "interrupted", "resumable": True}
+    with pytest.raises(david_bridge.DavidError, match="resume it from the page"):
+        await david_bridge.wait("r2", timeout_s=10)
+    assert len(david_service.resumes) == david_bridge.MAX_AUTO_RESUMES
+
+
+@pytest.mark.asyncio
+async def test_wait_takes_the_saved_answer_when_the_event_was_lost(david_service):
+    _register(session_id="r3")
+    david_service.status = {"status": "finished", "done": {"answer": "Saved", "task_complete": True}}
+    assert (await david_bridge.wait("r3", timeout_s=10))["answer"] == "Saved"
+    assert not david_service.resumes
+
+
+@pytest.mark.asyncio
+async def test_wait_does_not_hang_on_a_run_that_ended_without_an_answer(david_service):
+    _register(session_id="r5")
+    david_service.status = {"status": "stopped", "resumable": True, "done": None}
+    with pytest.raises(david_bridge.DavidError, match="without an answer"):
+        await david_bridge.wait("r5", timeout_s=10)
+    assert not david_service.resumes
+
+
+@pytest.mark.asyncio
+async def test_a_refused_resume_leaves_the_earlier_run_in_place(david_service):
+    earlier = _register(session_id="r4")
+    david_service.resume = 409
+    with pytest.raises(david_bridge.DavidError, match="still in progress"):
+        await david_bridge.resume(session_id="r4", organization_id=3, user_id=7, resumed_by="u")
+    assert david_bridge._runs["r4"] is earlier
+
+    david_service.resume = 202
+    run = await david_bridge.resume(session_id="r4", organization_id=3, user_id=7, resumed_by="u")
+    assert run.token != earlier.token
+    assert david_bridge._runs["r4"] is run
+
+
+@pytest.mark.parametrize("conv, allowed", [
+    ({"user_id": 7, "organization_id": 3, "mode": "david"}, True),
+    ({"user_id": 7, "organization_id": 3, "mode": "agent"}, False),
+    (None, False),
+])
+@pytest.mark.asyncio
+async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
+    session_id = str(uuid4())
+    messages, saved = [], []
+    david_service.status = {"status": "interrupted", "resumable": True}
+
+    class FakeSocket:
+        def __init__(self):
+            self.script = [{"type": "init", "token": "t"}, {"type": "david_resume"}]
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive_json(self):
+            if self.script:
+                return self.script.pop(0)
+            if allowed:
+                while not david_service.resumes:
+                    await asyncio.sleep(0.005)
+                david_service.status = {}
+                token = david_service.resumes[0]["callback_token"]
+                await david_bridge.handle_events(
+                    session_id, token,
+                    [{"type": "done", "answer": "Resumed answer", "task_complete": True}], send,
+                )
+                while not any(m.get("type") == "response" for m in messages):
+                    await asyncio.sleep(0.005)
+            raise WebSocketDisconnect()
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return SimpleNamespace(**conv) if conv else None
+
+        def close(self):
+            pass
+
+    async def send(_sid, msg):
+        messages.append(msg)
+
+    monkeypatch.setattr(agent_routes.ws_manager, "send_message", send)
+    monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
+    monkeypatch.setattr(
+        agent_routes, "_authenticate_ws_token",
+        lambda _token: (SimpleNamespace(id=7, email="analyst@example.com"), 3),
+    )
+    monkeypatch.setattr(agent_routes, "_save_conversation", lambda *a, **k: saved.append((a, k)))
+    try:
+        await asyncio.wait_for(agent_routes.agent_websocket(FakeSocket(), session_id), timeout=10)
+        offered = any(m.get("type") == "david_resumable" for m in messages)
+        if allowed:
+            assert offered, "the page is told on connect"
+            assert "analyst@example.com" in david_service.resumes[0]["resumed_by"]
+            assert [a[5] for a, _ in saved] == ["Resumed answer"]
+        else:
+            assert not offered and not david_service.resumes and not saved
+            assert any("no David run to resume" in m.get("message", "") for m in messages)
+    finally:
+        unregister_run(session_id)
+        clear_stop(session_id)

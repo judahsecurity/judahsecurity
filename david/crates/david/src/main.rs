@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod checkpoint;
 mod decide;
 #[cfg(test)]
 mod e2e_tests;
@@ -50,6 +51,8 @@ struct Cli {
 enum Command {
     /// Run an engagement against one target.
     Run(Box<RunArgs>),
+    /// Go on with a run that was interrupted or stopped.
+    Resume(Box<ResumeArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
     /// Check a scope against hosts or URLs without sending anything.
@@ -109,27 +112,8 @@ struct RunArgs {
     #[arg(long)]
     goal: Option<String>,
 
-    #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
-    model: String,
-    /// JSON file listing model profiles to rotate and fail over between:
-    /// {"profiles": [{"name": "a", "api_key_env": "ANTHROPIC_KEY_A",
-    /// "base_url": null, "workspace_id": null, "model": null}, ...]}.
-    /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
-    #[arg(long, env = "DAVID_LLM_CONFIG")]
-    llm_config: Option<String>,
-    /// Judah's probe sandbox relay (probe-egress), such as
-    /// http://probe-egress:9000. Enables run_command; without it workers have
-    /// HTTP and DNS only.
-    #[arg(long, env = "DAVID_SANDBOX_URL")]
-    sandbox_url: Option<String>,
-    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
-    sandbox_token: Option<String>,
-    /// Small model for borderline yes/no decisions (duplicate intents and findings).
-    #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
-    decision_model: String,
-    /// Turn the decision model off; deterministic rules alone decide.
-    #[arg(long)]
-    no_decision_model: bool,
+    #[command(flatten)]
+    services: ServiceArgs,
     /// low, medium, high, xhigh or max.
     #[arg(long, default_value = "high")]
     planner_effort: String,
@@ -173,6 +157,36 @@ struct RunArgs {
     #[arg(long, default_value_t = BudgetLimits::default().intent_turns)]
     intent_turns: u64,
 
+    /// Directory for run artifacts; a subdirectory per run is created.
+    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
+    out: PathBuf,
+}
+
+/// What a run connects to. Not saved with the run: `resume` takes it again.
+#[derive(clap::Args)]
+struct ServiceArgs {
+    #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
+    model: String,
+    /// JSON file listing model profiles to rotate and fail over between:
+    /// {"profiles": [{"name": "a", "api_key_env": "ANTHROPIC_KEY_A",
+    /// "base_url": null, "workspace_id": null, "model": null}, ...]}.
+    /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
+    #[arg(long, env = "DAVID_LLM_CONFIG")]
+    llm_config: Option<String>,
+    /// Judah's probe sandbox relay (probe-egress), such as
+    /// http://probe-egress:9000. Enables run_command; without it workers have
+    /// HTTP and DNS only.
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
+    /// Small model for borderline yes/no decisions (duplicate intents and findings).
+    #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
+    decision_model: String,
+    /// Turn the decision model off; deterministic rules alone decide.
+    #[arg(long)]
+    no_decision_model: bool,
+
     /// Judah backend base URL, such as http://backend:8000. Without it the run is dry.
     #[arg(long, env = "JUDAH_API_URL")]
     judah_url: Option<String>,
@@ -181,10 +195,17 @@ struct RunArgs {
     judah_key: Option<String>,
     #[arg(long, env = "DAVID_AGENT_ID", default_value = "david")]
     agent_id: String,
+}
 
-    /// Directory for run artifacts; a subdirectory per run is created.
-    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
-    out: PathBuf,
+#[derive(Parser)]
+struct ResumeArgs {
+    /// Directory of the run, such as david-runs/20260101T120000Z-app.example.com.
+    dir: PathBuf,
+    /// Who is resuming it. Recorded with the run.
+    #[arg(long, env = "DAVID_RESUMED_BY")]
+    resumed_by: String,
+    #[command(flatten)]
+    services: ServiceArgs,
 }
 
 #[tokio::main]
@@ -214,6 +235,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run(args) => run(*args).await,
+        Command::Resume(args) => resume(*args).await,
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
@@ -253,27 +275,12 @@ async fn run(args: RunArgs) -> Result<()> {
     let run_id = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let out_dir = args.out.join(format!("{run_id}-{target}"));
 
-    // An empty environment variable (as Docker Compose passes for an unset
-    // optional one) means "not set".
-    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
-    let llm_config = non_empty(args.llm_config);
-    let judah = JudahClient::new(JudahConfig {
-        base_url: non_empty(args.judah_url),
-        api_key: non_empty(args.judah_key),
-        agent_id: args.agent_id,
-        sink: Some(out_dir.join("reported.jsonl")),
-    })?;
-    if judah.is_dry_run() {
-        tracing::warn!(
-            "JUDAH_API_URL is not set: findings are written to {} only",
-            out_dir.display()
-        );
-    }
-    let llm = match &llm_config {
-        Some(path) => Llm::from_config(args.model, std::path::Path::new(path))?,
-        None => Llm::from_env(args.model)?,
-    };
-    let decider = (!args.no_decision_model).then(|| Decider::new(args.decision_model));
+    let Services {
+        llm,
+        decider,
+        judah,
+        sandbox,
+    } = connect(args.services, &out_dir)?;
 
     let run = setup::build_run(
         setup::RunParams {
@@ -301,7 +308,7 @@ async fn run(args: RunArgs) -> Result<()> {
                 ..BudgetLimits::default()
             },
             out_dir: out_dir.clone(),
-            sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+            sandbox,
         },
         llm,
         decider,
@@ -309,7 +316,65 @@ async fn run(args: RunArgs) -> Result<()> {
         events::Events::none(),
     )
     .await?;
+    drive(run).await
+}
 
+/// Goes on with a run that was interrupted or stopped. Its scope, write policy
+/// and budget are the ones it was started with.
+async fn resume(args: ResumeArgs) -> Result<()> {
+    let services = connect(args.services, &args.dir)?;
+    let (checkpoint, saved) = checkpoint::Checkpoint::open(&args.dir)?;
+    let run = setup::resume_run(
+        checkpoint,
+        saved,
+        &args.resumed_by,
+        services.sandbox,
+        services.llm,
+        services.decider,
+        services.judah,
+        events::Events::none(),
+    )?;
+    drive(run).await
+}
+
+struct Services {
+    llm: Llm,
+    decider: Option<Decider>,
+    judah: JudahClient,
+    sandbox: Option<sandbox::SandboxClient>,
+}
+
+fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
+    // An empty environment variable (as Docker Compose passes for an unset
+    // optional one) means "not set".
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let judah = JudahClient::new(JudahConfig {
+        base_url: non_empty(args.judah_url),
+        api_key: non_empty(args.judah_key),
+        agent_id: args.agent_id,
+        sink: Some(out_dir.join("reported.jsonl")),
+    })?;
+    if judah.is_dry_run() {
+        tracing::warn!(
+            "JUDAH_API_URL is not set: findings are written to {} only",
+            out_dir.display()
+        );
+    }
+    let llm = match non_empty(args.llm_config) {
+        Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
+        None => Llm::from_env(args.model)?,
+    };
+    Ok(Services {
+        llm,
+        decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
+        judah,
+        sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+    })
+}
+
+/// Runs the engagement to its end and writes its artifacts.
+async fn drive(run: Arc<run::Run>) -> Result<()> {
+    let out_dir = run.cfg.out_dir.clone();
     tracing::info!(
         run = %run.id,
         target = %run.target,
@@ -334,9 +399,14 @@ async fn run(args: RunArgs) -> Result<()> {
 
     let result = tokio::select! {
         r = engine::execute(run.clone()) => r,
-        _ = tokio::signal::ctrl_c() => {
+        _ = server::shutdown_signal() => {
             tracing::warn!("interrupted; reporting what was found so far");
             engine::flush(&run).await;
+            if let Some(cp) = &run.checkpoint {
+                cp.set_status(checkpoint::Status::Stopped);
+            }
+            checkpoint::save(&run).await;
+            tracing::warn!("go on with: david resume {}", out_dir.display());
             Ok(())
         }
     };

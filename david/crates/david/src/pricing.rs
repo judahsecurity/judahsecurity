@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Price {
@@ -59,7 +59,7 @@ pub fn weight(model: &str, main: &str) -> f64 {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Usage {
     pub calls: u64,
     pub input: u64,
@@ -88,7 +88,7 @@ impl Usage {
 }
 
 /// Usage per model for one run.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CostLedger {
     pub by_model: BTreeMap<String, Usage>,
 }

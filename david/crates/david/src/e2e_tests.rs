@@ -263,6 +263,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         })
         .unwrap(),
         approver: Approver::new(s.writes),
+        checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
             max_workers: s.max_workers,
@@ -1926,7 +1927,8 @@ async fn service_run_streams_events_to_the_backend() {
             .send()
             .await
             .unwrap();
-        if r.status() == 404 {
+        let body: Value = r.json().await.unwrap();
+        if body["status"] == "finished" {
             gone = true;
             break;
         }
@@ -2170,7 +2172,8 @@ async fn service_run_stops_when_the_backend_rejects_it() {
             .send()
             .await
             .unwrap();
-        if r.status() == 404 {
+        let body: Value = r.json().await.unwrap();
+        if body["status"] == "stopped" {
             gone = true;
             break;
         }
@@ -2501,3 +2504,6 @@ async fn old_relay_without_exact_scope_gets_no_job() {
             .contains("does not support exact scope rules")
     );
 }
+
+#[path = "resume_tests.rs"]
+mod resume;

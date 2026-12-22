@@ -9,9 +9,11 @@
 //!
 //! Endpoints (all but /healthz need `Authorization: Bearer <service token>`):
 //! - `POST /v1/runs` starts a run
+//! - `POST /v1/runs/{id}/resume` goes on with a run that was cut off or stopped
 //! - `POST /v1/runs/{id}/stop` stops it
 //! - `POST /v1/runs/{id}/steer` adds an operator note for the planner
-//! - `GET /v1/runs/{id}` reports its status
+//! - `GET /v1/runs/{id}` reports its status, from the saved state if it is not
+//!   in progress
 //! - `GET /healthz`
 
 use std::collections::HashMap;
@@ -31,12 +33,13 @@ use david_judah::{JudahClient, JudahConfig};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::checkpoint::{self, Checkpoint, Status};
 use crate::decide::Decider;
 use crate::events::{self, Callback};
 use crate::governor::NoiseProfile;
 use crate::llm::{Llm, effort_from_str};
 use crate::run::{Run, WritePolicy};
-use crate::setup::{RunParams, build_run, final_answer, write_policy};
+use crate::setup::{self, RunParams, build_run, final_answer, write_policy};
 
 pub type LlmFactory = Arc<dyn Fn() -> Result<Llm> + Send + Sync>;
 
@@ -76,6 +79,7 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/healthz", get(healthz))
         .route("/v1/runs", post(start_run))
         .route("/v1/runs/{id}", get(run_status))
+        .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
         .with_state(state)
@@ -89,11 +93,26 @@ pub async fn serve(listen: SocketAddr, cfg: ServiceConfig) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("David service listening on {listen}");
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Resolves on Ctrl-C, or on SIGTERM as `docker stop` sends it. Runs in
+/// progress are saved as they go, so nothing else has to happen first.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -209,51 +228,13 @@ async fn start_run(
         req.scope.clone()
     };
 
-    {
-        let runs = state.0.runs.lock().expect("runs poisoned");
-        if runs.contains_key(&req.run_id) {
-            return err(
-                StatusCode::CONFLICT,
-                "a run with this id is already in progress",
-            );
-        }
-        if runs.len() >= state.0.cfg.max_runs {
-            return err(
-                StatusCode::TOO_MANY_REQUESTS,
-                "the service is running as many runs as it allows",
-            );
-        }
+    if let Some(refusal) = refuse_to_begin(&state, &req.run_id) {
+        return refusal;
     }
-
-    let llm = match (state.0.cfg.llm)() {
-        Ok(l) => l,
-        Err(e) => {
-            return err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("model client: {e:#}"),
-            );
-        }
+    let parts = match parts(&state, &req.run_id, &req.callback_token) {
+        Ok(p) => p,
+        Err(refusal) => return *refusal,
     };
-    let decider = state.0.cfg.decision_model.clone().map(Decider::new);
-    let out_dir = state.0.cfg.out_root.join(&req.run_id);
-    let judah = match JudahClient::new(JudahConfig {
-        base_url: None,
-        api_key: None,
-        agent_id: "david-service".into(),
-        sink: Some(out_dir.join("reported.jsonl")),
-    }) {
-        Ok(j) => j,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let callback = Callback {
-        url: format!(
-            "{}/api/v1/agent/david/callback/{}",
-            state.0.cfg.callback_base.trim_end_matches('/'),
-            req.run_id
-        ),
-        token: req.callback_token.clone(),
-    };
-    let stream = events::start(callback, state.0.http.clone());
 
     let params = RunParams {
         id: req.run_id.clone(),
@@ -276,28 +257,90 @@ async fn start_run(
             run_tokens: req.run_tokens.unwrap_or(BudgetLimits::default().run_tokens),
             ..BudgetLimits::default()
         },
-        out_dir,
+        out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
     };
-    let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
-        Ok(r) => r,
+    let events = parts.stream.events.clone();
+    match build_run(params, parts.llm, parts.decider, parts.judah, events).await {
+        Ok(run) => launch(&state, run, parts.stream, "started"),
         Err(e) => {
-            stream.finish().await;
-            return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
+            parts.stream.finish().await;
+            err(StatusCode::BAD_REQUEST, format!("{e:#}"))
         }
-    };
+    }
+}
 
+/// Why no run with this id may begin now, if so.
+fn refuse_to_begin(state: &AppState, id: &str) -> Option<Response> {
+    let runs = state.0.runs.lock().expect("runs poisoned");
+    if runs.contains_key(id) {
+        return Some(err(
+            StatusCode::CONFLICT,
+            "a run with this id is already in progress",
+        ));
+    }
+    (runs.len() >= state.0.cfg.max_runs).then(|| {
+        err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "the service is running as many runs as it allows",
+        )
+    })
+}
+
+/// What a new and a resumed run both need from the service.
+struct Parts {
+    out_dir: PathBuf,
+    llm: Llm,
+    decider: Option<Decider>,
+    judah: JudahClient,
+    stream: events::Stream,
+}
+
+fn parts(state: &AppState, id: &str, callback_token: &str) -> Result<Parts, Box<Response>> {
+    let llm = (state.0.cfg.llm)().map_err(|e| {
+        Box::new(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("model client: {e:#}"),
+        ))
+    })?;
+    let out_dir = state.0.cfg.out_root.join(id);
+    let judah = JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "david-service".into(),
+        sink: Some(out_dir.join("reported.jsonl")),
+    })
+    .map_err(|e| Box::new(err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?;
+    let callback = Callback {
+        url: format!(
+            "{}/api/v1/agent/david/callback/{id}",
+            state.0.cfg.callback_base.trim_end_matches('/'),
+        ),
+        token: callback_token.to_string(),
+    };
+    Ok(Parts {
+        out_dir,
+        llm,
+        decider: state.0.cfg.decision_model.clone().map(Decider::new),
+        judah,
+        stream: events::start(callback, state.0.http.clone()),
+    })
+}
+
+/// Registers the run and drives it to its end in the background.
+fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) -> Response {
+    let run_id = run.id.clone();
     {
         let mut runs = state.0.runs.lock().expect("runs poisoned");
-        if runs.contains_key(&req.run_id) {
+        if runs.contains_key(&run_id) {
             return err(
                 StatusCode::CONFLICT,
                 "a run with this id is already in progress",
             );
         }
-        runs.insert(req.run_id.clone(), run.clone());
+        runs.insert(run_id.clone(), run.clone());
     }
-    tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, "service run started");
+    tracing::info!(run = %run.id, target = %run.target, scope = %run.scope_text, "service run {how}");
 
     let st = state.clone();
     tokio::spawn(async move {
@@ -345,7 +388,7 @@ async fn start_run(
                 .into();
             (usage, costs.total_usd())
         };
-        run.control.events.emit(json!({
+        let done = json!({
             "type": "done",
             "answer": final_answer(&run),
             "task_complete": proved && !run.control.stopping(),
@@ -354,17 +397,103 @@ async fn start_run(
             "requests": run.ledger.len(),
             "token_usage": usage,
             "cost_usd": total,
-        }));
+        });
+        if let Some(cp) = &run.checkpoint {
+            cp.progress.lock().expect("progress poisoned").done = Some(done.clone());
+        }
+        // Saved before it is sent, in case the backend is away, and again
+        // after, when it is known which findings the backend accepted.
+        checkpoint::save(&run).await;
+        run.control.events.emit(done);
         stream.finish().await;
+        checkpoint::save(&run).await;
         st.0.runs.lock().expect("runs poisoned").remove(&run.id);
         tracing::info!(run = %run.id, "service run finished");
     });
 
     (
         StatusCode::ACCEPTED,
-        Json(json!({ "run_id": req.run_id, "status": "started" })),
+        Json(json!({ "run_id": run_id, "status": how })),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeRun {
+    /// Who asked for it, as the backend records it.
+    resumed_by: String,
+    /// A new token for this part of the run's callbacks.
+    callback_token: String,
+}
+
+/// Goes on with a saved run. Target, scope, write policy and budget come from
+/// the saved run and cannot be changed here.
+async fn resume_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ResumeRun>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    if req.callback_token.len() < 16 {
+        return err(StatusCode::BAD_REQUEST, "callback_token is too short");
+    }
+    if let Some(refusal) = refuse_to_begin(&state, &id) {
+        return refusal;
+    }
+    let dir = state.0.cfg.out_root.join(&id);
+    match read_saved(&dir).await {
+        Ok(None) => return err(StatusCode::NOT_FOUND, "no such run"),
+        Ok(Some(s)) if s.progress.status == Status::Finished => {
+            return err(StatusCode::CONFLICT, "the run already finished");
+        }
+        Ok(Some(s)) if s.params.allow_internal || s.params.writes == WritePolicy::Ask => {
+            return err(
+                StatusCode::CONFLICT,
+                "the run was started from the command line; resume it there",
+            );
+        }
+        Ok(Some(_)) => {}
+        Err(e) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+    let opened = tokio::task::spawn_blocking(move || Checkpoint::open(&dir)).await;
+    let (checkpoint, saved) = match opened {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let parts = match parts(&state, &id, &req.callback_token) {
+        Ok(p) => p,
+        Err(refusal) => return *refusal,
+    };
+    let run = setup::resume_run(
+        checkpoint,
+        saved,
+        &req.resumed_by,
+        state.0.cfg.sandbox.clone(),
+        parts.llm,
+        parts.decider,
+        parts.judah,
+        parts.stream.events.clone(),
+    );
+    match run {
+        Ok(run) => launch(&state, run, parts.stream, "resumed"),
+        Err(e) => {
+            parts.stream.finish().await;
+            err(StatusCode::CONFLICT, format!("{e:#}"))
+        }
+    }
+}
+
+async fn read_saved(dir: &std::path::Path) -> Result<Option<checkpoint::State>> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || checkpoint::peek(&dir)).await?
 }
 
 fn find(state: &AppState, id: &str) -> Option<Arc<Run>> {
@@ -414,6 +543,7 @@ async fn steer_run(
     match find(&state, &id) {
         Some(run) => {
             run.control.steer(msg);
+            checkpoint::save(&run).await;
             (
                 StatusCode::ACCEPTED,
                 Json(json!({ "run_id": id, "status": "steered" })),
@@ -442,6 +572,37 @@ async fn run_status(
             "budget": run.budget.summary(),
         }))
         .into_response(),
-        None => err(StatusCode::NOT_FOUND, "no such run in progress"),
+        None => saved_status(&state, &id).await,
+    }
+}
+
+/// Status of a run that is not in progress here. One saved as running was cut
+/// off: the service or its host went down.
+async fn saved_status(state: &AppState, id: &str) -> Response {
+    if !valid_id(id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    match read_saved(&state.0.cfg.out_root.join(id)).await {
+        Ok(Some(s)) => {
+            let status = match s.progress.status {
+                Status::Running => "interrupted",
+                Status::Stopped => "stopped",
+                Status::Failed => "failed",
+                Status::Finished => "finished",
+            };
+            Json(json!({
+                "run_id": id,
+                "status": status,
+                "resumable": s.progress.status != Status::Finished,
+                "target": s.params.target,
+                "findings": s.findings.len(),
+                "saved_at": s.saved_at,
+                "resumes": s.progress.resumes.len(),
+                "done": s.progress.done,
+            }))
+            .into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "no such run"),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
     }
 }

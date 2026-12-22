@@ -15,9 +15,15 @@ Flow for one run:
 3. ``wait`` returns the ``done`` payload to the WebSocket handler, which saves
    the answer and sends the page its ``response``.
 
-Runs are held in memory, like the agent page's other run state: the backend
-runs as one process. If it restarts, David's next post is rejected with 404 and
-David stops the run.
+The backend holds the runs it is waiting for in memory: it runs as one process.
+David saves each run's progress on its own volume, so either side can restart:
+
+- David restarts: ``wait`` notices that the run was interrupted and resumes it.
+- The backend restarts: David's next post is rejected with 404 and David stops
+  the run. The page then offers to resume it (``resume``).
+
+A resumed run keeps the target, scope, write policy and budget David saved.
+Who owns the session is still decided here, from the conversation record.
 """
 
 from __future__ import annotations
@@ -41,6 +47,10 @@ logger = logging.getLogger(__name__)
 PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
+# How often ``wait`` asks David whether the run is still in progress, and how
+# many times in one ``wait`` it resumes a run that David's restart cut off.
+STATUS_POLL_S = 15.0
+MAX_AUTO_RESUMES = 3
 
 
 class DavidError(Exception):
@@ -152,15 +162,124 @@ async def start(
     return run
 
 
+async def status(session_id: str) -> Optional[Dict[str, Any]]:
+    """What David says about a run, in progress or saved. ``None`` if David
+    does not know it or cannot be reached."""
+    if not enabled():
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(_service_url(f"/v1/runs/{session_id}"), headers=_headers())
+        body = r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("David status for %s failed: %s", session_id, exc)
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def resumable(session_id: str) -> bool:
+    """Whether the page can offer to resume this session's run. A run in
+    progress is not resumable."""
+    s = await status(session_id)
+    return bool(s and s.get("resumable") is True)
+
+
+async def resume(
+    *,
+    session_id: str,
+    organization_id: int,
+    user_id: int,
+    resumed_by: str,
+) -> DavidRun:
+    """Asks David to go on with a saved run. The caller has checked that the
+    session belongs to this user and organization, and that it is not waiting
+    for the run already. David itself refuses to resume a run in progress."""
+    if not enabled():
+        raise DavidError("David is not configured on this server (DAVID_SERVICE_URL)")
+    # Left behind if the run was stopped but David never reported its end.
+    previous = _runs.get(session_id)
+    run = DavidRun(
+        session_id=session_id,
+        organization_id=organization_id,
+        user_id=user_id,
+        token=secrets.token_urlsafe(32),
+    )
+    _runs[session_id] = run
+    try:
+        await _request_resume(run, resumed_by)
+    except BaseException:
+        if previous is not None:
+            _runs[session_id] = previous
+        else:
+            _runs.pop(session_id, None)
+        raise
+    return run
+
+
+async def _request_resume(run: DavidRun, resumed_by: str) -> None:
+    body = {"resumed_by": resumed_by, "callback_token": run.token}
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(
+                _service_url(f"/v1/runs/{run.session_id}/resume"), json=body, headers=_headers()
+            )
+    except httpx.HTTPError as exc:
+        raise DavidError(f"David service unreachable: {exc}") from exc
+    if r.status_code != 202:
+        try:
+            detail = r.json().get("error") or r.text
+        except Exception:
+            detail = r.text
+        raise DavidError(f"David did not resume the run ({r.status_code}): {detail}")
+
+
+async def _recover(run: DavidRun, resumes: int) -> int:
+    """One check on a run nothing has been heard to finish. Takes over the
+    answer of a run that ended while the backend could not be reached, and
+    resumes one that David's restart cut off. Returns the resumes so far."""
+    s = await status(run.session_id)
+    if s is None or run.finished.is_set():
+        return resumes
+    if isinstance(s.get("done"), dict):
+        run.done = s["done"]
+        run.finished.set()
+    elif s.get("status") == "interrupted":
+        if resumes >= MAX_AUTO_RESUMES:
+            raise DavidError(
+                f"David was interrupted {resumes + 1} times during this run. "
+                "Its progress is saved: resume it from the page."
+            )
+        resumes += 1
+        await _request_resume(run, "Judah, after David restarted during the run")
+        logger.info("David run %s resumed after a restart (%s)", run.session_id, resumes)
+    elif s.get("status") in ("stopped", "failed", "finished"):
+        raise DavidError("David's run ended without an answer. Its files are in its run directory.")
+    return resumes
+
+
 async def wait(session_id: str, timeout_s: float) -> Dict[str, Any]:
     run = _runs.get(session_id)
     if run is None:
         raise DavidError("No David run for this session")
+    deadline = time.monotonic() + timeout_s
+    resumes = 0
     try:
-        await asyncio.wait_for(run.finished.wait(), timeout=timeout_s)
-    except asyncio.TimeoutError:
-        await stop(session_id)
-        raise DavidError(f"David run timed out after {int(timeout_s)}s and was stopped")
+        while not run.finished.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                await stop(session_id)
+                raise DavidError(
+                    f"David run timed out after {int(timeout_s)}s and was stopped. "
+                    "Its progress is saved: resume it from the page."
+                )
+            try:
+                await asyncio.wait_for(run.finished.wait(), timeout=min(left, STATUS_POLL_S))
+            except asyncio.TimeoutError:
+                try:
+                    resumes = await _recover(run, resumes)
+                except DavidError:
+                    _runs.pop(session_id, None)
+                    raise
     finally:
         if run.finished.is_set():
             _runs.pop(session_id, None)

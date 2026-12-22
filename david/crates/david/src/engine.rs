@@ -11,6 +11,7 @@ use david_core::{ExplorationGraph, IntentStatus, Severity, Verification};
 use tokio::io::AsyncWriteExt;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::checkpoint::{self, Status};
 use crate::planner::RoundResult;
 use crate::run::Run;
 use crate::scheduler::{Idle, Scheduler};
@@ -24,12 +25,27 @@ fn queued(run: &Run) -> usize {
 }
 
 pub async fn execute(run: Arc<Run>) -> Result<()> {
-    let mut sched = Scheduler::new(
-        run.cfg.planner_debounce,
-        run.cfg.max_planner_rounds,
-        Instant::now(),
-    );
+    let (debounce, max_rounds) = (run.cfg.planner_debounce, run.cfg.max_planner_rounds);
+    let rounds_done = run.checkpoint.as_ref().map_or(0, |c| {
+        c.progress.lock().expect("progress poisoned").planner_rounds
+    });
+    let concluded = {
+        let g = run.graph.lock().expect("graph poisoned");
+        g.goal_proved.is_some()
+    };
+    let mut sched =
+        Scheduler::resumed(debounce, max_rounds, Instant::now(), rounds_done, concluded);
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();
+    // Workers that a restart cut off go on from their last saved turn.
+    if let Some(cp) = &run.checkpoint {
+        let cut_off = std::mem::take(&mut *cp.interrupted.lock().expect("interrupted poisoned"));
+        for (intent, saved) in cut_off {
+            let affinity = run.llm.next_worker_affinity();
+            workers.spawn(run_intent(run.clone(), intent, affinity, saved, true));
+        }
+    }
+    flush(&run).await;
+    checkpoint::save(&run).await;
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
 
     loop {
@@ -58,7 +74,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     break;
                 };
                 let affinity = run.llm.next_worker_affinity();
-                workers.spawn(run_intent(run.clone(), intent, affinity));
+                workers.spawn(run_intent(run.clone(), intent, affinity, None, false));
             }
         }
 
@@ -84,19 +100,27 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         let wake = sched.next_wake();
         tokio::select! {
             Some(res) = workers.join_next(), if !workers.is_empty() => {
+                let mut ended = None;
                 match res {
-                    Ok(o) => tracing::info!(
+                    Ok(o) => {
+                        ended = Some(o.intent);
+                        tracing::info!(
                         intent = o.intent,
                         status = ?o.status,
                         "intent n{} finished: {}",
                         o.intent,
                         o.summary.lines().next().unwrap_or("")
-                    ),
+                        );
+                    }
                     Err(e) => tracing::error!("worker task failed: {e}"),
                 }
                 flush(&run).await;
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
+                checkpoint::save(&run).await;
+                if let Some(intent) = ended {
+                    checkpoint::forget_worker(&run, intent).await;
+                }
             }
             res = async { planner.as_mut().expect("guarded").await }, if planner.is_some() => {
                 planner = None;
@@ -114,6 +138,8 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                         sched.planner_finished(false, false);
                     }
                 }
+                keep_rounds(&run, &sched);
+                checkpoint::save(&run).await;
             }
             // The planner queued an intent mid-round: claim it now.
             _ = run.intent_ready.notified() => {}
@@ -132,8 +158,16 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         "run loop finished"
     );
 
-    // Intents that never ran are recorded as skipped.
-    {
+    let status = if run.control.stopping() {
+        Status::Stopped
+    } else if sched.gave_up() {
+        Status::Failed
+    } else {
+        Status::Finished
+    };
+    // Intents that never ran are recorded as skipped. A stopped run keeps
+    // them queued, because it can be resumed.
+    if status == Status::Finished {
         let mut g = run.graph.lock().expect("graph poisoned");
         let left: Vec<_> = g
             .nodes
@@ -147,7 +181,18 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
     }
     flush(&run).await;
+    keep_rounds(&run, &sched);
+    if let Some(cp) = &run.checkpoint {
+        cp.set_status(status);
+    }
+    checkpoint::save(&run).await;
     Ok(())
+}
+
+fn keep_rounds(run: &Run, sched: &Scheduler) {
+    if let Some(cp) = &run.checkpoint {
+        cp.set_rounds(sched.rounds_to_keep());
+    }
 }
 
 /// Sends findings not yet reported to Judah. On failure they stay queued.
@@ -165,7 +210,7 @@ pub async fn flush(run: &Run) {
             .collect();
         run.control
             .events
-            .emit(serde_json::json!({ "type": "findings", "findings": unified }));
+            .findings(batch.iter().map(|f| f.node).collect(), unified);
         for f in &batch {
             run.control.events.thinking(
                 "testing",
@@ -212,11 +257,14 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         serde_json::to_vec_pretty(&findings)?,
     )
     .await?;
-    let mut traffic = tokio::fs::File::create(dir.join("traffic.jsonl")).await?;
-    for ex in run.ledger.all() {
-        traffic
-            .write_all(format!("{}\n", serde_json::to_string(&ex)?).as_bytes())
-            .await?;
+    // A checkpointed run has been writing this file all along.
+    if !run.checkpoint.as_ref().is_some_and(|c| c.intact()) {
+        let mut traffic = tokio::fs::File::create(dir.join("traffic.jsonl")).await?;
+        for ex in run.ledger.all() {
+            traffic
+                .write_all(format!("{}\n", serde_json::to_string(&ex)?).as_bytes())
+                .await?;
+        }
     }
 
     let mut md = format!(
@@ -229,6 +277,12 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         run.budget.summary(),
         run.ledger.len(),
     );
+    if let Some(cp) = &run.checkpoint {
+        for r in &cp.progress.lock().expect("progress poisoned").resumes {
+            md.push_str(&format!("- Resumed: {} by {}\n", r.at.to_rfc3339(), r.by));
+        }
+        md.push('\n');
+    }
     md.push_str("## Summary\n\n");
     md.push_str(
         graph

@@ -42,14 +42,27 @@ impl Exchange {
     }
 }
 
-#[derive(Debug, Default)]
+/// Called with each exchange as it is recorded, in id order.
+pub type Journal = Box<dyn Fn(&Exchange) + Send + Sync>;
+
+#[derive(Default)]
 pub struct TrafficLedger {
     inner: Mutex<Vec<Exchange>>,
+    journal: Option<Journal>,
 }
 
 impl TrafficLedger {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A ledger that starts from the exchanges of an earlier part of the run
+    /// and passes every new one to `journal` before its id is handed out.
+    pub fn journaled(exchanges: Vec<Exchange>, journal: Journal) -> Self {
+        Self {
+            inner: Mutex::new(exchanges),
+            journal: Some(journal),
+        }
     }
 
     /// Stores an exchange and returns its id (`r1`, `r2`, ...). Any id already
@@ -58,6 +71,9 @@ impl TrafficLedger {
         let mut v = self.inner.lock().expect("ledger poisoned");
         exchange.id = format!("r{}", v.len() + 1);
         let id = exchange.id.clone();
+        if let Some(journal) = &self.journal {
+            journal(&exchange);
+        }
         v.push(exchange);
         id
     }

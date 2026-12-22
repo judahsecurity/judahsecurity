@@ -119,6 +119,31 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
+### Resuming a run
+
+David saves its progress as it goes, so a run survives a crash, a restart or
+Ctrl-C:
+
+```bash
+./target/release/david resume david-runs/20260101T120000Z-app.example.com \
+  --resumed-by "J. Smith"
+```
+
+- Target, scope, write policy, limits and the authorization come from the saved
+  run and cannot be changed. Tokens, turns and cost already used still count.
+- Workers continue their saved conversation. A tool call that was running when
+  David went down is **not** run again: the worker is told what was recorded and
+  to check with a read-only request before repeating anything that changes state.
+- Findings Judah already accepted are not sent again.
+- Finished runs cannot be resumed, nor can a run another process still holds.
+  Each resume is listed in `report.md`.
+
+Progress is in the run's directory: `state.json`, `traffic.jsonl` and
+`workers/`. These files hold target data and session tokens; they are readable
+by David's user only. The backend's callback token and model keys are never in
+them. Starting a run again under the same id keeps the earlier files in
+`<id>.1`, `<id>.2` and so on.
+
 ## Sandboxed tools
 
 With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from
@@ -167,12 +192,15 @@ sent).
 - The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
   never taken from a request. Requests to private or internal addresses are
   always refused in service mode, and `ask` is not a write policy there.
+- If David restarts, the backend notices within about 15 seconds and resumes
+  the run, up to three times.
 - If the backend stops accepting a run's events (it restarted, or the
-  session is gone), David stops the run.
+  session is gone), David stops the run. Like a run stopped with **Stop**, it
+  can then be continued with **Resume David run** on the page.
 
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
-$DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/stop`,
-`POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
+$DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/resume`,
+`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
 
 Turning it on is described in `ENV_EXAMPLE.md` ("David (Rust agent) on the
 /agent page").
@@ -231,8 +259,7 @@ platform features. In short:
 
 - Browser capture and multi-account testing for authenticated targets.
 - Retest mode, which re-runs a finding to check whether it is fixed.
-- Resuming a run after a restart, and David runs in the /agent page's ledger,
-  attack-graph and replay panels.
+- David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.
 
 ## Provenance

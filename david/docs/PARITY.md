@@ -42,7 +42,7 @@ Status: **done**, **partial**, or **missing**.
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
 | Constant-response detection | Wasted turns | missing |
 | Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
-| Resume a worker's transcript; operator steering | Lost work, slow correction | missing |
+| Resume a run and its workers' transcripts; operator steering | Lost work, slow correction | **done**: `checkpoint.rs` saves state, traffic and transcripts per run; `david resume`, `POST /v1/runs/{id}/resume`, automatic after a David restart, button on the page; interrupted tool calls are never re-run on their own; tested in `resume_tests.rs`. Steering reaches the planner only |
 
 ## Network and evidence
 

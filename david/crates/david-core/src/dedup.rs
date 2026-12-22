@@ -471,7 +471,7 @@ impl DeadEnds {
 // ---------- mutation leases ----------
 
 /// Which intent may change state on each host.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MutationLeases {
     holders: HashMap<String, NodeId>,
 }
@@ -488,6 +488,11 @@ impl MutationLeases {
                 Ok(())
             }
         }
+    }
+
+    /// Drops the leases of every intent `keep` rejects.
+    pub fn retain(&mut self, keep: impl Fn(NodeId) -> bool) {
+        self.holders.retain(|_, h| keep(*h));
     }
 
     /// Releases every lease `intent` holds. Returns whether it held any.

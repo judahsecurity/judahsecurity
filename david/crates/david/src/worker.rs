@@ -8,9 +8,12 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
-use david_core::{Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict};
+use david_core::{
+    ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
+};
 use serde_json::Value;
 
+use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
@@ -82,25 +85,143 @@ fn parse_severity(s: &str) -> Option<Severity> {
     })
 }
 
-pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -> WorkerOutcome {
+/// What `intent` recorded from the given points on: its requests, facts,
+/// findings and dead ends, one per line.
+fn recorded_since(
+    run: &Run,
+    g: &ExplorationGraph,
+    intent: NodeId,
+    requests: usize,
+    nodes: usize,
+    dead_ends: usize,
+) -> Vec<String> {
+    let mut out: Vec<String> = run
+        .ledger
+        .all()
+        .iter()
+        .skip(requests)
+        .filter(|e| e.intent == Some(intent))
+        .map(|e| {
+            let status = e.status.map_or("no response".into(), |s| s.to_string());
+            format!("{}: {} {} -> {status}", e.id, e.method, e.url)
+        })
+        .collect();
+    out.extend(
+        g.yields_of(intent)
+            .filter(|n| n.id >= nodes)
+            .map(|n| format!("n{} ({:?}): {}", n.id, n.kind, n.title)),
+    );
+    out.extend(
+        g.dead_ends
+            .items
+            .iter()
+            .skip(dead_ends)
+            .filter(|d| d.intent == intent)
+            .map(|d| format!("d{} (dead end): {}", d.id, d.claim)),
+    );
+    out
+}
+
+/// Lines of recorded work shown after a restart; the newest matter most.
+const RECOVERED_LISTED: usize = 40;
+
+fn list_recovered(run: &Run, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return "Nothing they did was recorded.".into();
+    }
+    let skipped = lines.len().saturating_sub(RECOVERED_LISTED);
+    let mut s = String::new();
+    if skipped > 0 {
+        s.push_str(&format!("({skipped} earlier ones left out)\n"));
+    }
+    s.push_str(&lines[skipped..].join("\n"));
+    // URLs and titles can carry text the target chose.
+    format!("Recorded:\n{}", run.boundary.wrap("before the restart", &s))
+}
+
+/// Results for calls that were cut off by a restart. The calls are not run
+/// again here: one of them may have changed state on the target, and only the
+/// model can judge whether repeating it is safe.
+fn interrupted_results(
+    run: &Run,
+    intent: NodeId,
+    w: &WorkerState,
+) -> Vec<BetaToolResultBlockParam> {
+    let lines = {
+        let g = run.graph.lock().expect("graph poisoned");
+        recorded_since(
+            run,
+            &g,
+            intent,
+            w.requests_before,
+            w.nodes_before,
+            w.dead_ends_before,
+        )
+    };
+    let what = list_recovered(run, &lines);
+    w.pending
+        .iter()
+        .enumerate()
+        .map(|(k, call)| {
+            let text = if k == 0 {
+                format!(
+                    "David was restarted while this turn's {} tool call(s) were running, so \
+                     their results are lost. Each may have run fully, partly or not at all. \
+                     {what}\nUse what is recorded instead of repeating it. Before repeating a \
+                     request that changes state on the target, check with a read-only request \
+                     whether it already took effect.",
+                    w.pending.len()
+                )
+            } else {
+                format!("Interrupted by the same restart ({}).", call.name)
+            };
+            BetaToolResultBlockParam::new(call.id.clone())
+                .add_block(anthropic::types::beta::messages::BetaTextBlockParam::new(
+                    text,
+                ))
+                .is_error(true)
+        })
+        .collect()
+}
+
+/// Runs a claimed intent to its end. `saved` is the conversation of a worker
+/// that was cut off; `resumed` is true for such a worker even if its
+/// conversation could not be read back.
+pub async fn run_intent(
+    run: Arc<Run>,
+    intent: NodeId,
+    mut affinity: Affinity,
+    saved: Option<WorkerState>,
+    resumed: bool,
+) -> WorkerOutcome {
     let (title, rationale, asset) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
         (n.title.clone(), n.detail.clone(), n.asset.clone())
     };
-    tracing::info!(intent, "worker start: {title}");
+    let verb = if resumed { "resumed" } else { "started" };
+    tracing::info!(intent, "worker {verb}: {title}");
     run.control
         .events
-        .thinking("testing", &format!("Worker n{intent} started: {title}"));
+        .thinking("testing", &format!("Worker n{intent} {verb}: {title}"));
 
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
-        format!(
+        let mut brief = format!(
             "Your intent [n{intent}]: {title}\nRationale: {rationale}\nHost: {}\n\n\
              What the engagement knows so far:\n{}",
             asset.as_deref().unwrap_or("(any in scope)"),
             g.overview()
-        )
+        );
+        if resumed {
+            let lines = recorded_since(&run, &g, intent, 0, 0, 0);
+            brief.push_str(&format!(
+                "\n\nAn earlier worker began this intent and was cut off by a restart. Continue \
+                 from its work rather than repeating it. {}",
+                list_recovered(&run, &lines)
+            ));
+        }
+        brief
     };
 
     let system = crate::prompts::worker(&run.prompt_context());
@@ -132,8 +253,19 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
     let limits = run.budget.limits();
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
+    let mut first_turn = 0u64;
+    if let Some(mut w) = saved {
+        if !w.pending.is_empty() {
+            let results = interrupted_results(&run, intent, &w);
+            w.messages.push(BetaMessageParam::user(results));
+        }
+        params.messages = w.messages;
+        guard = w.guard;
+        spent = w.spent;
+        first_turn = w.turn;
+    }
 
-    for turn in 0..limits.intent_turns {
+    for turn in first_turn..limits.intent_turns {
         if run.budget.exhausted() {
             return finish(
                 &run,
@@ -169,6 +301,28 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
                 let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
+                // Saved before any call runs, so a restart knows they may have.
+                params = params.add_message(reply);
+                let mut state = {
+                    let g = run.graph.lock().expect("graph poisoned");
+                    WorkerState {
+                        messages: params.messages.clone(),
+                        guard: guard.clone(),
+                        turn: turn + 1,
+                        spent,
+                        pending: calls
+                            .iter()
+                            .map(|c| PendingCall {
+                                id: c.id.clone(),
+                                name: c.name.clone(),
+                            })
+                            .collect(),
+                        requests_before: run.ledger.len(),
+                        nodes_before: g.nodes.len(),
+                        dead_ends_before: g.dead_ends.items.len(),
+                    }
+                };
+                checkpoint::save_worker(&run, intent, state.clone()).await;
                 let mut results: Vec<BetaToolResultBlockParam> = Vec::new();
                 let mut finished = None;
                 for call in &calls {
@@ -181,9 +335,13 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
                 }
-                params = params
-                    .add_message(reply)
-                    .add_message(BetaMessageParam::user(results));
+                params = params.add_message(BetaMessageParam::user(results));
+                // The state first: the results name facts and findings in it.
+                checkpoint::save(&run).await;
+                state.messages.clone_from(&params.messages);
+                state.guard = guard.clone();
+                state.pending.clear();
+                checkpoint::save_worker(&run, intent, state).await;
             }
             Some(BetaStopReason::PauseTurn) => params = params.add_message(reply),
             Some(BetaStopReason::EndTurn) => {
@@ -223,7 +381,11 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
 
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
 /// for another intent to release it.
-async fn acquire_mutation_lease(run: &Run, intent: NodeId, host: &str) -> Result<(), String> {
+async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+    let held = {
+        let leases = run.leases.lock().expect("leases poisoned");
+        leases.holder(host) == Some(intent)
+    };
     let deadline = tokio::time::Instant::now() + run.cfg.lease_wait;
     loop {
         // Register for the release signal before checking, so a release
@@ -231,13 +393,20 @@ async fn acquire_mutation_lease(run: &Run, intent: NodeId, host: &str) -> Result
         let released = run.lease_released.notified();
         tokio::pin!(released);
         released.as_mut().enable();
-        let holder = match run
+        let taken = run
             .leases
             .lock()
             .expect("leases poisoned")
-            .try_acquire(host, intent)
-        {
-            Ok(()) => return Ok(()),
+            .try_acquire(host, intent);
+        let holder = match taken {
+            Ok(()) => {
+                // Saved before the request goes out, so after a restart no
+                // other intent changes this host while the outcome is unknown.
+                if !held {
+                    checkpoint::save(run).await;
+                }
+                return Ok(());
+            }
             Err(h) => h,
         };
         if tokio::time::timeout_at(deadline, released).await.is_err() {
@@ -285,7 +454,7 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
 }
 
 async fn run_tool(
-    run: &Run,
+    run: &Arc<Run>,
     intent: NodeId,
     call: &BetaToolUseBlock,
     guard: &mut LoopGuard,
@@ -319,7 +488,7 @@ async fn run_tool(
     (block, step)
 }
 
-async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String, bool, Step) {
+async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (String, bool, Step) {
     macro_rules! input {
         ($t:ty) => {
             match call.parse_input::<$t>() {
@@ -435,7 +604,11 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
     }
 }
 
-async fn http_request(run: &Run, intent: NodeId, i: HttpRequestInput) -> Result<String, String> {
+async fn http_request(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: HttpRequestInput,
+) -> Result<String, String> {
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
@@ -560,7 +733,7 @@ const COMMAND_OUTPUT_MAX: usize = 6_000;
 const COMMAND_STDERR_MAX: usize = 1_500;
 const COMMAND_REQUESTS_LISTED: usize = 25;
 
-async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
+async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
     let sandbox = run
         .sandbox
         .as_ref()
@@ -734,7 +907,11 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     Ok(out)
 }
 
-async fn race_requests(run: &Run, intent: NodeId, i: RaceRequestsInput) -> Result<String, String> {
+async fn race_requests(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: RaceRequestsInput,
+) -> Result<String, String> {
     let (url, host) = run.net.check_url(&i.url)?;
     if !(2..=crate::race::MAX_COPIES).contains(&i.copies) {
         return Err(format!(

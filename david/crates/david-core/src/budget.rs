@@ -6,7 +6,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Debug, Clone, Copy)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BudgetLimits {
     /// Input + output tokens for the whole run.
     pub run_tokens: u64,
@@ -45,6 +47,15 @@ impl Budget {
             limits,
             tokens: AtomicU64::new(0),
             turns: AtomicU64::new(0),
+        }
+    }
+
+    /// A budget that has already been partly spent, for a resumed run.
+    pub fn restored(limits: BudgetLimits, tokens: u64, turns: u64) -> Self {
+        Self {
+            limits,
+            tokens: AtomicU64::new(tokens),
+            turns: AtomicU64::new(turns),
         }
     }
 

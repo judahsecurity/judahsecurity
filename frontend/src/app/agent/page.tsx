@@ -732,6 +732,8 @@ function AgentPageContent() {
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
   const [davidWrites, setDavidWrites] = useState(false);
+  // Session whose David run was cut off or stopped and can be resumed.
+  const [davidResumable, setDavidResumable] = useState<string | null>(null);
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
   // budgets (scope and publication gates unchanged).
@@ -1131,6 +1133,8 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'david_resumable') {
+      setDavidResumable(sid);
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || 'Unknown error';
@@ -1436,6 +1440,7 @@ function AgentPageContent() {
     setMessages((prev) => [...prev, { id: `user-${Date.now()}`, role: 'user', content: displayContent }]);
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
+    setDavidResumable(null);
     stopRequestedRef.current = false;
 
     try {
@@ -1579,6 +1584,18 @@ function AgentPageContent() {
     }
     setPendingLoadSessionId(sourceSessionId);
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
+  };
+
+  const handleDavidResume = () => {
+    if (loading || !sendViaWs({ type: 'david_resume' })) {
+      toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
+      return;
+    }
+    stopRequestedRef.current = false;
+    lastAgentActivityRef.current = Date.now();
+    setDavidResumable(null);
+    setLiveSteps([]);
+    setLoading(true);
   };
 
   const handleStop = async () => {
@@ -2444,6 +2461,18 @@ function AgentPageContent() {
           </label>
         )}
 
+        {davidResumable !== null && davidResumable === sessionId && !loading && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={handleDavidResume}
+            title="Go on from the saved progress, with the same target, scope, write setting and budget"
+          >
+            Resume David run
+          </Button>
+        )}
         {mode !== 'pilot' && mode !== 'david' && <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">Assessment policy</summary>
           <div className="mt-2 space-y-2 w-80">
