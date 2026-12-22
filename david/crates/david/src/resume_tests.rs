@@ -5,7 +5,7 @@ use crate::checkpoint::{self, Checkpoint, Status};
 use crate::setup::{self, RunParams, build_run};
 use tokio::sync::mpsc;
 
-fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> RunParams {
+pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> RunParams {
     RunParams {
         id: id.into(),
         target: "127.0.0.1".into(),
@@ -30,12 +30,12 @@ fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> RunParams {
     }
 }
 
-fn llm(mock: &MockHttpClient) -> Llm {
+pub(super) fn llm(mock: &MockHttpClient) -> Llm {
     let p = Profile::new("t", real_timer_client(mock), None);
     Llm::new("claude-opus-5-5", vec![p]).unwrap()
 }
 
-fn dry() -> JudahClient {
+pub(super) fn dry() -> JudahClient {
     JudahClient::new(JudahConfig {
         api_key: None,
         base_url: None,
@@ -45,7 +45,7 @@ fn dry() -> JudahClient {
     .unwrap()
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
+pub(super) fn fresh_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("david-resume-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
@@ -78,7 +78,7 @@ async fn hanging_target() -> (String, mpsc::UnboundedReceiver<()>) {
     (url, rx)
 }
 
-fn dispatch(id: &str, title: &str, host: &str) -> Reply {
+pub(super) fn dispatch(id: &str, title: &str, host: &str) -> Reply {
     reply(tool_use(
         id,
         "dispatch_intent",
@@ -94,7 +94,7 @@ fn conclude(id: &str) -> Reply {
     ))
 }
 
-fn finish_worker(id: &str) -> Reply {
+pub(super) fn finish_worker(id: &str) -> Reply {
     reply(tool_use(
         id,
         "finish_intent",
@@ -509,7 +509,10 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         remediation: None,
         request_ids: vec![],
         quotes: vec![],
+        control_id: None,
         verification: Verification::Verified,
+        proof: None,
+        retests: Vec::new(),
         at: chrono::Utc::now(),
     };
     *run.findings.lock().unwrap() = vec![finding(1), finding(2)];

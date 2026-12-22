@@ -58,7 +58,7 @@ Status: **done**, **partial**, or **missing**.
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: quote verification only |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
 | Scoped race probe with canaries and readback | missing |
 | Specialists with skill packs and tool allowlists | missing |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
@@ -73,4 +73,4 @@ Status: **done**, **partial**, or **missing**.
 | Traffic through Caido | missing |
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
 | Multi-account testing (identities) | **done**: accounts with session material and cookie jars, `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. Login from username and password not yet |
-| Retest mode | missing |
+| Retest mode | partial: `david retest` gives reproduced, fixed or inconclusive without a model and adds it to the finding's history in Judah; Validate replays proofs that need no account. Missing: a retest with test accounts started from the page |

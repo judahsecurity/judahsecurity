@@ -192,6 +192,55 @@ fn try_lock(dir: &Path) -> Result<File> {
     }
 }
 
+/// A process that was just killed may hold the lock for a moment longer.
+fn wait_for_lock(dir: &Path) -> Result<File> {
+    let started = std::time::Instant::now();
+    loop {
+        match try_lock(dir) {
+            Ok(l) => return Ok(l),
+            Err(e) if started.elapsed() >= LOCK_WAIT => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// A saved run held for a retest. Nothing but its findings is changed, so an
+/// interrupted run can still be resumed afterwards.
+pub struct Held {
+    pub state: State,
+    pub exchanges: Vec<Exchange>,
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Held {
+    pub fn open(dir: &Path) -> Result<Self> {
+        if !dir.join(STATE).exists() {
+            bail!("there is no saved run in {}", dir.display());
+        }
+        let lock = wait_for_lock(dir)?;
+        let state = peek(dir)?.context("there is no saved run here")?;
+        let mut traffic = private(OpenOptions::new().read(true).append(true))
+            .open(dir.join(TRAFFIC))
+            .context("opening the traffic log")?;
+        Ok(Self {
+            state,
+            exchanges: read_traffic(&mut traffic)?,
+            dir: dir.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        replace(&self.dir.join(STATE), &serde_json::to_vec(&self.state)?)
+    }
+
+    /// Writes another file of the run, readable by its owner only.
+    pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        replace(&self.dir.join(name), bytes)
+    }
+}
+
 fn worker_path(dir: &Path, intent: NodeId) -> PathBuf {
     dir.join(WORKERS).join(format!("n{intent}.json"))
 }
@@ -266,14 +315,7 @@ impl Checkpoint {
 
     /// Takes over an interrupted run.
     pub fn open(dir: &Path) -> Result<(Self, Saved)> {
-        let started = std::time::Instant::now();
-        let lock = loop {
-            match try_lock(dir) {
-                Ok(l) => break l,
-                Err(e) if started.elapsed() >= LOCK_WAIT => return Err(e),
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
-        };
+        let lock = wait_for_lock(dir)?;
         let mut state = peek(dir)?.context("there is no saved run here")?;
         if state.progress.status == Status::Finished {
             bail!("the run already finished");
@@ -476,6 +518,7 @@ mod tests {
             error: None,
             elapsed_ms: 1,
             identity: None,
+            replay: None,
             at: Utc::now(),
         };
         serde_json::to_string(&ex).unwrap() + "\n"

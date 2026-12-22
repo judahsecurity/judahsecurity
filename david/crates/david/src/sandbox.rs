@@ -17,7 +17,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use david_core::{Exchange, SandboxRules};
+use david_core::{Exchange, Replayable, SandboxRules};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -288,6 +288,7 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         .and_then(Value::as_f64)
         .map(|s| (s * 1000.0) as u64)
         .unwrap_or(0);
+    let replay = sandbox_replay(req, &url_txt, &url);
     Some(Exchange {
         id: String::new(),
         intent,
@@ -305,9 +306,71 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         error: None,
         elapsed_ms,
         identity: None,
+        replay,
         at: Utc::now(),
     })
 }
+
+/// The tool's request in a form David can send itself, if it was recorded
+/// whole. A URL that changes when it is parsed (such as one with `/../`) or a
+/// Host header of the tool's own would not be the same request again.
+fn sandbox_replay(req: &Value, sent: &str, url: &url::Url) -> Option<Replayable> {
+    let flag = |k: &str| req.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let path = |u: &str| u.splitn(4, '/').nth(3).map(str::to_string);
+    let dots = path(sent).is_some_and(|p| {
+        let p = p.split(['?', '#']).next().unwrap_or_default();
+        p.split('/').any(|s| {
+            matches!(
+                s.to_ascii_lowercase().replace("%2e", ".").as_str(),
+                "." | ".."
+            )
+        })
+    });
+    if flag("truncated") || flag("binary") || dots {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for (k, v) in req.get("headers").and_then(Value::as_object)? {
+        let v = v.as_str()?;
+        if k.eq_ignore_ascii_case("host") {
+            let own = [Some(url.host_str()?.to_string()), authority(url)];
+            if !own.iter().flatten().any(|h| h.eq_ignore_ascii_case(v)) {
+                return None;
+            }
+            continue;
+        }
+        // Set anew for every connection.
+        if !HOP_HEADERS.iter().any(|h| k.eq_ignore_ascii_case(h)) {
+            headers.push((k.clone(), v.to_string()));
+        }
+    }
+    let body = req.get("body").and_then(Value::as_str).unwrap_or("");
+    Some(Replayable {
+        headers,
+        body: (!body.is_empty()).then(|| body.to_string()),
+    })
+}
+
+fn authority(url: &url::Url) -> Option<String> {
+    Some(format!(
+        "{}:{}",
+        url.host_str()?,
+        url.port_or_known_default()?
+    ))
+}
+
+const HOP_HEADERS: &[&str] = &[
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
 
 #[cfg(test)]
 mod tests {
@@ -357,6 +420,40 @@ mod tests {
             "[binary body not recorded]"
         );
         assert!(to_exchange(&json!({"request": {}}), None).is_none());
+    }
+
+    #[test]
+    fn only_requests_recorded_as_sent_can_be_repeated() {
+        let replay = |url: &str, headers: Value, extra: Value| {
+            let mut req =
+                json!({ "method": "POST", "url": url, "headers": headers, "body": "a=1" });
+            for (k, v) in extra.as_object().unwrap() {
+                req[k] = v.clone();
+            }
+            to_exchange(
+                &json!({ "request": req, "response": { "status": 200 } }),
+                None,
+            )
+            .unwrap()
+            .replay
+        };
+        let ok = "https://a.com/x?p=../../etc/passwd";
+        let r = replay(
+            ok,
+            json!({ "Host": "a.com", "Content-Length": "3", "X-Test": "1" }),
+            json!({}),
+        )
+        .unwrap();
+        assert_eq!(r.headers, [("X-Test".to_string(), "1".to_string())]);
+        assert_eq!(r.body.as_deref(), Some("a=1"));
+        assert!(replay(ok, json!({ "Host": "a.com:443" }), json!({})).is_some());
+
+        assert!(replay(ok, json!({ "Host": "evil.com" }), json!({})).is_none());
+        assert!(replay(ok, json!({}), json!({ "truncated": true })).is_none());
+        assert!(replay(ok, json!({}), json!({ "binary": true })).is_none());
+        for u in ["https://a.com/a/../../etc/passwd", "https://a.com/%2E%2e/x"] {
+            assert!(replay(u, json!({}), json!({})).is_none(), "{u}");
+        }
     }
 
     #[test]

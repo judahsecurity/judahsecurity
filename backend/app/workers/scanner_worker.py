@@ -1168,6 +1168,8 @@ class ScannerWorker:
             elif detected_by in (
                 "nuclei", "graphql_scanner", "takeover_scanner", "js_recon",
                 "jsluice", "auto_discovery",
+                # David proves findings over HTTP only.
+                "david",
             ):
                 source_kind = "web"
             elif detected_by in ("agent", "llm_red_team"):

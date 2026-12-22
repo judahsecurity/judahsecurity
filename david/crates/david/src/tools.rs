@@ -144,8 +144,13 @@ pub struct RecordFindingInput {
     pub remediation: Option<String>,
     /// Ids of the requests whose responses prove the finding, such as ["r4", "r5"].
     pub request_ids: Vec<String>,
-    /// Short strings (8+ characters) copied exactly from the cited responses that show the vulnerability.
+    /// Short strings (8+ characters) copied exactly from the cited responses that show the
+    /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
     pub quotes: Vec<String>,
+    /// Id of a harmless version of the request, sent to the same endpoint as the same account,
+    /// whose normal response does not contain the quotes. Without it a finding stays unverified.
+    #[serde(default)]
+    pub control_request_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -205,8 +210,9 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
         BetaTool::for_type::<RecordFactInput>("record_fact")
             .description("Record something learned that later intents can build on."),
         BetaTool::for_type::<RecordFindingInput>("record_finding").description(
-            "Record a vulnerability you demonstrated, citing the requests that prove it. \
-             Returns whether the evidence checked out.",
+            "Record a vulnerability you demonstrated, citing the requests that prove it and a \
+             harmless control request. Both are sent again to check it. Returns whether the \
+             finding is confirmed, and if not, why.",
         ),
         BetaTool::for_type::<RecordDeadEndInput>("record_dead_end").description(
             "Record an idea you disproved by testing, so no worker repeats it. Name the class, \

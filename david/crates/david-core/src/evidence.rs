@@ -2,8 +2,9 @@
 //! point at the exact exchange that proves it.
 //!
 //! A finding cites request ids and quotes. It counts as verified only when
-//! every quote appears verbatim in a response that it cites; the model's
-//! description of the response is never enough on its own.
+//! every quote appears verbatim in a response that it cites, and the cited
+//! requests give the same result when they are sent again (see `proof`); the
+//! model's description of the response is never enough on its own.
 
 use std::sync::Mutex;
 
@@ -36,11 +37,22 @@ pub struct Exchange {
     /// The test account the request was sent as; `None` is anonymous.
     #[serde(default)]
     pub identity: Option<String>,
+    /// What to send to make this request again; `None` if that is not possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<Replayable>,
     pub at: DateTime<Utc>,
 }
 
+/// The parts of a request that `method`, `url` and `identity` do not hold. The
+/// account's own session is not in it: a repeat takes the current one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replayable {
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
 impl Exchange {
-    fn contains(&self, quote: &str) -> bool {
+    pub fn contains(&self, quote: &str) -> bool {
         self.response_head.contains(quote) || self.response_body.contains(quote)
     }
 }
@@ -52,11 +64,29 @@ pub type Journal = Box<dyn Fn(&Exchange) + Send + Sync>;
 pub struct TrafficLedger {
     inner: Mutex<Vec<Exchange>>,
     journal: Option<Journal>,
+    /// Put before `r1`, `r2`, ... so ids of a retest differ from the run's.
+    prefix: String,
 }
 
 impl TrafficLedger {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A ledger over exchanges that were recorded earlier.
+    pub fn from_exchanges(exchanges: Vec<Exchange>) -> Self {
+        Self {
+            inner: Mutex::new(exchanges),
+            ..Self::default()
+        }
+    }
+
+    /// A ledger whose ids start with `prefix`, such as `t1r1`.
+    pub fn prefixed(prefix: &str) -> Self {
+        Self {
+            prefix: prefix.into(),
+            ..Self::default()
+        }
     }
 
     /// A ledger that starts from the exchanges of an earlier part of the run
@@ -65,6 +95,7 @@ impl TrafficLedger {
         Self {
             inner: Mutex::new(exchanges),
             journal: Some(journal),
+            prefix: String::new(),
         }
     }
 
@@ -72,7 +103,7 @@ impl TrafficLedger {
     /// set on `exchange` is replaced.
     pub fn record(&self, mut exchange: Exchange) -> String {
         let mut v = self.inner.lock().expect("ledger poisoned");
-        exchange.id = format!("r{}", v.len() + 1);
+        exchange.id = format!("{}r{}", self.prefix, v.len() + 1);
         let id = exchange.id.clone();
         if let Some(journal) = &self.journal {
             journal(&exchange);
@@ -122,7 +153,8 @@ impl TrafficLedger {
         }
     }
 
-    /// Checks a finding's citations against the stored traffic.
+    /// Checks a finding's citations against the stored traffic. `Verified` here
+    /// means the quotes are real; a confirmed finding also needs a `Receipt`.
     pub fn verify(&self, request_ids: &[String], quotes: &[String]) -> Verification {
         if request_ids.is_empty() {
             return Verification::Unverified("no request cited".into());
@@ -180,6 +212,7 @@ mod tests {
             error: None,
             elapsed_ms: 1,
             identity: None,
+            replay: None,
             at: Utc::now(),
         }
     }

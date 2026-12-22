@@ -565,7 +565,7 @@ async def _replay_recorded_proof(finding: dict) -> Optional[dict[str, Any]]:
 
 # Agent and analyst findings are application-behavior claims (IDOR, injection,
 # logic flaws). Scanner exposure findings stay reachability-checkable.
-_APPLICATION_DETECTORS = frozenset({"agent", "llm_red_team", "manual"})
+_APPLICATION_DETECTORS = frozenset({"agent", "david", "llm_red_team", "manual"})
 
 
 def _application_level(detected_by: str, source_kind: str) -> bool:
@@ -609,7 +609,7 @@ async def revalidate_finding(finding: dict) -> dict[str, Any]:
     }.get(source_kind, "detection_steps_replay")
     if detected_by in ("port_scanner",):
         method = "port_replay"
-    elif detected_by in ("agent", "llm_red_team"):
+    elif detected_by in ("agent", "david", "llm_red_team"):
         method = "agent_steps_replay"
 
     probes = await asyncio.to_thread(_probe_endpoints, endpoints)

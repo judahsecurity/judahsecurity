@@ -30,16 +30,17 @@ use crate::run::{Approver, Run, RunConfig, WritePolicy};
 
 /// Serves HTTP/1.1 on 127.0.0.1. Every request body is saved; every reply is `reply(path)`.
 async fn serve(
-    reply: fn(&str) -> (u16, &'static str, String),
+    reply: impl Fn(&str) -> (u16, &'static str, String) + Send + Sync + 'static,
 ) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen2 = seen.clone();
+    let reply = Arc::new(reply);
     tokio::spawn(async move {
         loop {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let seen = seen2.clone();
+            let (seen, reply) = (seen2.clone(), reply.clone());
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
@@ -285,7 +286,7 @@ fn make_run(s: Setup) -> Arc<Run> {
 #[tokio::test]
 async fn planner_worker_evidence_and_report() {
     let (target_url, target_seen) = serve(|path| {
-        if path.starts_with("/item") {
+        if path.starts_with("/item") && path.contains("%27") {
             (
                 500,
                 "text/html",
@@ -336,6 +337,11 @@ async fn planner_worker_evidence_and_report() {
                 json!({ "method": "GET", "url": format!("{target_url}/item?id=1'") }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_finding",
                 json!({
@@ -348,7 +354,8 @@ async fn planner_worker_evidence_and_report() {
                     "description": "A single quote in id produces a database syntax error.",
                     "reproduction": "Request r1: GET /item?id=1'",
                     "request_ids": ["r1"],
-                    "quotes": ["error in your SQL syntax"]
+                    "quotes": ["error in your SQL syntax"],
+                    "control_request_id": "r2"
                 }),
             )),
             reply(tool_use(
@@ -378,15 +385,25 @@ async fn planner_worker_evidence_and_report() {
     // Every scripted reply was used.
     assert_eq!(mock.remaining(), 0);
 
-    // The worker reached the target, once, at the path it asked for.
-    let hits = target_seen.lock().unwrap().clone();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].0, "/item?id=1%27");
+    // The proof and its control reached the target, and again to confirm it.
+    let hits: Vec<String> = target_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|h| h.0.clone())
+        .collect();
+    let (bad, good) = ("/item?id=1%27", "/item?id=1");
+    assert_eq!(hits, [bad, good, bad, good]);
 
     // The finding was checked against the recorded response.
     let findings = run.findings.lock().unwrap().clone();
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].verification, Verification::Verified);
+    let receipt = findings[0].proof.as_ref().unwrap();
+    assert_eq!(receipt.checks[0].repeat.as_deref(), Some("r3"));
+    assert_eq!(receipt.checks[1].repeat.as_deref(), Some("r4"));
+    let repeat = run.ledger.get("r3").unwrap();
+    assert!(repeat.replay.is_some(), "a repeat can be cited in turn");
 
     // The graph has the intent done, and the planner's conclusion.
     {
@@ -422,7 +439,7 @@ async fn planner_worker_evidence_and_report() {
     let planner_reqs = requests_of(&mock, "You are the planner");
     let worker_reqs = requests_of(&mock, "You are a worker");
     assert_eq!(planner_reqs.len(), 3);
-    assert_eq!(worker_reqs.len(), 3);
+    assert_eq!(worker_reqs.len(), 4);
     let first = &planner_reqs[0];
     assert_eq!(first["model"], "claude-opus-5-5");
     assert_eq!(first["thinking"]["type"], "adaptive");
@@ -1563,18 +1580,24 @@ async fn decision_model_settles_borderline_duplicate() {
     );
 }
 
-/// A second finding judged the same vulnerability is merged into the first;
-/// an unconfirmed duplicate of a confirmed finding is not recorded.
-#[tokio::test]
-async fn decision_model_merges_duplicate_findings() {
-    let (url, _) = serve(|_| {
+/// Error-based SQL injection: only a quote in the URL breaks the page.
+fn quote_breaks_sql(path: &str) -> (u16, &'static str, String) {
+    if path.contains("%27") {
         (
             500,
             "text/plain",
             "You have an error in your SQL syntax".into(),
         )
-    })
-    .await;
+    } else {
+        (200, "text/plain", "a lamp".into())
+    }
+}
+
+/// A second finding judged the same vulnerability is merged into the first;
+/// an unconfirmed duplicate of a confirmed finding is not recorded.
+#[tokio::test]
+async fn decision_model_merges_duplicate_findings() {
+    let (url, _) = serve(quote_breaks_sql).await;
     let finding = |id: &str, title: &str, quote: &str| {
         reply(tool_use(
             id,
@@ -1583,7 +1606,7 @@ async fn decision_model_merges_duplicate_findings() {
                 "title": title, "severity": "high", "vuln_type": "sqli",
                 "host": "127.0.0.1", "url": format!("{url}/item"),
                 "description": "id reaches SQL", "reproduction": "r1",
-                "request_ids": ["r1"], "quotes": [quote]
+                "request_ids": ["r1"], "quotes": [quote], "control_request_id": "r2"
             }),
         ))
     };
@@ -1617,6 +1640,11 @@ async fn decision_model_merges_duplicate_findings() {
                         "w1",
                         "http_request",
                         json!({ "method": "GET", "url": format!("{url}/item?id='") }),
+                    )),
+                    reply(tool_use(
+                        "w1b",
+                        "http_request",
+                        json!({ "method": "GET", "url": format!("{url}/item?id=1") }),
                     )),
                     finding("w2", "SQL injection in id", "error in your SQL syntax"),
                     finding(
@@ -1655,9 +1683,9 @@ async fn decision_model_merges_duplicate_findings() {
     );
     assert_eq!(findings[0].verification, Verification::Verified);
     let worker_reqs = requests_of(&mock, "You are a worker");
-    assert!(worker_reqs[3].to_string().contains("merged into n2"));
+    assert!(worker_reqs[4].to_string().contains("merged into n2"));
     assert!(
-        worker_reqs[4]
+        worker_reqs[5]
             .to_string()
             .contains("not recorded: judged the same vulnerability as finding n2")
     );
@@ -2231,16 +2259,16 @@ async fn service_refuses_bad_requests() {
 const RELAY_TOKEN: &str = "relay-token-0123456789-abcdef";
 
 /// What probe-egress returns for a sqlmap run that hit a SQL error.
-fn relay_reply() -> String {
+fn relay_reply(target: &str) -> String {
     json!({
         "ok": true,
         "exit_code": 0,
         "stdout": "[INFO] GET parameter 'id' appears to be injectable",
         "stderr": "",
         "exchanges": [{
-            "request": {"method": "GET", "url": "http://127.0.0.1/item?id=1'",
+            "request": {"method": "GET", "url": format!("{target}/item?id=1'"),
                         "headers": {"User-Agent": "sqlmap/1.8"}, "body": "", "length": 0},
-            "response": {"status": 500, "url": "http://127.0.0.1/item?id=1'",
+            "response": {"status": 500, "url": format!("{target}/item?id=1'"),
                          "headers": {"Content-Type": "text/html"}, "elapsed_s": 0.05,
                          "body": "You have an error in your SQL syntax near '1''", "length": 46,
                          "truncated": false}
@@ -2253,7 +2281,8 @@ fn relay_reply() -> String {
 
 #[tokio::test]
 async fn sandboxed_tool_traffic_becomes_evidence() {
-    let (relay, seen) = serve_full_with(200, relay_reply()).await;
+    let (target, target_seen) = serve(quote_breaks_sql).await;
+    let (relay, seen) = serve_full_with(200, relay_reply(&target)).await;
     let mock = MockHttpClient::new();
     script(
         &mock,
@@ -2273,12 +2302,18 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
                 json!({ "command": "sqlmap -u 'http://127.0.0.1/item?id=1' --batch", "timeout_sec": 90 }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_finding",
                 json!({
                     "title": "SQL injection in item id (sqlmap)", "severity": "high", "vuln_type": "sqli",
                     "host": "127.0.0.1", "description": "sqlmap confirmed an error-based injection",
-                    "reproduction": "r1", "request_ids": ["r1"], "quotes": ["error in your SQL syntax"]
+                    "reproduction": "r1", "request_ids": ["r1"], "quotes": ["error in your SQL syntax"],
+                    "control_request_id": "r2"
                 }),
             )),
             reply(tool_use(
@@ -2325,14 +2360,18 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     assert_eq!(job["workspace"], "dv-0123456789abcdef-1");
     assert_eq!(job["timeout_sec"], 90.0);
 
-    // The recorded exchange is r1 and proves the finding.
-    assert_eq!(run.ledger.len(), 1);
+    // The recorded exchange is r1; David sent it again itself to confirm the
+    // finding, and then the control.
+    assert_eq!(run.ledger.len(), 4);
+    let repeat = run.ledger.get("r3").unwrap();
+    assert!(repeat.request_raw.contains("User-Agent: sqlmap/1.8"));
+    assert_eq!(target_seen.lock().unwrap().len(), 3);
     let ex = run.ledger.get("r1").unwrap();
     assert_eq!(ex.status, Some(500));
     assert!(ex.request_raw.contains("User-Agent: sqlmap/1.8"));
     let findings = run.findings.lock().unwrap().clone();
     assert_eq!(findings[0].verification, Verification::Verified);
-    assert_eq!(run.net.governor().all_stats()[0].1.sent, 1);
+    assert_eq!(run.net.governor().all_stats()[0].1.sent, 4);
 
     let worker_reqs = requests_of(&mock, "You are a worker");
     // The tool is offered, and the prompt explains it.
@@ -2352,10 +2391,10 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     assert!(after_run.contains("exit code 0"));
     assert!(after_run.contains("appears to be injectable"));
     assert!(after_run.contains("1 HTTP request(s) recorded"));
-    assert!(after_run.contains("r1: GET http://127.0.0.1/item?id=1%27 -> 500"));
+    assert!(after_run.contains(&format!("r1: GET {target}/item?id=1%27 -> 500")));
     assert!(after_run.contains(&format!("untrusted-{}", run.boundary.nonce())));
     assert!(
-        worker_reqs[3]
+        worker_reqs[4]
             .to_string()
             .contains("command refused: blocked flag or tool: --os-shell")
     );
@@ -2568,6 +2607,11 @@ async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
                         format!("set-cookie: sid={BOB_NEW_SESSION}; Path=/; HttpOnly\r\n"),
                         format!("your token: {t}"),
                     ),
+                    ("/orders/2002", Some(_)) => (
+                        "200 OK",
+                        String::new(),
+                        "Order 2002 for bob, total 7.00".to_string(),
+                    ),
                     // The bug: no ownership check.
                     (_, Some(_)) => (
                         "200 OK",
@@ -2607,7 +2651,8 @@ async fn identities_expose_idor_without_leaking_sessions() {
                 "title": "IDOR: any customer can read order 1001", "severity": "high",
                 "vuln_type": "idor", "host": "127.0.0.1", "url": format!("{url}/orders/1001"),
                 "description": "bob reads alice's order", "reproduction": "r1 vs r2",
-                "request_ids": ids, "quotes": ["alice@example.com"]
+                "request_ids": ids, "quotes": ["alice@example.com"],
+                "control_request_id": "r4"
             }),
         ))
     };
@@ -2638,6 +2683,12 @@ async fn identities_expose_idor_without_leaking_sessions() {
                     "method": "GET", "url": format!("{url}/orders/1001"),
                     "identities": ["alice", "bob", "anonymous"], "owner": "alice"
                 }),
+            )),
+            // bob's own order, the control.
+            reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/orders/2002"), "as_identity": "bob" }),
             )),
             // Only bob's request: one identity, not enough.
             finding("w2", json!(["r2"])),
@@ -2687,9 +2738,13 @@ async fn identities_expose_idor_without_leaking_sessions() {
         Some(format!("bearer {BOB_TOKEN}").as_str())
     );
     assert_eq!(auth_of(&heads[2]), None, "anonymous");
+    // The repeat of alice's, bob's and the control request.
+    for (h, token) in heads[4..7].iter().zip([ALICE_TOKEN, BOB_TOKEN, BOB_TOKEN]) {
+        assert_eq!(auth_of(h), Some(format!("bearer {token}")));
+    }
     // bob's new session cookie from /me was used on his next request.
     assert!(
-        heads[4]
+        heads[8]
             .to_ascii_lowercase()
             .contains(&format!("cookie: sid={BOB_NEW_SESSION}"))
     );
@@ -2702,11 +2757,11 @@ async fn identities_expose_idor_without_leaking_sessions() {
     );
     assert!(compare.contains("DENIED: anonymous was refused (401"));
     assert!(
-        worker_reqs[2]
+        worker_reqs[3]
             .to_string()
             .contains("must cite requests made as two different identities")
     );
-    assert!(worker_reqs[3].to_string().contains("CONFIRMED"));
+    assert!(worker_reqs[4].to_string().contains("CONFIRMED"));
     let f = run.findings.lock().unwrap().clone();
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].verification, Verification::Verified);
@@ -2750,12 +2805,12 @@ async fn identities_expose_idor_without_leaking_sessions() {
         Some("bob")
     );
     assert!(
-        worker_reqs[4]
+        worker_reqs[5]
             .to_string()
             .contains("your token: [bob: Authorization]")
     );
     assert!(
-        worker_reqs[6]
+        worker_reqs[7]
             .to_string()
             .contains("debug dump: [alice: Authorization]")
     );
@@ -2809,3 +2864,6 @@ async fn unknown_identity_and_bad_specs_are_refused() {
 
 #[path = "resume_tests.rs"]
 mod resume;
+
+#[path = "proof_tests.rs"]
+mod proof;

@@ -17,6 +17,7 @@ use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
+use crate::prove::{replayable, settle_identity};
 use crate::run::{Run, WritePolicy, is_safe_method};
 use crate::tools::*;
 
@@ -639,6 +640,7 @@ async fn http_request(
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let replay = replayable(&run.identities, &headers, i.body.as_deref());
     if let Some(id) = identity {
         id.apply(&mut headers);
     }
@@ -678,8 +680,9 @@ async fn http_request(
     }
 
     let mut ex = run.net.send(&call, Some(intent)).await?;
+    ex.replay = replay;
     if let Some(id) = identity {
-        settle_identity(run, id, &mut ex);
+        settle_identity(&run.identities, id, &mut ex);
     }
     run.graph
         .lock()
@@ -941,15 +944,6 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
 /// marks the exchange with the identity, and scrubs the exchange again with
 /// the updated secrets, so a session cookie the target just issued is not
 /// shown to the model either.
-fn settle_identity(run: &Run, id: &crate::identities::Identity, ex: &mut david_core::Exchange) {
-    id.absorb_set_cookie(&ex.response_head);
-    ex.identity = Some(id.name.clone());
-    let secrets = run.identities.secrets();
-    ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
-    ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
-    ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
-}
-
 /// Identities compared in one call.
 const COMPARE_MAX: usize = 6;
 /// Similarity at which two responses count as the same content.
@@ -1011,12 +1005,14 @@ async fn compare_identities(
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
     for (name, identity) in &resolved {
         let mut headers = base.clone();
-        if let Some(id) = identity {
-            id.apply(&mut headers);
-        } else {
+        if identity.is_none() {
             headers.retain(|(k, _)| {
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
+        }
+        let replay = replayable(&run.identities, &headers, i.body.as_deref());
+        if let Some(id) = identity {
+            id.apply(&mut headers);
         }
         let call = HttpCall {
             method: i.method.clone(),
@@ -1026,8 +1022,9 @@ async fn compare_identities(
             redact: secrets.clone(),
         };
         let mut ex = run.net.send(&call, Some(intent)).await?;
+        ex.replay = replay;
         if let Some(id) = identity {
-            settle_identity(run, id, &mut ex);
+            settle_identity(&run.identities, id, &mut ex);
         }
         run.graph
             .lock()
@@ -1179,7 +1176,7 @@ async fn race_requests(
             ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
         }
         if let Some(id) = identity {
-            settle_identity(run, id, &mut ex);
+            settle_identity(&run.identities, id, &mut ex);
         }
         gov.record(&host, ex.status, None);
         run.graph
@@ -1302,7 +1299,50 @@ fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
     Ok(out)
 }
 
-async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (String, bool, Step) {
+/// Sends a finding's proof and its control again and judges the responses.
+/// `Err` says why the finding's own citations do not allow that.
+async fn prove(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: &RecordFindingInput,
+) -> Result<david_core::Receipt, String> {
+    let plan = david_core::Plan::new(
+        &run.ledger,
+        &i.request_ids,
+        &i.quotes,
+        i.control_request_id.as_deref(),
+        david_core::dedup::is_access_control(&i.vuln_type),
+    )?;
+    // A repeat that changes data needs the same leave as the first time.
+    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+        acquire_mutation_lease(run, intent, &ex.host).await?;
+        let what = format!(
+            "worker n{intent}: repeat {} {} {}",
+            ex.id, ex.method, ex.url
+        );
+        run.approver
+            .approve(what)
+            .await
+            .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
+    }
+    let receipt =
+        crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;
+    let mut g = run.graph.lock().expect("graph poisoned");
+    for (ex, _) in plan
+        .requests()
+        .zip(&receipt.checks)
+        .filter(|(_, c)| c.repeat.is_some())
+    {
+        g.touch_asset(&ex.host, Some(intent));
+    }
+    Ok(receipt)
+}
+
+async fn record_finding(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: RecordFindingInput,
+) -> (String, bool, Step) {
     let Some(severity) = parse_severity(&i.severity) else {
         return (
             format!(
@@ -1321,13 +1361,24 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
             Step::Continue,
         );
     }
-    let mut verification = run.ledger.verify(&i.request_ids, &i.quotes);
-    if verification == david_core::Verification::Verified
-        && david_core::dedup::is_access_control(&i.vuln_type)
-        && let Err(why) = run.ledger.verify_identities(&i.request_ids)
-    {
-        verification = david_core::Verification::Unverified(why);
-    }
+    let (verification, proof) = match prove(run, intent, &i).await {
+        Ok(r) if r.verdict == david_core::proof::Verdict::Reproduced => {
+            (david_core::Verification::Verified, Some(r))
+        }
+        // "Fixed" would be an odd word for a result that came up once.
+        Ok(r) if r.verdict == david_core::proof::Verdict::Fixed => (
+            david_core::Verification::Unverified(format!(
+                "it did not happen again when the proof was repeated: {}",
+                r.reason
+            )),
+            Some(r),
+        ),
+        Ok(r) => (
+            david_core::Verification::Unverified(r.reason.clone()),
+            Some(r),
+        ),
+        Err(why) => (david_core::Verification::Unverified(why), None),
+    };
 
     // A retry under the same title replaces the earlier attempt. Otherwise the
     // decision model may judge it the same vulnerability as a finding of the
@@ -1398,6 +1449,21 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
     }
 
     let mut findings = run.findings.lock().expect("findings poisoned");
+    // A confirmed finding is not lost to a later attempt with worse evidence.
+    if let david_core::Verification::Unverified(why) = &verification
+        && let Some(f) = findings.iter().find(|f| {
+            Some(f.node) == merge_into && f.verification == david_core::Verification::Verified
+        })
+    {
+        return (
+            format!(
+                "not recorded: finding n{} is already confirmed, and this attempt was not: {why}",
+                f.node
+            ),
+            true,
+            Step::Continue,
+        );
+    }
     let existing = merge_into.and_then(|n| findings.iter().position(|f| f.node == n));
     let node = match existing {
         Some(idx) => findings[idx].node,
@@ -1421,7 +1487,10 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
         remediation: i.remediation,
         request_ids: i.request_ids,
         quotes: i.quotes,
+        control_id: i.control_request_id,
         verification: verification.clone(),
+        proof,
+        retests: Vec::new(),
         at: Utc::now(),
     };
     match existing {
@@ -1432,12 +1501,17 @@ async fn record_finding(run: &Run, intent: NodeId, i: RecordFindingInput) -> (St
     {
         let mut out = run.outbox.lock().expect("outbox poisoned");
         out.retain(|f| f.node != node);
-        out.push(finding);
+        out.push(finding.clone());
     }
 
     let msg = match verification {
         david_core::Verification::Verified => format!(
-            "finding n{node} recorded as CONFIRMED: every quote appears in a cited response{merge_note}"
+            "finding n{node} recorded as CONFIRMED: {}{merge_note}",
+            finding
+                .proof
+                .as_ref()
+                .map(|r| r.reason.as_str())
+                .unwrap_or_default()
         ),
         david_core::Verification::Unverified(why) => format!(
             "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."

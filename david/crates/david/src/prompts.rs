@@ -99,9 +99,14 @@ next intents from, so make the title specific.
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
-whose responses prove it and quote short strings copied exactly from those responses. A finding \
-is marked confirmed only if every quote appears verbatim in a cited response; otherwise it is \
-reported as unverified. If the check fails, fix the citation or the quote, or keep testing.
+whose responses prove it and quote short strings copied exactly from those responses. Also give \
+control_request_id: a harmless version of the same request, such as a normal value in the same \
+parameter, whose response does not contain the quotes. When you record the finding, the cited \
+requests and the control are sent again. It is confirmed only if the quotes come back and the \
+control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
+confirmed, fix the citation, the quote or the control and record it again with the same title, \
+or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
+cannot be confirmed this way: record it anyway and explain it.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.
@@ -118,7 +123,8 @@ A missing header or a version banner is info or low unless you show how it is ex
 its session is added for you):\n{list}\nUse compare_identities on endpoints that name an object \
 to see whether one account can read or change another's. An access-control finding is confirmed \
 only when it cites requests made as two different identities (anonymous counts as one) and quotes \
-the exposed data, ideally the owner's marker as it appears in the other account's response.\n\n"
+exposed data that is in both responses, ideally the owner's marker. As its control, use a request \
+the other account is allowed to make, such as reading its own object.\n\n"
             ),
             None => String::new(),
         },
