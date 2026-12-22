@@ -729,3 +729,56 @@ async fn service_retests_a_saved_runs_findings() {
     assert_eq!(retest["by"], "alice@example.com");
     assert_eq!(body["findings"][0]["source"], "david");
 }
+
+/// A run started from the page with writes=ask (the page answers the
+/// approvals) can be resumed from the page; only internal-address runs are
+/// the command line's.
+#[tokio::test]
+async fn service_resumes_a_run_whose_writes_are_asked() {
+    let (gone, _) = serve_full(404).await;
+    let id = "resume-ask-1";
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    dispatch("p1", "First", "app.example.com"),
+                    reply(end_turn("p2", "ok")),
+                ],
+            ),
+            (
+                FIRST,
+                vec![Reply {
+                    body: end_turn("w1", "never"),
+                    signal: None,
+                    wait_for: Some(Arc::new(Notify::new())),
+                }],
+            ),
+        ],
+    );
+    let svc = start_service(&mock, &gone).await;
+    let mut body = start_body(id, "app.example.com");
+    body["writes"] = json!("ask");
+    let (code, reply_body) = post(&svc, "/v1/runs", body).await;
+    assert_eq!(code, 202, "{reply_body}");
+    wait_for_status(&svc, id, "stopped").await;
+
+    let (backend, seen) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![reply(end_turn("q1", "waiting")), conclude("q2")],
+            ),
+            (FIRST, vec![finish_worker("x1")]),
+        ],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let (code, reply_body) = post(&svc, &format!("/v1/runs/{id}/resume"), resume_body()).await;
+    assert_eq!(code, 202, "{reply_body}");
+    wait_for_event(&seen, "done").await;
+}
