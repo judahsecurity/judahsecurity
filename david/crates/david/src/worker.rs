@@ -9,7 +9,7 @@ use anthropic::types::beta::messages::{
 };
 use chrono::Utc;
 use david_core::{
-    ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
+    Exchange, ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
 };
 use serde_json::Value;
 
@@ -17,7 +17,8 @@ use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
-use crate::prove::{replayable, settle_identity};
+use crate::prove::settle_identity;
+use crate::reach::{Bare, RENEWED, Sent};
 use crate::run::{Run, WritePolicy, is_safe_method};
 use crate::tools::*;
 
@@ -239,7 +240,11 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            worker_tools(
+                run.sandbox.is_some(),
+                run.has_browser(),
+                !run.identities.is_empty(),
+            ),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -520,6 +525,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "browse" => {
+            let i = input!(BrowseInput);
+            let r = browse(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "compare_identities" => {
             let i = input!(CompareIdentitiesInput);
             let r = compare_identities(run, intent, i).await;
@@ -638,24 +649,18 @@ async fn http_request(
             .await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    let replay = replayable(&run.identities, &headers, i.body.as_deref());
-    if let Some(id) = identity {
-        id.apply(&mut headers);
-    }
-    let call = HttpCall {
+    let bare = Bare {
         method: i.method,
         url: i.url,
-        headers,
+        headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
         body: i.body,
-        redact: run.identities.secrets(),
     };
 
     // A repeated identical read within the cache window is answered from the
     // earlier recorded exchange, which keeps its own request id as evidence.
-    let cache_key = cache_key(&call);
-    if let Some(key) = &cache_key {
+    let cx = run.reach();
+    let mut key = cache_key(&cx.call(&bare, identity));
+    if let Some(key) = &key {
         let hit = run
             .get_cache
             .lock()
@@ -679,16 +684,11 @@ async fn http_request(
         }
     }
 
-    let mut ex = run.net.send(&call, Some(intent)).await?;
-    ex.replay = replay;
-    if let Some(id) = identity {
-        settle_identity(&run.identities, id, &mut ex);
+    let sent = cx.send(&bare, identity, Some(intent)).await?;
+    let (ex, id, note) = record_sent(run, intent, sent);
+    if !note.is_empty() {
+        key = cache_key(&cx.call(&bare, identity)); // with the new session
     }
-    run.graph
-        .lock()
-        .expect("graph poisoned")
-        .touch_asset(&ex.host, Some(intent));
-    let id = run.ledger.record(ex.clone());
 
     let as_who = ex
         .identity
@@ -706,7 +706,7 @@ async fn http_request(
     let Some(status) = ex.status else {
         return Err(summary);
     };
-    if let Some(key) = cache_key
+    if let Some(key) = key
         && !run.cfg.get_cache_ttl.is_zero()
         && status != 429
         && status < 500
@@ -716,7 +716,140 @@ async fn http_request(
             .expect("cache poisoned")
             .insert(key, (id.clone(), std::time::Instant::now()));
     }
-    Ok(show_exchange(run, &ex, &id, summary))
+    Ok(show_exchange(run, &ex, &id, format!("{note}{summary}")))
+}
+
+/// Records what one request led to. Returns the exchange that answers it, its
+/// id, and a note if the account's session had to be replaced.
+fn record_sent(run: &Run, intent: NodeId, sent: Sent) -> (Exchange, String, String) {
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&sent.first.host, Some(intent));
+    let first = run.ledger.record(sent.first.clone());
+    match sent.again {
+        Some(again) => {
+            let id = run.ledger.record(again.clone());
+            let note = format!(
+                "{first} was refused because the account's session had ended. It was logged in \
+                 again and the request repeated:\n"
+            );
+            (again, id, note)
+        }
+        None if sent.renewed => (sent.first, first, format!("Note: {RENEWED}.\n")),
+        None => (sent.first, first, String::new()),
+    }
+}
+
+/// Bytes of page text shown with a visit; `read_response` has the rest.
+const PAGE_TEXT_MAX: usize = 4_000;
+
+async fn browse(run: &Arc<Run>, intent: NodeId, i: BrowseInput) -> Result<String, String> {
+    let (_, host) = run.net.check_url(&i.url)?;
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let what = format!(
+        "worker n{intent}: browse {} with {} step(s), which may send state-changing requests",
+        i.url,
+        i.steps.len()
+    );
+    let (allow_writes, note) = sandbox_writes(run, what).await;
+    if allow_writes {
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    let cx = run.reach();
+    let visit = crate::browser::visit(
+        &cx,
+        &run.ledger,
+        Some(intent),
+        &i.url,
+        &i.steps,
+        identity,
+        allow_writes,
+    );
+    let v = visit.await?;
+    {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        for h in v.hosts.iter().filter(|h| run.scope.allows(h)) {
+            g.touch_asset(h, Some(intent));
+        }
+    }
+    let secrets = run.identities.secrets();
+    let clean = |t: &str| crate::identities::scrub(t, &secrets);
+    let (id, ex) = (&v.entry.id, &v.entry);
+    let who = ex.identity.as_deref().map(|i| format!(" as {i}"));
+    let mut out = note;
+    out.push_str(&format!(
+        "visit {id}{}: {} -> {}\n",
+        who.unwrap_or_default(),
+        ex.url,
+        ex.status.map_or("no page".into(), |s| s.to_string())
+    ));
+    let mut shown = String::new();
+    for (label, e) in [
+        ("page error", &v.page.error),
+        ("stopped at", &v.page.step_error),
+    ] {
+        if let Some(e) = e {
+            shown.push_str(&format!("{label}: {}\n", clean(e)));
+        }
+    }
+    shown.push_str(&format!(
+        "{}\n{}",
+        ex.response_head,
+        slice_bytes(&ex.response_body, 0, PAGE_TEXT_MAX)
+    ));
+    if ex.response_body.len() > PAGE_TEXT_MAX {
+        shown.push_str(&format!("\n[more: read_response request_id={id}]"));
+    }
+    for (label, items) in [("Elements", &v.page.elements), ("New tabs", &v.page.tabs)] {
+        if !items.is_empty() {
+            shown.push_str(&format!("\n{label}:\n{}", clean(&items.join("\n"))));
+        }
+    }
+    shown.push_str(&format!(
+        "\nRequests the page made ({} images, fonts and styles left out):\n",
+        v.files
+    ));
+    for line in v.requests.iter().take(COMMAND_REQUESTS_LISTED) {
+        shown.push_str(&format!("- {line}\n"));
+    }
+    if let Some(rest) = v
+        .requests
+        .get(COMMAND_REQUESTS_LISTED..)
+        .filter(|r| !r.is_empty())
+    {
+        let ids: Vec<&str> = rest.iter().filter_map(|l| l.split(':').next()).collect();
+        shown.push_str(&format!(
+            "- ... and {} more ({})\n",
+            ids.len(),
+            ids.join(", ")
+        ));
+    }
+    if !v.refused.is_empty() {
+        let lines: Vec<&str> = v.refused.iter().take(10).map(String::as_str).collect();
+        shown.push_str(&format!("Refused by the sandbox:\n{}\n", lines.join("\n")));
+    }
+    out.push_str(&run.boundary.wrap(&ex.url, &shown));
+    match v.page.error {
+        Some(_) => Err(out),
+        None => Ok(out),
+    }
+}
+
+/// Whether a sandbox job may change data. In `ask` mode a "no" lets it run
+/// read-only, with a note that says so.
+async fn sandbox_writes(run: &Run, what: String) -> (bool, String) {
+    match run.approver.policy() {
+        WritePolicy::Deny => (false, String::new()),
+        WritePolicy::Allow => (true, String::new()),
+        WritePolicy::Ask => match run.approver.approve(what).await {
+            Ok(()) => (true, String::new()),
+            Err(why) => (
+                false,
+                format!("Ran read-only ({why}): only GET and HEAD were let out.\n"),
+            ),
+        },
+    }
 }
 
 /// Cache key for a request that only reads: method, URL and every header, so
@@ -785,25 +918,11 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         .and_then(|n| n.asset.clone())
         .unwrap_or_else(|| run.target.clone());
 
-    let mut note = String::new();
-    let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
-        WritePolicy::Allow => true,
-        WritePolicy::Ask => match run
-            .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
-            .await
-        {
-            Ok(()) => true,
-            Err(why) => {
-                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
-                false
-            }
-        },
-    };
+    let what = format!(
+        "worker n{intent}: run_command may send state-changing requests: {}",
+        i.command
+    );
+    let (allow_writes, note) = sandbox_writes(run, what).await;
     if allow_writes {
         acquire_mutation_lease(run, intent, &host).await?;
     }
@@ -814,9 +933,10 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
-        command: &i.command,
+        work: crate::sandbox::Work::Command(&i.command),
         rules: &rules,
         allow_writes,
+        post_paths: &[],
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
         workspace: &workspace,
     };
@@ -1000,7 +1120,6 @@ async fn compare_identities(
     }
 
     let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    let secrets = run.identities.secrets();
     // (name, request id, exchange)
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
     for (name, identity) in &resolved {
@@ -1010,27 +1129,18 @@ async fn compare_identities(
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(&run.identities, &headers, i.body.as_deref());
-        if let Some(id) = identity {
-            id.apply(&mut headers);
-        }
-        let call = HttpCall {
+        let bare = Bare {
             method: i.method.clone(),
             url: i.url.clone(),
             headers,
             body: i.body.clone(),
-            redact: secrets.clone(),
         };
-        let mut ex = run.net.send(&call, Some(intent)).await?;
-        ex.replay = replay;
-        if let Some(id) = identity {
-            settle_identity(&run.identities, id, &mut ex);
+        let sent = run.reach().send(&bare, *identity, Some(intent)).await?;
+        let renewed = sent.renewed && sent.again.is_none();
+        let (ex, rid, _) = record_sent(run, intent, sent);
+        if renewed {
+            return Err(format!("{rid} as {name}: {RENEWED}. Compare again."));
         }
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&ex.host, Some(intent));
-        let rid = run.ledger.record(ex.clone());
         rows.push((name.clone(), rid, ex));
     }
 
@@ -1306,15 +1416,15 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::new(
+    let plan = crate::prove::plan(
         &run.ledger,
         &i.request_ids,
         &i.quotes,
         i.control_request_id.as_deref(),
-        david_core::dedup::is_access_control(&i.vuln_type),
+        &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+    for ex in plan.requests().filter(|e| crate::browser::changes_state(e)) {
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
@@ -1325,8 +1435,7 @@ async fn prove(
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
-    let receipt =
-        crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;
+    let receipt = crate::prove::check(&run.reach(), &run.ledger, Some(intent), &plan).await;
     let mut g = run.graph.lock().expect("graph poisoned");
     for (ex, _) in plan
         .requests()

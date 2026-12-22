@@ -33,6 +33,15 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         let g = run.graph.lock().expect("graph poisoned");
         g.goal_proved.is_some()
     };
+    // Before any worker acts as an account.
+    tokio::select! {
+        lines = async { crate::login::start(&run.reach()).await } => {
+            for line in lines {
+                run.control.events.thinking("planning", &line);
+            }
+        }
+        _ = run.control.stopped() => {}
+    }
     let mut sched =
         Scheduler::resumed(debounce, max_rounds, Instant::now(), rounds_done, concluded);
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();

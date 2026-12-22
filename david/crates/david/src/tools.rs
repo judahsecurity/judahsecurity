@@ -76,6 +76,18 @@ pub struct RunCommandInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowseInput {
+    /// Absolute http or https URL on an in-scope host to open. May have a #fragment.
+    pub url: String,
+    /// What to do on the page, in order, at most 20 steps. Empty just opens it.
+    #[serde(default)]
+    pub steps: Vec<crate::browser::Step>,
+    /// Browse as this test account (its session is added for you), or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadResponseInput {
     /// Request id, such as r12. Any worker's requests can be read.
     pub request_id: String,
@@ -182,7 +194,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, browser: bool, identities: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -228,6 +240,16 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              record each response with its own request id, and compare them with the owner's: \
              status, similarity, and whether the owner's markers appear in another account's \
              response. Use it on any endpoint that names an object.",
+        ));
+    }
+    if browser {
+        tools.push(BetaTool::for_type::<BrowseInput>("browse").description(
+            "Open a page in a real browser (Chromium), run its scripts, and carry out steps such \
+             as filling and clicking. Returns the page's text, the elements you can act on with \
+             selectors, the dialogs it opened (alert, confirm, prompt) and console messages, and \
+             records the visit and every request the page made with request ids. Use it for \
+             pages built by script, flows a form needs, and to show that script runs. Each call \
+             starts a new browser. The visit's own id can be cited and used as a control.",
         ));
     }
     if sandbox {

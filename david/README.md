@@ -225,6 +225,28 @@ nc. Each worker has its own workspace, so files persist between its commands.
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
 
+### The browser
+
+If the sandbox has its browser (`DAVID_SANDBOX_BROWSER`, on by default; compose
+sets it from `AGENT_SANDBOX_BROWSER`), workers also get `browse`: open a page in
+Chromium, run its scripts and carry out up to 20 steps (go to, click, fill,
+press, select, wait).
+
+- The model gives steps, never code. David's own script (`browser.py`) carries
+  them out, so an account's session is never in the reach of a script the model
+  wrote.
+- Scope and write policy are the same as for `run_command`. Every request the
+  page makes goes through the relay and into the ledger, except images, fonts
+  and styles.
+- The visit is an entry of its own, with the method `BROWSER`: the dialogs the
+  page opened, its console and its text. It can be cited, used as a control,
+  repeated before a finding is confirmed, and repeated by `david retest`.
+- **XSS** cited from a visit is confirmed only by the text of a dialog that the
+  payload opened, both times. A payload that is merely displayed is no proof.
+- The relay needs the `probe-egress` image from this version or later for pages
+  that call an API on another host while writes are denied (`OPTIONS`
+  preflights).
+
 ## Multi-account testing
 
 Give David test accounts and it tests access control: whether one account can
@@ -236,6 +258,37 @@ read or change what belongs to another.
   `--identities accounts.json` (values may be `env:NAME`); on the /agent
   page, the **Test accounts** box in David mode. Over the service API only
   literal values are accepted.
+- **Logins.** Instead of a session, an account may have a `login`, and David
+  logs it in before the first worker starts:
+
+  ```json
+  [{"name": "alice", "markers": ["alice@example.com"],
+    "login": {"url": "https://app.example.com/login",
+              "username": "alice@example.com", "password": "env:ALICE_PASSWORD",
+              "totp_secret": "env:ALICE_TOTP",
+              "check_url": "https://app.example.com/account",
+              "check_text": "alice@example.com"}}]
+  ```
+
+  By default the sandbox's browser does it, which also works for pages built by
+  script; without a browser David sends the page's HTML form. `"mode"` can be
+  `form`, `json` (posts the credentials to an API and uses the token it
+  returns) or `browser`. Field names can be given where they are unusual
+  (`username_field`, `password_field`, `totp_field`), and more `fields`.
+  - Give a `check_url`: a page that only a logged-in account can open, with
+    `check_text` that only it sees there. David then knows that the login
+    worked, and can tell an ended session from a refusal. Without one it goes
+    by signs, such as a new session cookie.
+  - The credentials are sent once per login. An account whose login fails is
+    not used in the run and not tried again, so it is not locked out; the page
+    and the log say why, and the run goes on without it.
+  - When a session ends during a run, David logs in again and repeats a request
+    that only read. One that changes data is not repeated; the worker is told.
+  - A login may POST although the run denies writes, but only to the login page
+    and to paths that look like a login, or that you list in `post_paths`.
+  - Hosts the login needs, such as a single sign-on provider, must be in scope.
+    CAPTCHAs, passkeys and codes sent by email or text message are not
+    supported: give a session for those accounts.
 - **Secrets stay out of the model.** Workers name an account
   (`as_identity`), and its session is added when the request is sent. Every
   recorded request and response has the values replaced with labels such as
@@ -341,8 +394,6 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Browser capture for authenticated targets, and logging accounts in from a
-  username and password (today an account is given as session material).
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.

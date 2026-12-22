@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 anthropic = { version = "0.3", features = ["schemars"] }
 anyhow = "1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
