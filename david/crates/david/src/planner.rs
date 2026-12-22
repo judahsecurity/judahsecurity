@@ -198,6 +198,10 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         &i.title,
     )
     .with_identity(i.identity.as_deref());
+    let specialist = run
+        .specialists
+        .choose(i.specialist.as_deref(), target.class.as_deref())?
+        .map(|s| s.name.clone());
 
     // Borderline cases first, outside the graph lock: the decision model
     // settles what fingerprints and wording cannot.
@@ -263,13 +267,18 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
-    let note = match reopened {
+    g.set_specialist(id, specialist.clone());
+    let mut note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);
             format!(" (reopens dead end d{d})")
         }
         None => String::new(),
     };
+    note.push_str(&match &specialist {
+        Some(s) => format!(", specialist {s}"),
+        None => ", general worker".into(),
+    });
     drop(g);
     run.intent_ready.notify_one();
     tracing::info!(intent = id, "dispatched: {}{note}", i.title);

@@ -248,6 +248,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         retest: None,
+        specialists: Arc::new(crate::specialists::Specialists::builtin()),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
@@ -1768,6 +1769,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        specialists: Arc::new(crate::specialists::Specialists::builtin()),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -3232,6 +3234,7 @@ fn crash_params(id: &str, dir: PathBuf) -> crate::setup::RunParams {
         sandbox: None,
         identities: Default::default(),
         retest: None,
+        specialists: Arc::new(crate::specialists::Specialists::builtin()),
     }
 }
 
@@ -3416,7 +3419,14 @@ async fn resume_carries_on_after_a_crash() {
         ],
     );
     let tokens_before = cp.tokens_used;
-    let params = crate::checkpoint::params(&cp, dir.clone(), None, Default::default()).unwrap();
+    let params = crate::checkpoint::params(
+        &cp,
+        dir.clone(),
+        None,
+        Default::default(),
+        Arc::new(crate::specialists::Specialists::builtin()),
+    )
+    .unwrap();
     let run2 = build(params, &mock2).await;
     assert_eq!(crate::checkpoint::apply(&run2, cp), 1, "n2 is queued again");
     assert_eq!(
@@ -3491,9 +3501,15 @@ async fn resume_needs_the_same_accounts_and_has_a_limit() {
     let cp = crate::checkpoint::load(&dir).unwrap();
     assert_eq!(cp.params.identities, vec!["alice".to_string()]);
 
-    let e = crate::checkpoint::params(&cp, dir.clone(), None, Default::default())
-        .err()
-        .expect("refused");
+    let e = crate::checkpoint::params(
+        &cp,
+        dir.clone(),
+        None,
+        Default::default(),
+        Arc::new(crate::specialists::Specialists::builtin()),
+    )
+    .err()
+    .expect("refused");
     assert!(
         e.to_string().contains("give the same accounts again"),
         "{e}"
@@ -3514,14 +3530,29 @@ async fn resume_needs_the_same_accounts_and_has_a_limit() {
         false,
     )
     .unwrap();
-    assert!(crate::checkpoint::params(&cp, dir.clone(), None, alice).is_ok());
+    assert!(
+        crate::checkpoint::params(
+            &cp,
+            dir.clone(),
+            None,
+            alice,
+            Arc::new(crate::specialists::Specialists::builtin())
+        )
+        .is_ok()
+    );
 
     let mut worn = cp.clone();
     worn.params.identities.clear();
     worn.params.resumes = crate::checkpoint::MAX_RESUMES;
-    let e = crate::checkpoint::params(&worn, dir, None, Default::default())
-        .err()
-        .expect("refused");
+    let e = crate::checkpoint::params(
+        &worn,
+        dir,
+        None,
+        Default::default(),
+        Arc::new(crate::specialists::Specialists::builtin()),
+    )
+    .err()
+    .expect("refused");
     assert!(e.to_string().contains("not resumed again"), "{e}");
 }
 
@@ -3620,6 +3651,7 @@ async fn service_resumes_unfinished_runs_on_start() {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        specialists: Arc::new(crate::specialists::Specialists::builtin()),
     });
     let resumed = crate::server::resume_interrupted(&state).await;
     assert_eq!(resumed, vec!["page-session-1".to_string()]);
@@ -4955,4 +4987,132 @@ fn a_claude_decision_model_is_off_without_a_claude_profile() {
     )
     .unwrap();
     assert!(crate::decide::Decider::for_llm(Some("claude-haiku-5-5".into()), &claude).is_some());
+}
+
+// ---------- specialists ----------
+
+#[tokio::test]
+async fn intents_go_to_specialists_with_their_methods_and_tools() {
+    let mock = MockHttpClient::new();
+    let dispatch = |id: &str, extra: Value| {
+        let mut input = json!({ "from_node": 0, "rationale": "", "host": "127.0.0.1" });
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        reply(tool_use(id, "dispatch_intent", input))
+    };
+    let finish = |id: &str| {
+        reply(tool_use(
+            id,
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        ))
+    };
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    dispatch(
+                        "p1",
+                        json!({ "title": "orders IDOR", "vuln_class": "idor", "endpoint": "/orders/{id}" }),
+                    ),
+                    dispatch(
+                        "p2",
+                        json!({ "title": "map the app", "specialist": "recon" }),
+                    ),
+                    dispatch(
+                        "p3",
+                        json!({ "title": "look around", "vuln_class": "xss", "endpoint": "/q", "specialist": "general" }),
+                    ),
+                    dispatch("p4", json!({ "title": "x", "specialist": "wizard" })),
+                    reply(end_turn("p5", "ok")),
+                    reply(tool_use("p6", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            ("Your intent [n1]", vec![finish("a1")]),
+            ("Your intent [n2]", vec![finish("b1")]),
+            ("Your intent [n3]", vec![finish("c1")]),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.max_workers = 3;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    // Chosen by class, by name, or the general worker; an unknown name is refused.
+    let g = run.graph.lock().unwrap().clone();
+    assert_eq!(g.nodes[1].specialist.as_deref(), Some("access-control"));
+    assert_eq!(g.nodes[2].specialist.as_deref(), Some("recon"));
+    assert_eq!(g.nodes[3].specialist, None);
+    assert_eq!(g.nodes.len(), 4, "the unknown specialist queued nothing");
+    let planner = requests_of(&mock, "You are the planner");
+    assert!(
+        planner[0]["system"]
+            .to_string()
+            .contains("- access-control: IDOR and broken access control")
+    );
+    // Round 1's fifth call carries the four dispatch results.
+    let refused = planner[4].to_string();
+    assert!(
+        planner
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("(done, access-control)")
+    );
+    assert!(refused.contains("no specialist named wizard"), "{refused}");
+    assert!(refused.contains("queued intent n1, specialist access-control"));
+    assert!(refused.contains("queued intent n3, general worker"));
+
+    let first_request = |marker: &str| -> Value {
+        mock.requests()
+            .iter()
+            .map(|r| r.json())
+            .find(|j| j["messages"][0]["content"].to_string().contains(marker))
+            .unwrap()
+    };
+    let tools = |v: &Value| -> Vec<String> {
+        v["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    };
+    let ac = first_request("Your intent [n1]");
+    let system = ac["system"].to_string();
+    assert!(system.contains("You are the access-control specialist"));
+    assert!(
+        system.contains("compare_identities"),
+        "its methodology is in the prompt"
+    );
+    let t = tools(&ac);
+    assert!(t.contains(&"http_request".to_string()) && t.contains(&"record_finding".to_string()));
+    for gone in ["race_requests", "blind_diff", "dns_lookup"] {
+        assert!(
+            !t.contains(&gone.to_string()),
+            "{gone} is not an access-control tool: {t:?}"
+        );
+    }
+    let recon = first_request("Your intent [n2]");
+    assert!(
+        recon["system"]
+            .to_string()
+            .contains("You are the recon specialist")
+    );
+    assert!(tools(&recon).contains(&"dns_lookup".to_string()));
+    assert!(!tools(&recon).contains(&"race_requests".to_string()));
+    let general = first_request("Your intent [n3]");
+    assert!(
+        !general["system"]
+            .to_string()
+            .contains("specialist. Your methodology")
+    );
+    assert!(
+        tools(&general).contains(&"race_requests".to_string()),
+        "the general worker has every tool"
+    );
 }

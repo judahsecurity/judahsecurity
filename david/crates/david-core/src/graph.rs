@@ -62,6 +62,9 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the specialist that works it; `None` is the general worker.
+    #[serde(default)]
+    pub specialist: Option<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -126,6 +129,7 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            specialist: None,
             at: Utc::now(),
         });
         id
@@ -164,6 +168,12 @@ impl ExplorationGraph {
     }
 
     /// Records what an intent tests.
+    pub fn set_specialist(&mut self, intent: NodeId, specialist: Option<String>) {
+        if let Some(n) = self.nodes.get_mut(intent) {
+            n.specialist = specialist;
+        }
+    }
+
     pub fn set_target(&mut self, intent: NodeId, target: Target) {
         if let Some(n) = self.nodes.get_mut(intent)
             && n.kind == NodeKind::Intent
@@ -509,6 +519,9 @@ impl ExplorationGraph {
             if let Some(a) = &n.asset {
                 let _ = writeln!(s, "host: {a}");
             }
+            if let Some(sp) = &n.specialist {
+                let _ = writeln!(s, "specialist: {sp}");
+            }
             if let Some(fp) = n.target.as_ref().and_then(|t| t.fingerprint()) {
                 let _ = writeln!(s, "fingerprint: {fp}");
             }
@@ -612,9 +625,14 @@ impl Default for OverviewLimits {
 }
 
 fn status_word(n: &Node) -> String {
-    n.status
+    let st = n
+        .status
         .map(|st| format!("{st:?}").to_lowercase())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match &n.specialist {
+        Some(sp) => format!("{st}, {sp}"),
+        None => st,
+    }
 }
 
 fn clip_keep_lines(s: &str, max: usize) -> String {

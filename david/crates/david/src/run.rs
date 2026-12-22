@@ -152,6 +152,8 @@ pub struct Run {
     pub cfg: RunConfig,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
+    /// Skill packs for specialist workers.
+    pub specialists: Arc<crate::specialists::Specialists>,
     /// Planner rounds run so far, across restarts.
     pub planner_rounds: std::sync::atomic::AtomicU32,
     /// What a checkpoint needs to rebuild this run.
@@ -240,6 +242,8 @@ impl Run {
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
             identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
+            specialists: (!self.specialists.names().is_empty())
+                .then(|| self.specialists.describe()),
         }
     }
 }

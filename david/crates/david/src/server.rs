@@ -51,6 +51,8 @@ pub struct ServiceConfig {
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Skill packs for specialist workers.
+    pub specialists: Arc<crate::specialists::Specialists>,
 }
 
 struct Inner {
@@ -300,6 +302,7 @@ async fn start_run(
         sandbox: state.0.cfg.sandbox.clone(),
         identities,
         retest: None,
+        specialists: state.0.cfg.specialists.clone(),
     };
     let run = match build_run(params, llm, decider, judah, stream.events.clone()).await {
         Ok(r) => r,
@@ -716,6 +719,7 @@ async fn resume_one(
         dir.to_path_buf(),
         state.0.cfg.sandbox.clone(),
         crate::identities::Identities::default(),
+        state.0.cfg.specialists.clone(),
     )?;
     let llm = (state.0.cfg.llm)().map_err(|e| anyhow::anyhow!("model client: {e:#}"))?;
     let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);

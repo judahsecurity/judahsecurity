@@ -230,6 +230,7 @@ pub fn params(
     out_dir: PathBuf,
     sandbox: Option<crate::sandbox::SandboxClient>,
     identities: crate::identities::Identities,
+    specialists: std::sync::Arc<crate::specialists::Specialists>,
 ) -> Result<RunParams> {
     let p = &cp.params;
     if p.resumes >= MAX_RESUMES {
@@ -302,6 +303,7 @@ pub fn params(
         sandbox,
         identities,
         retest: None,
+        specialists,
     })
 }
 

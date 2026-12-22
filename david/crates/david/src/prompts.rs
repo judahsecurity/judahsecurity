@@ -10,6 +10,8 @@ pub struct PromptContext<'a> {
     pub sandbox: bool,
     /// Names, notes and markers of the test accounts, if any.
     pub identities: Option<String>,
+    /// The specialists the planner can assign, one line each.
+    pub specialists: Option<String>,
 }
 
 pub fn planner(c: &PromptContext<'_>) -> String {
@@ -42,7 +44,7 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{specialists}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -55,6 +57,15 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        specialists = match &c.specialists {
+            Some(list) => format!(
+                "Each intent is worked by a specialist with its own methodology and tools. Name one \
+in dispatch_intent's specialist, or leave it out and the vuln_class picks one (an intent with \
+no class gets the general worker; specialist \"general\" forces it). Map an unknown surface \
+with recon before attacking it.\n{list}\n\n"
+            ),
+            None => String::new(),
+        },
         accounts = match &c.identities {
             Some(list) => format!(
                 "Test accounts are available for access-control testing:\n{list}\nPlan intents that \

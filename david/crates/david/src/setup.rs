@@ -41,6 +41,8 @@ pub struct RunParams {
     pub identities: crate::identities::Identities,
     /// Makes this a retest of one finding instead of an engagement.
     pub retest: Option<crate::retest::RetestFinding>,
+    /// Skill packs for specialist workers.
+    pub specialists: Arc<crate::specialists::Specialists>,
 }
 
 /// Validates the parameters and assembles the run. `out_dir` is created.
@@ -115,6 +117,7 @@ pub async fn build_run(
         },
         control: Control::with_events(events),
         planner_rounds: std::sync::atomic::AtomicU32::new(0),
+        specialists: p.specialists,
         saved: Mutex::new(saved),
         scope,
     }))
@@ -223,5 +226,6 @@ pub fn retest_params(
         sandbox,
         identities,
         retest: Some(finding),
+        specialists: Arc::new(crate::specialists::Specialists::builtin()),
     })
 }

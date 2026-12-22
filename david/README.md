@@ -119,6 +119,51 @@ Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
+## Specialists
+
+Each intent is worked by a specialist: a methodology for one family of
+vulnerabilities (what to test, how to prove it, what is not a finding) and the
+tools that family needs. Nine are built in (`skills/*.md`):
+
+| Specialist | Default for | Tools besides reading, recording and finishing |
+|---|---|---|
+| recon | info-disclosure, misconfig | http_request, browse, run_command, dns_lookup |
+| sqli | sqli, nosqli | http_request, blind_diff, run_command |
+| xss | xss, open-redirect, prototype-pollution | http_request, browse |
+| access-control | idor, access-control, auth-bypass | http_request, compare_identities, browse |
+| auth | jwt, csrf | http_request, browse, race_requests, blind_diff |
+| server-side | ssrf, lfi, xxe, ssti, rce, deserialization, file-upload | http_request, blind_diff, browse |
+| api | graphql, cors | http_request, browse, compare_identities, blind_diff, race_requests |
+| logic | race, business-logic | http_request, race_requests, compare_identities, browse |
+| http | smuggling, cache-poisoning | http_request, blind_diff, run_command |
+
+The planner sees the list and names one in `dispatch_intent`, or leaves it
+out and the intent's vulnerability class picks one; an intent with no class,
+or `specialist: "general"`, gets the general worker with every tool. The
+worker gets its methodology in the system prompt and only its tools (reading,
+recording, finishing and `relogin` are always kept). The specialist is part of
+the intent, shown in the overview (`(running, sqli)`) and kept across
+resumes.
+
+**Your own packs.** `--skills-dir` (or `DAVID_SKILLS_DIR`, for `run`,
+`resume` and `serve`) adds every `*.md` in a directory; one with a built-in
+name replaces it. A pack is markdown with a header:
+
+```text
+---
+name: payments
+description: One line the planner reads.
+classes: business-logic
+tools: http_request, race_requests
+---
+The methodology.
+```
+
+Packs are validated (name, a description, known classes, known tools, at most
+12,000 characters) and a broken one stops the start rather than being skipped.
+They go into the system prompt as instructions, so only trusted files belong
+in that directory.
+
 ## Sandboxed tools
 
 With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from

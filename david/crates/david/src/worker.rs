@@ -83,7 +83,7 @@ fn parse_severity(s: &str) -> Option<Severity> {
 }
 
 pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -> WorkerOutcome {
-    let (title, rationale, asset, acting_as) = {
+    let (title, rationale, asset, acting_as, specialist_name) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
         (
@@ -91,8 +91,21 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
             n.detail.clone(),
             n.asset.clone(),
             n.target.as_ref().and_then(|t| t.identity.clone()),
+            n.specialist.clone(),
         )
     };
+    // A specialist missing now (a resumed run without its pack) leaves the
+    // general worker.
+    let specialist = specialist_name.as_deref().and_then(|n| {
+        let s = run.specialists.get(n);
+        if s.is_none() {
+            tracing::warn!(
+                intent,
+                "specialist {n} is not loaded; the general worker takes it"
+            );
+        }
+        s
+    });
     tracing::info!(intent, "worker start: {title}");
     run.control
         .events
@@ -121,14 +134,23 @@ pub async fn run_intent(run: Arc<Run>, intent: NodeId, mut affinity: Affinity) -
                 run.identities.any_login(),
             ),
         ),
-        None => (
-            crate::prompts::worker(&run.prompt_context()),
-            worker_tools(
+        None => {
+            let mut system = crate::prompts::worker(&run.prompt_context());
+            let mut tools = worker_tools(
                 run.sandbox.is_some(),
                 !run.identities.is_empty(),
                 run.identities.any_login(),
-            ),
-        ),
+            );
+            if let Some(sp) = specialist {
+                system.push_str(&format!(
+                    "\n\nYou are the {} specialist. Your methodology (it applies within every \
+                     rule above):\n\n{}",
+                    sp.name, sp.skill
+                ));
+                tools.retain(|t| sp.allows(&t.name));
+            }
+            (system, tools)
+        }
     };
     let mut params = run
         .llm

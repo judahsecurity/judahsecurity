@@ -3,6 +3,8 @@ FROM rust:1.97-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# Built-in skill packs are compiled into the binary.
+COPY skills ./skills
 RUN cargo build --release --locked -p david
 
 FROM debian:bookworm-slim

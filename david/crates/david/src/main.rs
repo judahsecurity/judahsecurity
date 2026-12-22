@@ -29,6 +29,7 @@ mod sandbox;
 mod scheduler;
 mod server;
 mod setup;
+mod specialists;
 mod tools;
 mod worker;
 
@@ -82,6 +83,9 @@ struct ResumeArgs {
     /// The same test accounts the run had: their sessions are never saved.
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
+    /// Directory of extra skill packs, as the run had.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
     #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
     model: String,
     #[arg(long, env = "DAVID_LLM_CONFIG")]
@@ -156,6 +160,9 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    /// Directory of extra skill packs (*.md) for specialist workers.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -197,6 +204,10 @@ struct RunArgs {
     ///   "markers": ["alice@example.com"]}]. Values may be env:NAME references.
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
+    /// Directory of extra skill packs (*.md) for specialist workers; a pack
+    /// with a built-in name replaces it.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
     /// Small model for borderline yes/no decisions (duplicate intents and findings).
     #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
     decision_model: String,
@@ -356,6 +367,9 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    specialists: Arc::new(specialists::Specialists::load(
+                        args.skills_dir.as_deref(),
+                    )?),
                 },
             )
             .await
@@ -422,6 +436,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             retest: None,
+            specialists: Arc::new(specialists::Specialists::load(args.skills_dir.as_deref())?),
             sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
             identities: match non_empty(args.identities) {
                 Some(path) => identities::Identities::load_file(std::path::Path::new(&path))
@@ -460,6 +475,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         args.dir.clone(),
         sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
         identities,
+        Arc::new(specialists::Specialists::load(args.skills_dir.as_deref())?),
     )?;
     let judah = JudahClient::new(JudahConfig {
         base_url: non_empty(args.judah_url),

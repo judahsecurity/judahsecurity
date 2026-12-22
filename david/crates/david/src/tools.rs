@@ -373,6 +373,10 @@ pub struct DispatchIntentInput {
     /// The test account the worker should act as, if the intent is about one.
     #[serde(default)]
     pub identity: Option<String>,
+    /// The specialist to work it (see the list); omit to pick by vuln_class, or
+    /// "general" for the general worker.
+    #[serde(default)]
+    pub specialist: Option<String>,
     /// Only to retry a dead end: what changed since it was disproved.
     #[serde(default)]
     pub reopen_reason: Option<String>,
