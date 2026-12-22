@@ -2,6 +2,7 @@
 # Keep HTTP/database versions aligned with the production requirements.
 httpx==0.25.2
 h2==4.4.1
+numpy==2.4.6
 sqlalchemy==2.0.23
 pytest>=9.0.3
 pytest-asyncio>=0.23

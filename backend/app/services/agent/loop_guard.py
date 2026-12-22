@@ -47,6 +47,7 @@ POLL_EXEMPT_TOOLS = frozenset({
     "sync_engagement_brain",
     "search_peer_traces",
     "describe_tools",
+    "search_tools",
     "ask_user",
 })
 

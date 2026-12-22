@@ -849,6 +849,36 @@ async def steer_agent_run(
     }
 
 
+@router.get("/sessions/{session_id}/outcome")
+async def agent_run_outcome(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """What a run achieved and cost: findings by disposition, spend, requests
+    per finding, gate counts, cache reads and tool gaps (run_outcome.py)."""
+    org_id = _require_session_org(db, current_user, session_id)
+    from app.services.agent.run_outcome import outcome
+
+    return await asyncio.to_thread(outcome, org_id, session_id)
+
+
+@router.get("/skill-gaps")
+async def agent_skill_gaps(
+    limit: int = 50,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Tools specialists asked for but lacked, and tools the environment could
+    not run, over the organization's recent runs."""
+    org_id = _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User must belong to an organization to use the agent.")
+    from app.services.agent.run_outcome import skill_gaps
+
+    return await asyncio.to_thread(skill_gaps, org_id, max(1, min(int(limit), 500)))
+
+
 @router.post("/sessions/{session_id}/compact")
 async def compact_agent_run(
     session_id: str,

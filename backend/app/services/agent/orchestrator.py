@@ -239,6 +239,7 @@ _LLM_RESOLVE_TTL_SECONDS = 60.0
 # Tools whose output is static reference text: no analysis model call.
 _NO_ANALYSIS_TOOLS = {
     "describe_tools": "Tool documentation loaded into the planner prompt.",
+    "search_tools": "Tool search results (names and one-line summaries).",
 }
 
 DECISION_TOOL_NAME = "submit_decision"
@@ -1188,7 +1189,7 @@ class AgentOrchestrator:
         from app.services.agent.assessment_depth import assessment_depth
         depth = assessment_depth()
         # Lessons from earlier findings on this target that a reviewer or the
-        # independent verifier settled (finding_lessons.py; shadow by default).
+        # independent verifier settled (finding_lessons.py; injected by default).
         lessons_brief = ""
         if mode != "pilot":
             try:
@@ -1201,6 +1202,9 @@ class AgentOrchestrator:
                 )
             except Exception:
                 logger.debug("finding lessons skipped", exc_info=True)
+        if self.tool_manager is not None:
+            # The hunt planner and every specialist read the same lessons.
+            self.tool_manager._lessons_brief = lessons_brief or ""
         out = {
             "current_iteration": 0,
             # Deep mode raises the floor; an explicit lower cap from a caller
@@ -2154,7 +2158,26 @@ class AgentOrchestrator:
             from app.services.agent.prompts import CORE_TOOL_NAMES, loaded_tool_docs, render_tool_docs
 
             docs_mode = str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "core")).lower()
-            available_tools = render_tool_docs(get_phase_tools(phase), docs_mode)
+            phase_docs = get_phase_tools(phase)
+            keep_index = None
+            rag_k = int(getattr(settings, "AGENT_TOOL_RAG_TOP_K", 0) or 0)
+            if rag_k > 0 and docs_mode != "full":
+                # Tool RAG: only core, already-used and the most relevant tools
+                # keep an index line; the rest are listed by name (tool_rag.py).
+                try:
+                    from app.services.agent.prompts import tool_doc_entries
+                    from app.services.agent.tool_rag import run_query, select
+
+                    used = {str(s.get("tool_name") or "") for s in merged_trace
+                            if isinstance(s, dict)}
+                    keep_index = select(
+                        run_query(state.get("original_objective") or "", phase, merged_trace),
+                        tool_doc_entries(phase_docs), rag_k,
+                        always=CORE_TOOL_NAMES | used | {"describe_tools", "search_tools"})
+                except Exception:
+                    logger.debug("tool RAG skipped", exc_info=True)
+                    keep_index = None
+            available_tools = render_tool_docs(phase_docs, docs_mode, keep_index=keep_index)
             if docs_mode != "full":
                 # Docs the planner loaded with describe_tools stay in the prompt.
                 available_tools += loaded_tool_docs(
@@ -4191,11 +4214,29 @@ class AgentOrchestrator:
             if len(records) != getattr(self, "_differential_seen", -1):
                 self._differential_seen = len(records)
                 added += queue_differential_leads(parsed, list(records.values()))
+            # World-model recorder and shadow scorer (jepa.py): off unless
+            # AGENT_JEPA_MODE / AGENT_JEPA_RECORD say otherwise.
+            jepa_changed = False
+            from app.services.agent import jepa as _jepa
+
+            if _jepa.mode() != "off" or _jepa.recording():
+                jepa_seen = getattr(self, "_jepa_scanned", None)
+                if jepa_seen is None:
+                    jepa_seen = self._jepa_scanned = set()
+                new_ids = [rid for rid in list(records) if rid not in jepa_seen]
+                jepa_seen.update(new_ids)
+                jepa_brain = {"jepa": dict(parsed.jepa or {})}
+                from app.services.agent.tools import current_session_id
+
+                if _jepa.observe(self.tool_manager, jepa_brain, (records[r] for r in new_ids),
+                                 str(current_session_id.get() or "run")):
+                    parsed.jepa = jepa_brain["jepa"]
+                    jepa_changed = True
         except Exception:
             logger.exception("passive traffic signals failed")
             return None
         if not added:
-            return None
+            return parsed.to_dict() if jepa_changed else None
         logger.info("Passive traffic signals: %d lead(s) queued", len(added))
         try:
             from app.services.agent.penetration_task_graph import sync_graph_from_brain

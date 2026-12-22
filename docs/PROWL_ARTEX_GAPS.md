@@ -412,9 +412,33 @@ suites pass.
 | 9 | nmap, naabu and masscan get a packet-rate cap (profile rate × 25), and hydra a task cap, unless the agent set one. Scoped `execute_browser` sessions launch through the run's forward proxy. | b508022 | Left as designed: `execute_deep_crawl` records third-party hosts, which the scoped proxy would refuse, and unscoped browser sessions are not limited to the target. testssl and sslyze open a handful of connections. |
 | 10 | `negation_audit.py` keeps an overbroad negative hunt fact ("no SQLi anywhere") as `inferred` with a local-only note, so the planner may re-check it (`negations_scoped`). | a163517 | Done in the follow-up: a specialist kill (overall or per hypothesis) argued for the whole class becomes `inconclusive` with the local-only note. Final report prose is not rewritten. |
 
+## Parity pass 2 (2026-12-22)
+
+Checked against ARTEX's shipped defaults: ARTEX ships Tool RAG, RSI lessons and JEPA off, and its
+decision-model triage acts only once a decision-model profile is configured.
+
+| ARTEX | Prowl now | Default |
+|---|---|---|
+| Deferred tool schemas | Already present: `AGENT_TOOL_DOCS_MODE=index` (one line per tool, ~4.9k tokens for ~178 tools; `describe_tools` loads full docs). | index |
+| Tool RAG (`toolrag.go`, BM25) | `tool_rag.py`: with `AGENT_TOOL_RAG_TOP_K>0` only core, used and the top-k relevant tools keep an index line, the rest are named; new `search_tools(query)` ranks the whole catalog. | off (as ARTEX) |
+| Decision-model triage (`triage.go`) | Already present for duplicates; `AGENT_DECISION_TRIAGE=auto` enforces when `AGENT_TRIAGE_BASE_URL` names a local model. `docker-compose.triage.yml` runs llama.cpp (Qwen2.5 3B) on an internal network. | auto |
+| Closed-question approval judge (`closed_judge.go`) | `approval_reviewer.py` asks nine fixed yes/no/unknown questions and decides in code. Any destructive or unsure answer goes to a human; a free-form approve no longer approves; oversized arguments are never reviewed truncated. | on with the AI reviewer |
+| `/api/tasks/{id}/outcome`, `/api/skill-gaps` | `GET /agent/sessions/{id}/outcome`, `GET /agent/skill-gaps` (`run_outcome.py`, shared with the export script). | on |
+| RSI lessons inject (`lessons.go`) | `AGENT_FINDING_LESSONS=inject` reaches the commander, the hunt planner and every specialist. | inject |
+| JEPA sidecar (`jepa/`, `jepa_service/`) | `jepa.py` records secret-free exchange pairs and scores them in shadow, keeping only calibration (`world_model` in the outcome); `jepa_sidecar/` is a numpy JEPA-style model, stdlib scorer and `train.py`; `docker-compose.jepa.yml`. Active mode is not built. | off (as ARTEX) |
+| Dreamer | Not built; ARTEX does not install it either. | — |
+| Go runtime | Not a feature; Prowl stays Python. | — |
+
+Fixed on the way: `tool_gaps` was dropped whenever the engagement brain was re-parsed; it and
+`jepa` are now declared fields of `EngagementBrain`.
+
+The sidecar and triage images were not built here (no Docker daemon); `docker compose config`
+validates both overlays.
+
 ## Not planned
 
-- **JEPA world model.** It ships untrained and is advisory only.
+- **JEPA world model.** Built as a recorder plus a shadow scorer (see "Parity pass 2" below);
+  active mode (hint nodes, held calls) is not built.
 - **Dreamer background consolidation.** Reconsider after Phase 2, when hypotheses are
   reliable enough to consolidate.
 - **RSI loop C, the harness editing itself.** It isn't built in ARTEX either.

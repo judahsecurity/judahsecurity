@@ -140,6 +140,11 @@ class EngagementBrain:
     # How often each code gate fired this session (count_gate_event): the
     # run export reads it so a scorecard can show what the gates refused.
     gate_events: Dict[str, int] = field(default_factory=dict)
+    # specialist:tool -> calls refused because the profile lacks the tool
+    # (count_tool_gap); read by the run export and /agent/skill-gaps.
+    tool_gaps: Dict[str, int] = field(default_factory=dict)
+    # World-model calibration in shadow mode (jepa.py).
+    jepa: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -174,6 +179,8 @@ class EngagementBrain:
             "assignment_chains": list(self.assignment_chains or []),
             "hunt_memory": dict(self.hunt_memory or {}),
             "gate_events": dict(self.gate_events or {}),
+            "tool_gaps": dict(self.tool_gaps or {}),
+            "jepa": dict(self.jepa or {}),
         }
 
 

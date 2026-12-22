@@ -556,3 +556,12 @@ def test_planner_steers_a_running_worker_without_restarting_it():
     assert summary["steers"] == 1
     assert summary["tasks"][0]["steered"] == 1
     assert summary["by_status"].get("done") == 1   # steered, not cancelled
+
+
+def test_planner_prompt_carries_lessons_as_data():
+    async def nothing(_):
+        return ""
+
+    engine = _engine(nothing, nothing, lessons="## Lessons from earlier findings\n- do not re-report X")
+    assert "do not re-report X" in engine._prompt()
+    assert "Lessons" not in _engine(nothing, nothing)._prompt()

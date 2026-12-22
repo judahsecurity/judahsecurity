@@ -156,3 +156,32 @@ def test_operator_steers_reach_every_running_specialist_once():
     assert run_control.drain_steers(sid) == ["old note before the specialist started",
                                              "focus on /api/v2"]
     assert run_control.specialist_steering(None)() == []
+
+
+@pytest.mark.asyncio
+async def test_specialists_see_the_runs_lessons(monkeypatch):
+    from app.services.agent import fireteam_service, orchestrator
+    from app.services.agent.fireteam_service import SpecialistProfile, _run_specialist
+
+    prompts = []
+
+    async def fake_llm(_llm, messages, **_kwargs):
+        prompts.append(str(messages[0].content))
+        return SimpleNamespace(content=json.dumps({"done": True, "summary": "ok",
+                                                   "verdict": "inconclusive"}))
+
+    class Manager:
+        _credential_testing_allowed = False
+        _oob_callbacks_allowed = False
+        _lessons_brief = "## Lessons from earlier findings on this target\n- recheck the fixed IDOR"
+
+        def get_tool(self, name):
+            async def tool(**_):
+                return "ok"
+            return tool
+
+    monkeypatch.setattr(orchestrator, "_ledger_llm_call", fake_llm)
+    await _run_specialist(SpecialistProfile(name="w", role="Test", allowed_tools=[],
+                                            max_iterations=1, max_tools_per_iteration=1),
+                          "Check", ["https://app.test"], llm=None, tools_manager=Manager())
+    assert "recheck the fixed IDOR" in prompts[0]

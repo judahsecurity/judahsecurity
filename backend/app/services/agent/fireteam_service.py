@@ -2107,6 +2107,11 @@ async def _run_specialist_body(
         )
     except Exception:
         logger.debug("specialist hunt-brief skipped", exc_info=True)
+    lessons = str(getattr(tools_manager, "_lessons_brief", "") or "")
+    if lessons:
+        # Lessons from settled findings on this target (finding_lessons.py).
+        memory_block = (memory_block if memory_block and memory_block != "None." else "")
+        memory_block = (memory_block + "\n\n" + lessons).strip()
 
     # Bounded pilots keep their exact tool list; everyone else may read peers.
     peer_board = _peer_board(tools_manager) if pilot is None else None
