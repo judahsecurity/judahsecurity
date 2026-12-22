@@ -216,6 +216,15 @@ hit them again. David remembers them for the whole run:
 - **Hosts that answer everything alike** are flagged by the
   `constant-response` signal (see passive signals).
 
+## Retesting from the page
+
+When a session's David run has ended with findings, the /agent page offers
+**Retest findings**. Test accounts are entered again (their sessions are
+never saved), and the backend asks the service (`POST /v1/runs/{id}/retest`)
+to send each finding's proof and control again with the run's own scope and
+write policy, judged by code as in `david retest`. The verdicts appear in the
+conversation, and each finding's retest history in Judah records them.
+
 ## Proofs by difference
 
 A boolean-blind or time-based injection has no quote to show. Such a finding

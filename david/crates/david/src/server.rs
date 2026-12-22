@@ -87,6 +87,7 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
         .route("/v1/runs/{id}/approvals/{approval}", post(answer_approval))
+        .route("/v1/runs/{id}/retest", post(retest_run))
         .with_state(state)
 }
 
@@ -492,7 +493,9 @@ async fn resume_run(
         Ok(Some(s)) if s.progress.status == Status::Finished => {
             return err(StatusCode::CONFLICT, "the run already finished");
         }
-        Ok(Some(s)) if s.params.allow_internal || s.params.writes == WritePolicy::Ask => {
+        // The page answers `ask` approvals now, so only internal addresses
+        // mark a run as the command line's.
+        Ok(Some(s)) if s.params.allow_internal => {
             return err(
                 StatusCode::CONFLICT,
                 "the run was started from the command line; resume it there",
@@ -635,6 +638,8 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
                 "run_id": id,
                 "status": status,
                 "resumable": s.progress.status != Status::Finished,
+                // Findings can be retested once the run is not in progress.
+                "retestable": !s.findings.is_empty(),
                 "target": s.params.target,
                 "findings": s.findings.len(),
                 "saved_at": s.saved_at,
@@ -645,6 +650,88 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
             .into_response()
         }
         Ok(None) => err(StatusCode::NOT_FOUND, "no such run"),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetestRun {
+    /// Who asked for the retest, as the backend records them.
+    pub by: String,
+    /// Finding ids such as n4; empty means every finding.
+    #[serde(default)]
+    pub findings: Vec<String>,
+    /// The run's test accounts with fresh sessions; a finding proved as an
+    /// account cannot be retested without it.
+    #[serde(default)]
+    pub identities: Vec<crate::identities::IdentitySpec>,
+}
+
+/// Retests a saved run's findings with the run's own scope and write policy,
+/// and returns the verdicts and the findings as Judah receives them.
+async fn retest_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<RetestRun>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    if find(&state, &id).is_some() {
+        return err(
+            StatusCode::CONFLICT,
+            "the run is in progress; retest its findings once it ends",
+        );
+    }
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
+    let dir = state.0.cfg.out_root.join(&id);
+    match read_saved(&dir).await {
+        Ok(None) => return err(StatusCode::NOT_FOUND, "no such run"),
+        Ok(Some(s)) if s.params.allow_internal => {
+            return err(
+                StatusCode::CONFLICT,
+                "the run was started from the command line; retest it there",
+            );
+        }
+        Ok(Some(_)) => {}
+        Err(e) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+    let judah = match JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "david-service".into(),
+        sink: Some(dir.join("reported.jsonl")),
+    }) {
+        Ok(j) => j,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let request = crate::retest::Request {
+        dir,
+        findings: req.findings,
+        by: req.by,
+        identities,
+        judah,
+    };
+    match crate::retest::retest_for_judah(request).await {
+        Ok(r) => Json(json!({
+            "run_id": id,
+            "results": r.done.iter().map(|(f, receipt)| json!({
+                "node": format!("n{}", f.node),
+                "title": f.title,
+                "verdict": receipt.verdict.as_str(),
+                "reason": receipt.reason,
+            })).collect::<Vec<_>>(),
+            "findings": r.unified,
+        }))
+        .into_response(),
         Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
     }
 }

@@ -737,6 +737,8 @@ function AgentPageContent() {
   const [davidApprovals, setDavidApprovals] = useState<{ approval_id: string; what: string; timeout_s?: number }[]>([]);
   // Session whose David run was cut off or stopped and can be resumed.
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
+  // Session whose saved David run has findings that can be retested.
+  const [davidRetestable, setDavidRetestable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
   const [davidAccounts, setDavidAccounts] = useState('');
@@ -1154,6 +1156,16 @@ function AgentPageContent() {
       if (data.run_in_progress === true) setLoading(true);
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
+    } else if (msgType === 'david_retestable') {
+      setDavidRetestable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
+    } else if (msgType === 'david_retested') {
+      setLiveSteps([]); setLoading(false);
+      const results = Array.isArray(data.results) ? (data.results as Record<string, unknown>[]) : [];
+      const lines = results.map((r) => `- ${String(r.node ?? '')} ${String(r.title ?? '')}: **${String(r.verdict ?? '')}**. ${String(r.reason ?? '')}`);
+      const content = results.length
+        ? `Retest by David (each proof sent again, judged by code):\n\n${lines.join('\n')}\n\nThe results are in each finding's retest history.`
+        : 'David found no findings to retest.';
+      setMessages((prev) => [...prev, { id: `agent-${Date.now()}`, role: 'agent' as const, content }]);
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || 'Unknown error';
@@ -1469,6 +1481,7 @@ function AgentPageContent() {
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
     setDavidResumable(null);
+    setDavidRetestable(null);
     stopRequestedRef.current = false;
 
     try {
@@ -1618,23 +1631,25 @@ function AgentPageContent() {
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
   };
 
-  const handleDavidResume = () => {
-    const message: Record<string, unknown> = { type: 'david_resume' };
-    const needed = davidResumable?.accounts ?? [];
-    if (needed.length) {
-      // Account sessions are never saved, so a resume needs them again.
-      setMode('david');
-      try {
-        const accounts = parseDavidAccounts(davidAccounts);
-        const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
-        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
-        message.identities = accounts;
-      } catch (error) {
-        toast({ variant: 'destructive', title: 'Test accounts',
-          description: error instanceof Error ? error.message : 'Check the test accounts.' });
-        return;
-      }
+  /** Adds the run's test accounts to `message`; false (after telling the user)
+   *  if one is missing. Account sessions are never saved, so they are entered again. */
+  const withDavidAccounts = (message: Record<string, unknown>, needed: string[]): boolean => {
+    if (!needed.length) return true;
+    setMode('david');
+    try {
+      const accounts = parseDavidAccounts(davidAccounts);
+      const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
+      if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
+      message.identities = accounts;
+      return true;
+    } catch (error) {
+      toast({ variant: 'destructive', title: 'Test accounts',
+        description: error instanceof Error ? error.message : 'Check the test accounts.' });
+      return false;
     }
+  };
+
+  const sendDavidAction = (message: Record<string, unknown>) => {
     if (loading || !sendViaWs(message)) {
       toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
       return;
@@ -1642,8 +1657,19 @@ function AgentPageContent() {
     stopRequestedRef.current = false;
     lastAgentActivityRef.current = Date.now();
     setDavidResumable(null);
+    setDavidRetestable(null);
     setLiveSteps([]);
     setLoading(true);
+  };
+
+  const handleDavidResume = () => {
+    const message: Record<string, unknown> = { type: 'david_resume' };
+    if (withDavidAccounts(message, davidResumable?.accounts ?? [])) sendDavidAction(message);
+  };
+
+  const handleDavidRetest = () => {
+    const message: Record<string, unknown> = { type: 'david_retest' };
+    if (withDavidAccounts(message, davidRetestable?.accounts ?? [])) sendDavidAction(message);
   };
 
   const handleStop = async () => {
@@ -2600,6 +2626,18 @@ function AgentPageContent() {
             title="Go on from the saved progress, with the same target, scope, write setting and budget"
           >
             Resume David run
+          </Button>
+        )}
+        {davidRetestable?.sessionId === sessionId && !loading && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={handleDavidRetest}
+            title="Send each finding's proof and control again, with the run's scope and write setting, and record the verdict in the finding's retest history"
+          >
+            Retest findings
           </Button>
         )}
         {mode === 'david' && (

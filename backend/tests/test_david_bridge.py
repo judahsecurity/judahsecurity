@@ -396,7 +396,7 @@ async def test_start_passes_identities_to_david():
 def david_service(monkeypatch):
     """A stand-in David service: ``status`` is what GET answers, ``resume`` the
     status code of a resume. Records the resume requests."""
-    svc = SimpleNamespace(status={}, resume=202, resumes=[])
+    svc = SimpleNamespace(status={}, resume=202, resumes=[], retest=(200, {}), retests=[])
 
     def handler(request: httpx.Request):
         assert request.headers["authorization"] == "Bearer svc-token-0123456789-abcdef"
@@ -404,6 +404,9 @@ def david_service(monkeypatch):
             if svc.status is None:
                 raise httpx.ConnectError("down")
             return httpx.Response(200 if svc.status else 404, json=svc.status)
+        if request.url.path.endswith("/retest"):
+            svc.retests.append(json.loads(request.content))
+            return httpx.Response(svc.retest[0], json=svc.retest[1])
         assert request.url.path.endswith("/resume")
         svc.resumes.append(json.loads(request.content))
         return httpx.Response(svc.resume, json={"error": "the run is still in progress"})
@@ -604,3 +607,144 @@ async def test_only_the_runs_user_answers_its_approvals(monkeypatch):
     assert not await david_bridge.answer_approval("s-ask", "../stop", True, 7), "a bad id"
     assert len(sent) == 1
     assert "approval_request" in david_bridge.PAGE_EVENTS
+
+
+@pytest.mark.asyncio
+async def test_retestable_when_a_saved_run_has_findings(david_service):
+    david_service.status = {"status": "finished", "retestable": True, "identities": ["alice"]}
+    assert await david_bridge.retestable("t1") == ["alice"]
+    david_service.status = {"status": "finished", "retestable": False}
+    assert await david_bridge.retestable("t1") is None
+    david_service.status = {"status": "finished", "retestable": True}
+    _register(session_id="t1")
+    assert await david_bridge.retestable("t1") is None, "not while the run is in progress"
+
+
+@pytest.mark.asyncio
+async def test_retest_sends_the_accounts_and_files_the_findings(david_service, monkeypatch):
+    filed = {}
+
+    def fake_ingest(db, request, organization_id):
+        filed["org"] = organization_id
+        filed["context"] = request.scan_context
+        filed["retests"] = [f.raw_data["retest"]["verdict"] for f in request.findings]
+
+    class FakeDB:
+        def close(self):
+            pass
+
+    import app.db.database as database
+    import app.services.ingestion_service as ingestion_service
+
+    monkeypatch.setattr(ingestion_service, "process_ingestion_batch", fake_ingest)
+    monkeypatch.setattr(database, "SessionLocal", FakeDB)
+    finding = {
+        "type": "vulnerability", "source": "david", "target": "app.example.com",
+        "host": "app.example.com", "title": "[CONFIRMED] IDOR on orders",
+        "severity": "high", "confidence": "confirmed",
+        "raw_data": {"retest": {"verdict": "fixed", "by": "u", "at": "2026-12-22T00:00:00Z"}},
+    }
+    david_service.retest = (200, {
+        "results": [{"node": "n4", "title": "IDOR on orders", "verdict": "fixed", "reason": "r"}],
+        "findings": [finding],
+    })
+    accounts = [{"name": "alice", "headers": {"Authorization": "Bearer A"}}]
+    out = await david_bridge.retest(
+        session_id="t2", organization_id=42, user_id=7, requested_by="Judah user 7",
+        identities=accounts, findings=["n4"],
+    )
+    assert out == {"results": david_service.retest[1]["results"], "filed": 1}
+    sent = david_service.retests[0]
+    assert sent["by"] == "Judah user 7" and sent["findings"] == ["n4"]
+    assert sent["identities"][0]["name"] == "alice"
+    assert filed == {"org": 42, "context": "david:t2", "retests": ["fixed"]}
+
+    david_service.retest = (409, {"error": "the run has no finding n9"})
+    with pytest.raises(david_bridge.DavidError, match="no finding n9"):
+        await david_bridge.retest(
+            session_id="t2", organization_id=42, user_id=7, requested_by="u", findings=["n9"],
+        )
+    with pytest.raises(david_bridge.DavidError, match="finding ids"):
+        await david_bridge.retest(
+            session_id="t2", organization_id=42, user_id=7, requested_by="u", findings="n4",
+        )
+    _register(session_id="t2")
+    with pytest.raises(david_bridge.DavidError, match="still in progress"):
+        await david_bridge.retest(session_id="t2", organization_id=42, user_id=7, requested_by="u")
+
+
+@pytest.mark.parametrize("conv, allowed", [
+    ({"user_id": 7, "organization_id": 3, "mode": "david"}, True),
+    ({"user_id": 7, "organization_id": 3, "mode": "agent"}, False),
+])
+@pytest.mark.asyncio
+async def test_websocket_retest(monkeypatch, david_service, conv, allowed):
+    session_id = str(uuid4())
+    messages = []
+    david_service.status = {"status": "finished", "resumable": False, "retestable": True,
+                            "identities": ["alice"]}
+    david_service.retest = (200, {
+        "results": [{"node": "n2", "title": "IDOR", "verdict": "reproduced", "reason": "r"}],
+        "findings": [],
+    })
+    alice = {"name": "alice", "headers": {"Authorization": "Bearer t-654321"}}
+
+    class FakeSocket:
+        def __init__(self):
+            self.script = [{"type": "init", "token": "t"},
+                           {"type": "david_retest", "identities": [alice], "findings": ["n2"]}]
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive_json(self):
+            if self.script:
+                return self.script.pop(0)
+            if allowed:
+                while not any(m.get("type") == "david_retested" for m in messages):
+                    await asyncio.sleep(0.005)
+            raise WebSocketDisconnect()
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return SimpleNamespace(**conv)
+
+        def close(self):
+            pass
+
+    async def send(_sid, msg):
+        messages.append(msg)
+
+    monkeypatch.setattr(agent_routes.ws_manager, "send_message", send)
+    monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
+    monkeypatch.setattr(
+        agent_routes, "_authenticate_ws_token",
+        lambda _token: (SimpleNamespace(id=7, email="analyst@example.com"), 3),
+    )
+    try:
+        await asyncio.wait_for(agent_routes.agent_websocket(FakeSocket(), session_id), timeout=10)
+        if allowed:
+            offer = next(m for m in messages if m.get("type") == "david_retestable")
+            assert offer["accounts"] == ["alice"]
+            done = next(m for m in messages if m.get("type") == "david_retested")
+            assert done["results"][0]["verdict"] == "reproduced" and done["filed"] == 0
+            sent = david_service.retests[0]
+            assert sent["identities"][0]["headers"] == alice["headers"]
+            assert sent["findings"] == ["n2"]
+            assert "analyst@example.com" in sent["by"] and "retested from /agent" in sent["by"]
+            assert "t-654321" not in json.dumps(messages)
+        else:
+            assert not david_service.retests
+            assert any("no David run to retest" in m.get("message", "") for m in messages)
+    finally:
+        unregister_run(session_id)
+        clear_stop(session_id)

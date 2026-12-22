@@ -52,7 +52,19 @@ fn apply(f: &mut Finding, r: &Receipt) {
     f.retests.drain(..extra);
 }
 
+/// A retest's results, and the retested findings as Judah receives them.
+pub struct Retested {
+    pub done: Vec<(Finding, Receipt)>,
+    pub unified: Vec<serde_json::Value>,
+}
+
 pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
+    Ok(retest_for_judah(req).await?.done)
+}
+
+/// Retests and also returns the findings in Judah's form, for a caller (the
+/// service) that hands them to Judah itself.
+pub async fn retest_for_judah(req: Request) -> Result<Retested> {
     let by = req.by.trim().to_string();
     if by.is_empty() {
         bail!("a retest must record who asked for it");
@@ -120,13 +132,17 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
 
     let reported: Vec<Finding> = done.iter().map(|(f, _)| f.clone()).collect();
     let traffic = |id: &str| recorded.get(id);
+    let unified = reported
+        .iter()
+        .map(|f| david_judah::to_unified(f, &p.target, &traffic, &p.id))
+        .collect();
     req.judah
         .submit(&reported, &p.target, traffic, &p.id)
         .await
         .with_context(|| {
             format!("the results are saved in retest-{number}.json, but Judah did not get them")
         })?;
-    Ok(done)
+    Ok(Retested { done, unified })
 }
 
 async fn check(
