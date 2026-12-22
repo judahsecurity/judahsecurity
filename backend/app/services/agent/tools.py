@@ -8099,7 +8099,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
     def _start_ai_review(self, token: str, tool_name: str, tool_args: Dict[str, Any],
                          org_id: Optional[int]):
         """Ask the AI reviewer to approve a routine call; humans can still decide."""
-        from app.services.agent.approval_reviewer import review_and_decide
+        from app.services.agent.approval_reviewer import operator_policy_text, review_and_decide
         from app.services.agent.confirmation_service import preview_tool_args
         from app.services.agent.model_router import LLMTask, get_llm_for_task
 
@@ -8117,6 +8117,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             scope=sorted(getattr(self, "_assessment_scope", set()) or []),
             objective=current_seed_target.get() or getattr(self, "_fallback_target", "") or "",
             organization_id=org_id,
+            operator_policy=operator_policy_text(org_id),
         ))
 
     def _lookup_execution(self, execution_id: str):

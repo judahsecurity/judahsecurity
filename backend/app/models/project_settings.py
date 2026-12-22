@@ -324,6 +324,10 @@ def default_agent_config():
         "tool_confirmation_reviewer": "human",
         # Tools the AI reviewer may approve; empty uses its default list.
         "ai_reviewer_tools": [],
+        # Operator rules on tool arguments (services/agent/operator_rules.py):
+        # [{"name", "action": allow|deny|ask, "pattern", "tools"?, "priority"?,
+        #   "reminder"?}]. The first matching rule by priority decides.
+        "tool_rules": [],
     }
 
 
