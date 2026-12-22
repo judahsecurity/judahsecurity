@@ -31,8 +31,16 @@ from app.services.agent import source_leads  # noqa: E402
 _RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
+class _CIArgumentParser(argparse.ArgumentParser):
+    """Keep CLI usage errors distinct from the findings exit code (2)."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = _CIArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", default=".", help="repository checkout (default: .)")
     parser.add_argument("--base", default="", help="diff base ref; omit to scan the whole tree")
     parser.add_argument("--head", default="HEAD")

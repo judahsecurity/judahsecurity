@@ -1,0 +1,90 @@
+name: Prowl source leads
+description: Scan changed pull-request source for security leads and write SARIF and JSON.
+inputs:
+  source:
+    description: Path to the checked-out repository.
+    required: false
+    default: .
+  base:
+    description: Fetched Git base ref, for example origin/main.
+    required: true
+  head:
+    description: Git head ref to compare with the base.
+    required: false
+    default: HEAD
+  config:
+    description: Semgrep rule pack or local configuration path.
+    required: false
+    default: p/default
+  fail-on:
+    description: Minimum lead severity counted by the scanner.
+    required: false
+    default: high
+  mode:
+    description: advisory reports leads without failing; blocking fails on leads at the threshold.
+    required: false
+    default: advisory
+  sarif-path:
+    description: Output path for SARIF 2.1.0 results.
+    required: false
+    default: prowl.sarif
+  json-path:
+    description: Output path for JSON leads.
+    required: false
+    default: prowl-leads.json
+outputs:
+  exit-code:
+    description: Scanner result (0 no threshold lead, 1 scan error, 2 threshold lead).
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-path:
+    description: SARIF output path.
+    value: ${{ inputs.sarif-path }}
+  json-path:
+    description: JSON output path.
+    value: ${{ inputs.json-path }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install Semgrep
+      shell: bash
+      run: python -m pip install 'semgrep==1.189.0'
+    - name: Scan changed source
+      id: scan
+      shell: bash
+      env:
+        PROWL_SOURCE: ${{ inputs.source }}
+        PROWL_BASE: ${{ inputs.base }}
+        PROWL_HEAD: ${{ inputs.head }}
+        PROWL_CONFIG: ${{ inputs.config }}
+        PROWL_FAIL_ON: ${{ inputs.fail-on }}
+        PROWL_MODE: ${{ inputs.mode }}
+        PROWL_SARIF_PATH: ${{ inputs.sarif-path }}
+        PROWL_JSON_PATH: ${{ inputs.json-path }}
+      run: |
+        if [[ -z "$PROWL_BASE" ]]; then
+          echo 'Prowl requires a fetched base ref.' >&2
+          exit 1
+        fi
+        if [[ "$PROWL_MODE" != advisory && "$PROWL_MODE" != blocking ]]; then
+          echo 'Prowl mode must be advisory or blocking.' >&2
+          exit 1
+        fi
+        set +e
+        python "$GITHUB_ACTION_PATH/backend/scripts/prowl_pr.py" \
+          --source="$PROWL_SOURCE" --base="$PROWL_BASE" --head="$PROWL_HEAD" \
+          --config="$PROWL_CONFIG" --fail-on="$PROWL_FAIL_ON" \
+          --sarif="$PROWL_SARIF_PATH" --json="$PROWL_JSON_PATH"
+        result=$?
+        set -e
+        echo "exit-code=$result" >> "$GITHUB_OUTPUT"
+        case "$result" in
+          0) ;;
+          2)
+            if [[ "$PROWL_MODE" == blocking ]]; then exit 2; fi
+            echo '::warning::Prowl found source leads; live proof is still required.'
+            ;;
+          *) exit 1 ;;
+        esac
