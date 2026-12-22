@@ -130,13 +130,31 @@ def compact_execution_trace(
     return [compact_step, *recent], brief
 
 
+def trace_chars(trace: List[Any]) -> int:
+    """Approximate prompt size of a trace: the text the planner prompt shows."""
+    total = 0
+    for step in trace or []:
+        if not isinstance(step, dict):
+            continue
+        for key in ("thought", "reasoning", "tool_output", "output_analysis", "tool_args"):
+            value = step.get(key)
+            if value:
+                total += len(value) if isinstance(value, str) else len(str(value))
+    return total
+
+
 def should_auto_compact(trace: List[Any], threshold: Optional[int] = None) -> bool:
+    """Compact by step count, or by size before the prompt can overflow the
+    model's window (ARTEX noa_budget.go pre-flight check)."""
     limit = threshold if threshold is not None else int(
         getattr(settings, "AGENT_COMPACT_TRACE_STEPS", 24) or 24
     )
-    if limit <= 0:
-        return False
-    return len([s for s in (trace or []) if isinstance(s, dict)]) >= limit
+    steps = [s for s in (trace or []) if isinstance(s, dict)]
+    if limit > 0 and len(steps) >= limit:
+        return True
+    max_chars = int(getattr(settings, "AGENT_COMPACT_TRACE_CHARS", 200_000) or 0)
+    # Never compact a trace too short to shrink (compaction keeps recent steps).
+    return max_chars > 0 and len(steps) > 4 and trace_chars(steps) >= max_chars
 
 
 def format_prior_hunt_brief(

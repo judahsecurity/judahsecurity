@@ -252,6 +252,12 @@ class Settings(BaseSettings):
     AGENT_PRICE_LIMIT_USD: float = 20.0
     # Auto-compact the execution trace once it exceeds this many steps.
     AGENT_COMPACT_TRACE_STEPS: int = 24
+    # Also compact when the trace's text reaches this many characters (about
+    # 57k tokens), whatever the step count; 0 = step count only.
+    AGENT_COMPACT_TRACE_CHARS: int = 200_000
+    # Context window of the local Ollama fallback, so a request too large for
+    # it goes to another provider instead (model_router._eligible).
+    AGENT_OLLAMA_CONTEXT_TOKENS: int = 8192
     # Timeout for attaching an external MCP server (Burp/Caido).
     AGENT_MCP_CONNECT_TIMEOUT_SECONDS: float = 8.0
     # External MCP isolation (mcp_client.py): concurrency limits, the bounded

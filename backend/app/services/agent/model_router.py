@@ -344,6 +344,36 @@ def classify_llm_failure(exc: BaseException) -> str:
     return "raise"
 
 
+# Context windows by provider (tokens), for skipping a fallback too small for
+# the request (ARTEX llmpool WindowTokens). Unknown providers are never skipped.
+_CONTEXT_WINDOWS = {
+    "anthropic": 200_000, "openai": 128_000, "google": 1_000_000, "gemini": 1_000_000,
+    "deepseek": 64_000, "mistral": 128_000,
+}
+
+
+def _context_window(label: str) -> Optional[int]:
+    provider, _, model = str(label or "").lower().partition(":")
+    if provider == "ollama":
+        try:
+            return int(getattr(settings, "AGENT_OLLAMA_CONTEXT_TOKENS", 8192) or 8192)
+        except (TypeError, ValueError):
+            return 8192
+    if provider == "openai" and ("gpt-4.1" in model or "gpt-5" in model):
+        return 400_000
+    return _CONTEXT_WINDOWS.get(provider)
+
+
+def _request_tokens(messages: List[BaseMessage]) -> int:
+    from app.services.agent.context_telemetry import estimate_tokens
+
+    try:
+        out = int(getattr(settings, "AGENT_MAX_OUTPUT_TOKENS", 4096) or 4096)
+    except (TypeError, ValueError):
+        out = 4096
+    return estimate_tokens(messages) + out
+
+
 def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     """True when a provider rejected the call for billing / quota / bad API key.
 
@@ -959,14 +989,26 @@ class ResilientFallbackChatModel(BaseChatModel):
             keys.append("")
         return keys
 
-    def _eligible(self) -> List[int]:
-        """Chain positions to try, skipping members whose breaker is open.
+    def _eligible(self, messages: Optional[List[BaseMessage]] = None) -> List[int]:
+        """Chain positions to try, skipping members whose breaker is open and
+        members whose context window cannot hold the request.
 
         If every member is cooling off, try them all rather than fail without
-        a call: the provider may have recovered early.
+        a call: the provider may have recovered early. The window check only
+        drops a member while another one remains.
         """
         keys = self._breaker_keys()
         eligible = [i for i, key in enumerate(keys) if not _PROVIDER_BREAKERS.is_open(key)]
+        if not eligible:
+            eligible = list(range(len(keys)))
+        if messages:
+            need = _request_tokens(messages)
+            labels = self._labels()
+            fits = [i for i in eligible
+                    if (_context_window(labels[i] if i < len(labels) else "") or need) >= need]
+            if fits and len(fits) < len(eligible):
+                logger.info("skipping fallback models too small for a ~%d-token request", need)
+                eligible = fits
         if not eligible:
             return list(range(len(keys)))
         if eligible[0] != 0:
@@ -989,7 +1031,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
@@ -1045,7 +1087,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
@@ -1181,7 +1223,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             restart = False
             for pos, i in enumerate(order):
                 llm = chain[i]
@@ -1235,7 +1277,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             restart = False
             for pos, i in enumerate(order):
                 llm = chain[i]

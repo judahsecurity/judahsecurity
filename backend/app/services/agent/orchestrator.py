@@ -212,6 +212,14 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
     run_id = active_run_id.get()
     action_id = uuid.uuid4().hex
     await append_action_async(run_id, action_id, "started", kind, target=target, phase=phase)
+    from app.services.agent import context_telemetry
+    from app.services.agent.tools import current_session_id as _session_var
+
+    session_for_telemetry = _session_var.get()
+    try:
+        context_telemetry.record(session_for_telemetry, kind, context_telemetry.measure(messages))
+    except Exception:
+        logger.debug("context telemetry skipped", exc_info=True)
     try:
         call = llm.ainvoke(messages)
         response = await asyncio.wait_for(call, timeout=timeout) if timeout else await call
@@ -222,6 +230,12 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
     except Exception as exc:
         await append_action_async(run_id, action_id, "failed", kind, target=target,
                       phase=phase, detail=type(exc).__name__)
+        if context_telemetry.is_context_overflow(exc) and session_for_telemetry:
+            # The next planning turn compacts the trace instead of overflowing again.
+            from app.services.agent.run_control import request_compact
+
+            request_compact(session_for_telemetry)
+            logger.warning("model context overflow on %s; next turn compacts", kind)
         raise
     await append_action_async(run_id, action_id, "completed", kind, target=target, phase=phase)
     # Inside a hunt, count this call against the hunt's spend limit.

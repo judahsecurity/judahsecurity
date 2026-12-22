@@ -64,6 +64,9 @@ def autonomous_mode_enabled() -> bool:
 
 # Asking a person to approve one DELETE (tools.request_delete_approval).
 DELETE_APPROVAL_TOOL = "request_delete_approval"
+# Adding a host to the session scope mid-run always needs a person (ARTEX
+# target_gate / network_access): never auto, never the AI reviewer.
+SCOPE_APPROVAL_TOOL = "request_scope_host"
 
 from contextvars import ContextVar as _ContextVar
 
@@ -512,7 +515,7 @@ async def gate(
     # Operator rule: nothing is deleted without a person's approval. This
     # request always reaches a human: never auto, never autonomous
     # auto-approve, never the AI reviewer, whatever the policy says.
-    delete_request = tool_name == DELETE_APPROVAL_TOOL
+    delete_request = tool_name in (DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL)
     # Risky action classes / high risk score (governance/): same human-only path.
     from app.services.agent.governance import approval_requirement
     governance = approval_requirement(tool_name, tool_args)
@@ -565,7 +568,8 @@ async def gate(
         decision = "confirm"
         roe_escalated = True
 
-    if delete_request and (tool_name == DELETE_APPROVAL_TOOL or decision != "deny"):
+    if delete_request and (tool_name in (DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL)
+                           or decision != "deny"):
         decision = "confirm"
         roe_escalated = True
 

@@ -600,6 +600,29 @@ def _in_worker_thread(func):
 
     return wrapper
 
+def scope_request_host(value: Any) -> str:
+    """A hostname fit for a scope request, or "": no scheme/path/port, no
+    wildcard, no IP literal, no local or internal names."""
+    import ipaddress as _ip
+
+    name = str(value or "").strip().lower().rstrip(".")
+    if not name or len(name) > 253 or any(c in name for c in "/:@*? \t\\"):
+        return ""
+    try:
+        _ip.ip_address(name)
+        return ""
+    except ValueError:
+        pass
+    if "." not in name or name.endswith((".local", ".internal", ".localhost", ".lan", ".home",
+                                         ".corp")) or name == "localhost":
+        return ""
+    labels = name.split(".")
+    if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9-]+", label)
+           or label.startswith("-") or label.endswith("-") for label in labels):
+        return ""
+    return name
+
+
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools,
                       ProtocolAssessmentTools):
     """Manager for ASM platform tools accessible by the AI agent."""
@@ -895,6 +918,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "check_exposures": self.check_exposures,
             "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
+            "request_scope_host": self.request_scope_host,
             "list_created_records": self.list_created_records,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -1716,6 +1740,36 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                                  "baseline_status": baseline["status"],
                                  "probe_status": probe["status"],
                                  "sql_error_family": probe.get("sql_error_family", "")}}
+
+    async def request_scope_host(self, host: str, reason: str = "", **_: Any) -> Dict[str, Any]:
+        """Ask the operator to add one host to this engagement's scope.
+
+        Use it when testing reveals a host that plausibly belongs to the
+        engagement (an SSO or API host, a CDN origin the app depends on) but is
+        outside the registered scope. The call waits for a person's decision;
+        it is never approved automatically. host: a hostname (no scheme or
+        path); reason: what you saw and why it belongs to this target.
+        """
+        from app.services.agent.assessment_scope import register_scope
+        from app.services.agent.confirmation_service import SCOPE_APPROVAL_TOOL, human_approved_tool
+
+        if human_approved_tool.get() != SCOPE_APPROVAL_TOOL:
+            return {"success": False, "error": "operator_approval_required",
+                    "output": "Adding a host to scope needs the operator's approval; it was not given."}
+        human_approved_tool.set("")
+        name = scope_request_host(host)
+        if not name:
+            return {"success": False, "error": "invalid_host",
+                    "output": "Give one public hostname, e.g. api.example.com (no scheme, path, "
+                              "wildcard or private address)."}
+        added = register_scope(self, name)
+        brain = getattr(self, "_engagement_brain", None)
+        if isinstance(brain, dict):
+            notes = list(brain.get("notes") or [])
+            notes.append(f"Operator added {name} to scope: {str(reason or '')[:200]}")
+            brain["notes"] = notes[-200:]
+        return {"success": True, "host": name, "scope_size": len(added),
+                "output": f"The operator added {name} to this engagement's scope. Test it as in scope."}
 
     async def request_delete_approval(self, url: str, reason: str = "", **_: Any) -> Dict[str, Any]:
         """Ask the operator to approve one DELETE before sending it.
