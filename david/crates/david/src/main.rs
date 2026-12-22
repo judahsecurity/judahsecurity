@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod browser;
 mod checkpoint;
 mod decide;
 #[cfg(test)]

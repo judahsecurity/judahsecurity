@@ -88,6 +88,10 @@ pub struct SandboxClient {
 
 pub struct Job<'a> {
     pub command: &'a str,
+    /// A Python script to run instead of a command (with `browser`, in
+    /// headless Chromium's environment).
+    pub script: Option<&'a str>,
+    pub browser: bool,
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
     pub timeout_secs: f64,
@@ -201,7 +205,9 @@ impl SandboxClient {
             json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
         };
         let body = json!({
-            "command": job.command,
+            "command": if job.script.is_some() { "" } else { job.command },
+            "script": job.script.unwrap_or(""),
+            "browser": job.browser,
             "allowed_hosts": job.rules.allowed_hosts(),
             "scope_rules": job.rules,
             "oob_suffixes": [],

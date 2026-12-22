@@ -127,7 +127,9 @@ the exposed data, ideally the owner's marker as it appears in the other account'
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
-evidence like your own.\n\n"
+evidence like your own. browse opens a page in a real browser in the same sandbox and records every \
+request it makes: use it to map JavaScript apps and find the API calls behind their screens, then \
+test those calls directly with http_request.\n\n"
         } else {
             ""
         },

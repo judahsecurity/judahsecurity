@@ -76,6 +76,39 @@ pub struct RunCommandInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowseInput {
+    /// In-scope page to open.
+    pub url: String,
+    /// Steps after the page loads, at most 15, in order.
+    #[serde(default)]
+    pub actions: Vec<BrowseAction>,
+    /// Test account to browse as: its session is set in the browser.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Seconds before the browser is stopped, 10 to 120. Default 60.
+    #[serde(default)]
+    pub timeout_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct BrowseAction {
+    /// goto, click, fill, press or wait.
+    pub action: String,
+    /// CSS or Playwright selector, for click, fill and press.
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// Text for fill; a key such as Enter for press.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// In-scope URL, for goto.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Milliseconds, for wait (at most 5000).
+    #[serde(default)]
+    pub ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadResponseInput {
     /// Request id, such as r12. Any worker's requests can be read.
     pub request_id: String,
@@ -244,6 +277,14 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \
              exchange it makes is recorded with its own request id, citable in findings. Returns \
              the exit code, output, and the recorded requests.",
+        ));
+        tools.push(BetaTool::for_type::<BrowseInput>("browse").description(
+            "Open an in-scope page in a real browser (headless Chromium in the sandbox), \
+             optionally click, type and navigate, and record every request the page makes, \
+             including the API calls a JavaScript app sends. Returns the final page (title, \
+             text, links, forms, console errors) and the recorded requests with their ids. Use \
+             it to map single-page apps, find the API behind a UI, and reach what plain \
+             requests cannot. With writes denied, clicks that submit are refused at the proxy.",
         ));
     }
     tools

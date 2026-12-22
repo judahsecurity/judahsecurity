@@ -354,6 +354,12 @@ async fn dispatch(run: &Run, intent: NodeId, call: &BetaToolUseBlock) -> (String
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "browse" => {
+            let i = input!(BrowseInput);
+            let r = browse(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "compare_identities" => {
             let i = input!(CompareIdentitiesInput);
             let r = compare_identities(run, intent, i).await;
@@ -671,6 +677,8 @@ async fn run_command(run: &Run, intent: NodeId, i: RunCommandInput) -> Result<St
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
         command: &i.command,
+        script: None,
+        browser: false,
         rules: &rules,
         allow_writes,
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
@@ -807,6 +815,266 @@ fn settle_identity(run: &Run, id: &crate::identities::Identity, ex: &mut david_c
     ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
     ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
     ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
+}
+
+/// The in-scope host of a URL the browser is told to open.
+fn browse_host(run: &Run, url: &str) -> Result<String, String> {
+    let u = url::Url::parse(url).map_err(|e| format!("bad URL {url:?}: {e}"))?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err(format!("{url} is not an http(s) URL"));
+    }
+    let host = u
+        .host_str()
+        .ok_or_else(|| format!("{url} has no host"))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if !run.scope.allows(&host) {
+        return Err(format!("{host} is out of scope ({})", run.scope_text));
+    }
+    Ok(host)
+}
+
+async fn browse(run: &Run, intent: NodeId, i: BrowseInput) -> Result<String, String> {
+    let sandbox = run
+        .sandbox
+        .as_ref()
+        .ok_or("the browser runs in the sandbox, which is not configured for this run")?;
+    if i.actions.len() > crate::browser::MAX_ACTIONS {
+        return Err(format!(
+            "at most {} actions per call",
+            crate::browser::MAX_ACTIONS
+        ));
+    }
+    let host = browse_host(run, &i.url)?;
+    for a in &i.actions {
+        if a.action.trim().eq_ignore_ascii_case("goto") {
+            browse_host(run, a.url.as_deref().ok_or("goto needs a url")?)?;
+        }
+    }
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+
+    // Clicking and typing can submit forms: that is a write.
+    let mut note = String::new();
+    let allow_writes = if crate::browser::may_write(&i.actions) {
+        match run.approver.policy() {
+            WritePolicy::Deny => {
+                note.push_str(
+                    "Writes are denied: requests other than GET and HEAD are refused at the proxy.\n",
+                );
+                false
+            }
+            WritePolicy::Allow => true,
+            WritePolicy::Ask => match run
+                .approver
+                .approve(format!(
+                    "worker n{intent}: browse {} with clicks or typing that may submit",
+                    i.url
+                ))
+                .await
+            {
+                Ok(()) => true,
+                Err(why) => {
+                    note = format!("Browsing read-only ({why}): only GET and HEAD are let out.\n");
+                    false
+                }
+            },
+        }
+    } else {
+        false
+    };
+    if allow_writes {
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    run.net.governor().wait_until_clear(&host).await?;
+
+    // The account's session: cookies into the browser's jar, other session
+    // headers on every request.
+    let (mut headers, mut cookies) = (Vec::new(), Vec::new());
+    if let Some(id) = identity {
+        let mut applied = Vec::new();
+        id.apply(&mut applied);
+        for (k, v) in applied {
+            if k.eq_ignore_ascii_case("cookie") {
+                cookies.extend(v.split(';').filter_map(|pair| {
+                    let (n, val) = pair.trim().split_once('=')?;
+                    Some((n.trim().to_string(), val.trim().to_string()))
+                }));
+            } else {
+                headers.push((k, v));
+            }
+        }
+    }
+    let script = crate::browser::script(&crate::browser::Params {
+        url: &i.url,
+        actions: &i.actions,
+        headers,
+        cookies,
+        settle_ms: 3_000,
+    });
+    let rules = run.scope.sandbox_rules();
+    let job = crate::sandbox::Job {
+        command: "",
+        script: Some(&script),
+        browser: true,
+        rules: &rules,
+        allow_writes,
+        timeout_secs: i
+            .timeout_sec
+            .unwrap_or(60.0)
+            .clamp(10.0, crate::sandbox::MAX_TIMEOUT_SECS),
+        workspace: "",
+    };
+    let res = sandbox.run(&job).await?;
+    let secrets = run.identities.secrets();
+
+    // Every request the page made becomes citable evidence.
+    let gov = run.net.governor();
+    let (mut api, mut assets) = (Vec::new(), 0usize);
+    let mut total = 0usize;
+    for raw in &res.exchanges {
+        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+            continue;
+        };
+        match identity {
+            Some(id) => settle_identity(run, id, &mut ex),
+            None => {
+                ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
+                ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
+                ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
+            }
+        }
+        gov.note_burst(&ex.host, 1);
+        gov.record(&ex.host, ex.status, None);
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&ex.host, Some(intent));
+        let line = format!(
+            "{} {} -> {}",
+            ex.method,
+            ex.url,
+            ex.status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "no response".into())
+        );
+        let is_asset = ex.method == "GET" && crate::browser::is_static(&ex.url);
+        let id = run.ledger.record(ex);
+        total += 1;
+        if is_asset {
+            assets += 1;
+        } else if api.len() < 60 {
+            api.push(format!("{id}: {line}"));
+        }
+    }
+
+    let stdout = crate::identities::scrub(&res.stdout, &secrets);
+    let mut out = note;
+    let Some(page) = crate::browser::parse(&stdout) else {
+        out.push_str("The browser did not report the page");
+        if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
+            out.push_str(&format!(" (sandbox error: {e})"));
+        }
+        if res.timed_out {
+            out.push_str(" (timed out)");
+        }
+        let tail = crate::identities::scrub(&res.stderr, &secrets);
+        let tail: String = tail
+            .chars()
+            .rev()
+            .take(1_500)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        out.push_str(".\n");
+        out.push_str(&run.boundary.wrap("sandbox", &tail));
+        out.push_str(&format!("\n{total} request(s) recorded.\n"));
+        for l in &api {
+            out.push_str(l);
+            out.push('\n');
+        }
+        return Ok(out);
+    };
+
+    // Links: in-scope ones are listed, the rest counted; new in-scope hosts
+    // join the graph's assets.
+    let mut links: Vec<String> = Vec::new();
+    let mut outside = 0usize;
+    for l in &page.links {
+        let Ok(u) = url::Url::parse(l) else { continue };
+        let Some(h) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
+            continue;
+        };
+        if !run.scope.allows(&h) {
+            outside += 1;
+            continue;
+        }
+        run.graph.lock().expect("graph poisoned").discover_asset(&h);
+        let mut u = u.clone();
+        u.set_fragment(None);
+        let s = u.to_string();
+        if !links.contains(&s) && links.len() < 40 {
+            links.push(s);
+        }
+    }
+    let mut shown = format!("Final URL: {}\nTitle: {}\n", page.final_url, page.title);
+    if let Some(e) = &page.error {
+        shown.push_str(&format!("Browser error: {e}\n"));
+    }
+    if !page.steps.is_empty() {
+        shown.push_str(&format!("Steps:\n{}\n", page.steps.join("\n")));
+    }
+    if !page.dialogs.is_empty() {
+        shown.push_str(&format!("Dialogs: {}\n", page.dialogs.join(" | ")));
+    }
+    if !page.console.is_empty() {
+        shown.push_str(&format!("Console:\n{}\n", page.console.join("\n")));
+    }
+    for f in &page.forms {
+        let fields: Vec<String> = f
+            .inputs
+            .iter()
+            .map(|x| format!("{} ({})", x.name, x.kind))
+            .collect();
+        shown.push_str(&format!(
+            "Form: {} {} [{}]\n",
+            f.method,
+            f.action,
+            fields.join(", ")
+        ));
+    }
+    if !links.is_empty() {
+        shown.push_str(&format!("In-scope links:\n{}\n", links.join("\n")));
+    }
+    if outside > 0 {
+        shown.push_str(&format!(
+            "({outside} links to out-of-scope hosts not listed)\n"
+        ));
+    }
+    shown.push_str(&format!("Visible text:\n{}", page.text));
+    out.push_str(&run.boundary.wrap("page", &shown));
+    out.push_str(&format!(
+        "\n{total} request(s) recorded{}{}:\n",
+        if assets > 0 {
+            format!(", {assets} of them static assets not listed")
+        } else {
+            String::new()
+        },
+        if res.exchanges_dropped > 0 {
+            format!(" ({} more sent but not recorded)", res.exchanges_dropped)
+        } else {
+            String::new()
+        }
+    ));
+    for l in &api {
+        out.push_str(l);
+        out.push('\n');
+    }
+    if let Some(id) = identity {
+        out.push_str(&format!("Browsed as {}.\n", id.name));
+    }
+    Ok(out)
 }
 
 /// Identities compared in one call.

@@ -175,6 +175,31 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Browser capture
+
+With the probe sandbox configured, workers have `browse`: it opens an
+in-scope page in headless Chromium inside the sandbox, optionally runs up to
+15 steps (goto, click, fill, press, wait), and records every request the page
+makes. A single-page app's API calls become ledger entries with request ids,
+citable in findings and testable directly with `http_request`.
+
+- **No model-written code.** The URL and steps are passed as JSON data into
+  one fixed Playwright script; the model cannot change the script.
+- **Same rules as every other request.** The sandbox's proxy allows only the
+  scope and counts and records each request. A `goto` to an out-of-scope URL
+  is refused before anything runs. With writes denied, the proxy lets only
+  GET and HEAD out, so a click that posts a form is refused there; with
+  `ask`, steps that may submit wait for approval; with `allow`, they take the
+  host's write lock.
+- **As a test account.** `as_identity` sets the account's cookies in the
+  browser and its other session headers on every request. Recorded traffic
+  and page text have the session replaced by labels, and cookies the site
+  sets during browsing join the account's jar for later requests.
+- **What the model sees.** The final URL, title, visible text (4,000
+  characters), in-scope links, forms and their fields, failed steps, console
+  errors and dialogs, inside the untrusted boundary; then the recorded
+  requests, with static assets counted rather than listed.
+
 ## Resume after a restart
 
 After every finished intent and planner round, David saves the run to
@@ -322,8 +347,10 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Browser capture for authenticated targets, and logging accounts in from a
-  username and password (today an account is given as session material).
+- Logging accounts in from a username and password (today an account is
+  given as session material; `browse` can log in through a form, but the
+  password is then visible to the model).
+- Importing traffic captured in Caido (or Judah's Caido ingest) into a run.
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.
 
