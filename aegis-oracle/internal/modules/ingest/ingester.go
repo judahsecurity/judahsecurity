@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/your-org/aegis-oracle/pkg/schema"
 )
@@ -68,6 +69,7 @@ func (i *Ingester) EnsureCVE(ctx context.Context, cveID string) (*schema.CVE, bo
 		return nil, false, fmt.Errorf("ingest: store get: %w", err)
 	}
 	if existing != nil {
+		i.refreshAffected(ctx, existing)
 		return existing, false, nil
 	}
 
@@ -89,7 +91,47 @@ func (i *Ingester) EnsureCVE(ctx context.Context, cveID string) (*schema.CVE, bo
 	slog.Info("cve ingested on demand", "cve", cveID, "source", source,
 		"cwes", len(cve.CWEs), "refs", len(cve.References),
 		"cvss_vectors", len(cve.CVSSVectors))
+	i.refreshAffected(ctx, cve)
 	return cve, true, nil
+}
+
+// affectedStore is implemented by stores that keep OSV package data.
+type affectedStore interface {
+	SetAffectedPackages(ctx context.Context, cveID string, pkgs []schema.AffectedPackage, checkedAt time.Time) error
+}
+
+// AffectedRefreshInterval is how long OSV package and fix data is trusted
+// before EnsureCVE asks again; new fixes appear without a new CVE record.
+const AffectedRefreshInterval = 7 * 24 * time.Hour
+
+// refreshAffected records which packages a CVE affects and their fixed
+// versions, from OSV, whatever source supplied the rest of the record.
+// Best effort: a failure leaves the previous data and is retried next time.
+func (i *Ingester) refreshAffected(ctx context.Context, cve *schema.CVE) {
+	store, ok := i.store.(affectedStore)
+	if !ok || i.osv == nil || cve == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if cve.AffectedCheckedAt != nil && now.Sub(*cve.AffectedCheckedAt) < AffectedRefreshInterval {
+		return
+	}
+	pkgs, found, err := i.osv.FetchAffected(ctx, cve.ID)
+	if err != nil && !found {
+		slog.Warn("osv affected packages unavailable", "cve", cve.ID, "error", err)
+		return
+	}
+	if err != nil {
+		slog.Warn("osv affected packages partial", "cve", cve.ID, "error", err)
+	}
+	if !found {
+		pkgs = []schema.AffectedPackage{}
+	}
+	if err := store.SetAffectedPackages(ctx, cve.ID, pkgs, now); err != nil {
+		slog.Warn("store affected packages failed", "cve", cve.ID, "error", err)
+		return
+	}
+	cve.AffectedPackages, cve.AffectedCheckedAt = pkgs, &now
 }
 
 // fetch tries sources in priority order: vulnx → NVD → OSV.dev.

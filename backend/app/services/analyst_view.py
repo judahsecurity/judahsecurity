@@ -26,7 +26,7 @@ _PRECOND_CERTAINTY = {"satisfied": "observed", "unsatisfied": "blocked", "unknow
 _CHECK_STATUS = {"satisfied": "holds", "unsatisfied": "does_not_hold", "unknown": "unknown"}
 
 # Fixes ordered by usual effort. A heuristic ordering, not a cost model.
-EFFORT_ORDER = {"config": 0, "network": 1, "patch": 2}
+EFFORT_ORDER = {"config": 0, "input": 1, "network": 2, "patch": 3}
 
 _CONFIG_FIXES = {
     "components.": ("config", "Disable or remove {name} where it is not needed"),
@@ -129,9 +129,78 @@ def attack_path(graph_path: dict[str, Any] | None, checks: list[dict[str, Any]],
     }
 
 
-def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None, vuln: Any) -> list[dict[str, Any]]:
+def _runtime_unused(vuln: Any) -> dict[str, str]:
+    """Components the runtime agent saw installed but not loaded for 24 hours."""
+    asset = getattr(vuln, "asset", None)
+    if asset is None:
+        return {}
+    from app.services.precondition_verification import fresh_verified_signals
+
+    out = {}
+    for path, item in fresh_verified_signals(asset).items():
+        parts = path.split(".")
+        if len(parts) == 3 and parts[0] == "components" and parts[2] == "used" and \
+                str(item.get("value")) == "false" and item.get("source") == "runtime_agent":
+            out[parts[1]] = str(item.get("evidence") or "")
+    return out
+
+
+def _input_guard(vuln: Any) -> dict[str, Any] | None:
+    """Block the input Oracle says triggers the bug, before it reaches the component."""
+    oracle = _oracle(vuln)
+    source = str(oracle.get("input_source") or "").strip().rstrip(".")
+    component = str(oracle.get("affected_component") or "").strip().rstrip(".")
+    if not source:
+        return None
+    target = f" before it reaches {component}" if component else ""
+    influence = str(oracle.get("attacker_influence") or "").strip().rstrip(".")
+    return {
+        "effort": "input",
+        "action": f"Validate or reject {source}{target}"[:300],
+        "breaks": ("Attacker-controlled input no longer reaches the vulnerable code"
+                   + (f" ({influence})" if influence else ""))[:300],
+        "certain": False,
+        "caveat": "Suggested from Oracle's reading of the advisory: confirm which input triggers the bug "
+                  "before relying on it",
+    }
+
+
+def _patch(vuln: Any, fix: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The patch break point, worded by what is known about a fixed release."""
+    fix = fix or {"state": "unknown"}
+    state = fix.get("state")
+    package = fix.get("package") or getattr(vuln, "cve_id", None) or "the affected package"
+    versions = [str(v) for v in (fix.get("versions") or [])]
+    plain = [v for v in versions if not v.startswith("after ")]
+    if state == "none":
+        return None  # nothing to apply yet; the view's "fix" says so
+    if state == "available" and versions:
+        target = " or ".join(plain) + " or later" if plain else f"a release {versions[0]}"
+        return {"effort": "patch", "action": f"Upgrade {package} to {target}"[:240],
+                "breaks": "Removes the vulnerability itself", "certain": True}
+    if state == "partial":
+        listed = ", ".join(versions) or "the fixed versions"
+        return {"effort": "patch",
+                "action": f"Upgrade {package} to a fixed release ({listed}) if your version line has one"[:240],
+                "breaks": "Removes the vulnerability on release lines that have a fix",
+                "certain": False,
+                "caveat": "At least one affected release line has no fix yet; on those, use the other break points"}
+    patch = (_oracle(vuln).get("recommendation_text") or "").strip()
+    return {
+        "effort": "patch",
+        "action": (patch.split("\n")[0][:240] if patch else
+                   f"Patch or upgrade to fix {getattr(vuln, 'cve_id', None) or 'the vulnerability'}"),
+        "breaks": "Removes the vulnerability itself",
+        "certain": False,
+        "caveat": fix.get("reason") or "No advisory data confirms that a fixed release exists",
+    }
+
+
+def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None, vuln: Any,
+                 fix: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Places to stop the attack, cheapest-looking first."""
     options: list[dict[str, Any]] = []
+    unused = _runtime_unused(vuln)
     for c in checks:
         if not c["required"] or c["status"] == "does_not_hold" or not c.get("signal"):
             continue
@@ -139,6 +208,16 @@ def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None
         for prefix, (effort, text) in _CONFIG_FIXES.items():
             if signal.startswith(prefix):
                 name = signal.split(".")[1] if signal.startswith("components.") else ""
+                if name and name in unused:
+                    # The runtime agent saw it installed but never loaded: removing it costs nothing at runtime.
+                    options.append({
+                        "effort": "config",
+                        "action": f"Remove {name}: installed, but not loaded by any process for at least 24 hours",
+                        "breaks": f"Required condition fails: {c['description']}",
+                        "certain": True,
+                        "evidence": unused[name][:300],
+                    })
+                    break
                 options.append({
                     "effort": effort,
                     "action": text.format(name=name),
@@ -146,6 +225,9 @@ def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None
                     "certain": c["status"] == "holds",
                 })
                 break
+    guard = _input_guard(vuln)
+    if guard:
+        options.append(guard)
     if graph_path:
         names = graph_path.get("assets") or []
         hops = graph_path.get("relationships") or []
@@ -159,15 +241,9 @@ def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None
                 "breaks": "The only modeled path from the internet stops at its first hop",
                 "certain": first.get("evidence") in ("proven", "observed", "reported"),
             })
-    oracle = _oracle(vuln)
-    patch = (oracle.get("recommendation_text") or "").strip()
-    options.append({
-        "effort": "patch",
-        "action": (patch.split("\n")[0][:240] if patch else
-                   f"Patch or upgrade to fix {getattr(vuln, 'cve_id', None) or 'the vulnerability'}"),
-        "breaks": "Removes the vulnerability itself",
-        "certain": True,
-    })
+    patch = _patch(vuln, fix)
+    if patch:
+        options.append(patch)
     seen: set[str] = set()
     unique = []
     for o in sorted(options, key=lambda o: (EFFORT_ORDER[o["effort"]], not o["certain"])):
@@ -205,7 +281,7 @@ def _exploitation_fact(vuln: Any) -> str | None:
 
 
 def verdict(final: dict[str, Any], path: dict[str, Any], checks: list[dict[str, Any]],
-            vuln: Any) -> str:
+            vuln: Any, fix: dict[str, Any] | None = None) -> str:
     required = [c for c in checks if c["required"]]
     blocked = [c for c in required if c["status"] == "does_not_hold"]
     if blocked:
@@ -246,22 +322,29 @@ def verdict(final: dict[str, Any], path: dict[str, Any], checks: list[dict[str, 
         if unknown:
             line += f"; {unknown} not yet verified"
         parts.append(line + ".")
+    if (fix or {}).get("state") == "none":
+        parts.append(f"No patched release of {fix.get('package') or 'the affected package'} exists yet: "
+                     "break the attack at one of the points below.")
+    elif (fix or {}).get("state") == "partial":
+        parts.append("Some affected release lines have no patch yet.")
     return " ".join(parts)
 
 
 def build_view(vuln: Any, *, graph_path: dict[str, Any] | None, validation: Any = None,
-               graph_note: str | None = None) -> dict[str, Any]:
+               graph_note: str | None = None, fix: dict[str, Any] | None = None) -> dict[str, Any]:
     meta = getattr(vuln, "metadata_", None) or {}
     final = meta.get("final_priority") if isinstance(meta, dict) else None
     final = final if isinstance(final, dict) else {}
     checks = checklist(vuln)
     path = attack_path(graph_path, checks, vuln, validation, _business(final))
+    fix = fix or {"state": "unknown", "reason": "Fix availability was not looked up"}
     return {
-        "verdict": verdict(final, path, checks, vuln),
+        "verdict": verdict(final, path, checks, vuln, fix),
         "final_priority": final or None,
         "attack_path": {**path, "note": graph_note},
         "checklist": checks,
-        "break_points": break_points(checks, graph_path, vuln),
+        "fix": fix,
+        "break_points": break_points(checks, graph_path, vuln, fix),
         "analysis": {
             "oracle": bool(_oracle(vuln)),
             "gate": meta.get("oracle_gate") if isinstance(meta, dict) else None,
