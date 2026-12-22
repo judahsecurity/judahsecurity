@@ -36,6 +36,7 @@ const osvAPIBase = "https://api.osv.dev/v1/vulns"
 // OSVClient queries the OSV.dev public API for a single CVE record.
 type OSVClient struct {
 	httpClient *http.Client
+	baseURL    string // tests point this at an httptest server; empty means osvAPIBase
 }
 
 // NewOSVClient constructs an OSV client with a sensible default timeout.

@@ -664,6 +664,9 @@ def apply_oracle_migrations():
         "CREATE INDEX IF NOT EXISTS oracle_findings_cve_idx ON oracle.findings (cve_id)",
         "ALTER TABLE oracle.cve_intrinsic_analyses ADD COLUMN IF NOT EXISTS intrinsic_context jsonb NOT NULL DEFAULT '{}'",
         "ALTER TABLE oracle.findings ADD COLUMN IF NOT EXISTS contextual_assessment jsonb NOT NULL DEFAULT '{}'",
+        # aegis-oracle/internal/store/migrations/0004: OSV affected packages and fixes
+        "ALTER TABLE oracle.cves ADD COLUMN IF NOT EXISTS affected_packages jsonb",
+        "ALTER TABLE oracle.cves ADD COLUMN IF NOT EXISTS affected_checked_at timestamptz",
 
         # Verification tasks
         """CREATE TABLE IF NOT EXISTS oracle.verification_tasks (
