@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod backend;
 mod blind;
 mod browser;
 mod checkpoint;
@@ -371,6 +372,7 @@ async fn run(args: RunArgs) -> Result<()> {
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
+            backend: None,
             coverage_gate: !args.no_coverage_gate,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
@@ -428,6 +430,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         services.sandbox,
         services.identities,
         services.specialists,
+        None,
         services.llm,
         services.decider,
         services.judah,

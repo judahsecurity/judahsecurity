@@ -267,7 +267,7 @@ run.
 
 Each intent is worked by a specialist: a methodology for one family of
 vulnerabilities (what to test, how to prove it, what is not a finding) and the
-tools that family needs. Nine are built in (`skills/*.md`):
+tools that family needs. Twelve are built in (`skills/*.md`):
 
 | Specialist | Default for | Tools besides reading, recording and finishing |
 |---|---|---|
@@ -280,6 +280,9 @@ tools that family needs. Nine are built in (`skills/*.md`):
 | api | graphql, cors | http_request, browse, compare_identities, blind_diff, race_requests |
 | logic | race, business-logic | http_request, race_requests, compare_identities, browse |
 | http | smuggling, cache-poisoning | http_request, blind_diff, run_command |
+| android-surface | (named by the planner) | list_uploads, analyze_apk, analyze_binary, http_request, dns_lookup |
+| ghidra | (named by the planner) | list_uploads, analyze_binary, http_request, dns_lookup |
+| bbot | (named by the planner) | bbot_recon, dns_lookup, http_request |
 
 The planner sees the list and names one in `dispatch_intent`, or leaves it
 out and the intent's vulnerability class picks one; an intent with no class,
@@ -288,6 +291,22 @@ worker gets its methodology in the system prompt and only its tools (reading,
 recording, finishing and `relogin` are always kept). The specialist is part of
 the intent, shown in the overview (`(running, sqli)`) and kept across
 resumes.
+
+**Uploaded files, Ghidra and bbot.** The last three packs use tools that
+Judah's backend runs for a run started from the /agent page
+(`david_tools.py`, with the run's own callback token). A command-line run has
+no backend, so it does not offer them.
+
+- `list_uploads`, `analyze_apk`, `analyze_binary`: files the operator uploaded
+  to the session (`POST /api/v1/agent/sessions/{id}/artifacts`). The planner
+  sees an uploaded APK or program at its next round. Files are only read,
+  never run. `analyze_binary` needs Ghidra (`docker-compose.ghidra.yml`).
+- `bbot_recon`: subdomains from public sources only. bbot's active checks are
+  not offered, because they would bypass David's rate limits and request
+  record.
+- An engine that is not installed is turned off for the run after the first
+  call. What a file says is a lead: a finding still needs requests that prove
+  it, and hosts it names are contacted only if they are in scope.
 
 **Your own packs.** `--skills-dir` (or `DAVID_SKILLS_DIR`, for `run`,
 `resume` and `serve`) adds every `*.md` in a directory; one with a built-in

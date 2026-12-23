@@ -304,7 +304,39 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTool> {
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListUploadsInput {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnalyzeApkInput {
+    /// The file's upload_id, from list_uploads.
+    pub upload_id: String,
+    /// One section to show in full, such as hosts, endpoints, secrets or risks. Omit it for an
+    /// overview of all of them.
+    #[serde(default)]
+    pub section: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnalyzeBinaryInput {
+    /// The file's upload_id, from list_uploads.
+    pub upload_id: String,
+    /// For a library inside an uploaded APK: its path, such as lib/arm64-v8a/libapp.so.
+    #[serde(default)]
+    pub member: Option<String>,
+    /// One section to show in full, such as urls or ranked_functions. Omit it for an overview.
+    #[serde(default)]
+    pub section: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BbotReconInput {
+    /// An in-scope host, or the domain under a wildcard in the scope (example.com for
+    /// *.example.com).
+    pub domain: String,
+}
+
+pub fn worker_tools(sandbox: bool, identities: bool, logins: bool, backend: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -394,6 +426,34 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
              it to map single-page apps, find the API behind a UI, and reach what plain \
              requests cannot. With writes denied, clicks that submit are refused at the proxy.",
         ));
+    }
+    if backend {
+        tools.push(
+            BetaTool::for_type::<ListUploadsInput>(crate::backend::LIST).description(
+                "List the Android apps and compiled programs the operator uploaded to this \
+                 session, with the upload_id the analysis tools take.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<AnalyzeApkInput>(crate::backend::APK).description(
+                "Read an uploaded Android app without running it: manifest, exported components, \
+                 deep links, network security settings, hosts, API paths, embedded secrets \
+                 (redacted) and native libraries. Sends no traffic.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<AnalyzeBinaryInput>(crate::backend::BINARY).description(
+                "Summarise an uploaded compiled program, or a library inside an uploaded APK, \
+                 with Ghidra: imports, functions worth reading, URLs and secrets (redacted) in \
+                 its strings. Runs nothing and sends no traffic; may take minutes.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<BbotReconInput>(crate::backend::BBOT).description(
+                "Find subdomains of an in-scope domain in public sources (certificate logs, \
+                 passive DNS) with bbot, without contacting the target. May take minutes.",
+            ),
+        );
     }
     tools
 }

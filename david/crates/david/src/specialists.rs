@@ -8,7 +8,7 @@
 //! finish tools are always kept). An intent without a specialist gets the
 //! general worker, with every tool.
 //!
-//! Nine packs are built in (`david/skills/*.md`). An operator can add or
+//! Twelve packs are built in (`david/skills/*.md`). An operator can add or
 //! replace packs with a directory of the same files (`--skills-dir` /
 //! `DAVID_SKILLS_DIR`): a pack with a built-in name replaces it. A pack is a
 //! markdown file with a small header:
@@ -48,6 +48,10 @@ pub const WORKER_TOOLS: &[&str] = &[
     "run_command",
     "browse",
     "relogin",
+    crate::backend::LIST,
+    crate::backend::APK,
+    crate::backend::BINARY,
+    crate::backend::BBOT,
 ];
 
 /// Tools every specialist keeps: reading the run's state, recording and
@@ -83,6 +87,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("api", include_str!("../../../skills/api.md")),
     ("logic", include_str!("../../../skills/logic.md")),
     ("http", include_str!("../../../skills/http.md")),
+    (
+        "android-surface",
+        include_str!("../../../skills/android-surface.md"),
+    ),
+    ("ghidra", include_str!("../../../skills/ghidra.md")),
+    ("bbot", include_str!("../../../skills/bbot.md")),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +254,20 @@ impl Specialists {
         Ok(out)
     }
 
+    /// The packs that work without Judah's backend: one that names a backend
+    /// tool would only send workers to tools that are not there.
+    pub fn without_backend(&self) -> Self {
+        let needs = |s: &Specialist| {
+            s.tools.as_ref().is_some_and(|t| {
+                t.iter()
+                    .any(|x| crate::backend::TOOLS.contains(&x.as_str()))
+            })
+        };
+        Self {
+            list: self.list.iter().filter(|s| !needs(s)).cloned().collect(),
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<&Specialist> {
         let n = name.trim().to_ascii_lowercase();
         self.list.iter().find(|s| s.name == n)
@@ -302,7 +326,12 @@ mod tests {
     #[test]
     fn builtin_packs_cover_every_known_class_once() {
         let s = Specialists::builtin();
-        assert_eq!(s.names().len(), 9);
+        assert_eq!(s.names().len(), 12);
+        let cli = s.without_backend();
+        assert_eq!(cli.names().len(), 9);
+        for name in ["android-surface", "ghidra", "bbot"] {
+            assert!(s.get(name).is_some() && cli.get(name).is_none(), "{name}");
+        }
         for class in [
             "sqli",
             "nosqli",
@@ -386,7 +415,7 @@ mod tests {
         let s = Specialists::load(Some(&dir)).unwrap();
         assert_eq!(s.get("sqli").unwrap().skill, "Our way.", "replaced by name");
         assert!(s.get("payments").is_some());
-        assert_eq!(s.names().len(), 10);
+        assert_eq!(s.names().len(), 13);
         assert_eq!(
             s.choose(Some("payments"), Some("sqli"))
                 .unwrap()

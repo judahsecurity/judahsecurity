@@ -15,12 +15,34 @@ use crate::tools::*;
 const MAX_TURNS_PER_ROUND: u32 = 8;
 const MAX_DISPATCH_PER_ROUND: usize = 6;
 
+/// The files the operator uploaded, asked for each round because one may
+/// arrive during the run. Nothing when there are none or they cannot be read.
+async fn uploads_overview(run: &Run) -> String {
+    let Some(backend) = &run.backend else {
+        return String::new();
+    };
+    match backend.uploads().await {
+        Ok(up) if !up.is_empty() => format!(
+            "\nUPLOADED FILES (from the operator; specialist android-surface reads a file of kind \
+             apk, ghidra one of kind binary):\n{}\n",
+            run.boundary
+                .wrap("uploads", &crate::backend::upload_lines(&up))
+        ),
+        Ok(_) => String::new(),
+        Err(e) => {
+            tracing::debug!("listing uploads failed: {e}");
+            String::new()
+        }
+    }
+}
+
 pub struct RoundResult {
     pub dispatched: usize,
     pub proved: bool,
 }
 
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
+    let uploads = uploads_overview(run).await;
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -51,6 +73,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         s.push_str(&signals_overview(run));
         s.push_str(&frontier_overview(run, &g));
+        s.push_str(&uploads);
         let down = run.tools_down();
         if !down.is_empty() {
             s.push_str(&format!(

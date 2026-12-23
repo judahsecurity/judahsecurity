@@ -46,6 +46,9 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Judah's backend for this run (service mode); holds the run's token.
+    #[serde(skip)]
+    pub backend: Option<crate::backend::Backend>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -108,6 +111,7 @@ pub fn resume_run(
     sandbox: Option<crate::sandbox::SandboxClient>,
     identities: Identities,
     specialists: Arc<crate::specialists::Specialists>,
+    backend: Option<crate::backend::Backend>,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
@@ -120,6 +124,7 @@ pub fn resume_run(
     let mut p = state.params;
     p.sandbox = sandbox;
     p.specialists = specialists;
+    p.backend = backend;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.names());
@@ -272,7 +277,12 @@ fn assemble(
         },
         checkpoint: Some(checkpoint),
         control,
-        specialists: p.specialists.clone(),
+        specialists: if p.backend.is_some() {
+            p.specialists
+        } else {
+            Arc::new(p.specialists.without_backend())
+        },
+        backend: p.backend,
         tool_health: Default::default(),
         transcripts: Default::default(),
         scope,

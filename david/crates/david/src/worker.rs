@@ -255,6 +255,7 @@ pub async fn run_intent(
         run.sandbox.is_some(),
         !run.identities.is_empty(),
         run.identities.any_login(),
+        run.backend.is_some(),
     );
     let brief = match specialist {
         Some(sp) => format!(
@@ -661,6 +662,29 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "race_requests" => {
             let i = input!(RaceRequestsInput);
             let r = race_requests(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::LIST => {
+            let r = crate::backend::list_uploads(run).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::APK => {
+            let i = input!(AnalyzeApkInput);
+            let r = crate::backend::analyze_apk(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::BINARY => {
+            let i = input!(AnalyzeBinaryInput);
+            let r = crate::backend::analyze_binary(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::BBOT => {
+            let i = input!(BbotReconInput);
+            let r = crate::backend::bbot_recon(run, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }

@@ -206,6 +206,7 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    backend: Option<crate::backend::Backend>,
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
@@ -222,6 +223,7 @@ impl Setup {
     fn new(client: Client) -> Self {
         Self {
             client,
+            backend: None,
             identities: Vec::new(),
             sandbox: None,
             more_clients: Vec::new(),
@@ -257,6 +259,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
+        backend: s.backend,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
@@ -384,6 +387,7 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        backend: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -519,6 +523,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        backend: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -588,6 +593,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        backend: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -652,6 +658,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        backend: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -1982,7 +1989,11 @@ async fn service_run_streams_events_to_the_backend() {
 
     // Every post went to this session's callback with the run's token.
     for (path, head, _) in seen.lock().unwrap().iter() {
-        assert_eq!(path, "/api/v1/agent/david/callback/sess-1");
+        assert!(
+            path == "/api/v1/agent/david/callback/sess-1"
+                || path == "/api/v1/agent/david/tools/sess-1",
+            "{path}"
+        );
         assert!(
             head.to_ascii_lowercase()
                 .contains("x-david-run-token: per-run-callback-token-abc")
@@ -5207,4 +5218,164 @@ async fn a_profiles_context_window_fits_its_requests() {
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen[0].1["max_tokens"], 8_000, "fitted to 32k");
     assert_eq!(seen[1].1["max_tokens"], 16_000, "the default");
+}
+
+// ---------- uploads and engines the backend runs ----------
+
+#[tokio::test]
+async fn uploads_reach_the_planner_and_the_android_specialist() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let hosts: Vec<Value> = ["127.0.0.1", "tracker.example.net"]
+        .iter()
+        .map(|h| json!({ "host": h }))
+        .chain((0..20).map(|n| json!({ "host": format!("h{n}.example.net") })))
+        .collect();
+    let answer = json!({
+        "ok": true,
+        "uploads": [
+            { "upload_id": id, "kind": "apk", "filename": "shop.apk", "size": 10 },
+            { "upload_id": "f", "kind": "har", "filename": "x.har", "size": 5 },
+        ],
+        "result": { "app": { "package": "com.shop" }, "hosts": hosts },
+    });
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let apk = |cid: &str, section: Option<&str>| {
+        let input = json!({ "upload_id": id, "section": section });
+        reply(tool_use(cid, "analyze_apk", input))
+    };
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    reply(tool_use(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "rationale": "", "title": "read the app", "specialist": "android-surface" }),
+                    )),
+                    reply(end_turn("p2", "ok")),
+                    reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+                ],
+            ),
+            (
+                "Your intent [n1]",
+                vec![
+                    reply(tool_use("a1", "list_uploads", json!({}))),
+                    apk("a2", None),
+                    apk("a3", Some("hosts")),
+                    reply(tool_use(
+                        "a4",
+                        "bbot_recon",
+                        json!({ "domain": "example.net" }),
+                    )),
+                    reply(tool_use(
+                        "a5",
+                        "finish_intent",
+                        json!({ "summary": "ok", "status": "done" }),
+                    )),
+                ],
+            ),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.backend = Some(crate::backend::Backend::new(&url, "s1", "run-token-0123456789").unwrap());
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let plan = requests_of(&mock, "You are the planner")[0]["messages"].to_string();
+    assert!(
+        plan.contains("UPLOADED FILES") && plan.contains("shop.apk (apk"),
+        "{plan}"
+    );
+    assert!(!plan.contains("x.har"), "David has no tool for a HAR");
+
+    let worker = requests_for(&mock, "Your intent [n1]").last().unwrap()["messages"].to_string();
+    assert!(worker.contains("You are the android-surface specialist"));
+    assert!(
+        worker.contains("In-scope hosts in this file: 127.0.0.1. Contact no other"),
+        "{worker}"
+    );
+    assert!(worker.contains("hosts (first 10 of 22)") && worker.contains("h19.example.net"));
+    assert!(worker.contains("bbot_recon is not one of the android-surface specialist's tools"));
+
+    // The file was analysed once, with the run's token, and only its own.
+    let calls: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(path, head, body)| {
+            assert_eq!(path, "/api/v1/agent/david/tools/s1");
+            assert!(
+                head.to_ascii_lowercase()
+                    .contains("x-david-run-token: run-token-0123456789")
+            );
+            serde_json::from_str(body).unwrap()
+        })
+        .collect();
+    let analysed: Vec<&Value> = calls
+        .iter()
+        .filter(|c| c["tool"] == "analyze_apk")
+        .collect();
+    assert_eq!(analysed.len(), 1);
+    assert_eq!(analysed[0]["args"], json!({ "upload_id": id }));
+}
+
+#[tokio::test]
+async fn bbot_stays_in_scope_and_sorts_what_it_finds() {
+    use crate::backend::{Backend, bbot_recon};
+    use crate::tools::BbotReconInput;
+    let answer = json!({ "ok": true, "result": {
+        "hosts": ["API.example.com", "dev.example.com", "a.internal.example.com", "cdn.other.net"],
+        "timed_out": false,
+    }});
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut setup = Setup::new(mock.client());
+    setup.backend = Some(Backend::new(&url, "s1", "run-token-0123456789").unwrap());
+    let mut run = Arc::into_inner(make_run(setup)).unwrap();
+    run.scope =
+        Arc::new(Scope::new(["*.example.com", "10.0.0.5"], ["*.internal.example.com"]).unwrap());
+    let ask = |d: &str| BbotReconInput { domain: d.into() };
+    for bad in ["other.net", "10.0.0.5", "x.internal.example.com", "com", ""] {
+        assert!(bbot_recon(&run, ask(bad)).await.is_err(), "{bad}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing was asked for");
+
+    let out = bbot_recon(&run, ask("example.com")).await.unwrap();
+    assert!(out.contains("2 in-scope and 2 out-of-scope"), "{out}");
+    assert!(
+        out.contains("in scope: api.example.com, dev.example.com\n"),
+        "{out}"
+    );
+    let sent: Value = serde_json::from_str(&seen.lock().unwrap()[0].2).unwrap();
+    assert_eq!(
+        sent["args"],
+        json!({ "domain": "example.com", "scope": ["10.0.0.5", "*.example.com"], "exclude": ["internal.example.com"] })
+    );
+}
+
+#[tokio::test]
+async fn a_missing_engine_is_asked_for_once() {
+    use crate::backend::{BINARY, Backend, analyze_binary};
+    use crate::tools::AnalyzeBinaryInput;
+    let answer = json!({ "ok": false, "installed": false, "error": "Ghidra is not set up" });
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut setup = Setup::new(mock.client());
+    setup.backend = Some(Backend::new(&url, "s1", "run-token-0123456789").unwrap());
+    let run = make_run(setup);
+    for n in 0..2 {
+        let i = AnalyzeBinaryInput {
+            upload_id: "f".into(),
+            member: None,
+            section: None,
+        };
+        let e = analyze_binary(&run, i).await.unwrap_err();
+        assert!(e.contains("Ghidra is not set up"), "{n}: {e}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(run.tool_down(BINARY).is_some());
 }

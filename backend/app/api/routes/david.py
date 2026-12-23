@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from app.services import david_bridge
+from app.services import david_bridge, david_tools
 
 router = APIRouter(prefix="/agent/david", tags=["David"])
 
@@ -36,3 +36,22 @@ async def david_callback(
     except david_bridge.CallbackRejected:
         raise HTTPException(status_code=404, detail="Unknown run")
     return {"accepted": accepted}
+
+
+class ToolBody(BaseModel):
+    tool: str = Field(max_length=40)
+    args: Dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/tools/{session_id}")
+async def david_tool(
+    session_id: str,
+    body: ToolBody,
+    x_david_run_token: Optional[str] = Header(None, alias="X-David-Run-Token"),
+):
+    """Runs a tool only the backend has (uploaded files, Ghidra, bbot) for a
+    run in progress. Same credential and same 404 as the callback."""
+    try:
+        return await david_tools.run_tool(session_id, x_david_run_token or "", body.tool, body.args)
+    except david_bridge.CallbackRejected:
+        raise HTTPException(status_code=404, detail="Unknown run")

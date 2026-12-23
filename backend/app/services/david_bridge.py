@@ -157,6 +157,8 @@ class DavidRun:
     # Test accounts, with session secrets: only in memory while the run lasts,
     # to give them back to David if it restarts. Never logged or stored.
     identities: List[Dict[str, Any]] = field(default_factory=list, repr=False)
+    # One heavy analysis (Ghidra, bbot) at a time per run; see david_tools.
+    engine_busy: bool = False
 
 
 _runs: Dict[str, DavidRun] = {}
@@ -530,13 +532,20 @@ class CallbackRejected(Exception):
     """Unknown session or wrong token."""
 
 
+def authenticate(session_id: str, token: str) -> DavidRun:
+    """The run this callback token belongs to. Raises ``CallbackRejected`` for
+    an unknown session or a wrong token, without saying which."""
+    run = _runs.get(session_id)
+    if run is None or not token or not hmac.compare_digest(run.token.encode(), token.encode()):
+        raise CallbackRejected()
+    return run
+
+
 async def handle_events(session_id: str, token: str, events: List[dict], send) -> int:
     """Processes one callback post. ``send(session_id, msg)`` delivers a
     message to the page. Raises ``CallbackRejected`` for an unknown session or
     a wrong token. Returns how many events were accepted."""
-    run = _runs.get(session_id)
-    if run is None or not token or not hmac.compare_digest(run.token, token):
-        raise CallbackRejected()
+    run = authenticate(session_id, token)
     accepted = 0
     for ev in events[:MAX_EVENTS_PER_POST]:
         if not isinstance(ev, dict):
