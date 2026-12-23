@@ -27,6 +27,9 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         out_dir: dir.to_path_buf(),
         sandbox: None,
         identities: Default::default(),
+        specialists: crate::specialists::Specialists::builtin_arc(),
+        write_limits: Default::default(),
+        coverage_gate: false,
     }
 }
 
@@ -178,6 +181,7 @@ async fn a_cut_off_worker_goes_on_without_repeating_its_request() {
         "tester",
         None,
         Default::default(),
+        crate::specialists::Specialists::builtin_arc(),
         llm(&mock),
         None,
         dry(),
@@ -284,6 +288,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
         "t",
         None,
         Default::default(),
+        crate::specialists::Specialists::builtin_arc(),
         llm(&mock),
         None,
         dry(),
@@ -510,6 +515,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         request_ids: vec![],
         quotes: vec![],
         control_id: None,
+        baseline_ids: Vec::new(),
         verification: Verification::Verified,
         proof: None,
         retests: Vec::new(),
@@ -526,6 +532,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         "t",
         None,
         Default::default(),
+        crate::specialists::Specialists::builtin_arc(),
         llm(&mock),
         None,
         dry(),
@@ -609,6 +616,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
             "t",
             None,
             accounts(given),
+            crate::specialists::Specialists::builtin_arc(),
             llm(&mock),
             None,
             dry(),
@@ -626,7 +634,18 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     );
     let (cp, saved) = Checkpoint::open(&dir).unwrap();
     let ids = accounts(&both);
-    let run = setup::resume_run(cp, saved, "t", None, ids, llm(&mock), None, dry(), none());
+    let run = setup::resume_run(
+        cp,
+        saved,
+        "t",
+        None,
+        ids,
+        crate::specialists::Specialists::builtin_arc(),
+        llm(&mock),
+        None,
+        dry(),
+        none(),
+    );
     let run = run.unwrap();
     run_to_end(&run).await;
     let who: Vec<_> = run
@@ -638,4 +657,128 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     assert_eq!(who, [Some("alice".into()), Some("bob".into())]);
     drop(run);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The page retests a saved run's findings through the service: who asked is
+/// required, an unknown finding is refused, and the findings come back as
+/// Judah receives them, with the retest.
+#[tokio::test]
+async fn service_retests_a_saved_runs_findings() {
+    let (gone, _) = serve_full(404).await;
+    let id = "retest-1";
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    dispatch("p1", "First", "app.example.com"),
+                    dispatch("p2", "Second", "app.example.com"),
+                    reply(end_turn("p3", "ok")),
+                    reply(end_turn("p4", "ok")),
+                ],
+            ),
+            (
+                FIRST,
+                vec![
+                    reply(tool_use(
+                        "w1",
+                        "record_finding",
+                        json!({
+                            "title": "Directory listing", "severity": "low", "vuln_type": "misconfig",
+                            "host": "app.example.com", "description": "d", "reproduction": "r",
+                            "request_ids": [], "quotes": []
+                        }),
+                    )),
+                    finish_worker("w2"),
+                ],
+            ),
+            (
+                SECOND,
+                vec![Reply {
+                    body: end_turn("w3", "never"),
+                    signal: None,
+                    wait_for: Some(Arc::new(Notify::new())),
+                }],
+            ),
+        ],
+    );
+    let svc = start_service(&mock, &gone).await;
+    let path = format!("/v1/runs/{id}/retest");
+    let (code, _) = post(&svc, "/v1/runs", start_body(id, "app.example.com")).await;
+    assert_eq!(code, 202);
+    let (code, body) = post(&svc, &path, json!({ "by": "alice" })).await;
+    assert_eq!(code, 409, "not while it runs: {body}");
+    let s = wait_for_status(&svc, id, "stopped").await;
+    assert_eq!(s["retestable"], true);
+
+    let (code, _) = post(&svc, &path, json!({ "by": " " })).await;
+    assert_eq!(code, 409, "who asked must be known");
+    let (code, body) = post(&svc, &path, json!({ "by": "alice", "findings": ["n99"] })).await;
+    assert_eq!(code, 409);
+    assert!(body.to_string().contains("no finding n99"), "{body}");
+
+    let (code, body) = post(&svc, &path, json!({ "by": "alice@example.com" })).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["results"][0]["title"], "Directory listing");
+    // It never cited a request, so nothing can be sent again.
+    assert_eq!(body["results"][0]["verdict"], "inconclusive");
+    let retest = &body["findings"][0]["raw_data"]["retest"];
+    assert_eq!(retest["verdict"], "inconclusive");
+    assert_eq!(retest["by"], "alice@example.com");
+    assert_eq!(body["findings"][0]["source"], "david");
+}
+
+/// A run started from the page with writes=ask (the page answers the
+/// approvals) can be resumed from the page; only internal-address runs are
+/// the command line's.
+#[tokio::test]
+async fn service_resumes_a_run_whose_writes_are_asked() {
+    let (gone, _) = serve_full(404).await;
+    let id = "resume-ask-1";
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    dispatch("p1", "First", "app.example.com"),
+                    reply(end_turn("p2", "ok")),
+                ],
+            ),
+            (
+                FIRST,
+                vec![Reply {
+                    body: end_turn("w1", "never"),
+                    signal: None,
+                    wait_for: Some(Arc::new(Notify::new())),
+                }],
+            ),
+        ],
+    );
+    let svc = start_service(&mock, &gone).await;
+    let mut body = start_body(id, "app.example.com");
+    body["writes"] = json!("ask");
+    let (code, reply_body) = post(&svc, "/v1/runs", body).await;
+    assert_eq!(code, 202, "{reply_body}");
+    wait_for_status(&svc, id, "stopped").await;
+
+    let (backend, seen) = serve_full(200).await;
+    let mock = MockHttpClient::new();
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![reply(end_turn("q1", "waiting")), conclude("q2")],
+            ),
+            (FIRST, vec![finish_worker("x1")]),
+        ],
+    );
+    let svc = start_service(&mock, &backend).await;
+    let (code, reply_body) = post(&svc, &format!("/v1/runs/{id}/resume"), resume_body()).await;
+    assert_eq!(code, 202, "{reply_body}");
+    wait_for_event(&seen, "done").await;
 }

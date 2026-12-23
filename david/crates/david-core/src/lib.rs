@@ -5,8 +5,10 @@
 //! (the exploration graph and the traffic ledger), and the checks that decide
 //! whether a finding is backed by evidence.
 
+pub mod audit;
 pub mod boundary;
 pub mod budget;
+pub mod coverage;
 pub mod dedup;
 pub mod evidence;
 pub mod finding;
@@ -14,6 +16,7 @@ pub mod graph;
 pub mod loop_guard;
 pub mod proof;
 pub mod scope;
+pub mod signals;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
@@ -24,3 +27,4 @@ pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits
 pub use loop_guard::{LoopGuard, Verdict};
 pub use proof::{Plan, Receipt};
 pub use scope::{SandboxRules, Scope};
+pub use signals::{Signal, SignalBook};

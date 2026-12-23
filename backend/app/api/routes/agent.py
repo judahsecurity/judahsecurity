@@ -1897,6 +1897,21 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
             await ws_manager.send_message(session_id, payload)
             await offer_david_resume()
 
+        def owns_david_session() -> bool:
+            """Only a session with a David conversation of this user and
+            organization; a run id alone is not enough."""
+            db_check = SessionLocal()
+            try:
+                conv = db_check.query(AgentConversation).filter_by(session_id=session_id).first()
+                return (
+                    conv is not None
+                    and conv.user_id == user_id
+                    and conv.organization_id == org_id
+                    and conv.mode == "david"
+                )
+            finally:
+                db_check.close()
+
         async def offer_david_resume(wait_s: int = 0):
             """Tells the page if this session's David run can be resumed. A run
             that was just stopped needs up to ``wait_s`` seconds to settle."""
@@ -1908,10 +1923,16 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 if run_in_progress() and wait_s:
                     return
                 accounts = await david_bridge.resumable(session_id)
+                retest_accounts = await david_bridge.retestable(session_id)
                 if accounts is not None:
                     await ws_manager.send_message(session_id, {
                         "type": "david_resumable", "accounts": accounts,
                     })
+                if retest_accounts is not None:
+                    await ws_manager.send_message(session_id, {
+                        "type": "david_retestable", "accounts": retest_accounts,
+                    })
+                if accounts is not None or retest_accounts is not None:
                     return
 
         if getattr(existing, "mode", None) == "david" and not run_in_progress():
@@ -1969,8 +1990,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
                         continue
                     writes = data.get("writes") or "deny"
-                    if writes not in ("deny", "allow"):
-                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                    if writes not in ("deny", "ask", "allow"):
+                        await websocket.send_json({"type": "error", "message": "writes must be 'deny', 'ask' or 'allow'"})
                         continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
@@ -2227,6 +2248,21 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                 spawn_run(_run_answer())
 
+            elif msg_type == "david_approval":
+                # The answer to one of David's write approval requests.
+                if not user_id:
+                    await websocket.send_json({"type": "error", "message": "Not authenticated"})
+                    continue
+                from app.services import david_bridge
+
+                ok = await david_bridge.answer_approval(
+                    session_id, str(data.get("approval_id") or ""), data.get("allow") is True, user_id,
+                )
+                await websocket.send_json({
+                    "type": "approval_answered", "approval_id": data.get("approval_id"),
+                    "allow": data.get("allow") is True, "accepted": ok,
+                })
+
             elif msg_type == "steer":
                 if not user_id:
                     await websocket.send_json({"type": "error", "message": "Not authenticated"})
@@ -2270,20 +2306,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 except _david.DavidError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})
                     continue
-                # Only a session with a David conversation of this user and
-                # organization; a run id alone is not enough.
-                db_check = SessionLocal()
-                try:
-                    conv = db_check.query(AgentConversation).filter_by(session_id=session_id).first()
-                    owned = (
-                        conv is not None
-                        and conv.user_id == user_id
-                        and conv.organization_id == org_id
-                        and conv.mode == "david"
-                    )
-                finally:
-                    db_check.close()
-                if not owned:
+                if not owns_david_session():
                     await websocket.send_json({"type": "error", "message": "This session has no David run to resume"})
                     continue
                 resumed_by = (
@@ -2314,6 +2337,54 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await offer_david_resume()
 
                 spawn_run(_resume_david())
+
+            elif msg_type == "david_retest":
+                if run_in_progress():
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "A run is already in progress. Stop it first.",
+                    })
+                    continue
+                from app.services import david_bridge as _david
+                try:
+                    retest_accounts = _david.clean_identities(data.get("identities"))
+                except _david.DavidError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    continue
+                if not owns_david_session():
+                    await websocket.send_json({"type": "error", "message": "This session has no David run to retest"})
+                    continue
+                requested_by = (
+                    f"Judah user {getattr(user, 'email', '') or user_id} (user id {user_id}), "
+                    f"organization id {org_id}, retested from /agent"
+                )
+
+                async def _retest_david(who=requested_by, accts=retest_accounts,
+                                        wanted=data.get("findings")):
+                    from app.services import david_bridge
+
+                    await ws_manager.send_message(session_id, {
+                        "type": "thinking",
+                        "phase": "verifying",
+                        "thought": "David is sending each finding's proof again",
+                    })
+                    try:
+                        out = await david_bridge.retest(
+                            session_id=session_id, organization_id=org_id,
+                            user_id=user_id, requested_by=who, identities=accts,
+                            findings=wanted,
+                        )
+                        await ws_manager.send_message(session_id, {
+                            "type": "david_retested",
+                            "results": out["results"],
+                            "filed": out["filed"],
+                        })
+                    except david_bridge.DavidError as exc:
+                        await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
+                    finally:
+                        await offer_david_resume()
+
+                spawn_run(_retest_david())
 
             elif msg_type == "compact":
                 if not user_id:

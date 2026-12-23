@@ -66,6 +66,8 @@ pub struct TrafficLedger {
     journal: Option<Journal>,
     /// Put before `r1`, `r2`, ... so ids of a retest differ from the run's.
     prefix: String,
+    /// Passive signals found in the recorded traffic.
+    signals: Mutex<crate::signals::SignalBook>,
 }
 
 impl TrafficLedger {
@@ -76,6 +78,7 @@ impl TrafficLedger {
     /// A ledger over exchanges that were recorded earlier.
     pub fn from_exchanges(exchanges: Vec<Exchange>) -> Self {
         Self {
+            signals: Mutex::new(crate::signals::SignalBook::over(&exchanges)),
             inner: Mutex::new(exchanges),
             ..Self::default()
         }
@@ -93,6 +96,7 @@ impl TrafficLedger {
     /// and passes every new one to `journal` before its id is handed out.
     pub fn journaled(exchanges: Vec<Exchange>, journal: Journal) -> Self {
         Self {
+            signals: Mutex::new(crate::signals::SignalBook::over(&exchanges)),
             inner: Mutex::new(exchanges),
             journal: Some(journal),
             prefix: String::new(),
@@ -108,10 +112,40 @@ impl TrafficLedger {
         if let Some(journal) = &self.journal {
             journal(&exchange);
         }
+        self.signals
+            .lock()
+            .expect("signals poisoned")
+            .scan(&exchange);
         v.push(exchange);
         id
     }
 
+    /// Signals first seen in this exchange.
+    pub fn signals_for(&self, id: &str) -> Vec<crate::signals::Signal> {
+        self.signals
+            .lock()
+            .expect("signals poisoned")
+            .signals
+            .iter()
+            .filter(|s| s.request_id == id)
+            .cloned()
+            .collect()
+    }
+
+    /// Every signal so far, oldest first.
+    pub fn signals(&self) -> Vec<crate::signals::Signal> {
+        self.signals
+            .lock()
+            .expect("signals poisoned")
+            .signals
+            .clone()
+    }
+
+    /// Ids and intents of the exchanges recorded after the first `n`.
+    pub fn recorded_after(&self, n: usize) -> Vec<(String, Option<usize>)> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().skip(n).map(|e| (e.id.clone(), e.intent)).collect()
+    }
     pub fn get(&self, id: &str) -> Option<Exchange> {
         let v = self.inner.lock().expect("ledger poisoned");
         v.iter().find(|e| e.id == id).cloned()

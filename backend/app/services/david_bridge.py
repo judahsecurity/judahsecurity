@@ -44,7 +44,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 # Events the page renders directly.
-PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "approval_request"}
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
 # How often ``wait`` asks David whether the run is still in progress, and how
@@ -58,6 +58,46 @@ class DavidError(Exception):
 
 
 MAX_IDENTITIES = 10
+
+
+_LOGIN_TEXT = ("url", "username", "password", "kind", "username_field", "password_field",
+               "submit", "token_path", "token_header", "token_scheme", "check_url", "check_marker")
+
+
+def _clean_login(name: str, login: Any) -> Dict[str, Any]:
+    """A test account's username/password login. Values are secrets: never
+    stored or logged here, and never put in an error message."""
+    if not isinstance(login, dict):
+        raise DavidError(f"identity {name}: login must be an object")
+    unknown = set(login) - set(_LOGIN_TEXT) - {"extra"}
+    if unknown:
+        raise DavidError(f"identity {name}: unknown login fields {sorted(unknown)}")
+    out: Dict[str, Any] = {}
+    for key in _LOGIN_TEXT:
+        value = login.get(key)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or len(value) > 2000:
+            raise DavidError(f"identity {name}: login {key} must be text")
+        if value.strip().startswith("env:"):
+            raise DavidError(f"identity {name}: env: references are not allowed here")
+        out[key] = value
+    for key in ("url", "username", "password"):
+        if not out.get(key, "").strip():
+            raise DavidError(f"identity {name}: login needs {key}")
+    if out.get("kind", "form") not in ("form", "json", "browser"):
+        raise DavidError(f"identity {name}: login kind must be form, json or browser")
+    for key in ("url", "check_url"):
+        if key in out and not out[key].startswith(("http://", "https://")):
+            raise DavidError(f"identity {name}: login {key} must be an http(s) URL")
+    extra = login.get("extra") or {}
+    if not isinstance(extra, dict) or len(extra) > 10 or not all(
+            isinstance(k, str) and isinstance(v, str) and not v.strip().startswith("env:")
+            for k, v in extra.items()):
+        raise DavidError(f"identity {name}: login extra must be up to 10 text fields")
+    if extra:
+        out["extra"] = dict(extra)
+    return out
 
 
 def clean_identities(raw: Any) -> List[Dict[str, Any]]:
@@ -89,8 +129,11 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
                 if v.strip().startswith("env:"):
                     raise DavidError(f"identity {name}: env: references are not allowed here")
             clean[key] = {k: v for k, v in values.items()}
-        if not clean["headers"] and not clean["cookies"]:
-            raise DavidError(f"identity {name} has no headers or cookies")
+        login = item.get("login")
+        if login is not None:
+            clean["login"] = _clean_login(name, login)
+        if not clean["headers"] and not clean["cookies"] and "login" not in clean:
+            raise DavidError(f"identity {name} has no headers, cookies or login")
         notes = item.get("notes") or ""
         markers = item.get("markers") or []
         if not isinstance(notes, str) or not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
@@ -171,8 +214,8 @@ async def start(
     if not host:
         raise DavidError("David needs a target host")
     hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
-    if writes not in ("deny", "allow"):
-        raise DavidError("writes must be 'deny' or 'allow'")
+    if writes not in ("deny", "ask", "allow"):
+        raise DavidError("writes must be 'deny', 'ask' or 'allow'")
     accounts = clean_identities(identities)
 
     run = DavidRun(
@@ -237,6 +280,73 @@ async def resumable(session_id: str) -> Optional[List[str]]:
         return None
     names = s.get("identities") or []
     return [str(n) for n in names] if isinstance(names, list) else []
+
+
+async def retestable(session_id: str) -> Optional[List[str]]:
+    """The names of the test accounts a retest of this session's findings may
+    need, or ``None`` if there is nothing to retest (no saved run, no findings,
+    or the run is still in progress)."""
+    if is_active(session_id):
+        return None
+    s = await status(session_id)
+    if not s or s.get("retestable") is not True:
+        return None
+    names = s.get("identities") or []
+    return [str(n) for n in names] if isinstance(names, list) else []
+
+
+async def retest(
+    *,
+    session_id: str,
+    organization_id: int,
+    user_id: int,
+    requested_by: str,
+    identities: Any = None,
+    findings: Any = None,
+) -> Dict[str, Any]:
+    """Has David retest the findings of this session's saved run, with the
+    run's own scope and write policy, and files the results under the
+    organization: each finding's retest lands in its retest history. The
+    caller has checked that the session belongs to this user and organization.
+    Returns David's verdicts and how many findings were filed."""
+    if not enabled():
+        raise DavidError("David is not configured on this server (DAVID_SERVICE_URL)")
+    if is_active(session_id):
+        raise DavidError("the run is still in progress; retest its findings once it ends")
+    body: Dict[str, Any] = {"by": requested_by}
+    accounts = clean_identities(identities)
+    if accounts:
+        body["identities"] = accounts
+    if findings:
+        if not isinstance(findings, list) or not all(
+            isinstance(f, str) and f.strip() for f in findings
+        ):
+            raise DavidError("findings must be a list of finding ids such as n4")
+        body["findings"] = [f.strip() for f in findings][:200]
+    try:
+        async with httpx.AsyncClient(timeout=600) as c:
+            r = await c.post(
+                _service_url(f"/v1/runs/{session_id}/retest"), json=body, headers=_headers()
+            )
+    except httpx.HTTPError as exc:
+        raise DavidError(f"David service unreachable: {exc}") from exc
+    try:
+        reply = r.json()
+    except ValueError:
+        reply = {}
+    if r.status_code != 200 or not isinstance(reply, dict):
+        detail = reply.get("error") if isinstance(reply, dict) else None
+        raise DavidError(f"David did not retest the findings ({r.status_code}): {detail or r.text}")
+    results = [x for x in reply.get("results") or [] if isinstance(x, dict)]
+    found = [f for f in reply.get("findings") or [] if isinstance(f, dict)]
+    holder = DavidRun(
+        session_id=session_id,
+        organization_id=organization_id,
+        user_id=user_id,
+        token="",
+    )
+    filed = await asyncio.to_thread(_ingest_findings, holder, found) if found else 0
+    return {"results": results[:200], "filed": filed}
 
 
 async def resume(
@@ -350,7 +460,7 @@ async def _post(path: str, json: Optional[dict] = None) -> bool:
     try:
         async with httpx.AsyncClient(timeout=10) as c:
             r = await c.post(_service_url(path), json=json, headers=_headers())
-        return r.status_code == 202
+        return r.status_code in (200, 202)
     except httpx.HTTPError as exc:
         logger.warning("David service call %s failed: %s", path, exc)
         return False
@@ -360,6 +470,24 @@ async def stop(session_id: str) -> bool:
     if not enabled():
         return False
     return await _post(f"/v1/runs/{session_id}/stop")
+
+
+async def answer_approval(session_id: str, approval_id: str, allow: bool, user_id: int) -> bool:
+    """The page's answer to one of David's write approval requests.
+
+    Only the user who started the run may answer. False when there is no such
+    run, another user answers, or David no longer waits for that approval.
+    """
+    run = _runs.get(session_id)
+    if run is None or run.user_id != user_id:
+        return False
+    if not isinstance(approval_id, str) or not approval_id or len(approval_id) > 32 \
+            or not approval_id.replace("-", "").isalnum():
+        return False
+    return await _post(
+        f"/v1/runs/{session_id}/approvals/{approval_id}",
+        {"allow": bool(allow), "by": f"Judah user {user_id}"},
+    )
 
 
 async def steer(session_id: str, message: str) -> bool:

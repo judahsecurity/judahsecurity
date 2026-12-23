@@ -49,6 +49,17 @@ pub struct RunParams {
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
+    /// Skill packs for specialist workers. Not saved: a resume supplies them
+    /// again (the specialist of each intent is saved with the graph).
+    #[serde(skip, default = "crate::specialists::Specialists::builtin_arc")]
+    pub specialists: Arc<crate::specialists::Specialists>,
+    /// Refuse to conclude while in-scope hosts or endpoints seen in traffic
+    /// are untested (unless the planner says why). On for real runs.
+    #[serde(default = "yes")]
+    pub coverage_gate: bool,
+    /// Autonomy limits on writes (default for runs saved before they existed).
+    #[serde(default)]
+    pub write_limits: crate::run::WriteLimits,
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -96,6 +107,7 @@ pub fn resume_run(
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
     identities: Identities,
+    specialists: Arc<crate::specialists::Specialists>,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
@@ -107,6 +119,7 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
+    p.specialists = specialists;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.names());
@@ -237,8 +250,17 @@ fn assemble(
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,
-        approver: Approver::new(p.writes),
+        approver: {
+            let a = Approver::with_limits(p.writes, p.write_limits);
+            // In service mode `ask` goes to the /agent page.
+            if p.writes == WritePolicy::Ask && control.events.is_live() {
+                a.with_page(control.events.clone(), std::time::Duration::from_secs(300))
+            } else {
+                a
+            }
+        },
         cfg: RunConfig {
+            coverage_gate: p.coverage_gate,
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
@@ -250,6 +272,9 @@ fn assemble(
         },
         checkpoint: Some(checkpoint),
         control,
+        specialists: p.specialists.clone(),
+        tool_health: Default::default(),
+        transcripts: Default::default(),
         scope,
     }))
 }
@@ -259,6 +284,15 @@ fn assemble(
 pub fn final_answer(run: &Run) -> String {
     let g = run.graph.lock().expect("graph poisoned");
     let mut s = String::new();
+    if let Some(why) = run
+        .control
+        .failure
+        .lock()
+        .expect("failure poisoned")
+        .as_ref()
+    {
+        s.push_str(&format!("**Could not start:** {why}\n\n"));
+    }
     if run.control.stopping() {
         s.push_str("**Stopped by the operator.**\n\n");
     }
@@ -302,4 +336,8 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }
+}
+
+fn yes() -> bool {
+    true
 }

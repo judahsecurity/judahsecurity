@@ -571,6 +571,17 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
       - DAVID_DECISION_MODEL=${DAVID_DECISION_MODEL:-claude-haiku-5-5}
+      # Another provider: openai, deepseek or ollama (default anthropic), its
+      # base URL if not the provider's own (Ollama on the host:
+      # http://host.docker.internal:11434/v1), and DAVID_REASONING=1 for
+      # reasoning models. Set DAVID_MODEL to a model that provider serves.
+      - DAVID_PROVIDER=${DAVID_PROVIDER:-}
+      - DAVID_PROVIDER_URL=${DAVID_PROVIDER_URL:-}
+      - DAVID_REASONING=${DAVID_REASONING:-}
+      # A model's context window in tokens when it is small (local models).
+      - DAVID_CONTEXT_WINDOW=${DAVID_CONTEXT_WINDOW:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
       # Optional: a profiles file for rotation and failover (see david/README.md).
       - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
       - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}

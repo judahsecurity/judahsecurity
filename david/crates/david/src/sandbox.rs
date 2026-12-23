@@ -82,12 +82,19 @@ pub struct SandboxClient {
     url: String,
     token: String,
     http: reqwest::Client,
-    /// Set once the relay has said it matches `scope_rules` exactly.
-    exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The relay's features, once it has said it matches `scope_rules` exactly.
+    features: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
 }
 
 pub struct Job<'a> {
     pub command: &'a str,
+    /// A Python script to run instead of a command (with `browser`, in
+    /// headless Chromium's environment).
+    pub script: Option<&'a str>,
+    pub browser: bool,
+    /// A test account's session for every request the job sends
+    /// ({"headers": [[name, value]], "cookies": [[name, value]]}).
+    pub session: Option<Value>,
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
     pub timeout_secs: f64,
@@ -130,7 +137,7 @@ impl SandboxClient {
             token,
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
-            exact_scope: Default::default(),
+            features: Default::default(),
         })
     }
 
@@ -162,10 +169,9 @@ impl SandboxClient {
     /// Confirms the relay matches `scope_rules` exactly. An older relay
     /// ignores the field and matches every allowed host's subdomains, which
     /// is wider than David's scope, so no job is sent to one.
-    async fn check_exact_scope(&self) -> Result<(), String> {
-        use std::sync::atomic::Ordering;
-        if self.exact_scope.load(Ordering::Relaxed) {
-            return Ok(());
+    async fn check_exact_scope(&self) -> Result<Vec<String>, String> {
+        if let Some(f) = self.features.lock().expect("features poisoned").clone() {
+            return Ok(f);
         }
         let health: Value = self
             .http
@@ -177,9 +183,15 @@ impl SandboxClient {
             .json()
             .await
             .map_err(|e| format!("sandbox health reply was not understood: {e}"))?;
-        let supported = health["features"]
+        let features: Vec<String> = health["features"]
             .as_array()
-            .is_some_and(|f| f.iter().any(|x| x == "scope_rules"));
+            .map(|f| {
+                f.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let supported = features.iter().any(|x| x == "scope_rules");
         if !supported {
             return Err(
                 "the sandbox relay does not support exact scope rules, so it could reach \
@@ -188,12 +200,20 @@ impl SandboxClient {
                     .into(),
             );
         }
-        self.exact_scope.store(true, Ordering::Relaxed);
-        Ok(())
+        *self.features.lock().expect("features poisoned") = Some(features.clone());
+        Ok(features)
     }
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
-        self.check_exact_scope().await?;
+        let features = self.check_exact_scope().await?;
+        if job.session.is_some() && !features.iter().any(|f| f == "session") {
+            return Err(
+                "the sandbox relay cannot put a test account's session on a tool's requests, so \
+                 the tool would run without it; rebuild probe-egress from this repository, or run \
+                 the tool as anonymous"
+                    .into(),
+            );
+        }
         let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
@@ -201,11 +221,14 @@ impl SandboxClient {
             json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
         };
         let body = json!({
-            "command": job.command,
+            "command": if job.script.is_some() { "" } else { job.command },
+            "script": job.script.unwrap_or(""),
+            "browser": job.browser,
             "allowed_hosts": job.rules.allowed_hosts(),
             "scope_rules": job.rules,
             "oob_suffixes": [],
             "method_policy": method_policy,
+            "session": job.session,
             "max_requests": MAX_REQUESTS_PER_JOB,
             "workspace": job.workspace,
             "timeout_sec": timeout,

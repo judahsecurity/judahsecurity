@@ -62,6 +62,12 @@ pub struct RaceRequestsInput {
     /// Send every copy as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
+    /// last_byte (default): HTTP/1.1, one connection per copy, final bytes
+    /// released together. single_packet: HTTP/2, every copy on one
+    /// connection and all their final frames in one TCP packet (a tighter
+    /// window; https servers that offer HTTP/2 only).
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -73,6 +79,108 @@ pub struct RunCommandInput {
     /// Seconds before the command is killed, 3 to 120. Default 60.
     #[serde(default)]
     pub timeout_sec: Option<f64>,
+    /// Run as this test account: the sandbox's proxy puts its session on
+    /// every request the command sends, so do not pass cookies or tokens
+    /// yourself. "anonymous" or empty for none.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RaceProbeInput {
+    /// The state-changing method under test, such as POST.
+    pub method: String,
+    /// In-scope URL. Put {{canary}} in the URL, a header or the body where the
+    /// request leaves a value of your choosing (a note, a name, a reference).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Copies to race, 2 to 20.
+    pub copies: usize,
+    /// A read-only request on the same host whose response shows the state
+    /// this request changes (the list of notes, redemptions, transfers).
+    pub readback_url: String,
+    /// GET (default), HEAD or OPTIONS.
+    #[serde(default)]
+    pub readback_method: Option<String>,
+    /// How many times a correct app lets this take effect. Default 1.
+    #[serde(default)]
+    pub allowed: Option<u32>,
+    /// last_byte (default) or single_packet (HTTP/2).
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlindDiffInput {
+    /// HTTP method; GET unless writes are allowed.
+    pub method: String,
+    /// In-scope URL; put {{p}} where the payload goes (URL-encode payloads yourself).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// Request body; may hold {{p}} instead of the URL.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// The payload for the baseline, such as `1` or `1 AND 1=1`.
+    pub baseline: String,
+    /// One to six payloads to compare with it.
+    pub variants: Vec<BlindVariant>,
+    /// Sends per variant, 1 to 3 (default 2). The baseline gets one more.
+    #[serde(default)]
+    pub repeat: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlindVariant {
+    /// A short name, such as false or sleep5.
+    pub label: String,
+    pub payload: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReloginInput {
+    /// The test account whose session expired.
+    pub identity: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowseInput {
+    /// In-scope page to open.
+    pub url: String,
+    /// Steps after the page loads, at most 15, in order.
+    #[serde(default)]
+    pub actions: Vec<BrowseAction>,
+    /// Test account to browse as: its session is set in the browser.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Seconds before the browser is stopped, 10 to 120. Default 60.
+    #[serde(default)]
+    pub timeout_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct BrowseAction {
+    /// goto, click, fill, press or wait.
+    pub action: String,
+    /// CSS or Playwright selector, for click, fill and press.
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// Text for fill; a key such as Enter for press.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// In-scope URL, for goto.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Milliseconds, for wait (at most 5000).
+    #[serde(default)]
+    pub ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -98,6 +206,15 @@ pub struct ReadResponseInput {
 pub struct GraphDetailInput {
     /// Node numbers to read in full, such as [12, 40]. At most 10.
     pub node_ids: Vec<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchTranscriptsInput {
+    /// Words that must all appear in an entry: a payload, a path, an error message.
+    pub query: String,
+    /// Search only this intent's transcript (its node id). Without it, every other worker's.
+    #[serde(default)]
+    pub intent: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -151,6 +268,11 @@ pub struct RecordFindingInput {
     /// whose normal response does not contain the quotes. Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
+    /// For a bug no quote shows (blind injection, timing): ids of at least two harmless
+    /// requests to the same endpoint. `request_ids` are then at least two requests that show
+    /// the bug, and the proof is that the two groups answer differently; quotes may be empty.
+    #[serde(default)]
+    pub baseline_request_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -182,7 +304,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -194,7 +316,21 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
-             correct server allows.",
+             correct server allows. mode single_packet uses HTTP/2 and one packet for an even \
+             tighter window.",
+        ),
+        BetaTool::for_type::<RaceProbeInput>("race_probe").description(
+            "Measure a race instead of reading its responses: read the state, race copies of a \
+             state-changing request that each carry their own canary ({{canary}}), read the state \
+             again, and count the canaries that landed against how many times a correct app \
+             allows the action. Landed canaries are quotable evidence in the readback.",
+        ),
+        BetaTool::for_type::<BlindDiffInput>("blind_diff").description(
+            "Test for blind injection: send one request with payloads in place of {{p}}: a \
+             baseline several times (to measure the page's own variation), then each variant. \
+             Code reports which variants differ from the baseline in status, content beyond its \
+             noise, or time, and whether in every send. Use true/false or sleep(0)/sleep(N) \
+             pairs; every send is recorded and citable.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
@@ -202,6 +338,10 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
         ),
         BetaTool::for_type::<SearchGraphInput>("search_graph").description(
             "Find intents, facts and findings by words, including history the overview collapsed.",
+        ),
+        BetaTool::for_type::<SearchTranscriptsInput>("search_transcripts").description(
+            "Search what other workers sent, saw and said, not only what they recorded: \
+             payloads tried, responses, errors, reasoning. Search before repeating work.",
         ),
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
@@ -230,12 +370,29 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              response. Use it on any endpoint that names an object.",
         ));
     }
+    if logins {
+        tools.push(BetaTool::for_type::<ReloginInput>("relogin").description(
+            "Log a test account in again with its username and password, when its session \
+             expired (401s, a login page where data was before). You never see the password. \
+             A few logins per account per run.",
+        ));
+    }
     if sandbox {
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
             "Run a shell command in the isolated sandbox. Its network reaches only in-scope hosts \
              through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \
-             exchange it makes is recorded with its own request id, citable in findings. Returns \
-             the exit code, output, and the recorded requests.",
+             exchange it makes is recorded with its own request id, citable in findings. With \
+             as_identity, every request it sends carries that test account's session (added by \
+             the proxy; you never see it). Returns the exit code, output, and the recorded \
+             requests.",
+        ));
+        tools.push(BetaTool::for_type::<BrowseInput>("browse").description(
+            "Open an in-scope page in a real browser (headless Chromium in the sandbox), \
+             optionally click, type and navigate, and record every request the page makes, \
+             including the API calls a JavaScript app sends. Returns the final page (title, \
+             text, links, forms, console errors) and the recorded requests with their ids. Use \
+             it to map single-page apps, find the API behind a UI, and reach what plain \
+             requests cannot. With writes denied, clicks that submit are refused at the proxy.",
         ));
     }
     tools
@@ -268,6 +425,10 @@ pub struct DispatchIntentInput {
     /// The test account the worker should act as, if the intent is about one.
     #[serde(default)]
     pub identity: Option<String>,
+    /// The specialist to work it (see the list); omit to pick by vuln_class, or
+    /// "general" for the general worker.
+    #[serde(default)]
+    pub specialist: Option<String>,
     /// Only to retry a dead end: what changed since it was disproved.
     #[serde(default)]
     pub reopen_reason: Option<String>,
@@ -286,6 +447,10 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Only when hosts or endpoints are still untested: why they need no
+    /// testing. It is recorded in the conclusion.
+    #[serde(default)]
+    pub override_reason: Option<String>,
 }
 
 pub fn planner_tools() -> Vec<BetaTool> {

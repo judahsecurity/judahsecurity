@@ -52,7 +52,19 @@ fn apply(f: &mut Finding, r: &Receipt) {
     f.retests.drain(..extra);
 }
 
+/// A retest's results, and the retested findings as Judah receives them.
+pub struct Retested {
+    pub done: Vec<(Finding, Receipt)>,
+    pub unified: Vec<serde_json::Value>,
+}
+
 pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
+    Ok(retest_for_judah(req).await?.done)
+}
+
+/// Retests and also returns the findings in Judah's form, for a caller (the
+/// service) that hands them to Judah itself.
+pub async fn retest_for_judah(req: Request) -> Result<Retested> {
     let by = req.by.trim().to_string();
     if by.is_empty() {
         bail!("a retest must record who asked for it");
@@ -120,13 +132,17 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
 
     let reported: Vec<Finding> = done.iter().map(|(f, _)| f.clone()).collect();
     let traffic = |id: &str| recorded.get(id);
+    let unified = reported
+        .iter()
+        .map(|f| david_judah::to_unified(f, &p.target, &traffic, &p.id))
+        .collect();
     req.judah
         .submit(&reported, &p.target, traffic, &p.id)
         .await
         .with_context(|| {
             format!("the results are saved in retest-{number}.json, but Judah did not get them")
         })?;
-    Ok(done)
+    Ok(Retested { done, unified })
 }
 
 async fn check(
@@ -137,11 +153,12 @@ async fn check(
     approver: &Approver,
     identities: &Identities,
 ) -> Receipt {
-    let plan = match Plan::new(
+    let plan = match Plan::for_citations(
         recorded,
         &f.request_ids,
         &f.quotes,
         f.control_id.as_deref(),
+        &f.baseline_ids,
         david_core::dedup::is_access_control(&f.vuln_type),
     ) {
         Ok(p) => p,
@@ -154,8 +171,15 @@ async fn check(
         }
     }
     for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
-        let what = format!("retest of n{}: {} {}", f.node, ex.method, ex.url);
-        if let Err(e) = approver.approve(what).await {
+        let w = crate::run::WriteRequest {
+            intent: f.intent.unwrap_or(f.node),
+            tool: "retest",
+            method: &ex.method,
+            url: &ex.url,
+            host: &ex.host,
+            requests: 1,
+        };
+        if let Err(e) = approver.approve(w).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
         }
     }

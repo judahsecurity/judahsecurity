@@ -81,6 +81,11 @@ impl NoiseProfile {
     }
 }
 
+/// Requests in a row with no response before a host is paused.
+pub const UNREACHABLE_AFTER: u32 = 3;
+const UNREACHABLE_PAUSE: Duration = Duration::from_secs(120);
+const UNREACHABLE_PAUSE_MAX: Duration = Duration::from_secs(900);
+
 #[derive(Debug)]
 struct HostState {
     tokens: f64,
@@ -89,6 +94,10 @@ struct HostState {
     paused_until: Option<Instant>,
     /// Consecutive 429/503 responses.
     strikes: u32,
+    /// Consecutive requests that got no response at all.
+    no_response: u32,
+    /// Set while the host is paused for not answering.
+    unreachable: bool,
     in_flight: Arc<Semaphore>,
     sent: u64,
     throttled: u64,
@@ -126,6 +135,8 @@ impl Governor {
             refilled: Instant::now(),
             paused_until: None,
             strikes: 0,
+            no_response: 0,
+            unreachable: false,
             in_flight: Arc::new(Semaphore::new(self.limits.max_in_flight.max(1))),
             sent: 0,
             throttled: 0,
@@ -146,7 +157,7 @@ impl Governor {
             let wait = self.with_host(host, |st| {
                 if let Some(until) = st.paused_until {
                     if until > now {
-                        return Some(until - now);
+                        return Some((until - now, st.unreachable));
                     }
                     st.paused_until = None;
                 }
@@ -159,12 +170,20 @@ impl Governor {
                     None
                 } else {
                     let missing = 1.0 - st.tokens;
-                    Some(Duration::from_secs_f64(missing / self.limits.rate))
+                    Some((Duration::from_secs_f64(missing / self.limits.rate), false))
                 }
             });
             match wait {
                 None => break,
-                Some(w) => {
+                Some((w, unreachable)) => {
+                    if unreachable && started.elapsed() + w > self.limits.max_wait {
+                        return Err(format!(
+                            "{host} stopped answering ({UNREACHABLE_AFTER} requests in a row got no \
+                             response); David leaves it alone for another {}s. Work on another \
+                             host or direction",
+                            w.as_secs().max(1)
+                        ));
+                    }
                     if started.elapsed() + w > self.limits.max_wait {
                         return Err(format!(
                             "{host} is throttling David (it answered 429 or 503); not retrying \
@@ -204,8 +223,23 @@ impl Governor {
                 st.paused_until = Some(st.paused_until.map_or(until, |u| u.max(until)));
                 st.tokens = 0.0;
             }
-            Some(_) => st.strikes = 0,
-            None => {}
+            Some(_) => {
+                st.strikes = 0;
+                st.no_response = 0;
+                st.unreachable = false;
+            }
+            // A host that stops answering is left alone for a while, for
+            // every worker, instead of each of them finding out again.
+            None => {
+                st.no_response += 1;
+                if st.no_response >= UNREACHABLE_AFTER {
+                    let pause = UNREACHABLE_PAUSE
+                        .saturating_mul(1 << (st.no_response - UNREACHABLE_AFTER).min(4))
+                        .min(UNREACHABLE_PAUSE_MAX);
+                    st.paused_until = Some(Instant::now() + pause);
+                    st.unreachable = true;
+                }
+            }
         });
     }
 
@@ -318,6 +352,31 @@ pub fn tests_limits() -> Limits {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_host_that_stops_answering_is_left_alone() {
+        let g = Governor::new(tests_limits());
+        g.record("down.example.com", None, None);
+        g.record("down.example.com", None, None);
+        assert!(
+            g.acquire("down.example.com").await.is_ok(),
+            "two misses are not enough"
+        );
+        g.record("down.example.com", None, None);
+        let e = g.acquire("down.example.com").await.err().expect("refused");
+        assert!(e.contains("stopped answering"), "{e}");
+        assert!(
+            g.acquire("other.example.com").await.is_ok(),
+            "only that host"
+        );
+        // An answer clears the count for later misses.
+        let h = Governor::new(tests_limits());
+        h.record("flaky.example.com", None, None);
+        h.record("flaky.example.com", None, None);
+        h.record("flaky.example.com", Some(200), None);
+        h.record("flaky.example.com", None, None);
+        assert!(h.acquire("flaky.example.com").await.is_ok());
+    }
     use super::*;
 
     fn limits(rate: f64, burst: f64, in_flight: usize) -> Limits {

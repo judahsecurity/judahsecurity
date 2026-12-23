@@ -31,6 +31,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
+#[derive(Clone)]
 pub struct RaceSpec {
     pub method: String,
     pub url: url::Url,
@@ -38,6 +39,36 @@ pub struct RaceSpec {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub copies: usize,
+    /// One per copy: `{{canary}}` in the URL, headers and body becomes the
+    /// copy's own value, so its effect can be told apart. Empty: identical copies.
+    pub canaries: Vec<String>,
+}
+
+impl RaceSpec {
+    /// The request of copy `i`, with its canary in place.
+    pub fn for_copy(&self, i: usize) -> Result<RaceSpec, String> {
+        let Some(c) = self.canaries.get(i) else {
+            return Ok(RaceSpec {
+                canaries: vec![],
+                ..self.clone()
+            });
+        };
+        let sub = |s: &str| s.replace("{{canary}}", c);
+        Ok(RaceSpec {
+            method: self.method.clone(),
+            url: url::Url::parse(&sub(self.url.as_str()).replace("%7B%7Bcanary%7D%7D", c))
+                .map_err(|e| e.to_string())?,
+            host: self.host.clone(),
+            headers: self
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), sub(v)))
+                .collect(),
+            body: self.body.as_deref().map(sub),
+            copies: self.copies,
+            canaries: vec![],
+        })
+    }
 }
 
 pub struct RaceOutcome {
@@ -115,9 +146,26 @@ async fn resolve(
         .ok_or_else(|| format!("{host} resolves only to internal addresses, which are not allowed"))
 }
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+/// Trusted roots for tests (a test CA in DER); the platform's otherwise.
+#[cfg(test)]
+pub static TEST_ROOT: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+pub(crate) fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     use rustls_platform_verifier::BuilderVerifierExt;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    #[cfg(test)]
+    if let Some(der) = TEST_ROOT.lock().expect("root poisoned").clone() {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(der))
+            .map_err(|e| e.to_string())?;
+        let cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        return Ok(Arc::new(cfg));
+    }
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -143,6 +191,21 @@ async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn 
         Ok(Box::new(tls))
     } else {
         Ok(Box::new(tcp))
+    }
+}
+
+/// The target's address, with the internal-address block applied.
+pub(crate) async fn target_addr(
+    spec: &RaceSpec,
+    allow_internal: bool,
+) -> Result<std::net::SocketAddr, String> {
+    let port = spec.url.port_or_known_default().ok_or("URL has no port")?;
+    match spec.host.parse::<std::net::IpAddr>() {
+        Ok(ip) if !allow_internal && is_internal(ip) => {
+            Err(format!("{ip} is an internal address, which is not allowed"))
+        }
+        Ok(ip) => Ok(std::net::SocketAddr::new(ip, port)),
+        Err(_) => resolve(&spec.host, port, allow_internal).await,
     }
 }
 
@@ -200,20 +263,17 @@ pub async fn race(
     if !(2..=MAX_COPIES).contains(&spec.copies) {
         return Err(format!("copies must be between 2 and {MAX_COPIES}"));
     }
-    let wire = build_request(spec)?;
-    let port = spec.url.port_or_known_default().ok_or("URL has no port")?;
-    let addr = match spec.host.parse::<std::net::IpAddr>() {
-        Ok(ip) if !allow_internal && is_internal(ip) => {
-            return Err(format!("{ip} is an internal address, which is not allowed"));
-        }
-        Ok(ip) => std::net::SocketAddr::new(ip, port),
-        Err(_) => resolve(&spec.host, port, allow_internal).await?,
-    };
+    let wires: Vec<Vec<u8>> = (0..spec.copies)
+        .map(|i| build_request(&spec.for_copy(i)?))
+        .collect::<Result<_, _>>()?;
+    let addr = target_addr(spec, allow_internal).await?;
 
     // Prime every connection with all but the final byte.
-    let (prefix, last) = wire.split_at(wire.len() - 1);
     let mut conns = Vec::with_capacity(spec.copies);
-    for _ in 0..spec.copies {
+    let mut lasts = Vec::with_capacity(spec.copies);
+    for wire in &wires {
+        let (prefix, last) = wire.split_at(wire.len() - 1);
+        lasts.push(last.to_vec());
         let mut c = connect(spec, addr).await?;
         c.write_all(prefix)
             .await
@@ -225,11 +285,9 @@ pub async fn race(
     }
 
     let barrier = Arc::new(Barrier::new(spec.copies));
-    let last = last.to_vec();
     let mut tasks = Vec::with_capacity(spec.copies);
-    for mut c in conns {
+    for (mut c, last) in conns.into_iter().zip(lasts) {
         let barrier = barrier.clone();
-        let last = last.clone();
         tasks.push(tokio::spawn(async move {
             barrier.wait().await;
             let released = Instant::now();
@@ -274,10 +332,10 @@ pub async fn race(
         }));
     }
 
-    let request_raw = String::from_utf8_lossy(&wire).replace("\r\n", "\n");
     let mut exchanges = Vec::with_capacity(spec.copies);
     let mut releases = Vec::with_capacity(spec.copies);
-    for t in tasks {
+    for (t, wire) in tasks.into_iter().zip(&wires) {
+        let request_raw = String::from_utf8_lossy(wire).replace("\r\n", "\n");
         let (released, sent_at, res) = t.await.map_err(|e| format!("race task failed: {e}"))?;
         releases.push(released);
         let mut ex = Exchange {
@@ -286,7 +344,7 @@ pub async fn race(
             method: spec.method.trim().to_ascii_uppercase(),
             url: spec.url.to_string(),
             host: spec.host.clone(),
-            request_raw: request_raw.clone(),
+            request_raw,
             status: None,
             response_head: String::new(),
             response_body: String::new(),
@@ -340,6 +398,7 @@ mod tests {
             headers: vec![("Cookie".into(), "s=1".into())],
             body: body.map(str::to_string),
             copies: 2,
+            canaries: vec![],
         }
     }
 

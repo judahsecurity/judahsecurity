@@ -92,9 +92,11 @@ reported as unverified with the reason, so a person can judge them.
 | Scope | Exact hosts, IPs and `*.domain` rules, plus `--exclude`. Anything else is refused before any packet is sent. |
 | Redirects | Never followed automatically. The model sees `Location`, and following it is a new request that is checked again. |
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
-| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
+| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks for anything else: on the terminal, or in service mode on the /agent page (an approval card with Allow and Deny; no answer within 5 minutes is a no, and only the user who started the run can answer). `allow` allows every method, within the limits below. |
+| Write limits | Whatever the policy: at most `--max-writes` state-changing requests per run (default 100) and `--max-writes-per-host` per host (default 40); a race counts each copy. DELETE is refused unless `--allow-delete` (sandbox tools never send DELETE: the relay refuses it). A sandbox job that may write is approved as a whole and the writes it made are counted afterwards; with the budget used up it runs read-only. The service API takes `max_writes`, `max_writes_per_host` and `allow_delete`. |
+| Write ledger | Every decision on a state-changing request (allowed or refused, by the policy, the operator, a limit, or counted after a sandbox job) is kept with its intent, tool, method, URL and reason, in `writes.json` and the report's Writes section; the page's final answer carries the count. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` sends 2 to 20 copies. `last_byte` (default): HTTP/1.1, one connection per copy, primed with all but the final byte, final bytes released together. `single_packet`: HTTP/2 over TLS, every copy a stream on one connection, each stream's HEADERS (and body minus one byte) sent first and every final DATA frame written in one write, so one TCP packet ends all the requests at once; a server without HTTP/2 gets a clear error. `race_probe` measures the effect instead of the answers: it reads the state (a read-only readback), races copies that each carry their own canary (`{{canary}}` in the URL, a header or the body), reads the state again, and counts the canaries that landed against how many times a correct app allows the action (`allowed`, default 1); landed canaries are quotable in the readback. Each copy is recorded with its own request id and counts as a write (policy, limits and the host's lock). Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -197,6 +199,119 @@ not, to see whether they were fixed. It uses no model:
 Judah's **Validate** button replays a confirmed David finding too, if its proof
 needs no account and only reads. Findings proved with a login need
 `david retest`.
+## Remembered failures
+
+Some failures are the environment's, not the worker's, and every worker would
+hit them again. David remembers them for the whole run:
+
+- **Broken tools.** When the sandbox relay fails `run_command` or `browse`
+  twice in a row (unreachable, refusing jobs, answering nonsense), the tool is
+  turned off for the rest of the run: later calls are refused at once with
+  the reason, new workers are not offered it, and the planner sees it under
+  "tools off for this run". The operator is told once.
+- **Hosts that stop answering.** Three requests in a row to a host with no
+  response at all (refused connections, timeouts) pause that host for every
+  worker: 2 minutes, doubling up to 15, with a refusal that says why. Any
+  answer clears it.
+- **Hosts that answer everything alike** are flagged by the
+  `constant-response` signal (see passive signals).
+
+## Retesting from the page
+
+When a session's David run has ended with findings, the /agent page offers
+**Retest findings**. Test accounts are entered again (their sessions are
+never saved), and the backend asks the service (`POST /v1/runs/{id}/retest`)
+to send each finding's proof and control again with the run's own scope and
+write policy, judged by code as in `david retest`. The verdicts appear in the
+conversation, and each finding's retest history in Judah records them.
+
+## Proofs by difference
+
+A boolean-blind or time-based injection has no quote to show. Such a finding
+cites, as `request_ids`, two or more requests that show the bug and, as
+`baseline_request_ids`, two or more harmless requests to the same endpoint as
+the same account. Code accepts it only if each group answers consistently and
+the two groups differently, by status, by content beyond their own variation,
+or by time (1.5 s or more). It then sends every request again: the same
+difference confirms the finding; usable answers that no longer differ, with
+the baseline unchanged, count as fixed in a retest; anything else is
+inconclusive. Judah receives the baseline requests as the proof's baseline
+evidence.
+
+## Importing captured traffic
+
+`david run --import-traffic capture.har` starts from traffic captured
+elsewhere: a HAR file (Caido, browsers, Burp and ZAP export one) or Judah's
+Caido exchange objects (`method`, `url`, `response_status`,
+`request_headers`, `request_body_base64`, `response_body_base64`), as a JSON
+array or one per line. Out-of-scope requests are dropped. Cookies,
+authorization and API-key headers, and cookies the target set, are removed
+before anything is recorded, and a request that carried them is never sent
+again by David (its result would not mean the same without them). The
+imported endpoints are on the planner's coverage frontier from the first
+round, and workers read the responses like any other.
+
+## Coverage gate
+
+Each planner round shows the coverage frontier: endpoints that answered in
+the recorded traffic (static files and 404s left out) that no intent or dead
+end names. The planner cannot conclude while an in-scope host was never
+tested or an endpoint is still on the frontier: `prove_goal` is refused with
+what is left, until the planner dispatches intents for it or gives
+`override_reason`, which is written into the conclusion. When the budget is
+down to its reserve the run may conclude anyway, and the conclusion lists
+what was left untested. `--no-coverage-gate` turns the gate off for a CLI
+run.
+
+## Specialists
+
+Each intent is worked by a specialist: a methodology for one family of
+vulnerabilities (what to test, how to prove it, what is not a finding) and the
+tools that family needs. Nine are built in (`skills/*.md`):
+
+| Specialist | Default for | Tools besides reading, recording and finishing |
+|---|---|---|
+| recon | info-disclosure, misconfig | http_request, browse, run_command, dns_lookup |
+| sqli | sqli, nosqli | http_request, blind_diff, run_command |
+| xss | xss, open-redirect, prototype-pollution | http_request, browse |
+| access-control | idor, access-control, auth-bypass | http_request, compare_identities, browse |
+| auth | jwt, csrf | http_request, browse, race_requests, blind_diff |
+| server-side | ssrf, lfi, xxe, ssti, rce, deserialization, file-upload | http_request, blind_diff, browse |
+| api | graphql, cors | http_request, browse, compare_identities, blind_diff, race_requests |
+| logic | race, business-logic | http_request, race_requests, compare_identities, browse |
+| http | smuggling, cache-poisoning | http_request, blind_diff, run_command |
+
+The planner sees the list and names one in `dispatch_intent`, or leaves it
+out and the intent's vulnerability class picks one; an intent with no class,
+or `specialist: "general"`, gets the general worker with every tool. The
+worker gets its methodology in the system prompt and only its tools (reading,
+recording, finishing and `relogin` are always kept). The specialist is part of
+the intent, shown in the overview (`(running, sqli)`) and kept across
+resumes.
+
+**Your own packs.** `--skills-dir` (or `DAVID_SKILLS_DIR`, for `run`,
+`resume` and `serve`) adds every `*.md` in a directory; one with a built-in
+name replaces it. A pack is markdown with a header:
+
+```text
+---
+name: payments
+description: One line the planner reads.
+classes: business-logic
+tools: http_request, race_requests
+---
+The methodology.
+```
+
+Packs are validated (name, a description, known classes, known tools, at most
+12,000 characters) and a broken one stops the start rather than being skipped.
+They go into the system prompt as instructions, so only trusted files belong
+in that directory.
+
+Every worker gets the same system prompt and tool list, so the prompt prefix
+is cached once per run and shared: the specialist's method is the start of
+the worker's first message, and a tool outside its list is refused when
+called, with the list it may use.
 
 ## Sandboxed tools
 
@@ -224,6 +339,17 @@ nc. Each worker has its own workspace, so files persist between its commands.
   included) and added to the traffic ledger with its own request id, so a
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
+- **As a test account** (`as_identity`): the job carries the account's
+  session and probe-egress puts it on every HTTP request the tool sends,
+  replacing any `Authorization` (or other session header) the tool set and
+  merging cookies (the account's win; cookies the tool picked up along the
+  way are kept). So `sqlmap`, `ffuf` or `curl` run logged in without the
+  model ever handling a cookie or token. The recorded traffic, the tool's
+  output and the session cookies the site sets are handled as for
+  `http_request`: scrubbed, and new cookies join the account's jar. David
+  sends such a job only to a relay whose `/healthz` lists `session`; an older
+  relay would run the tool anonymously. Raw TCP through `proxychains4` is
+  not HTTP and gets no session.
 
 ## Multi-account testing
 
@@ -254,6 +380,110 @@ read or change what belongs to another.
   control is a request the other account is allowed to make.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
+
+## Passive signals and blind diffs
+
+**Passive signals.** Every exchange the ledger records, from any tool
+(requests, the browser, sandbox tools, logins, retests), is checked by fixed
+rules at no extra request:
+
+- SQL error text, stack traces, debug pages and phpinfo;
+- what looks like a leaked key (AWS, private key, Google, Slack, GitHub,
+  Stripe live);
+- directory listings and internal IP addresses (not on internal lab hosts);
+- version banners in `Server` and `X-Powered-By`;
+- CORS that allows a foreign or `null` origin with credentials;
+- session cookies without HttpOnly (or Secure over HTTPS);
+- HTML pages without HSTS or framing protection (once per host);
+- query parameters with markup that come back unencoded in HTML.
+- a host that answered 8 different requests in a row with the same status
+  and body (digits and long tokens ignored; not-found pages excluded): a
+  catch-all page, a WAF block page or a login wall, where a probe's result
+  proves nothing until the answer changes.
+
+Each signal names the request, host and endpoint and, where there is
+something to quote, the exact text, so a worker can confirm it and cite the
+same request and quote in a finding. Each kind is reported once per host and
+endpoint. A worker sees the signals of its own requests right after the tool
+that made them; the planner sees the weightiest dozen each round. Quotes are
+the target's words and are shown inside the untrusted boundary. Signals are
+leads, not findings: they go to `signals.json` and the report, not to Judah.
+
+**Blind diffs.** `blind_diff` takes one request with `{{p}}` where the
+payload goes, a baseline payload and up to six variants. The baseline is sent
+one more time than each variant (sends interleaved), which measures the
+page's own variation; code then reports, per variant, a different status,
+content less similar to the baseline than the baseline is to itself, or
+responses slower than the slowest baseline by 1.5 s (or three times its
+spread), and whether that holds in every send. One slow or odd response is
+reported as unstable, not as evidence. Every payload must keep the request on
+the same in-scope host; at most 25 requests; writes follow the write policy.
+
+## Logging test accounts in
+
+Instead of pasting a session, give an account a username and password and
+David logs it in itself, before the planner starts (and again when a resumed
+run starts):
+
+```json
+[{"name": "alice", "markers": ["alice@example.com"],
+  "login": {"url": "https://app.example.com/api/login", "kind": "json",
+            "username": "alice@example.com", "password": "env:ALICE_PASSWORD",
+            "username_field": "email", "token_path": "data.token",
+            "check_url": "https://app.example.com/api/me"}}]
+```
+
+- **form** (default) posts `username=…&password=…` (field names and extra
+  fields configurable) and keeps the cookies it sets. **json** posts a JSON
+  object and keeps the cookies, or with `token_path` the token at that path
+  in the answer, sent as `Authorization: Bearer …` (`token_header` and
+  `token_scheme` change that). **browser** opens the login page in the
+  sandbox's Chromium, fills the email/username and password fields (or the
+  selectors given), submits, and keeps the browser's cookies (HttpOnly ones
+  too), or with `token_path` that localStorage value. Use it for login pages
+  with CSRF tokens or JavaScript; it needs the probe sandbox.
+- **Checked.** With `check_url`, the session must open that page and the page
+  must show `check_marker` (default the account's first marker), so a login
+  that lands on someone else's account, or nowhere, is caught. Without it,
+  the login must at least set a cookie or a token.
+- **A failed login stops the run at the start** with the reason; nothing is
+  sent to the model.
+- **Secret.** The model is told only that David logs the account in. The
+  password goes only into the login request; every recorded request that
+  carried it keeps its head but not its body, and it is scrubbed everywhere
+  else. The new session is scrubbed like any other.
+- **Expired sessions.** Workers have `relogin` (at most 6 logins per account
+  per run).
+- On the /agent page: `alice; login: https://app/api/login; username: …;
+  password: …; login-kind: json; token-path: data.token; check:
+  https://app/api/me; marker: alice@example.com`. Over the service API,
+  values are literal (no `env:`); they are passed to David for the run and
+  never saved.
+
+## Browser capture
+
+With the probe sandbox configured, workers have `browse`: it opens an
+in-scope page in headless Chromium inside the sandbox, optionally runs up to
+15 steps (goto, click, fill, press, wait), and records every request the page
+makes. A single-page app's API calls become ledger entries with request ids,
+citable in findings and testable directly with `http_request`.
+
+- **No model-written code.** The URL and steps are passed as JSON data into
+  one fixed Playwright script; the model cannot change the script.
+- **Same rules as every other request.** The sandbox's proxy allows only the
+  scope and counts and records each request. A `goto` to an out-of-scope URL
+  is refused before anything runs. With writes denied, the proxy lets only
+  GET and HEAD out, so a click that posts a form is refused there; with
+  `ask`, steps that may submit wait for approval; with `allow`, they take the
+  host's write lock.
+- **As a test account.** `as_identity` sets the account's cookies in the
+  browser and its other session headers on every request. Recorded traffic
+  and page text have the session replaced by labels, and cookies the site
+  sets during browsing join the account's jar for later requests.
+- **What the model sees.** The final URL, title, visible text (4,000
+  characters), in-scope links, forms and their fields, failed steps, console
+  errors and dialogs, inside the untrusted boundary; then the recorded
+  requests, with static assets counted rather than listed.
 
 ## On the /agent page
 
@@ -312,6 +542,63 @@ are assigned to healthy profiles in turn; the planner uses the first healthy
 one. A rate limit, overload, server error, timeout, connection failure or
 exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
 turn is retried on the next one.
+
+**Other providers: OpenAI, DeepSeek, Ollama.** A profile can be served by any
+OpenAI-compatible Chat Completions API. A translating transport sits under the
+SDK, so tools, retries, failover, budgets and costs work the same:
+
+```json
+{"profiles": [
+  {"name": "claude", "api_key_env": "ANTHROPIC_API_KEY"},
+  {"name": "gpt", "provider": "openai", "api_key_env": "OPENAI_API_KEY", "model": "gpt-5", "reasoning": true},
+  {"name": "deepseek", "provider": "deepseek", "api_key_env": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
+  {"name": "local", "provider": "ollama", "base_url": "http://localhost:11434/v1", "model": "qwen3:32b", "context_window": 32768}
+]}
+```
+
+Or, for one provider, `DAVID_PROVIDER=openai|deepseek|ollama` with
+`OPENAI_API_KEY` / `DEEPSEEK_API_KEY`, `DAVID_PROVIDER_URL` and `--model`.
+
+- Translated: system prompt, text, tools and tool calls, tool results (as
+  `tool` messages), tool choice, structured output (as `response_format`),
+  the token limit (`max_completion_tokens` for OpenAI, `max_tokens` for
+  DeepSeek and Ollama), and effort as `reasoning_effort` for profiles marked
+  `reasoning`. Thinking, prompt caching and server-side fallbacks are
+  Anthropic features and are dropped.
+- Context clearing is Anthropic server-side; for other providers the adapter
+  applies the same edit itself before sending (same trigger, kept results and
+  excluded tools).
+- Errors keep their status and `Retry-After`, so a 429 or 5xx from OpenAI
+  pauses that profile and fails over like one from Anthropic.
+- Usage is counted per model; models without a known price show their cost
+  as unknown.
+- The decision model defaults to a Claude model: on a run with no Anthropic
+  profile it is turned off unless `--decision-model` names a model the
+  provider serves.
+- Tool calling quality varies a lot between models; small local models may
+  not follow David's tools well.
+- `context_window` (tokens; `DAVID_CONTEXT_WINDOW` with `DAVID_PROVIDER`)
+  tells David a profile's model has a smaller context than it assumes, as
+  local models usually do. Requests sent to that profile are fitted to it:
+  the answer may take a quarter of the window, and context clearing starts by
+  60% of the rest. Other profiles of the run keep the defaults. At least 16k
+  tokens: David's prompt and tools take a good part of that.
+- Ollama serves a small context unless told otherwise, and its
+  OpenAI-compatible endpoint cannot change it per request: start it with
+  `OLLAMA_CONTEXT_LENGTH` set to the same window (for example
+  `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`), or Ollama truncates David's
+  prompt without saying so.
+- Some OpenAI models refuse `reasoning_effort` together with tools in Chat
+  Completions (reasoning across tool turns needs OpenAI's Responses API,
+  which is not translated). David then warns once and sends that profile's
+  requests without it, so those models run without reasoning.
+- OpenAI may reject security-testing prompts on some models ("flagged for
+  possible cybersecurity risk") unless the organization has OpenAI's access
+  for authorized security work.
+- Tested live (December 2026) against a local test target: DeepSeek
+  (`deepseek-flash`) ran a whole engagement and confirmed a reflected XSS;
+  OpenAI `gpt-5.4-mini` ran (without reasoning, as above) but found nothing;
+  `gpt-5.5` was refused by OpenAI's filter. Ollama has not been run live.
 
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:

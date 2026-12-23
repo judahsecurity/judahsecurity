@@ -5,6 +5,8 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod blind;
+mod browser;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -12,11 +14,16 @@ mod e2e_tests;
 mod engine;
 mod events;
 mod governor;
+mod h2race;
 mod identities;
+mod import;
 mod llm;
+mod login;
 mod net;
+mod openai;
 mod planner;
 mod pricing;
+mod probe;
 mod prompts;
 mod prove;
 mod race;
@@ -26,7 +33,9 @@ mod sandbox;
 mod scheduler;
 mod server;
 mod setup;
+mod specialists;
 mod tools;
+mod transcripts;
 mod worker;
 
 use std::path::PathBuf;
@@ -97,6 +106,9 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    /// Directory of extra skill packs (*.md) for specialist workers.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -128,11 +140,29 @@ struct RunArgs {
     /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
     #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
     writes: WritePolicy,
+    /// State-changing requests David may send in the whole run.
+    #[arg(long, default_value_t = run::WriteLimits::default().max_writes)]
+    max_writes: u32,
+    /// And to any one host.
+    #[arg(long, default_value_t = run::WriteLimits::default().max_per_host)]
+    max_writes_per_host: u32,
+    /// Allow DELETE requests (refused by default, even with --writes allow).
+    #[arg(long)]
+    allow_delete: bool,
     /// Workers running at the same time.
     #[arg(long, default_value_t = 2)]
     max_workers: usize,
     #[arg(long, default_value_t = 30)]
     max_planner_rounds: u32,
+    /// Let the planner conclude with in-scope hosts or seen endpoints untested.
+    #[arg(long)]
+    no_coverage_gate: bool,
+    /// Traffic captured outside David to start from: a HAR file (Caido,
+    /// browsers, Burp, ZAP export it) or Judah's Caido exchange objects (a
+    /// JSON array or one per line). In-scope requests only; credentials are
+    /// removed.
+    #[arg(long, env = "DAVID_IMPORT_TRAFFIC")]
+    import_traffic: Option<PathBuf>,
     /// After a worker finishes, how long the planner waits for more
     /// completions before its next round.
     #[arg(long, default_value_t = 1500)]
@@ -172,6 +202,10 @@ struct RunArgs {
 struct ServiceArgs {
     #[arg(long, env = "DAVID_MODEL", default_value = DEFAULT_MODEL)]
     model: String,
+    /// Directory of extra skill packs (*.md) for specialist workers; a pack
+    /// with a built-in name replaces it.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
     /// JSON file listing model profiles to rotate and fail over between:
     /// {"profiles": [{"name": "a", "api_key_env": "ANTHROPIC_KEY_A",
     /// "base_url": null, "workspace_id": null, "model": null}, ...]}.
@@ -297,6 +331,10 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    specialists: Arc::new(specialists::Specialists::load(
+                        args.skills_dir.as_deref(),
+                    )?),
+                    coverage_gate: true,
                 },
             )
             .await
@@ -312,6 +350,7 @@ async fn run(args: RunArgs) -> Result<()> {
     let out_dir = args.out.join(format!("{run_id}-{target}"));
 
     let Services {
+        specialists,
         llm,
         decider,
         judah,
@@ -332,6 +371,7 @@ async fn run(args: RunArgs) -> Result<()> {
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
+            coverage_gate: !args.no_coverage_gate,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
             get_cache_ttl: Duration::from_secs(args.get_cache_secs),
@@ -347,6 +387,12 @@ async fn run(args: RunArgs) -> Result<()> {
             out_dir: out_dir.clone(),
             sandbox,
             identities,
+            specialists,
+            write_limits: run::WriteLimits {
+                max_writes: args.max_writes,
+                max_per_host: args.max_writes_per_host,
+                allow_delete: args.allow_delete,
+            },
         },
         llm,
         decider,
@@ -354,6 +400,19 @@ async fn run(args: RunArgs) -> Result<()> {
         events::Events::none(),
     )
     .await?;
+    if let Some(path) = &args.import_traffic {
+        let done = import::import_file(&run, path)?;
+        tracing::info!(
+            recorded = done.recorded,
+            out_of_scope = done.out_of_scope,
+            unreadable = done.unreadable,
+            with_credentials = done.with_credentials,
+            "imported captured traffic"
+        );
+        if done.recorded == 0 {
+            anyhow::bail!("{} holds no in-scope traffic", path.display());
+        }
+    }
     drive(run).await
 }
 
@@ -368,6 +427,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         &args.resumed_by,
         services.sandbox,
         services.identities,
+        services.specialists,
         services.llm,
         services.decider,
         services.judah,
@@ -377,6 +437,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
 }
 
 struct Services {
+    specialists: Arc<specialists::Specialists>,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
@@ -390,9 +451,15 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
         None => Llm::from_env(args.model)?,
     };
+    let decider = Decider::for_llm(
+        (!args.no_decision_model).then_some(args.decision_model),
+        &llm,
+    );
+    let specialists = Arc::new(specialists::Specialists::load(args.skills_dir.as_deref())?);
     Ok(Services {
+        specialists,
         llm,
-        decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
+        decider,
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
         identities: load_identities(args.identities)?,

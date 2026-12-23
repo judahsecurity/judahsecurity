@@ -49,6 +49,15 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        s.push_str(&signals_overview(run));
+        s.push_str(&frontier_overview(run, &g));
+        let down = run.tools_down();
+        if !down.is_empty() {
+            s.push_str(&format!(
+                "\nTOOLS OFF FOR THIS RUN (their environment failed; plan without them):\n{}\n",
+                down.join("\n")
+            ));
+        }
         s
     };
     run.control
@@ -125,12 +134,15 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
-                            Ok(i) => {
-                                run.graph.lock().expect("graph poisoned").goal_proved =
-                                    Some(i.summary);
-                                proved = true;
-                                ("engagement concluded".into(), true)
-                            }
+                            Ok(i) => match conclusion(run, i) {
+                                Ok(summary) => {
+                                    run.graph.lock().expect("graph poisoned").goal_proved =
+                                        Some(summary);
+                                    proved = true;
+                                    ("engagement concluded".into(), true)
+                                }
+                                Err(why) => (why, false),
+                            },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         other => (format!("unknown tool {other}"), false),
@@ -198,6 +210,10 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         &i.title,
     )
     .with_identity(i.identity.as_deref());
+    let specialist = run
+        .specialists
+        .choose(i.specialist.as_deref(), target.class.as_deref())?
+        .map(|s| s.name.clone());
 
     // Borderline cases first, outside the graph lock: the decision model
     // settles what fingerprints and wording cannot.
@@ -263,13 +279,18 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
-    let note = match reopened {
+    g.set_specialist(id, specialist.clone());
+    let mut note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);
             format!(" (reopens dead end d{d})")
         }
         None => String::new(),
     };
+    note.push_str(&match &specialist {
+        Some(s) => format!(", specialist {s}"),
+        None => ", general worker".into(),
+    });
     drop(g);
     run.intent_ready.notify_one();
     tracing::info!(intent = id, "dispatched: {}{note}", i.title);
@@ -287,4 +308,129 @@ fn evidence_exists(run: &Run, g: &david_core::ExplorationGraph, id: &str) -> boo
         .and_then(|n| n.parse::<usize>().ok())
         .and_then(|n| g.node(n))
         .is_some_and(|n| matches!(n.kind, NodeKind::Fact | NodeKind::Finding))
+}
+
+/// Signals shown to the planner each round: the weightiest, newest first,
+/// bounded so the prompt stays small.
+pub const PLANNER_SIGNALS: usize = 12;
+
+fn signals_overview(run: &Run) -> String {
+    let all = run.ledger.signals();
+    if all.is_empty() {
+        return String::new();
+    }
+    let rank = |w: &str| match w {
+        "high" => 0,
+        "medium" => 1,
+        "low" => 2,
+        _ => 3,
+    };
+    let mut ordered: Vec<(usize, &david_core::Signal)> = all.iter().enumerate().collect();
+    ordered.sort_by_key(|(i, s)| (rank(&s.weight), std::cmp::Reverse(*i)));
+    let shown: Vec<String> = ordered
+        .iter()
+        .take(PLANNER_SIGNALS)
+        .map(|(_, s)| format!("- {} - {}", s.line(), s.title))
+        .collect();
+    let more = all.len().saturating_sub(shown.len());
+    format!(
+        "\nPASSIVE SIGNALS ({} found in recorded traffic, no extra requests; leads, not findings):\n{}{}\n",
+        all.len(),
+        run.boundary.wrap("signals", &shown.join("\n")),
+        if more > 0 {
+            format!("\n({more} lower-weight signals not shown)")
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// Frontier entries shown to the planner each round.
+pub const PLANNER_FRONTIER: usize = 15;
+
+/// `g` is the graph the round already holds locked.
+fn frontier_overview(run: &Run, g: &david_core::ExplorationGraph) -> String {
+    let f = david_core::coverage::frontier(g, &run.ledger.all());
+    if f.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<String> = f
+        .iter()
+        .take(PLANNER_FRONTIER)
+        .map(|e| format!("- {}", e.line()))
+        .collect();
+    format!(
+        "\nCOVERAGE FRONTIER ({} endpoints answered in recorded traffic but no intent or dead end \
+         covers them; give an intent's endpoint to cover one):\n{}{}\n",
+        f.len(),
+        shown.join("\n"),
+        if f.len() > PLANNER_FRONTIER {
+            format!("\n- ... and {} more", f.len() - PLANNER_FRONTIER)
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// The conclusion, if the engagement may end: no in-scope host left
+/// untouched and no endpoint left on the frontier, unless the planner says
+/// why they need no testing or the budget is in its reserve.
+fn conclusion(run: &Run, i: ProveGoalInput) -> Result<String, String> {
+    let (hosts, frontier) = {
+        let g = run.graph.lock().expect("graph poisoned");
+        (
+            david_core::coverage::untested_hosts(&g),
+            david_core::coverage::frontier(&g, &run.ledger.all()),
+        )
+    };
+    if !run.cfg.coverage_gate || (hosts.is_empty() && frontier.is_empty()) {
+        return Ok(i.summary);
+    }
+    let left = || {
+        let mut parts = Vec::new();
+        if !hosts.is_empty() {
+            parts.push(format!(
+                "{} in-scope host(s) never tested: {}",
+                hosts.len(),
+                hosts.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !frontier.is_empty() {
+            parts.push(format!(
+                "{} endpoint(s) seen in traffic but never tested: {}",
+                frontier.len(),
+                frontier
+                    .iter()
+                    .take(5)
+                    .map(|e| e.line())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        parts.join("; ")
+    };
+    if let Some(reason) = i
+        .override_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        return Ok(format!(
+            "{}\n\nLeft untested on purpose ({reason}): {}.",
+            i.summary,
+            left()
+        ));
+    }
+    if run.budget.in_reserve() {
+        return Ok(format!(
+            "{}\n\nLeft untested when the budget ran out: {}.",
+            i.summary,
+            left()
+        ));
+    }
+    Err(format!(
+        "not concluded: {}. Dispatch intents for them, or call prove_goal again with override_reason \
+         saying why they need no testing (it goes into the conclusion).",
+        left()
+    ))
 }

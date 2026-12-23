@@ -11,11 +11,14 @@ publish = false
 [workspace.dependencies]
 anthropic = { version = "0.3", features = ["schemars"] }
 anyhow = "1"
+base64 = "0.22"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 rand = "0.10"
 regex = "1"
+sha2 = "0.10"
+loona-hpack = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "gzip"] }
 rustls = "0.23"
 rustls-platform-verifier = "0.7"

@@ -54,6 +54,10 @@ pub struct ServiceConfig {
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Skill packs for specialist workers.
+    pub specialists: Arc<crate::specialists::Specialists>,
+    /// Refuse to conclude with untested hosts or endpoints (on in production).
+    pub coverage_gate: bool,
 }
 
 struct Inner {
@@ -82,6 +86,8 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/runs/{id}/approvals/{approval}", post(answer_approval))
+        .route("/v1/runs/{id}/retest", post(retest_run))
         .with_state(state)
 }
 
@@ -167,9 +173,17 @@ pub struct StartRun {
     pub goal: Option<String>,
     /// Who authorized the run, as the backend records it (user and organization).
     pub authorized_by: String,
-    /// "deny" (default) or "allow". "ask" needs a terminal and is refused here.
+    /// "deny" (default), "ask" (each write waits for the /agent page's
+    /// answer) or "allow".
     #[serde(default)]
     pub writes: Option<String>,
+    /// Autonomy limits: writes in the run, writes per host, DELETE allowed.
+    #[serde(default)]
+    pub max_writes: Option<u32>,
+    #[serde(default)]
+    pub max_writes_per_host: Option<u32>,
+    #[serde(default)]
+    pub allow_delete: bool,
     /// "quiet", "balanced" (default) or "aggressive".
     #[serde(default)]
     pub noise: Option<String>,
@@ -204,14 +218,19 @@ async fn start_run(
     }
     let writes = match req.writes.as_deref().map(write_policy) {
         None => WritePolicy::Deny,
-        Some(Some(WritePolicy::Ask)) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "writes=ask needs a terminal; use deny or allow",
-            );
-        }
         Some(Some(w)) => w,
-        Some(None) => return err(StatusCode::BAD_REQUEST, "writes must be deny or allow"),
+        Some(None) => {
+            return err(StatusCode::BAD_REQUEST, "writes must be deny, ask or allow");
+        }
+    };
+    let defaults = crate::run::WriteLimits::default();
+    let write_limits = crate::run::WriteLimits {
+        max_writes: req.max_writes.unwrap_or(defaults.max_writes).min(1_000),
+        max_per_host: req
+            .max_writes_per_host
+            .unwrap_or(defaults.max_per_host)
+            .min(1_000),
+        allow_delete: req.allow_delete,
     };
     let noise = match req.noise.as_deref() {
         None | Some("balanced") => NoiseProfile::Balanced,
@@ -256,6 +275,7 @@ async fn start_run(
         allow_internal: false,
         max_workers,
         max_planner_rounds: 30,
+        coverage_gate: state.0.cfg.coverage_gate,
         planner_debounce: state.0.cfg.planner_debounce,
         lease_wait: Duration::from_secs(30),
         get_cache_ttl: Duration::from_secs(15),
@@ -268,6 +288,8 @@ async fn start_run(
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
         identities,
+        specialists: state.0.cfg.specialists.clone(),
+        write_limits,
     };
     let events = parts.stream.events.clone();
     match build_run(params, parts.llm, parts.decider, parts.judah, events).await {
@@ -327,10 +349,11 @@ fn parts(state: &AppState, id: &str, callback_token: &str) -> Result<Parts, Box<
         ),
         token: callback_token.to_string(),
     };
+    let decider = Decider::for_llm(state.0.cfg.decision_model.clone(), &llm);
     Ok(Parts {
         out_dir,
         llm,
-        decider: state.0.cfg.decision_model.clone().map(Decider::new),
+        decider,
         judah,
         stream: events::start(callback, state.0.http.clone()),
     })
@@ -404,6 +427,7 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
             "stopped": run.control.stopping(),
             "findings": run.findings.lock().expect("findings poisoned").len(),
             "requests": run.ledger.len(),
+            "writes": run.approver.writes_used(),
             "token_usage": usage,
             "cost_usd": total,
         });
@@ -469,7 +493,9 @@ async fn resume_run(
         Ok(Some(s)) if s.progress.status == Status::Finished => {
             return err(StatusCode::CONFLICT, "the run already finished");
         }
-        Ok(Some(s)) if s.params.allow_internal || s.params.writes == WritePolicy::Ask => {
+        // The page answers `ask` approvals now, so only internal addresses
+        // mark a run as the command line's.
+        Ok(Some(s)) if s.params.allow_internal => {
             return err(
                 StatusCode::CONFLICT,
                 "the run was started from the command line; resume it there",
@@ -494,6 +520,7 @@ async fn resume_run(
         &req.resumed_by,
         state.0.cfg.sandbox.clone(),
         identities,
+        state.0.cfg.specialists.clone(),
         parts.llm,
         parts.decider,
         parts.judah,
@@ -611,6 +638,8 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
                 "run_id": id,
                 "status": status,
                 "resumable": s.progress.status != Status::Finished,
+                // Findings can be retested once the run is not in progress.
+                "retestable": !s.findings.is_empty(),
                 "target": s.params.target,
                 "findings": s.findings.len(),
                 "saved_at": s.saved_at,
@@ -622,5 +651,128 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
         }
         Ok(None) => err(StatusCode::NOT_FOUND, "no such run"),
         Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetestRun {
+    /// Who asked for the retest, as the backend records them.
+    pub by: String,
+    /// Finding ids such as n4; empty means every finding.
+    #[serde(default)]
+    pub findings: Vec<String>,
+    /// The run's test accounts with fresh sessions; a finding proved as an
+    /// account cannot be retested without it.
+    #[serde(default)]
+    pub identities: Vec<crate::identities::IdentitySpec>,
+}
+
+/// Retests a saved run's findings with the run's own scope and write policy,
+/// and returns the verdicts and the findings as Judah receives them.
+async fn retest_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<RetestRun>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    if find(&state, &id).is_some() {
+        return err(
+            StatusCode::CONFLICT,
+            "the run is in progress; retest its findings once it ends",
+        );
+    }
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
+    let dir = state.0.cfg.out_root.join(&id);
+    match read_saved(&dir).await {
+        Ok(None) => return err(StatusCode::NOT_FOUND, "no such run"),
+        Ok(Some(s)) if s.params.allow_internal => {
+            return err(
+                StatusCode::CONFLICT,
+                "the run was started from the command line; retest it there",
+            );
+        }
+        Ok(Some(_)) => {}
+        Err(e) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+    let judah = match JudahClient::new(JudahConfig {
+        base_url: None,
+        api_key: None,
+        agent_id: "david-service".into(),
+        sink: Some(dir.join("reported.jsonl")),
+    }) {
+        Ok(j) => j,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let request = crate::retest::Request {
+        dir,
+        findings: req.findings,
+        by: req.by,
+        identities,
+        judah,
+    };
+    match crate::retest::retest_for_judah(request).await {
+        Ok(r) => Json(json!({
+            "run_id": id,
+            "results": r.done.iter().map(|(f, receipt)| json!({
+                "node": format!("n{}", f.node),
+                "title": f.title,
+                "verdict": receipt.verdict.as_str(),
+                "reason": receipt.reason,
+            })).collect::<Vec<_>>(),
+            "findings": r.unified,
+        }))
+        .into_response(),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalAnswer {
+    pub allow: bool,
+    /// Who answered, as the backend records them.
+    #[serde(default)]
+    pub by: Option<String>,
+}
+
+/// The /agent page's answer to an approval request.
+async fn answer_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, approval)): Path<(String, String)>,
+    Json(a): Json<ApprovalAnswer>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    let Some(run) = find(&state, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    };
+    let by: String =
+        a.by.unwrap_or_else(|| "the operator".into())
+            .chars()
+            .take(120)
+            .collect();
+    if run.approver.answer(&approval, a.allow, &by) {
+        (
+            StatusCode::OK,
+            Json(json!({ "run_id": id, "approval_id": approval, "allow": a.allow })),
+        )
+            .into_response()
+    } else {
+        err(
+            StatusCode::NOT_FOUND,
+            "no approval with that id is waiting (answered, timed out, or never asked)",
+        )
     }
 }

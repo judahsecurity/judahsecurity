@@ -57,8 +57,17 @@ pub fn effort_from_str(s: &str) -> Option<BetaEffortLevel> {
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     pub name: String,
+    /// anthropic (default), openai, deepseek or ollama.
+    #[serde(default)]
+    pub provider: Option<String>,
     /// Environment variable holding the API key. Keys never go in the file.
-    pub api_key_env: String,
+    /// Not needed for ollama.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// openai, deepseek, ollama: send the effort as reasoning_effort (only
+    /// reasoning models accept it).
+    #[serde(default)]
+    pub reasoning: bool,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -66,6 +75,58 @@ pub struct ProfileConfig {
     /// Overrides the run's model for this profile.
     #[serde(default)]
     pub model: Option<String>,
+    /// The model's context window in tokens, when it is smaller than David's
+    /// defaults assume (local models): answers and context clearing are
+    /// fitted to it. At least `MIN_CONTEXT_WINDOW`.
+    #[serde(default)]
+    pub context_window: Option<u32>,
+}
+
+/// Smallest context window David runs in: its system prompt and tools alone
+/// take a good part of 16k tokens.
+pub const MIN_CONTEXT_WINDOW: u32 = 16_000;
+
+fn check_window(name: &str, w: Option<u32>) -> Result<Option<u32>> {
+    match w {
+        Some(w) if w < MIN_CONTEXT_WINDOW => bail!(
+            "profile {name}: context_window {w} is below {MIN_CONTEXT_WINDOW} tokens, too small \
+             for David's prompt and tools"
+        ),
+        w => Ok(w),
+    }
+}
+
+/// `params` fitted to a context window of `window` tokens: the answer may
+/// take at most a quarter, and context clearing starts by 60% of the rest and
+/// clears at least a quarter of that, never later or less than asked.
+pub fn fit_to_window(params: &MessageCreateParams, window: u32) -> MessageCreateParams {
+    let window = i64::from(window);
+    let reserve = (window / 4).min(MAX_TOKENS);
+    let trigger = (window - reserve) * 6 / 10;
+    let Ok(mut v) = serde_json::to_value(params) else {
+        return params.clone();
+    };
+    if let Some(m) = v.get("max_tokens").and_then(serde_json::Value::as_i64) {
+        v["max_tokens"] = m.min(reserve).into();
+    }
+    if let Some(edits) = v
+        .pointer_mut("/context_management/edits")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for e in edits {
+            if let Some(t) = e.pointer_mut("/trigger/value")
+                && let Some(n) = t.as_i64()
+            {
+                *t = n.min(trigger).into();
+            }
+            if let Some(c) = e.pointer_mut("/clear_at_least/value")
+                && let Some(n) = c.as_i64()
+            {
+                *c = n.min(trigger / 4).into();
+            }
+        }
+    }
+    serde_json::from_value(v).unwrap_or_else(|_| params.clone())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -78,6 +139,10 @@ pub struct Profile {
     pub name: String,
     client: Client,
     model: Option<String>,
+    /// Served by Anthropic (false: translated to another provider).
+    claude: bool,
+    /// See `ProfileConfig::context_window`.
+    context_window: Option<u32>,
 }
 
 impl Profile {
@@ -86,6 +151,21 @@ impl Profile {
             name: name.into(),
             client,
             model,
+            claude: true,
+            context_window: None,
+        }
+    }
+
+    pub fn with_context_window(mut self, w: Option<u32>) -> Self {
+        self.context_window = w;
+        self
+    }
+
+    /// A profile whose requests go to OpenAI, DeepSeek or Ollama.
+    pub fn translated(name: impl Into<String>, client: Client, model: Option<String>) -> Self {
+        Self {
+            claude: false,
+            ..Self::new(name, client, model)
         }
     }
 }
@@ -140,13 +220,46 @@ impl Llm {
         })
     }
 
-    /// One profile from the standard environment (`ANTHROPIC_API_KEY`, or a
-    /// stored `ant auth login` profile).
+    /// One profile from the environment. `DAVID_PROVIDER` picks the
+    /// provider: anthropic (default: `ANTHROPIC_API_KEY`, or a stored
+    /// `ant auth login` profile), openai (`OPENAI_API_KEY`), deepseek
+    /// (`DEEPSEEK_API_KEY`) or ollama (no key); `DAVID_PROVIDER_URL` overrides
+    /// its base URL and `DAVID_REASONING=1` sends the effort to reasoning models.
     pub fn from_env(model: impl Into<String>) -> Result<Self> {
-        let client = anthropic::ClientBuilder::from_env()
-            .max_retries(1)
-            .build()?;
-        Self::new(model, vec![Profile::new("default", client, None)])
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let provider = var("DAVID_PROVIDER").unwrap_or_else(|| "anthropic".into());
+        if provider.eq_ignore_ascii_case("anthropic") {
+            let client = anthropic::ClientBuilder::from_env()
+                .max_retries(1)
+                .build()?;
+            return Self::new(model, vec![Profile::new("default", client, None)]);
+        }
+        let flavor = crate::openai::Flavor::parse(&provider).with_context(|| {
+            format!("DAVID_PROVIDER {provider:?} must be anthropic, openai, deepseek or ollama")
+        })?;
+        let key = match flavor {
+            crate::openai::Flavor::OpenAi => var("OPENAI_API_KEY"),
+            crate::openai::Flavor::DeepSeek => var("DEEPSEEK_API_KEY"),
+            crate::openai::Flavor::Ollama => var("OLLAMA_API_KEY"),
+        };
+        let reasoning = var("DAVID_REASONING").is_some_and(|v| v == "1" || v == "true");
+        let window = var("DAVID_CONTEXT_WINDOW")
+            .map(|v| {
+                v.trim().parse::<u32>().with_context(|| {
+                    format!("DAVID_CONTEXT_WINDOW {v:?} is not a number of tokens")
+                })
+            })
+            .transpose()?;
+        let window = check_window(flavor.name(), window)?;
+        let transport =
+            crate::openai::ChatTransport::new(flavor, var("DAVID_PROVIDER_URL"), key, reasoning)?;
+        Self::new(
+            model,
+            vec![
+                Profile::translated(flavor.name(), crate::openai::client(transport)?, None)
+                    .with_context_window(window),
+            ],
+        )
     }
 
     /// Profiles from a JSON config file.
@@ -157,10 +270,39 @@ impl Llm {
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let mut profiles = Vec::new();
         for p in cfg.profiles {
-            let key = std::env::var(&p.api_key_env)
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-                .with_context(|| format!("profile {}: {} is not set", p.name, p.api_key_env))?;
+            let key = match &p.api_key_env {
+                Some(env) => Some(
+                    std::env::var(env)
+                        .ok()
+                        .filter(|k| !k.trim().is_empty())
+                        .with_context(|| format!("profile {}: {env} is not set", p.name))?,
+                ),
+                None => None,
+            };
+            let provider = p.provider.as_deref().unwrap_or("anthropic");
+            if !provider.eq_ignore_ascii_case("anthropic") {
+                let flavor = crate::openai::Flavor::parse(provider).with_context(|| {
+                    format!(
+                        "profile {}: provider {provider:?} must be anthropic, openai, deepseek or ollama",
+                        p.name
+                    )
+                })?;
+                if p.workspace_id.is_some() {
+                    bail!("profile {}: workspace_id is for anthropic profiles", p.name);
+                }
+                let transport =
+                    crate::openai::ChatTransport::new(flavor, p.base_url.clone(), key, p.reasoning)
+                        .with_context(|| format!("profile {}", p.name))?;
+                let window = check_window(&p.name, p.context_window)?;
+                profiles.push(
+                    Profile::translated(p.name, crate::openai::client(transport)?, p.model)
+                        .with_context_window(window),
+                );
+                continue;
+            }
+            let key = key.with_context(|| {
+                format!("profile {}: an anthropic profile needs api_key_env", p.name)
+            })?;
             let mut b = Client::builder().api_key(key).max_retries(1);
             if let Some(url) = &p.base_url {
                 b = b.base_url(url.clone());
@@ -171,13 +313,19 @@ impl Llm {
             let client = b
                 .build()
                 .with_context(|| format!("profile {}: building the client", p.name))?;
-            profiles.push(Profile::new(p.name, client, p.model));
+            let window = check_window(&p.name, p.context_window)?;
+            profiles.push(Profile::new(p.name, client, p.model).with_context_window(window));
         }
         Self::new(model, profiles)
     }
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Whether any profile can serve a Claude model.
+    pub fn serves_claude(&self) -> bool {
+        self.profiles.iter().any(|p| p.claude)
     }
 
     pub fn profile_names(&self) -> Vec<&str> {
@@ -252,7 +400,12 @@ impl Llm {
             [BetaMessageParam::user(first_message)],
             MAX_TOKENS,
         )
-        .system(vec![BetaTextBlockParam::new(system)])
+        // A breakpoint after the system prompt (and the tools before it), so
+        // every conversation with the same prefix reads it from the cache;
+        // the automatic one below caches each conversation as it grows.
+        .system(vec![
+            BetaTextBlockParam::new(system).cache_control(BetaCacheControl::ephemeral()),
+        ])
         .thinking(BetaThinkingConfigAdaptive::new())
         .output_config(BetaOutputConfig::new().effort(effort))
         .cache_control(BetaCacheControl::ephemeral())
@@ -278,14 +431,17 @@ impl Llm {
         let mut last_err = None;
         for _ in 0..self.profiles.len() {
             let profile = &self.profiles[i];
-            let res = match &profile.model {
-                Some(m) => {
-                    let mut p = params.clone();
-                    p.model = m.as_str().into();
-                    profile.client.beta().messages().create(&p).await
-                }
-                None => profile.client.beta().messages().create(params).await,
-            };
+            let mut fitted = profile.context_window.map(|w| fit_to_window(params, w));
+            if let Some(m) = &profile.model {
+                let p = fitted.get_or_insert_with(|| params.clone());
+                p.model = m.as_str().into();
+            }
+            let res = profile
+                .client
+                .beta()
+                .messages()
+                .create(fitted.as_ref().unwrap_or(params))
+                .await;
             match res {
                 Ok(reply) => {
                     self.reset(i);
@@ -357,5 +513,65 @@ impl Llm {
             .content
             .retain(|b| !matches!(b, BetaContentBlock::Text(t) if t.text.is_empty()));
         Ok((reply, tokens))
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use anthropic::types::beta::messages::{
+        BetaClearToolUses20250919Edit, BetaClearToolUses20250919EditTrigger,
+        BetaContextManagementConfig, BetaInputTokensClearAtLeast,
+    };
+
+    fn worker_like() -> MessageCreateParams {
+        MessageCreateParams::new("m", [BetaMessageParam::user("hi")], MAX_TOKENS)
+            .context_management(
+                BetaContextManagementConfig::new().add_edit(
+                    BetaClearToolUses20250919Edit::new()
+                        .trigger(BetaClearToolUses20250919EditTrigger::input_tokens(60_000))
+                        .clear_at_least(BetaInputTokensClearAtLeast::new(15_000)),
+                ),
+            )
+    }
+
+    #[test]
+    fn requests_are_fitted_to_a_small_window_only() {
+        let v = serde_json::to_value(fit_to_window(&worker_like(), 32_000)).unwrap();
+        assert_eq!(v["max_tokens"], 8_000);
+        let edit = &v["context_management"]["edits"][0];
+        assert_eq!(edit["trigger"]["value"], 14_400);
+        assert_eq!(edit["clear_at_least"]["value"], 3_600);
+        assert_eq!(v["messages"][0]["content"], "hi", "the rest is unchanged");
+
+        // A large window changes nothing: David's defaults fit it already.
+        let big = serde_json::to_value(fit_to_window(&worker_like(), 200_000)).unwrap();
+        assert_eq!(big, serde_json::to_value(worker_like()).unwrap());
+        // A request without context clearing only gets its answer capped.
+        let plain = MessageCreateParams::new("m", [BetaMessageParam::user("x")], MAX_TOKENS);
+        let p = serde_json::to_value(fit_to_window(&plain, 20_000)).unwrap();
+        assert_eq!(p["max_tokens"], 5_000);
+        assert!(p.get("context_management").is_none());
+    }
+
+    #[test]
+    fn a_window_too_small_for_david_is_refused() {
+        let dir = std::env::temp_dir().join(format!("david-llm-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = |w: u32| {
+            let p = dir.join(format!("w{w}.json"));
+            std::fs::write(
+                &p,
+                serde_json::json!({ "profiles": [{ "name": "local", "provider": "ollama",
+                    "model": "qwen3.8:27b", "context_window": w }] })
+                .to_string(),
+            )
+            .unwrap();
+            p
+        };
+        let e = Llm::from_config("qwen3.8:27b", &cfg(8_000)).err().unwrap();
+        assert!(e.to_string().contains("below 16000 tokens"), "{e}");
+        assert!(Llm::from_config("qwen3.8:27b", &cfg(32_000)).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

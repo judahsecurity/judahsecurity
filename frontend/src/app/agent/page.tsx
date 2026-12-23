@@ -732,9 +732,14 @@ function AgentPageContent() {
   const [authLoginPath, setAuthLoginPath] = useState('');
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
-  const [davidWrites, setDavidWrites] = useState(false);
+  // David's write policy: deny (default), ask (each write waits for approval here) or allow.
+  const [davidWrites, setDavidWrites] = useState<'deny' | 'ask' | 'allow'>('deny');
+  // David's pending write approvals (writes = ask).
+  const [davidApprovals, setDavidApprovals] = useState<{ approval_id: string; what: string; timeout_s?: number }[]>([]);
   // Session whose David run was cut off or stopped and can be resumed.
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
+  // Session whose saved David run has findings that can be retested.
+  const [davidRetestable, setDavidRetestable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
   const [davidAccounts, setDavidAccounts] = useState('');
@@ -1036,7 +1041,7 @@ function AgentPageContent() {
     if (
       [
         'thinking', 'tool_start', 'tool_complete', 'response', 'error',
-        'cancelled', 'cost', 'steered', 'compacted',
+        'cancelled', 'cost', 'steered', 'compacted', 'approval_request',
         'pending_confirmation', 'capability_map_update', 'auth_session_update',
         'attack_scenario_update', 'authenticated', 'run_status', 'pong',
       ].includes(msgType)
@@ -1087,6 +1092,19 @@ function AgentPageContent() {
           description: `Stopped at $${Number(data.cost_usd || 0).toFixed(4)} of $${Number(data.limit_usd || 0).toFixed(2)}.`,
         });
       }
+    } else if (msgType === 'approval_request') {
+      const approvalId = String(data.approval_id || '');
+      if (approvalId) {
+        setDavidApprovals(prev => [
+          ...prev.filter(a => a.approval_id !== approvalId),
+          { approval_id: approvalId, what: String(data.what || ''), timeout_s: data.timeout_s as number | undefined },
+        ]);
+      }
+    } else if (msgType === 'approval_answered') {
+      if (!data.accepted) {
+        toast({ variant: 'destructive', title: 'Approval not delivered',
+          description: 'David was no longer waiting for that answer (it timed out or the run ended).' });
+      }
     } else if (msgType === 'steered') {
       toast({
         title: 'Steer queued',
@@ -1098,7 +1116,7 @@ function AgentPageContent() {
         description: String(data.brief || 'Older steps were summarized to keep the hunt in-window.'),
       });
     } else if (msgType === 'response') {
-      setLiveSteps([]); setLoading(false);
+      setLiveSteps([]); setLoading(false); setDavidApprovals([]);
       if (typeof data.cost_usd === 'number') setLiveCost(data.cost_usd);
       if (typeof data.price_limit_usd === 'number') setSpendLimit(data.price_limit_usd);
       appendAgentMessage({
@@ -1139,6 +1157,16 @@ function AgentPageContent() {
       if (data.run_in_progress === true) setLoading(true);
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
+    } else if (msgType === 'david_retestable') {
+      setDavidRetestable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
+    } else if (msgType === 'david_retested') {
+      setLiveSteps([]); setLoading(false);
+      const results = Array.isArray(data.results) ? (data.results as Record<string, unknown>[]) : [];
+      const lines = results.map((r) => `- ${String(r.node ?? '')} ${String(r.title ?? '')}: **${String(r.verdict ?? '')}**. ${String(r.reason ?? '')}`);
+      const content = results.length
+        ? `Retest by David (each proof sent again, judged by code):\n\n${lines.join('\n')}\n\nThe results are in each finding's retest history.`
+        : 'David found no findings to retest.';
+      setMessages((prev) => [...prev, { id: `agent-${Date.now()}`, role: 'agent' as const, content }]);
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || 'Unknown error';
@@ -1454,6 +1482,7 @@ function AgentPageContent() {
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
     setDavidResumable(null);
+    setDavidRetestable(null);
     stopRequestedRef.current = false;
 
     try {
@@ -1475,7 +1504,7 @@ function AgentPageContent() {
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
-          wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          wsMsg.writes = davidWrites;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -1603,23 +1632,25 @@ function AgentPageContent() {
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
   };
 
-  const handleDavidResume = () => {
-    const message: Record<string, unknown> = { type: 'david_resume' };
-    const needed = davidResumable?.accounts ?? [];
-    if (needed.length) {
-      // Account sessions are never saved, so a resume needs them again.
-      setMode('david');
-      try {
-        const accounts = parseDavidAccounts(davidAccounts);
-        const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
-        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
-        message.identities = accounts;
-      } catch (error) {
-        toast({ variant: 'destructive', title: 'Test accounts',
-          description: error instanceof Error ? error.message : 'Check the test accounts.' });
-        return;
-      }
+  /** Adds the run's test accounts to `message`; false (after telling the user)
+   *  if one is missing. Account sessions are never saved, so they are entered again. */
+  const withDavidAccounts = (message: Record<string, unknown>, needed: string[]): boolean => {
+    if (!needed.length) return true;
+    setMode('david');
+    try {
+      const accounts = parseDavidAccounts(davidAccounts);
+      const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
+      if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
+      message.identities = accounts;
+      return true;
+    } catch (error) {
+      toast({ variant: 'destructive', title: 'Test accounts',
+        description: error instanceof Error ? error.message : 'Check the test accounts.' });
+      return false;
     }
+  };
+
+  const sendDavidAction = (message: Record<string, unknown>) => {
     if (loading || !sendViaWs(message)) {
       toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
       return;
@@ -1627,8 +1658,19 @@ function AgentPageContent() {
     stopRequestedRef.current = false;
     lastAgentActivityRef.current = Date.now();
     setDavidResumable(null);
+    setDavidRetestable(null);
     setLiveSteps([]);
     setLoading(true);
+  };
+
+  const handleDavidResume = () => {
+    const message: Record<string, unknown> = { type: 'david_resume' };
+    if (withDavidAccounts(message, davidResumable?.accounts ?? [])) sendDavidAction(message);
+  };
+
+  const handleDavidRetest = () => {
+    const message: Record<string, unknown> = { type: 'david_retest' };
+    if (withDavidAccounts(message, davidRetestable?.accounts ?? [])) sendDavidAction(message);
   };
 
   const handleStop = async () => {
@@ -1982,20 +2024,26 @@ function AgentPageContent() {
   // Parses David's test accounts: one per line,
   // "name; Header: value; cookie: name=value; marker: text; notes: text".
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    type DavidLogin = { url?: string; username?: string; password?: string; kind?: string; token_path?: string; check_url?: string };
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string; login?: DavidLogin }[] = [];
+    const loginKeys: Record<string, keyof DavidLogin> = {
+      login: 'url', username: 'username', password: 'password', 'login-kind': 'kind', 'token-path': 'token_path', check: 'check_url',
+    };
     for (const [index, raw] of text.split('\n').entries()) {
       const line = raw.trim();
       if (!line) continue;
       const [name, ...parts] = line.split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
-      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const account: (typeof accounts)[number] = { name, headers: {}, cookies: {}, markers: [], notes: '' };
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
         const key = part.slice(0, colon).trim();
         const value = part.slice(colon + 1).trim();
         const lower = key.toLowerCase();
-        if (lower === 'marker') account.markers.push(value);
+        if (lower in loginKeys) {
+          account.login = { ...account.login, [loginKeys[lower]]: value };
+        } else if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
         else if (lower === 'cookie') {
           const eq = value.indexOf('=');
@@ -2003,8 +2051,11 @@ function AgentPageContent() {
           account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
-      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
-        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+      if (account.login && !(account.login.url && account.login.username && account.login.password)) {
+        throw new Error(`Line ${index + 1}: a login needs login (its URL), username and password`);
+      }
+      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length && !account.login) {
+        throw new Error(`Line ${index + 1}: give a session header, cookie or login for ${name}`);
       }
       accounts.push(account);
     }
@@ -2210,6 +2261,42 @@ function AgentPageContent() {
             </div>
           )}
           {/* Per-tool confirmation (RoE / dangerous tools) */}
+          {davidApprovals.map(approval => (
+            <div key={approval.approval_id} className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-5 w-5 text-orange-400 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-orange-300">David asks to send a state-changing request</p>
+                  <p className="text-xs text-muted-foreground">
+                    It waits for your answer{approval.timeout_s ? ` (up to ${Math.round(approval.timeout_s / 60)} minutes; no answer is a no)` : ''}.
+                  </p>
+                </div>
+              </div>
+              <pre className="rounded-md bg-muted/40 border border-border px-3 py-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-foreground/90">
+                {approval.what}
+              </pre>
+              <div className="flex gap-2">
+                {[true, false].map(allow => (
+                  <Button
+                    key={String(allow)}
+                    size="sm"
+                    variant={allow ? 'default' : 'outline'}
+                    onClick={() => {
+                      const sent = sendViaWs({ type: 'david_approval', approval_id: approval.approval_id, allow });
+                      if (!sent) {
+                        toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect to answer David.' });
+                        return;
+                      }
+                      setDavidApprovals(prev => prev.filter(a => a.approval_id !== approval.approval_id));
+                    }}
+                  >
+                    {allow ? 'Allow' : 'Deny'}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ))}
+
           {pendingConfirmation && (
             <div className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
               <div className="flex items-center gap-2">
@@ -2514,15 +2601,19 @@ function AgentPageContent() {
         )}
 
         {mode === 'david' && (
-          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
-            <input
-              type="checkbox"
-              checked={davidWrites}
-              onChange={(event) => setDavidWrites(event.target.checked)}
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Deny: David only sends GET, HEAD and OPTIONS. Ask: each state-changing request waits for your approval here. Allow: within the run's write limits.">
+            Writes
+            <select
+              value={davidWrites}
+              onChange={(event) => setDavidWrites(event.target.value as 'deny' | 'ask' | 'allow')}
               disabled={loading}
-              aria-label="Allow David to send state-changing requests"
-            />
-            Allow writes
+              aria-label="What David may do with state-changing requests"
+              className="h-7 rounded border border-dashed bg-transparent px-1 text-xs"
+            >
+              <option value="deny">Deny</option>
+              <option value="ask">Ask me</option>
+              <option value="allow">Allow</option>
+            </select>
           </label>
         )}
 
@@ -2538,11 +2629,23 @@ function AgentPageContent() {
             Resume David run
           </Button>
         )}
+        {davidRetestable?.sessionId === sessionId && !loading && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={handleDavidRetest}
+            title="Send each finding's proof and control again, with the run's scope and write setting, and record the verdict in the finding's retest history"
+          >
+            Retest findings
+          </Button>
+        )}
         {mode === 'david' && (
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Or let David log in: <code>alice; login: https://app/api/login; username: alice@example.com; password: …; login-kind: form|json|browser; token-path: data.token; check: https://app/api/me; marker: alice@example.com</code>. Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
                 placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}

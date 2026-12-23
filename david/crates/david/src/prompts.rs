@@ -10,6 +10,8 @@ pub struct PromptContext<'a> {
     pub sandbox: bool,
     /// Names, notes and markers of the test accounts, if any.
     pub identities: Option<String>,
+    /// The specialists the planner can assign, one line each.
+    pub specialists: Option<String>,
 }
 
 pub fn planner(c: &PromptContext<'_>) -> String {
@@ -42,10 +44,12 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{specialists}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
-or the budget is in its reserve, call prove_goal.
+or the budget is in its reserve, call prove_goal. It is refused while an in-scope host was never \
+tested or the coverage frontier lists endpoints no intent covers: test them, or give \
+override_reason saying why they need no testing.
 
 Write policy for workers: {writes}.
 
@@ -55,6 +59,15 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        specialists = match &c.specialists {
+            Some(list) => format!(
+                "Each intent is worked by a specialist with its own methodology and tools. Name one \
+in dispatch_intent's specialist, or leave it out and the vuln_class picks one (an intent with \
+no class gets the general worker; specialist \"general\" forces it). Map an unknown surface \
+with recon before attacking it.\n{list}\n\n"
+            ),
+            None => String::new(),
+        },
         accounts = match &c.identities {
             Some(list) => format!(
                 "Test accounts are available for access-control testing:\n{list}\nPlan intents that \
@@ -88,7 +101,8 @@ same write policy and per-host lock as any other write.
 
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
-graph_detail to look up what other workers learned. Older tool results in this conversation \
+graph_detail to look up what other workers learned; search_transcripts finds what they \
+sent, saw and said without recording it, so search it before repeating a probe. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
 
 Record what you learn as you go:
@@ -97,7 +111,9 @@ authentication scheme, a parameter that reflects input). Facts are what the plan
 next intents from, so make the title specific.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
-saves every later worker from repeating it.
+saves every later worker from repeating it. It is audited: the claim may not reach beyond it \
+(no \"anywhere\" or \"the whole application\"), the cited requests must have gone to that endpoint \
+with that parameter as that account, and an injection class needs at least two of them.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
 control_request_id: a harmless version of the same request, such as a normal value in the same \
@@ -107,6 +123,12 @@ control stays normal; otherwise it is reported as unverified, with the reason. I
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
 or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
 cannot be confirmed this way: record it anyway and explain it.
+- A bug no quote shows (boolean-blind or time-based injection) is proved by difference \
+instead: cite as request_ids at least two requests that show it (blind_diff's true or slow \
+payloads) and as baseline_request_ids at least two harmless requests to the same endpoint, all \
+as the same account; quotes may be empty. It is confirmed only if each group answers \
+consistently and the two differently, in status, content or time, both as recorded and when \
+code sends them all again.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.
@@ -133,7 +155,9 @@ the other account is allowed to make, such as reading its own object.\n\n"
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
-evidence like your own.\n\n"
+evidence like your own. browse opens a page in a real browser in the same sandbox and records every \
+request it makes: use it to map JavaScript apps and find the API calls behind their screens, then \
+test those calls directly with http_request.\n\n"
         } else {
             ""
         },

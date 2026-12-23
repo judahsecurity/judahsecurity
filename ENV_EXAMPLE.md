@@ -452,6 +452,26 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
+
+Other model providers: `DAVID_PROVIDER=openai` (with `OPENAI_API_KEY`),
+`deepseek` (with `DEEPSEEK_API_KEY`) or `ollama` (no key), plus `DAVID_MODEL`
+set to one of that provider's models. `DAVID_PROVIDER_URL` overrides the
+provider's base URL (for Ollama in Docker:
+`http://host.docker.internal:11434/v1`); `DAVID_REASONING=1` sends the effort
+to reasoning models. Set `DAVID_DECISION_MODEL` to a model the provider serves,
+or the decision model is turned off. `DAVID_CONTEXT_WINDOW` (tokens, at least
+16000) fits requests to a model with a small context, such as a local one;
+for Ollama, start Ollama with the same `OLLAMA_CONTEXT_LENGTH`.
+
+For example, David on DeepSeek alone (the setup tested live; the proxy or
+.env supplies the key):
+
+```bash
+DAVID_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-...
+DAVID_MODEL=deepseek-flash          # or deepseek-v4-pro
+DAVID_DECISION_MODEL=deepseek-flash
+```
 See `david/README.md`.
 
 ---
