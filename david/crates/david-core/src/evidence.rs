@@ -125,6 +125,12 @@ impl TrafficLedger {
         self.len() == 0
     }
 
+    /// The intent and id of every exchange, in order.
+    pub fn ids(&self) -> Vec<(Option<NodeId>, String)> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().map(|e| (e.intent, e.id.clone())).collect()
+    }
+
     /// Exchanges after the first `n`.
     pub fn since(&self, n: usize) -> Vec<Exchange> {
         let v = self.inner.lock().expect("ledger poisoned");

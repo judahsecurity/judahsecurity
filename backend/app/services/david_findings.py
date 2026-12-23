@@ -133,6 +133,7 @@ def apply_details(vuln: Vulnerability, finding: Any) -> None:
         "run_id": raw.get("run_id"),
         "finding": finding.id,
         "confirmed": confirmed,
+        "url": str(finding.url or poc.get("endpoint") or "")[:2000],
         "verification": raw.get("verification"),
         "proof": raw.get("proof"),
     }

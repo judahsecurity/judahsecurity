@@ -40,6 +40,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import settings
+from app.services import david_panels
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,8 @@ class DavidRun:
     done: Optional[Dict[str, Any]] = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     findings_ingested: int = 0
+    # The run's record in the ledger behind the page's "Work performed".
+    ledger_id: Optional[str] = None
     # Test accounts, with session secrets: only in memory while the run lasts,
     # to give them back to David if it restarts. Never logged or stored.
     identities: List[Dict[str, Any]] = field(default_factory=list, repr=False)
@@ -195,6 +198,7 @@ async def start(
     scope: Optional[List[str]] = None,
     writes: str = "deny",
     identities: Any = None,
+    ledger_id: Optional[str] = None,
     client: Optional[httpx.AsyncClient] = None,
 ) -> DavidRun:
     if not enabled():
@@ -214,6 +218,7 @@ async def start(
         organization_id=organization_id,
         user_id=user_id,
         token=secrets.token_urlsafe(32),
+        ledger_id=ledger_id,
     )
     _runs[session_id] = run
     body = {
@@ -280,6 +285,7 @@ async def resume(
     user_id: int,
     resumed_by: str,
     identities: Any = None,
+    ledger_id: Optional[str] = None,
 ) -> DavidRun:
     """Asks David to go on with a saved run. The caller has checked that the
     session belongs to this user and organization, and that it is not waiting
@@ -295,6 +301,7 @@ async def resume(
         user_id=user_id,
         token=secrets.token_urlsafe(32),
         identities=accounts,
+        ledger_id=ledger_id,
     )
     _runs[session_id] = run
     try:
@@ -429,11 +436,25 @@ def _ingest_findings(run: DavidRun, findings: List[dict]) -> int:
         process_ingestion_batch(db, request, run.organization_id)
     finally:
         db.close()
+    try:
+        david_panels.record_findings(run.ledger_id, parsed)
+    except Exception:
+        logger.warning("No receipts for David's findings", exc_info=True)
     return len(parsed)
 
 
 class CallbackRejected(Exception):
     """Unknown session or wrong token."""
+
+
+async def _panel(write, *args) -> Any:
+    """Writes to the page's panels. A failure there never fails the run: David
+    would take it for a refused callback."""
+    try:
+        return await asyncio.to_thread(write, *args)
+    except Exception:
+        logger.warning("David panel update failed", exc_info=True)
+        return None
 
 
 async def handle_events(session_id: str, token: str, events: List[dict], send) -> int:
@@ -450,6 +471,14 @@ async def handle_events(session_id: str, token: str, events: List[dict], send) -
         kind = ev.get("type")
         if kind in PAGE_EVENTS:
             await send(session_id, ev)
+            if kind in ("tool_start", "tool_complete"):
+                await _panel(david_panels.record_call, run.ledger_id, ev)
+        elif kind == "graph":
+            graph = await _panel(david_panels.save_graph, run.ledger_id,
+                                 run.organization_id, session_id, ev)
+            if graph:
+                await send(session_id, {"type": "attack_scenario_update",
+                                        "chain": david_panels.chain(graph, session_id)})
         elif kind == "findings":
             findings = ev.get("findings") or []
             if isinstance(findings, list):
@@ -464,7 +493,7 @@ async def handle_events(session_id: str, token: str, events: List[dict], send) -
     return accepted
 
 
-def response_payload(done: Dict[str, Any]) -> Dict[str, Any]:
+def response_payload(done: Dict[str, Any], replay: Optional[List[dict]] = None) -> Dict[str, Any]:
     """The page's ``response`` message for a finished David run."""
     return {
         "type": "response",
@@ -479,8 +508,8 @@ def response_payload(done: Dict[str, Any]) -> Dict[str, Any]:
         "awaiting_question": False,
         "question_request": None,
         "warning": None,
-        "engagement_replay": [],
-        "token_usage": done.get("token_usage"),
+        "engagement_replay": replay or [],
+        "token_usage": david_panels.usage_totals(done.get("token_usage")),
         "cost_usd": done.get("cost_usd"),
         "price_limit_usd": None,
     }

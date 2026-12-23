@@ -124,6 +124,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Err(e) => tracing::error!("worker task failed: {e}"),
                 }
                 flush(&run).await;
+                crate::panels::publish(&run);
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
                 checkpoint::save(&run).await;
@@ -148,6 +149,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     }
                 }
                 keep_rounds(&run, &sched);
+                crate::panels::publish(&run);
                 checkpoint::save(&run).await;
             }
             // The planner queued an intent mid-round: claim it now.
@@ -190,6 +192,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
     }
     flush(&run).await;
+    crate::panels::publish(&run);
     keep_rounds(&run, &sched);
     if let Some(cp) = &run.checkpoint {
         cp.set_status(status);

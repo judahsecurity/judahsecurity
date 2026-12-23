@@ -1458,6 +1458,13 @@ async def delete_conversation(
         db.query(AgentActionReceipt).filter(AgentActionReceipt.run_id.in_(run_ids)).delete(synchronize_session=False)
         db.query(AgentHypothesisCoverage).filter(AgentHypothesisCoverage.run_id.in_(run_ids)).delete(synchronize_session=False)
         db.query(AgentRunLedger).filter(AgentRunLedger.id.in_(run_ids)).delete(synchronize_session=False)
+    if conv.mode == "david":
+        from app.models.agent_autonomy_work import AgentRunSnapshot
+
+        db.query(AgentRunSnapshot).filter(
+            AgentRunSnapshot.session_id == session_id,
+            AgentRunSnapshot.organization_id == conv.organization_id,
+        ).delete(synchronize_session=False)
     db.delete(conv)
     db.commit()
     from app.services.agent.evidence_store import purge_session_evidence
@@ -1767,14 +1774,27 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
         await websocket.send_json({"type": "authenticated", "user_id": user_id})
         await websocket.send_json({"type": "run_status", "run_in_progress": run_in_progress()})
 
-        async def finish_david():
+        async def david_record(target_name: str) -> Optional[str]:
+            """Opens the work record the page's panels read."""
+            from app.services import david_panels
+
+            return await asyncio.to_thread(
+                david_panels.open_run, session_id=session_id, organization_id=org_id,
+                user_id=user_id, target=target_name, budget_seconds=_run_timeout_s(),
+            )
+
+        async def finish_david(record: Optional[str]):
             """Waits for the session's David run, saves its answer and shows it."""
-            from app.services import david_bridge
+            from types import SimpleNamespace
+
+            from app.services import david_bridge, david_panels
 
             done = await david_bridge.wait(session_id, timeout_s=_run_timeout_s())
-            payload = david_bridge.response_payload(done)
+            graph = await asyncio.to_thread(david_panels.load_graph, org_id, session_id)
+            payload = david_bridge.response_payload(done, david_panels.replay(graph))
             _save_conversation(None, session_id, user_id, org_id, "agent",
-                               payload["answer"], mode="david")
+                               payload["answer"], result=SimpleNamespace(**payload), mode="david")
+            await asyncio.to_thread(david_panels.close_run, record, david_panels.outcome(done))
             await ws_manager.send_message(session_id, payload)
             await offer_david_resume()
 
@@ -1878,6 +1898,9 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
                         accts=accounts,
                     ):
+                        from app.services import david_panels
+
+                        record = await david_record(tgt)
                         try:
                             await david_bridge.start(
                                 session_id=session_id,
@@ -1889,18 +1912,21 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 scope=hosts,
                                 writes=w,
                                 identities=accts,
+                                ledger_id=record,
                             )
                             await ws_manager.send_message(session_id, {
                                 "type": "thinking",
                                 "phase": "planning",
                                 "thought": f"David started on {david_bridge.target_host(tgt)}",
                             })
-                            await finish_david()
+                            await finish_david(record)
                         except asyncio.CancelledError:
+                            david_panels.close_run(record, "cancelled", "Stopped by the operator")
                             await asyncio.shield(david_bridge.stop(session_id))
                             run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
                             raise
                         except david_bridge.DavidError as exc:
+                            await asyncio.to_thread(david_panels.close_run, record, "error", str(exc))
                             await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
                             await offer_david_resume()
 
@@ -2173,24 +2199,29 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 )
 
                 async def _resume_david(who=resumed_by, accts=resume_accounts):
-                    from app.services import david_bridge
+                    from app.services import david_bridge, david_panels
 
+                    known = await asyncio.to_thread(david_panels.load_graph, org_id, session_id)
+                    record = await david_record((known or {}).get("target") or "")
                     try:
                         await david_bridge.resume(
                             session_id=session_id, organization_id=org_id,
                             user_id=user_id, resumed_by=who, identities=accts,
+                            ledger_id=record,
                         )
                         await ws_manager.send_message(session_id, {
                             "type": "thinking",
                             "phase": "planning",
                             "thought": "David resumed the run from its saved progress",
                         })
-                        await finish_david()
+                        await finish_david(record)
                     except asyncio.CancelledError:
+                        david_panels.close_run(record, "cancelled", "Stopped by the operator")
                         await asyncio.shield(david_bridge.stop(session_id))
                         run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
                         raise
                     except david_bridge.DavidError as exc:
+                        await asyncio.to_thread(david_panels.close_run, record, "error", str(exc))
                         await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
                         await offer_david_resume()
 

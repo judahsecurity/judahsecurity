@@ -482,6 +482,23 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
     }
 }
 
+/// The host a tool call is about: that of its URL, else the intent's.
+fn subject(run: &Run, intent: NodeId, input: &Value) -> String {
+    let named = input["host"].as_str().map(str::to_string);
+    let url = input["url"].as_str().and_then(|u| url::Url::parse(u).ok());
+    url.and_then(|u| u.host_str().map(str::to_string))
+        .or(named)
+        .or_else(|| {
+            let g = run.graph.lock().expect("graph poisoned");
+            let n = g.node(intent)?;
+            n.target
+                .as_ref()
+                .and_then(|t| t.host.clone())
+                .or(n.asset.clone())
+        })
+        .unwrap_or_else(|| run.target.clone())
+}
+
 async fn run_tool(
     run: &Arc<Run>,
     intent: NodeId,
@@ -503,7 +520,11 @@ async fn run_tool(
         }
     }
     let who = format!("n{intent}");
-    run.control.events.tool_start(&who, &call.name, &input);
+    let host = subject(run, intent, &input);
+    run.control
+        .events
+        .tool_start(&who, &call.id, &call.name, &input, &host);
+    let before = run.ledger.len();
     let (mut result, ok, step) = dispatch(run, intent, call).await;
     let noticed = {
         let mut signals = run.signals.lock().expect("signals poisoned");
@@ -517,9 +538,19 @@ async fn run_tool(
             run.boundary.wrap("recorded traffic", &lines)
         ));
     }
+    // Other workers record in between; only this one's requests are its own.
+    let sent: Vec<String> = run
+        .ledger
+        .ids()
+        .into_iter()
+        .skip(before)
+        .filter(|(i, _)| *i == Some(intent))
+        .map(|(_, id)| id)
+        .take(16)
+        .collect();
     run.control
         .events
-        .tool_complete(&who, &call.name, ok, &result);
+        .tool_complete(&who, &call.id, &call.name, ok, &result, &sent);
     guard.record(&call.name, &input, ok);
     let block = if ok {
         call.result(result)

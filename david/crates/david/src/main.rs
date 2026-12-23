@@ -18,6 +18,7 @@ mod identities;
 mod llm;
 mod login;
 mod net;
+mod panels;
 mod planner;
 mod pricing;
 mod prompts;

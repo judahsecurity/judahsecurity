@@ -1933,6 +1933,17 @@ async fn service_run_streams_events_to_the_backend() {
         .find(|e| e["type"] == "tool_complete" && e["tool_name"] == "http_request")
         .unwrap();
     assert_eq!(get_done["success"], false);
+    // A start and its end share an id, and the panels get the whole picture.
+    let start = events
+        .iter()
+        .find(|e| e["type"] == "tool_start" && e["call_id"] == get_done["call_id"])
+        .unwrap();
+    assert_eq!(start["host"], "127.0.0.1");
+    assert_eq!(get_done["requests"], json!([]), "nothing was sent");
+    let graph = events.iter().rfind(|e| e["type"] == "graph").unwrap();
+    assert_eq!(graph["concluded"], true);
+    assert_eq!(graph["intents"][0]["status"], "done");
+    assert_eq!(graph["intents"][0]["host"], "127.0.0.1");
     assert!(
         get_done["output_summary"]
             .as_str()
