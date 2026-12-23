@@ -37,6 +37,10 @@ const osvAPIBase = "https://api.osv.dev/v1/vulns"
 type OSVClient struct {
 	httpClient *http.Client
 	baseURL    string // tests point this at an httptest server; empty means osvAPIBase
+	// patchURL rewrites fix-commit patch URLs (tests); nil fetches them as is.
+	patchURL func(string) string
+	// noDerived turns off names derived from advisory prose and fix commits.
+	noDerived bool
 }
 
 // NewOSVClient constructs an OSV client with a sensible default timeout.

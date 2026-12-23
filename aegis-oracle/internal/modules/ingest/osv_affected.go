@@ -28,7 +28,7 @@ func (c *OSVClient) FetchAffected(ctx context.Context, cveID string) (pkgs []sch
 	if err != nil || root == nil {
 		return nil, false, err
 	}
-	pkgs = append(pkgs, root.affectedPackages()...)
+	pkgs = append(pkgs, c.withDerived(ctx, root, root.affectedPackages())...)
 	followed := 0
 	for _, alias := range append(root.Aliases, root.Related...) {
 		if followed >= maxOSVAliases || !hasAnyPrefix(alias, osvAliasPrefixes) {
@@ -43,10 +43,44 @@ func (c *OSVClient) FetchAffected(ctx context.Context, cveID string) (pkgs []sch
 			continue
 		}
 		if rec != nil {
-			pkgs = append(pkgs, rec.affectedPackages()...)
+			pkgs = append(pkgs, c.withDerived(ctx, rec, rec.affectedPackages())...)
 		}
 	}
-	return mergeAffected(pkgs), true, err
+	merged := mergeAffected(pkgs)
+	// Prose and fix commits of the CVE record itself apply to every package.
+	if derived := c.derivedFor(ctx, root); len(derived) > 0 {
+		for i := range merged {
+			merged[i].Symbols = append(merged[i].Symbols, derived...)
+		}
+	}
+	return merged, true, err
+}
+
+// withDerived adds names from a record's prose and fix commits to the
+// packages that record lists, unless the database already lists functions.
+func (c *OSVClient) withDerived(ctx context.Context, rec *osvRecord, pkgs []schema.AffectedPackage) []schema.AffectedPackage {
+	if len(pkgs) == 0 || c.noDerived {
+		return pkgs
+	}
+	var derived []schema.AffectedSymbol
+	for i := range pkgs {
+		if len(pkgs[i].Symbols) > 0 {
+			continue // a curated list is authoritative
+		}
+		if derived == nil {
+			derived = c.derivedSymbols(ctx, rec)
+		}
+		pkgs[i].Symbols = append(pkgs[i].Symbols, derived...)
+	}
+	return pkgs
+}
+
+// derivedFor is derivedSymbols for the CVE record when it lists no packages.
+func (c *OSVClient) derivedFor(ctx context.Context, root *osvRecord) []schema.AffectedSymbol {
+	if c.noDerived || len(root.affectedPackages()) > 0 {
+		return nil
+	}
+	return c.derivedSymbols(ctx, root)
 }
 
 func (c *OSVClient) fetchRecord(ctx context.Context, id string) (*osvRecord, error) {
@@ -142,11 +176,11 @@ func affectedSymbols(raw json.RawMessage) []schema.AffectedSymbol {
 	var out []schema.AffectedSymbol
 	for _, imp := range es.Imports {
 		if len(imp.Symbols) > 0 {
-			out = append(out, schema.AffectedSymbol{Path: imp.Path, Symbols: imp.Symbols})
+			out = append(out, schema.AffectedSymbol{Path: imp.Path, Symbols: imp.Symbols, Source: "osv"})
 		}
 	}
 	if fns := append(es.Affects.Functions, es.AffectedFunctions...); len(fns) > 0 {
-		out = append(out, schema.AffectedSymbol{Symbols: fns})
+		out = append(out, schema.AffectedSymbol{Symbols: fns, Source: "osv"})
 	}
 	return out
 }
