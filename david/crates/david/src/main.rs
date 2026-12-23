@@ -22,6 +22,7 @@ mod net;
 mod openai;
 mod panels;
 mod planner;
+mod preflight;
 mod pricing;
 mod prompts;
 mod prove;
@@ -72,6 +73,9 @@ enum Command {
     Retest(Box<RetestArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
+    /// Check that models, sandbox, browser, proxy, test accounts and target
+    /// work before a run. Opens the target's first page and nothing else.
+    Preflight(Box<PreflightArgs>),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -80,6 +84,23 @@ enum Command {
         exclude: Vec<String>,
         hosts: Vec<String>,
     },
+}
+
+#[derive(Parser)]
+struct PreflightArgs {
+    /// Host or URL of the authorized target.
+    #[arg(long)]
+    target: String,
+    /// More hosts in scope, such as a single sign-on provider for logins.
+    #[arg(long = "scope")]
+    scope: Vec<String>,
+    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
+    out: PathBuf,
+    /// Allow loopback and private addresses, for lab targets.
+    #[arg(long)]
+    allow_internal: bool,
+    #[command(flatten)]
+    services: ServiceArgs,
 }
 
 #[derive(Parser)]
@@ -339,6 +360,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Preflight(args) => preflight(*args).await,
         Command::Run(args) => run(*args).await,
         Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => retest(*args).await,
@@ -509,6 +531,41 @@ fn load_identities(path: Option<String>) -> Result<identities::Identities> {
             .with_context(|| format!("loading identities from {path}")),
         None => Ok(identities::Identities::default()),
     }
+}
+
+async fn preflight(args: PreflightArgs) -> Result<()> {
+    let target = args.target.trim();
+    let url = match target.contains("://") {
+        true => target.to_string(),
+        false => format!("https://{target}/"),
+    };
+    let host = url::Url::parse(&url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    let host = host.with_context(|| format!("{target} is not a host or URL"))?;
+    let mut hosts = args.scope;
+    hosts.push(host);
+    let scope = Arc::new(Scope::new(&hosts, &[] as &[String])?);
+    let s = connect(args.services, &args.out)?;
+    let limits = NoiseProfile::Balanced.limits();
+    let net = net::Net::new(scope.clone(), args.allow_internal, limits, s.proxy.as_ref())?;
+    let report = preflight::check(&preflight::Setting {
+        llm: &s.llm,
+        decision_model: s.decider.as_ref().map(|d| d.model()),
+        net: &net,
+        scope: &scope,
+        sandbox: s.sandbox.as_ref(),
+        proxied: s.proxy.is_some(),
+        identities: &s.identities,
+        url: &url,
+        out: &args.out,
+    })
+    .await;
+    print!("{}", report.text());
+    if !report.ready() {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 async fn retest(args: RetestArgs) -> Result<()> {

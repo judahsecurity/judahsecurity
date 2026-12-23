@@ -10,8 +10,8 @@
 //! workspace, and optionally its own model. Worker conversations are spread
 //! over healthy profiles in turn, so parallel workers do not share one rate
 //! limit; the planner uses the first healthy profile. A rate limit, overload,
-//! server error, timeout, connection failure or exhausted credit trips the
-//! profile's breaker (1, then 5, then 30 minutes) and the same turn is retried
+//! server error, timeout, connection failure, exhausted credit, or a key or
+//! model the server does not accept trips the profile's breaker (1, then 5, then 30 minutes) and the same turn is retried
 //! on the next healthy profile. Other errors, such as an invalid request, are
 //! returned at once.
 //!
@@ -196,6 +196,10 @@ fn failover_worthy(e: &CallError) -> bool {
                 | ApiErrorKind::GatewayTimeout
                 | ApiErrorKind::RequestTimeout
                 | ApiErrorKind::PaymentRequired
+                // This profile's key or model, not the request.
+                | ApiErrorKind::Authentication
+                | ApiErrorKind::PermissionDenied
+                | ApiErrorKind::NotFound
         ),
         CallError::Timeout(_) | CallError::Connection(_) => true,
         _ => false,
@@ -356,6 +360,16 @@ impl Llm {
             params = params.add_tool(t);
         }
         params
+    }
+
+    /// One request to profile `i` alone, for a check before a run.
+    pub async fn ping(&self, i: usize, params: &MessageCreateParams) -> Result<BetaMessage> {
+        let profile = &self.profiles[i];
+        let mut p = params.clone();
+        if let Some(m) = &profile.model {
+            p.model = m.as_str().into();
+        }
+        Ok(profile.client.beta().messages().create(&p).await?)
     }
 
     /// Sends `params` on the conversation's profile, failing over to other

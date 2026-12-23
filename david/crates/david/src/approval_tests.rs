@@ -240,3 +240,74 @@ async fn a_note_reaches_a_worker_that_is_already_running() {
     );
     assert!(!told[2].contains("NEW OPERATOR NOTE"), "told once");
 }
+
+#[tokio::test]
+async fn a_preflight_says_what_is_missing() {
+    let (target, seen) = serve(|_| (200, "text/plain", "ok".into())).await;
+    let (good, bad) = (MockHttpClient::new(), MockHttpClient::new());
+    good.push_json(
+        200,
+        tool_use("a", "graph_detail", json!({ "node_ids": [0] })),
+    );
+    good.push_json(200, verdict("v", true, "same"));
+    let denied =
+        json!({ "type": "error", "error": { "type": "authentication_error", "message": "no" } });
+    bad.push_json(401, denied.clone());
+    let scope = Arc::new(david_core::Scope::new(["127.0.0.1"], [] as [&str; 0]).unwrap());
+    let limits = crate::governor::tests_limits();
+    let net = Net::new(scope.clone(), true, limits, None).unwrap();
+    let out = std::env::temp_dir().join(format!("david-preflight-{}", std::process::id()));
+    let check = async |first: &MockHttpClient, second: &MockHttpClient, url: &str| {
+        let profile = |n: &str, c: &MockHttpClient| Profile::new(n, no_retry_client(c), None);
+        let all = vec![profile("main", first), profile("spare", second)];
+        let llm = Llm::new("claude-opus-5-5", all).unwrap();
+        crate::preflight::check(&crate::preflight::Setting {
+            llm: &llm,
+            decision_model: Some("claude-haiku-5-5"),
+            net: &net,
+            scope: &scope,
+            sandbox: None,
+            proxied: false,
+            identities: &Default::default(),
+            url,
+            out: &out,
+        })
+        .await
+    };
+    let r = check(&good, &bad, &target).await;
+    let text = r.text();
+    assert!(r.ready(), "{text}");
+    assert!(
+        text.contains("ok    model profile main") && text.contains("WARN  model profile spare")
+    );
+    assert!(
+        text.contains("ok    decision model") && text.contains("answers 200"),
+        "{text}"
+    );
+    assert!(text.contains("WARN  no sandbox"), "{text}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let (good, bad) = (MockHttpClient::new(), MockHttpClient::new());
+    for _ in 0..3 {
+        bad.push_json(401, denied.clone());
+    }
+    good.push_json(
+        200,
+        tool_use("a", "graph_detail", json!({ "node_ids": [0] })),
+    );
+    good.push_json(200, verdict("v", true, "same"));
+    let r = check(&bad, &good, "http://out-of-scope.example/").await;
+    assert!(!r.ready());
+    assert!(
+        r.text().contains("FAIL  model profile main"),
+        "{}",
+        r.text()
+    );
+    assert!(
+        r.text()
+            .contains("FAIL  target http://out-of-scope.example/"),
+        "{}",
+        r.text()
+    );
+    let _ = std::fs::remove_dir_all(out);
+}
