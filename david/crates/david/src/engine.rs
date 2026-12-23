@@ -296,6 +296,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
                 .write_all(format!("{}\n", serde_json::to_string(&ex)?).as_bytes())
                 .await?;
         }
+        traffic.flush().await?;
     }
 
     let mut md = format!(

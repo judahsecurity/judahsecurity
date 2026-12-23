@@ -117,6 +117,8 @@ impl JudahClient {
             for u in &unified {
                 file.write_all(format!("{u}\n").as_bytes()).await?;
             }
+            // Without it the last line may still be on its way when David exits.
+            file.flush().await?;
         }
 
         let payload = json!({
