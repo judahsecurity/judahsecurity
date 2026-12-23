@@ -92,6 +92,23 @@ coupon, a missing header, a script that ran in the browser, a blind bug that
 shows only in timing. They are reported as unverified with the reason, so a
 person can judge them.
 
+### Attack chains
+
+A confirmed finding is a proven capability, and most capabilities open a next
+step toward higher impact: a file read leads to reading secrets, an SSRF to
+reaching an internal service, a SQL injection to the credential store, a file
+upload to execution. David derives these from the finding's class alone, never
+from prose, and only once the proof check has confirmed it.
+
+Each round the planner is shown the escalations its confirmed findings open and
+have not yet been followed. To pursue one it dispatches the next intent from
+the finding's own node; the graph then links finding → intent → finding, so a
+chain is recorded as it is built. Every step is a finding in its own right and
+is proved on its own — chaining decides what to test next, not what counts as
+proved. The report lists each chain (for example *arbitrary file read → database
+credentials exposed → admin access*). The escalation table lives in
+`david-core/src/capability.rs`.
+
 ## Safety controls
 
 | Control | What it does |

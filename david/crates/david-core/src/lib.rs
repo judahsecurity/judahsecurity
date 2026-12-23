@@ -7,6 +7,7 @@
 
 pub mod boundary;
 pub mod budget;
+pub mod capability;
 pub mod dedup;
 pub mod evidence;
 pub mod finding;
@@ -18,6 +19,7 @@ pub mod traffic;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
+pub use capability::{Escalation, Primitive};
 pub use dedup::{DeadEnd, DeadEnds, MutationLeases, Target};
 pub use evidence::{Exchange, Replayable, TrafficLedger};
 pub use finding::{Confidence, Finding, Severity, Verification};

@@ -445,7 +445,8 @@ pub fn worker_tools(sandbox: bool, identities: bool, oob: bool) -> Vec<BetaTool>
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DispatchIntentInput {
-    /// Node that motivates this intent: 0 for the goal, or a fact's number.
+    /// Node that motivates this intent: 0 for the goal, a fact's number, or a
+    /// confirmed finding's number to chain its capability into a next step.
     pub from_node: usize,
     /// One concrete line of testing for one worker.
     pub title: String,

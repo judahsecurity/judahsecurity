@@ -331,6 +331,31 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.reproduction,
         ));
     }
+    let chains = graph.chains();
+    if !chains.is_empty() {
+        md.push_str("## Attack chains\n\n");
+        md.push_str(
+            "Capabilities proved in sequence, each step chained from the one before and proved on \
+             its own:\n\n",
+        );
+        let label = |node: david_core::NodeId| {
+            let title = graph
+                .node(node)
+                .map(|n| n.title.clone())
+                .unwrap_or_else(|| "finding".into());
+            let sev = findings
+                .iter()
+                .find(|f| f.node == node)
+                .map(|f| sev_label(f.severity))
+                .unwrap_or("");
+            format!("{title} [{sev}] (n{node})")
+        };
+        for chain in chains {
+            let steps: Vec<String> = chain.into_iter().map(label).collect();
+            md.push_str(&format!("- {}\n", steps.join("  →  ")));
+        }
+        md.push('\n');
+    }
     md.push_str("## Model usage\n\n");
     {
         let costs = run.llm.costs.lock().expect("costs poisoned");

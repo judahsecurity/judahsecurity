@@ -56,7 +56,7 @@ Status: **done**, **partial**, or **missing**.
 | Raw HTTP: exact bytes, request smuggling probes, WAF differentials | Bugs an HTTP library hides | **done**: `raw_http` (`wire.rs`, `wirelab.rs`). Stricter than ARTEX: a Host outside the scope is refused |
 | Out-of-band callbacks | Missed blind bugs | partial: `oob.rs`, HTTP only; confirmed by a fresh token; DNS callbacks missing |
 | Browser | Missed client-side bugs | partial: `browser` in the sandbox with state kept between calls; no live takeover by a person |
-| Attack chains from proven capabilities | Missed multi-step attacks | missing |
+| Attack chains from proven capabilities | Missed multi-step attacks | **done**: `capability.rs` maps a confirmed finding's class to a primitive and a table of escalation steps (sqli_to_auth, read_to_secrets, ssrf_to_internal, upload_to_exec, xss_to_account, ssti_to_exec, xxe_to_read_or_ssrf, exec_to_impact, secret_to_access, redirect_to_takeover, authz_matrix). The planner is shown unpursued escalations each round and dispatches the next step from the finding's node; the graph links finding→intent→finding (`Escalates`) and the report renders each chain. Derived only from confirmed classes, never prose; each step is proved on its own |
 | Skills, MCP servers, source review, Ghidra, Android | Wider targets | missing |
 | Approval rules and target gate | Operator time | partial: `--writes ask` asks each time |
 

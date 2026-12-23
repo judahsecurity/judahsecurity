@@ -32,6 +32,11 @@ broad area. Spawn it from the goal (n0) or from the fact that motivates it, so t
 readable. When an intent tests one vulnerability class on one endpoint, give vuln_class, \
 endpoint and parameter: that is how duplicates of queued or running work, and repeats of dead \
 ends, are recognised and refused.
+- A confirmed finding is a capability you can chain into higher impact. When the situation lists \
+ESCALATIONS AVAILABLE, each line is a proven capability and a concrete next step; pursue one by \
+calling dispatch_intent with from_node set to that finding's node, which records the chain. Each \
+step is a finding in its own right and is proved like any other. Chain only within scope and \
+only where the next step is worth the budget.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.

@@ -49,6 +49,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        s.push_str(&escalations_section(run, &g));
         s
     };
     run.control
@@ -177,6 +178,37 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     })
 }
 
+/// Chain steps that confirmed findings open and the planner has not yet
+/// pursued. Each confirmed finding whose class maps to a capability, and that
+/// has no escalation intent off it yet, contributes its steps, named with the
+/// finding's node so the planner can dispatch_intent from it. Empty (so
+/// nothing is added to the situation) when there is nothing to chain.
+fn escalations_section(run: &Run, g: &david_core::ExplorationGraph) -> String {
+    let findings = run.findings.lock().expect("findings poisoned");
+    let mut lines = Vec::new();
+    for f in findings
+        .iter()
+        .filter(|f| f.verification == david_core::Verification::Verified)
+        .filter(|f| !g.escalated(f.node))
+    {
+        for e in david_core::capability::escalations(&f.vuln_type) {
+            lines.push(format!(
+                "- from n{} ({} on {}): {} [{}]",
+                f.node, f.vuln_type, f.host, e.attempt, e.name
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nESCALATIONS AVAILABLE (confirmed capabilities you can chain into higher impact; \
+         dispatch_intent from the finding's node to pursue one, and each new step is proved on \
+         its own like any finding; skip any that is out of scope or not worth the budget):\n{}\n",
+        lines.join("\n")
+    )
+}
+
 /// Titles at least this similar, on the same host, are worth asking the
 /// decision model about when the deterministic rules cannot decide.
 const BORDERLINE_MIN: f64 = 0.5;
@@ -240,9 +272,13 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let from = g
         .node(i.from_node)
         .ok_or_else(|| format!("node n{} does not exist", i.from_node))?;
-    if !matches!(from.kind, NodeKind::Goal | NodeKind::Fact) {
+    if !matches!(
+        from.kind,
+        NodeKind::Goal | NodeKind::Fact | NodeKind::Finding
+    ) {
         return Err(format!(
-            "intents spawn from the goal (n0) or a fact; n{} is neither",
+            "intents spawn from the goal (n0), a fact, or a confirmed finding to chain it; n{} is \
+             none of those",
             i.from_node
         ));
     }
