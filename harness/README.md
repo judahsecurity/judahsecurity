@@ -505,6 +505,9 @@ That folder holds the first baseline (DeepSeek V4 Pro, three runs). Its target w
 Juice Shop v20.5.0 built from source, so a comparison against the Docker Hub image
 says the image differs.
 
+`david-deepseek-accounts-2026-12-23` holds the same three runs after David could log in to
+accounts and had 1,000 turns. Compare newer versions with that one.
+
 - A metric counts as changed only when the two ranges do not overlap, and only
   with at least three counted runs on each side. That is a coarse rule: small
   real effects need more runs.
