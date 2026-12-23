@@ -12,7 +12,7 @@ use david_core::proof::Verdict;
 
 const QUOTE: &str = "error in your SQL syntax";
 
-fn http(id: &str, method: &str, url: String) -> Reply {
+pub(super) fn http(id: &str, method: &str, url: String) -> Reply {
     reply(tool_use(
         id,
         "http_request",
@@ -35,6 +35,14 @@ fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
 /// Runs one worker and returns the run and the text of each request it made
 /// to the model.
 async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<String>) {
+    one_worker_with(steps, writes, None).await
+}
+
+pub(super) async fn one_worker_with(
+    steps: Vec<Reply>,
+    writes: WritePolicy,
+    sandbox: Option<crate::sandbox::SandboxClient>,
+) -> (Arc<Run>, Vec<String>) {
     let mock = MockHttpClient::new();
     let planner = vec![
         dispatch("p1", "Test it", "127.0.0.1"),
@@ -44,6 +52,7 @@ async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<St
     script(&mock, planner, steps);
     let mut setup = Setup::new(mock.client());
     setup.writes = writes;
+    setup.sandbox = sandbox;
     let run = make_run(setup);
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -52,7 +61,7 @@ async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<St
 }
 
 /// The reason the run's only finding is not confirmed.
-fn unverified(run: &Run) -> String {
+pub(super) fn unverified(run: &Run) -> String {
     let f = run.findings.lock().unwrap();
     assert_eq!(f.len(), 1);
     match &f[0].verification {
@@ -204,6 +213,7 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
         findings: findings.iter().map(|s| s.to_string()).collect(),
         by: "tester".into(),
         identities: Default::default(),
+        sandbox: None,
         judah: JudahClient::new(JudahConfig {
             base_url: None,
             api_key: None,

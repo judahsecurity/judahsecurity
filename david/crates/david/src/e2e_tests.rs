@@ -2637,6 +2637,7 @@ fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
         cookies: Default::default(),
         notes: format!("{name}, a normal customer"),
         markers: vec![format!("{name}@example.com")],
+        login: None,
     }
 }
 
@@ -2836,6 +2837,7 @@ async fn unknown_identity_and_bad_specs_are_refused() {
                 cookies: Default::default(),
                 notes: String::new(),
                 markers: vec![],
+                login: None,
             }],
             false,
         )
@@ -2867,3 +2869,6 @@ mod resume;
 
 #[path = "proof_tests.rs"]
 mod proof;
+
+#[path = "browser_tests.rs"]
+mod browser;

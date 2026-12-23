@@ -169,7 +169,9 @@ def parse_method_policy(raw) -> dict | None:
     return {"post_paths": paths("approved_post_paths"),
             "delete_paths": paths("approved_delete_paths"),
             # POST/PUT/PATCH anywhere in scope; DELETE still only to delete_paths.
-            "allow_writes": bool(raw.get("allow_writes"))}
+            "allow_writes": bool(raw.get("allow_writes")),
+            # A browser asks with OPTIONS before a cross-origin API read.
+            "allow_options": bool(raw.get("allow_options"))}
 
 
 def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool, str]:
@@ -178,7 +180,7 @@ def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool,
         return True, ""
     method = (method or "").upper()
     path = urlsplit(target if "://" in target else "http://x" + (target or "/")).path or "/"
-    if method in ("GET", "HEAD"):
+    if method in ("GET", "HEAD") or (method == "OPTIONS" and policy.get("allow_options")):
         return True, ""
     if method == "DELETE":
         if path in policy["delete_paths"]:

@@ -142,7 +142,7 @@ pub struct Run {
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
     pub decider: Option<crate::decide::Decider>,
-    /// Judah's probe sandbox, if configured: enables `run_command`.
+    /// Judah's probe sandbox, if configured: enables `run_command` and `browse`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
@@ -216,6 +216,21 @@ impl Control {
 }
 
 impl Run {
+    pub fn reach(&self) -> crate::reach::Reach<'_> {
+        crate::reach::Reach {
+            net: &self.net,
+            scope: &self.scope,
+            sandbox: self.sandbox.as_ref(),
+            identities: &self.identities,
+            writes: self.approver.policy(),
+            nonce: &self.sandbox_nonce,
+        }
+    }
+
+    pub fn has_browser(&self) -> bool {
+        self.sandbox.as_ref().is_some_and(|s| s.has_browser())
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,
@@ -224,6 +239,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            browser: self.has_browser(),
             identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
         }
     }

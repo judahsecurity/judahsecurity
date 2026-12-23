@@ -452,6 +452,7 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
+`AGENT_SANDBOX_BROWSER` also turns David's browser on or off.
 See `david/README.md`.
 
 ---

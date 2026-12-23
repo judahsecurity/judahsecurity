@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod browser;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -14,12 +15,14 @@ mod events;
 mod governor;
 mod identities;
 mod llm;
+mod login;
 mod net;
 mod planner;
 mod pricing;
 mod prompts;
 mod prove;
 mod race;
+mod reach;
 mod retest;
 mod run;
 mod sandbox;
@@ -97,6 +100,8 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    #[command(flatten)]
+    sandbox: SandboxArgs,
 }
 
 #[derive(Parser)]
@@ -178,17 +183,13 @@ struct ServiceArgs {
     /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
-    /// Judah's probe sandbox relay (probe-egress), such as
-    /// http://probe-egress:9000. Enables run_command; without it workers have
-    /// HTTP and DNS only.
-    #[arg(long, env = "DAVID_SANDBOX_URL")]
-    sandbox_url: Option<String>,
-    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
-    sandbox_token: Option<String>,
+    #[command(flatten)]
+    sandbox: SandboxArgs,
     /// JSON file of test accounts for access-control testing:
     /// [{"name": "alice", "headers": {"Authorization": "env:ALICE_TOKEN"},
     ///   "cookies": {"session": "env:ALICE_SESSION"}, "notes": "owns order 1001",
     ///   "markers": ["alice@example.com"]}]. Values may be env:NAME references.
+    /// Instead of a session an account may have a "login" (see david/README.md).
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
     /// Small model for borderline yes/no decisions (duplicate intents and findings).
@@ -200,6 +201,28 @@ struct ServiceArgs {
 
     #[command(flatten)]
     judah: JudahArgs,
+}
+
+#[derive(clap::Args)]
+struct SandboxArgs {
+    /// Judah's probe sandbox relay (probe-egress), such as
+    /// http://probe-egress:9000. Enables run_command and browse; without it
+    /// workers have HTTP and DNS only.
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
+    /// Whether to use the sandbox's browser: true or false.
+    #[arg(long, env = "DAVID_SANDBOX_BROWSER", default_value_t = true,
+          action = clap::ArgAction::Set)]
+    sandbox_browser: bool,
+}
+
+impl SandboxArgs {
+    fn connect(self) -> Result<Option<sandbox::SandboxClient>> {
+        let client = sandbox::SandboxClient::optional(self.sandbox_url, self.sandbox_token)?;
+        Ok(client.map(|c| c.with_browser(self.sandbox_browser)))
+    }
 }
 
 #[derive(clap::Args)]
@@ -239,6 +262,8 @@ struct RetestArgs {
     /// an account that is not in it are reported as inconclusive.
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
+    #[command(flatten)]
+    sandbox: SandboxArgs,
     #[command(flatten)]
     judah: JudahArgs,
 }
@@ -282,7 +307,7 @@ async fn main() -> Result<()> {
                 None => Llm::from_env(model.clone()),
             });
             factory()?;
-            let sandbox = sandbox::SandboxClient::from_env()?;
+            let sandbox = args.sandbox.connect()?;
             if sandbox.is_none() {
                 tracing::warn!("the sandbox is not configured: workers have HTTP and DNS only");
             }
@@ -394,7 +419,7 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         llm,
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
-        sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        sandbox: args.sandbox.connect()?,
         identities: load_identities(args.identities)?,
     })
 }
@@ -435,6 +460,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         findings: args.findings,
         by: args.retested_by,
         identities: load_identities(args.identities)?,
+        sandbox: args.sandbox.connect()?,
         judah: connect_judah(args.judah, &args.dir)?,
     })
     .await?;

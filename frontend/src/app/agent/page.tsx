@@ -1980,15 +1980,23 @@ function AgentPageContent() {
   };
 
   // Parses David's test accounts: one per line,
-  // "name; Header: value; cookie: name=value; marker: text; notes: text".
+  // "name; Header: value; cookie: name=value; marker: text; notes: text", or
+  // "name; login: URL; username: …; password: …" to have David log in. A value
+  // with a ";" in it goes in double quotes.
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    const loginKeys: Record<string, string> = {
+      login: 'url', username: 'username', password: 'password', totp: 'totp_secret', 'login mode': 'mode',
+      'username field': 'username_field', 'password field': 'password_field', 'totp field': 'totp_field',
+      'check url': 'check_url', 'check text': 'check_text',
+    };
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string; login?: Record<string, string> }[] = [];
     for (const [index, raw] of text.split('\n').entries()) {
       const line = raw.trim();
       if (!line) continue;
-      const [name, ...parts] = line.split(';').map((part) => part.trim());
+      const [name, ...parts] = (line.match(/[^;:]*:\s*"[^"]*"\s*(?=;|$)|[^;]+/g) ?? []).map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
       const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const login: Record<string, string> = {};
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
@@ -1997,16 +2005,21 @@ function AgentPageContent() {
         const lower = key.toLowerCase();
         if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
+        else if (loginKeys[lower]) login[loginKeys[lower]] = value.replace(/^"(.*)"$/, '$1');
         else if (lower === 'cookie') {
           const eq = value.indexOf('=');
           if (eq < 1) throw new Error(`Line ${index + 1}: cookie must be name=value`);
           account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
-      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
-        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+      const hasLogin = Object.keys(login).length > 0;
+      if (hasLogin && !(login.url && login.username && login.password)) {
+        throw new Error(`Line ${index + 1}: a login needs login (the page's URL), username and password`);
       }
-      accounts.push(account);
+      if (!hasLogin && !Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
+        throw new Error(`Line ${index + 1}: give a login, a session header or a cookie for ${name}`);
+      }
+      accounts.push(hasLogin ? { ...account, login } : account);
     }
     return accounts;
   };
@@ -2542,10 +2555,11 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>One account per line. To have David log in: <code>name; login: https://app.example.com/login; username: …; password: …; check url: https://app.example.com/account; check text: alice@example.com; marker: alice@example.com</code>. The check page is one only that account can see, so David can tell that it is logged in. Add <code>totp: …</code> with the secret for one-time codes, or <code>login mode: json</code> for an API. Put a value that contains <code>;</code> in double quotes.</p>
+              <p>Or give a session: <code>name; Authorization: Bearer …; cookie: session=…; notes: owns order 1001</code>. Logins and sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
-                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
+                placeholder={'alice; login: https://…/login; username: …; password: …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
                 value={davidAccounts}
                 onChange={(event) => setDavidAccounts(event.target.value)}
                 disabled={loading}

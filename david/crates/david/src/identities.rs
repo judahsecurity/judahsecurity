@@ -10,20 +10,28 @@
 //! Each identity keeps a cookie jar that `Set-Cookie` answers update, so a
 //! login performed as an identity keeps its session.
 //!
+//! Instead of session material an account may have a `login`: David's own code
+//! logs it in (see `login`) and the session it gets is kept here.
+//!
 //! Markers are non-secret strings that belong to one account (its email, an
 //! order number it owns). Seeing an account's marker in another account's
 //! response is the clearest sign of exposed data, and the model may see them.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
+
+use crate::login::LoginSpec;
 
 pub const ANONYMOUS: &str = "anonymous";
 pub const MAX_IDENTITIES: usize = 10;
 /// Secrets shorter than this are not scrubbed: they would match too much.
 const MIN_SECRET_LEN: usize = 6;
+/// Earlier session values kept hidden per account.
+const MAX_RETIRED: usize = 100;
 
 /// One identity as configured.
 #[derive(Debug, Clone, Deserialize)]
@@ -40,15 +48,56 @@ pub struct IdentitySpec {
     /// Non-secret strings that belong to this account.
     #[serde(default)]
     pub markers: Vec<String>,
+    /// How to log the account in.
+    #[serde(default)]
+    pub login: Option<LoginSpec>,
 }
 
-#[derive(Debug)]
+/// What a browser app keeps per origin: `local` and `session` storage.
+pub type Storage = BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>;
+
+/// What identifies an account to the target.
+#[derive(Clone, Default)]
+pub struct Session {
+    pub cookies: BTreeMap<String, String>,
+    /// Headers learned by logging in, such as `Authorization`.
+    pub headers: Vec<(String, String)>,
+    pub storage: Storage,
+}
+
+/// Where an account's login stands.
+#[derive(Clone, Default)]
+pub struct LoginState {
+    /// Counts sessions, so a request can tell whether its session was replaced.
+    pub generation: u64,
+    /// When the session was last known to work.
+    pub alive_at: Option<Instant>,
+    /// Why the account cannot be used. Never text from the target.
+    pub failed: Option<String>,
+}
+
 pub struct Identity {
     pub name: String,
+    /// Headers as configured.
     headers: Vec<(String, String)>,
-    cookies: Mutex<BTreeMap<String, String>>,
+    /// Cookies as configured, where a new login starts from.
+    configured_cookies: BTreeMap<String, String>,
+    session: Mutex<Session>,
+    /// Earlier session values. They may still work, so they stay hidden.
+    retired: Mutex<Vec<(String, String)>>,
+    pub login: Option<LoginSpec>,
+    pub state: Mutex<LoginState>,
+    /// Held while the account is logged in or its session is checked.
+    pub gate: tokio::sync::Mutex<()>,
     pub notes: String,
     pub markers: Vec<String>,
+}
+
+/// Never prints a value.
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Identity({})", self.name)
+    }
 }
 
 /// Clones share the accounts and their cookie jars.
@@ -102,8 +151,8 @@ impl Identities {
             if list.iter().any(|i| i.name == name) {
                 bail!("identity {name} is listed twice");
             }
-            if s.headers.is_empty() && s.cookies.is_empty() {
-                bail!("identity {name} has no headers or cookies");
+            if s.headers.is_empty() && s.cookies.is_empty() && s.login.is_none() {
+                bail!("identity {name} has no headers, cookies or login");
             }
             let mut headers = Vec::new();
             for (k, v) in &s.headers {
@@ -136,10 +185,24 @@ impl Identities {
             {
                 bail!("identity {name}: notes up to 500 characters, up to 10 markers of 200");
             }
+            let login = match s.login {
+                Some(l) => Some(l.checked(|value, what| {
+                    resolve(value, allow_env, &format!("identity {name} login {what}"))
+                })?),
+                None => None,
+            };
             list.push(Identity {
                 name,
                 headers,
-                cookies: Mutex::new(cookies),
+                session: Mutex::new(Session {
+                    cookies: cookies.clone(),
+                    ..Session::default()
+                }),
+                configured_cookies: cookies,
+                retired: Mutex::default(),
+                login,
+                state: Mutex::default(),
+                gate: tokio::sync::Mutex::new(()),
                 notes: s.notes.trim().to_string(),
                 markers: s
                     .markers
@@ -179,12 +242,18 @@ impl Identities {
         match name.map(|n| n.trim().to_ascii_lowercase()) {
             None => Ok(None),
             Some(n) if n.is_empty() || n == ANONYMOUS => Ok(None),
-            Some(n) => self.get(&n).map(Some).ok_or_else(|| {
-                format!(
-                    "no identity named {n}; available: {} (or anonymous)",
-                    self.names().join(", ")
-                )
-            }),
+            Some(n) => {
+                let id = self.get(&n).ok_or_else(|| {
+                    format!(
+                        "no identity named {n}; available: {} (or anonymous)",
+                        self.names().join(", ")
+                    )
+                })?;
+                match id.unavailable() {
+                    Some(why) => Err(format!("{n} cannot be used: {why}")),
+                    None => Ok(Some(id)),
+                }
+            }
         }
     }
 
@@ -203,7 +272,12 @@ impl Identities {
                 } else {
                     i.notes.clone()
                 };
-                format!("- {}: {notes}{markers}", i.name)
+                let state = match (i.unavailable(), &i.login) {
+                    (Some(why), _) => format!(" NOT USABLE: {why}."),
+                    (None, Some(l)) => format!(" Logged in for you at {}.", l.url),
+                    (None, None) => String::new(),
+                };
+                format!("- {}: {notes}{markers}{state}", i.name)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -213,15 +287,11 @@ impl Identities {
     pub fn secrets(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for i in self.list.iter() {
-            for (k, v) in &i.headers {
-                out.push((v.clone(), format!("[{}: {k}]", i.name)));
-                // A bearer token also appears without its scheme.
-                if let Some((_, tok)) = v.split_once(' ') {
-                    out.push((tok.to_string(), format!("[{}: {k}]", i.name)));
-                }
-            }
-            for (k, v) in i.cookies.lock().expect("jar poisoned").iter() {
-                out.push((v.clone(), format!("[{}: cookie {k}]", i.name)));
+            let session = i.session.lock().expect("session poisoned");
+            out.extend(session_secrets(&i.name, &i.headers, &session));
+            out.extend(i.retired.lock().expect("retired poisoned").iter().cloned());
+            if let Some(l) = &i.login {
+                out.extend(l.secrets(&i.name));
             }
         }
         out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
@@ -231,20 +301,123 @@ impl Identities {
     }
 }
 
+/// The secret values of a session, with their labels.
+fn session_secrets(
+    name: &str,
+    headers: &[(String, String)],
+    session: &Session,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (k, v) in headers.iter().chain(&session.headers) {
+        out.push((v.clone(), format!("[{name}: {k}]")));
+        // A bearer token also appears without its scheme.
+        if let Some((_, tok)) = v.split_once(' ') {
+            out.push((tok.to_string(), format!("[{name}: {k}]")));
+        }
+    }
+    for (k, v) in &session.cookies {
+        out.push((v.clone(), format!("[{name}: cookie {k}]")));
+    }
+    let stored = session.storage.values().flat_map(|kinds| kinds.values());
+    for (k, v) in stored.flatten() {
+        for token in tokens(v) {
+            out.push((token.to_string(), format!("[{name}: stored {k}]")));
+        }
+    }
+    out
+}
+
+/// Parts of a stored value that look like tokens. Apps also store settings
+/// and ids there, which the model may see.
+fn tokens(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.+/=~".contains(c)))
+        .filter(|t| t.len() >= 20 && t.bytes().any(|b| b.is_ascii_digit()) && !is_uuid(t))
+}
+
+fn is_uuid(t: &str) -> bool {
+    t.len() == 36
+        && t.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 impl Identity {
+    /// Why the account cannot be used now, if so.
+    pub fn unavailable(&self) -> Option<String> {
+        self.state.lock().expect("state poisoned").failed.clone()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.state.lock().expect("state poisoned").generation
+    }
+
+    /// What a login starts from: the configured session and nothing newer.
+    pub fn fresh_session(&self) -> Session {
+        Session {
+            cookies: self.configured_cookies.clone(),
+            ..Session::default()
+        }
+    }
+
+    pub fn session(&self) -> Session {
+        self.session.lock().expect("session poisoned").clone()
+    }
+
+    /// Takes over a new session. The values it replaces stay hidden.
+    pub fn adopt(&self, new: Session) {
+        let mut session = self.session.lock().expect("session poisoned");
+        let old = std::mem::replace(&mut *session, new);
+        self.retire(session_secrets(&self.name, &[], &old));
+    }
+
+    fn retire(&self, values: Vec<(String, String)>) {
+        let mut retired = self.retired.lock().expect("retired poisoned");
+        for v in values {
+            if !retired.iter().any(|r| r.0 == v.0) {
+                retired.push(v);
+            }
+        }
+        let extra = retired.len().saturating_sub(MAX_RETIRED);
+        retired.drain(..extra);
+    }
+
+    /// Every header that carries the session.
+    pub fn session_headers(&self, session: &Session) -> Vec<(String, String)> {
+        let mut out = session.headers.clone();
+        out.extend(
+            self.headers
+                .iter()
+                .filter(|(k, _)| {
+                    !session
+                        .headers
+                        .iter()
+                        .any(|(h, _)| h.eq_ignore_ascii_case(k))
+                })
+                .cloned(),
+        );
+        out
+    }
+
     /// Puts this identity's session on a request. Headers the model set that
     /// carry a session (Cookie, Authorization, and any the identity sets) are
     /// replaced, so two sessions are never mixed.
     pub fn apply(&self, headers: &mut Vec<(String, String)>) {
+        self.apply_session(&self.session(), headers);
+    }
+
+    pub fn apply_session(&self, session: &Session, headers: &mut Vec<(String, String)>) {
+        let own = self.session_headers(session);
         headers.retain(|(k, _)| {
             !k.eq_ignore_ascii_case("cookie")
                 && !k.eq_ignore_ascii_case("authorization")
-                && !self.headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
+                && !own.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
         });
-        headers.extend(self.headers.iter().cloned());
-        let jar = self.cookies.lock().expect("jar poisoned");
-        if !jar.is_empty() {
-            let cookie = jar
+        headers.extend(own);
+        if !session.cookies.is_empty() {
+            let cookie = session
+                .cookies
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect::<Vec<_>>()
@@ -255,7 +428,18 @@ impl Identity {
 
     /// Updates the cookie jar from the `Set-Cookie` lines of a response head.
     pub fn absorb_set_cookie(&self, response_head: &str) {
-        let mut jar = self.cookies.lock().expect("jar poisoned");
+        let mut session = self.session.lock().expect("session poisoned");
+        let old = session.clone();
+        session.absorb_set_cookie(response_head);
+        if old.cookies != session.cookies {
+            self.retire(session_secrets(&self.name, &[], &old));
+        }
+    }
+}
+
+impl Session {
+    pub fn absorb_set_cookie(&mut self, response_head: &str) {
+        let jar = &mut self.cookies;
         for line in response_head.lines() {
             let Some((name, value)) = line.split_once(':') else {
                 continue;
@@ -325,6 +509,7 @@ mod tests {
                 .unwrap_or_default(),
             notes: format!("{name}'s account"),
             markers: vec![format!("{name}@example.com")],
+            login: None,
         }
     }
 
@@ -349,6 +534,7 @@ mod tests {
             cookies: Default::default(),
             notes: String::new(),
             markers: vec![],
+            login: None,
         };
         assert!(Identities::from_specs(vec![empty], false).is_err());
     }

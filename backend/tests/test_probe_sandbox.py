@@ -451,6 +451,13 @@ from http.server import BaseHTTPRequestHandler as _BaseHandler
 from http.server import ThreadingHTTPServer as _HTTPServer
 
 
+def test_method_policy_can_allow_preflights_only():
+    policy = egress.parse_method_policy({"allow_options": True})
+    assert egress.method_allowed(policy, "OPTIONS", "/api")[0]
+    assert not egress.method_allowed(policy, "PUT", "/api")[0]
+    assert not egress.method_allowed(egress.parse_method_policy({}), "OPTIONS", "/api")[0]
+
+
 def test_method_policy_parsing_and_decisions():
     assert egress.parse_method_policy(None) is None
     policy = egress.parse_method_policy({"approved_post_paths": ["/cart"],

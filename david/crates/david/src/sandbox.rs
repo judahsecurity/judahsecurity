@@ -82,14 +82,28 @@ pub struct SandboxClient {
     url: String,
     token: String,
     http: reqwest::Client,
+    /// Whether workers may use the sandbox's browser.
+    browser: bool,
+    /// One browser at a time: the runner has room for one, and a job that
+    /// waits there too long is lost.
+    browser_slot: std::sync::Arc<tokio::sync::Semaphore>,
     /// Set once the relay has said it matches `scope_rules` exactly.
     exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What a job runs.
+pub enum Work<'a> {
+    Command(&'a str),
+    /// A Python script with Chromium; always David's own `browser.py`.
+    Browser(&'a str),
+}
+
 pub struct Job<'a> {
-    pub command: &'a str,
+    pub work: Work<'a>,
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
+    /// Paths a POST may go to although writes are denied (an account's login).
+    pub post_paths: &'a [String],
     pub timeout_secs: f64,
     /// Persistent directory for one worker's commands.
     pub workspace: &'a str,
@@ -117,6 +131,9 @@ pub struct RelayResult {
     pub tcp: Value,
     #[serde(default)]
     pub timed_out: bool,
+    /// Every request the job tried, refused ones included.
+    #[serde(default)]
+    pub egress: Vec<Value>,
 }
 
 impl SandboxClient {
@@ -130,16 +147,20 @@ impl SandboxClient {
             token,
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
+            browser: true,
+            browser_slot: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             exact_scope: Default::default(),
         })
     }
 
-    /// Builds a client from `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN`.
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
-        Self::optional(
-            std::env::var("DAVID_SANDBOX_URL").ok(),
-            std::env::var("DAVID_SANDBOX_TOKEN").ok(),
-        )
+    /// The same client with its browser on or off.
+    pub fn with_browser(mut self, on: bool) -> Self {
+        self.browser = on;
+        self
+    }
+
+    pub fn has_browser(&self) -> bool {
+        self.browser
     }
 
     /// A client when both the URL and the token are set; `None`, with a
@@ -195,13 +216,24 @@ impl SandboxClient {
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         self.check_exact_scope().await?;
         let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
+        let (kind, code) = match job.work {
+            Work::Command(c) => ("command", c),
+            Work::Browser(s) => ("script", s),
+        };
+        let browser = kind == "script";
+        let _slot = match browser {
+            true => self.browser_slot.acquire().await.ok(),
+            false => None,
+        };
         let method_policy = if job.allow_writes {
-            json!({ "allow_writes": true })
+            json!({ "allow_writes": true, "allow_options": browser })
         } else {
-            json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
+            json!({ "allow_writes": false, "allow_options": browser,
+                    "approved_post_paths": job.post_paths, "approved_delete_paths": [] })
         };
         let body = json!({
-            "command": job.command,
+            kind: code,
+            "browser": browser,
             "allowed_hosts": job.rules.allowed_hosts(),
             "scope_rules": job.rules,
             "oob_suffixes": [],
