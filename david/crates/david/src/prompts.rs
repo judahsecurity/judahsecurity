@@ -129,8 +129,9 @@ the other account is allowed to make, such as reading its own object.\n\n"
             None => String::new(),
         },
         sandbox = if c.sandbox {
-            "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
-isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
+            "run_command runs real tools (nuclei, httpx, katana, ffuf, sqlmap, curl, python3, and nmap -sT \
+via proxychains4) in an isolated sandbox held to the same scope and write policy, and run_browser \
+drives headless Chromium there. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
 evidence like your own.\n\n"

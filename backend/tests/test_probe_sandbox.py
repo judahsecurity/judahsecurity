@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import os
+import sys
 
 import pytest
 
@@ -908,6 +909,30 @@ def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
     seen.clear()
     runner._limits()
     assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
+
+
+def test_shell_jobs_can_start_go_tools(monkeypatch, tmp_path):
+    """Go reserves more than 512 MB of address space at startup, so an
+    RLIMIT_AS that size killed ffuf, nuclei, httpx and katana before main()."""
+    runner = _load_runner(monkeypatch, tmp_path)
+    seen = []
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.resource, "setrlimit", lambda kind, value: seen.append((kind, value)))
+        runner._limits(shell=True)
+    assert runner.resource.RLIMIT_AS not in {kind for kind, _ in seen}
+    assert (runner.resource.RLIMIT_DATA, (runner.SHELL_DATA_BYTES,) * 2) in seen
+    assert (runner.resource.RLIMIT_NOFILE, (2048, 2048)) in seen
+
+    # Reserving address space works; using that much memory still does not.
+    reserve = "import mmap; mmap.mmap(-1, 1 << 30, prot=0); print('reserved')"
+    result = runner.run_script("", 20, "http://127.0.0.1:1",
+                               command=f'{sys.executable} -c "{reserve}"')
+    assert result["ok"] and "reserved" in result["stdout"], result
+    result = runner.run_script("", 20, "http://127.0.0.1:1",
+                               command=f'{sys.executable} -c "bytearray(1 << 30)"')
+    assert not result["ok"] and "MemoryError" in result["stderr"], result
+    result = runner.run_script("", 20, "http://127.0.0.1:1", command="echo $GOMEMLIMIT")
+    assert result["stdout"].strip() == runner.SHELL_GOMEMLIMIT
 
 
 def test_proxy_challenges_for_credentials(monkeypatch):

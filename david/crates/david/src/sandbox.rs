@@ -13,6 +13,9 @@
 //!
 //! The recorded exchanges come back with the result and are added to the
 //! traffic ledger, so a finding found with sqlmap is cited like any other.
+//!
+//! A browser job is a Python script that drives headless Chromium in the same
+//! container, behind the same relay. The runner has room for one at a time.
 
 use std::time::Duration;
 
@@ -23,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub const MAX_COMMAND_BYTES: usize = 8_000;
+pub const MAX_BROWSER_SCRIPT_BYTES: usize = 60_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
@@ -54,6 +58,61 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Templates nuclei must be told to leave out. Its own ignore list lives in a
+/// config directory the sandbox does not have, so nothing is left out by default.
+pub const NUCLEI_EXCLUDED_TAGS: &[&str] = &["dos", "fuzz", "bruteforce", "intrusive"];
+
+fn nuclei_violations(command: &str) -> Vec<String> {
+    let re = |p: &str| Regex::new(p).expect("valid pattern");
+    let runs = re(r"(?:^|[\s;|&(/])nuclei\s+-").find_iter(command).count();
+    if runs == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let excluding = re(r#"\s--?(?:etags|exclude-tags)[\s=]+["']?([\w,-]+)"#)
+        .captures_iter(command)
+        .filter(|c| {
+            let given: Vec<&str> = c[1].split(',').collect();
+            NUCLEI_EXCLUDED_TAGS.iter().all(|t| given.contains(t))
+        })
+        .count();
+    if excluding < runs {
+        out.push(format!(
+            "every nuclei run needs -etags {}",
+            NUCLEI_EXCLUDED_TAGS.join(",")
+        ));
+    }
+    if let Some(m) = re(r"\s--?(?:itags|include-tags|it|include-templates)[\s=]").find(command) {
+        out.push(format!(
+            "{} brings back excluded nuclei templates",
+            m.as_str().trim()
+        ));
+    }
+    out
+}
+
+fn denied(text: &str) -> Vec<String> {
+    DENY.iter()
+        .filter_map(|pat| {
+            Regex::new(&format!("(?i){pat}"))
+                .expect("valid pattern")
+                .find(text)
+                .map(|m| format!("blocked flag or tool: {}", m.as_str()))
+        })
+        .collect()
+}
+
+/// Why a browser script will not be sent, or nothing if it may be.
+pub fn browser_violations(script: &str) -> Vec<String> {
+    if script.trim().is_empty() {
+        return vec!["script is empty".into()];
+    }
+    if script.len() > MAX_BROWSER_SCRIPT_BYTES {
+        return vec![format!("script exceeds {MAX_BROWSER_SCRIPT_BYTES} bytes")];
+    }
+    denied(script)
+}
+
 /// Why a command will not be sent, or nothing if it may be.
 pub fn command_violations(command: &str) -> Vec<String> {
     if command.trim().is_empty() {
@@ -62,13 +121,8 @@ pub fn command_violations(command: &str) -> Vec<String> {
     if command.len() > MAX_COMMAND_BYTES {
         return vec![format!("command exceeds {MAX_COMMAND_BYTES} bytes")];
     }
-    let mut out = Vec::new();
-    for pat in DENY {
-        let re = Regex::new(&format!("(?i){pat}")).expect("valid pattern");
-        if let Some(m) = re.find(command) {
-            out.push(format!("blocked flag or tool: {}", m.as_str()));
-        }
-    }
+    let mut out = denied(command);
+    out.extend(nuclei_violations(command));
     for (pat, hint) in UNSUPPORTED {
         if Regex::new(pat).expect("valid pattern").is_match(command) {
             out.push((*hint).to_string());
@@ -84,10 +138,21 @@ pub struct SandboxClient {
     http: reqwest::Client,
     /// Set once the relay has said it matches `scope_rules` exactly.
     exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The runner takes one browser job at a time and fails the ones that wait
+    /// too long, so this process's workers queue here.
+    browser: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Work<'a> {
+    /// A shell command.
+    Command(&'a str),
+    /// A Python script that drives headless Chromium.
+    Browser(&'a str),
 }
 
 pub struct Job<'a> {
-    pub command: &'a str,
+    pub work: Work<'a>,
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
     pub timeout_secs: f64,
@@ -131,6 +196,7 @@ impl SandboxClient {
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
             exact_scope: Default::default(),
+            browser: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
@@ -194,14 +260,22 @@ impl SandboxClient {
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         self.check_exact_scope().await?;
+        let _browser_slot = match job.work {
+            Work::Browser(_) => Some(
+                self.browser
+                    .acquire()
+                    .await
+                    .map_err(|_| "the sandbox is shutting down".to_string())?,
+            ),
+            Work::Command(_) => None,
+        };
         let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
         } else {
             json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
         };
-        let body = json!({
-            "command": job.command,
+        let mut body = json!({
             "allowed_hosts": job.rules.allowed_hosts(),
             "scope_rules": job.rules,
             "oob_suffixes": [],
@@ -210,6 +284,13 @@ impl SandboxClient {
             "workspace": job.workspace,
             "timeout_sec": timeout,
         });
+        match job.work {
+            Work::Command(c) => body["command"] = json!(c),
+            Work::Browser(s) => {
+                body["script"] = json!(s);
+                body["browser"] = json!(true);
+            }
+        }
         let resp = self
             .http
             .post(format!("{}/run", self.url))
@@ -389,6 +470,35 @@ mod tests {
         assert!(command_violations("masscan -p1-65535 a.com")[0].contains("unavailable"));
         assert_eq!(command_violations("  "), vec!["command is empty"]);
         assert!(command_violations(&"a".repeat(MAX_COMMAND_BYTES + 1))[0].contains("exceeds"));
+    }
+
+    #[test]
+    fn nuclei_must_leave_out_harmful_templates() {
+        let base = "nuclei -u https://a.com -t http/cves/2025/";
+        assert!(command_violations(base)[0].contains("-etags dos,fuzz,bruteforce,intrusive"));
+        assert!(!command_violations(&format!("{base} -etags dos,fuzz")).is_empty());
+        let ok = format!("{base} -etags intrusive,dos,fuzz,bruteforce");
+        assert!(command_violations(&ok).is_empty());
+        assert!(
+            command_violations(&format!(
+                "{base} -exclude-tags='dos,fuzz,bruteforce,intrusive,x'"
+            ))
+            .is_empty()
+        );
+        // Each run needs it, and an include must not bring them back.
+        assert!(!command_violations(&format!("{ok}; {base}")).is_empty());
+        assert!(!command_violations(&format!("{ok} -itags dos")).is_empty());
+        // Looking through the templates is not a run.
+        assert!(command_violations("grep -rl CVE-2025-1 /opt/nuclei-templates/http").is_empty());
+    }
+
+    #[test]
+    fn refused_browser_scripts() {
+        assert!(browser_violations("from prowl_browser import open_page").is_empty());
+        assert_eq!(browser_violations(" "), vec!["script is empty"]);
+        assert!(!browser_violations("os.system('hydra -l a')").is_empty());
+        let long = "a".repeat(MAX_BROWSER_SCRIPT_BYTES + 1);
+        assert!(browser_violations(&long)[0].contains("exceeds"));
     }
 
     #[test]

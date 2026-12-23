@@ -520,6 +520,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "run_browser" => {
+            let i = input!(RunBrowserInput);
+            let r = run_browser(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "compare_identities" => {
             let i = input!(CompareIdentitiesInput);
             let r = compare_identities(run, intent, i).await;
@@ -767,14 +773,37 @@ const COMMAND_STDERR_MAX: usize = 1_500;
 const COMMAND_REQUESTS_LISTED: usize = 25;
 
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
-    let sandbox = run
-        .sandbox
-        .as_ref()
-        .ok_or("the sandbox is not configured for this run")?;
     let violations = crate::sandbox::command_violations(&i.command);
     if !violations.is_empty() {
         return Err(format!("command refused: {}", violations.join("; ")));
     }
+    let work = crate::sandbox::Work::Command(&i.command);
+    run_in_sandbox(run, intent, work, i.timeout_sec.unwrap_or(60.0)).await
+}
+
+async fn run_browser(run: &Arc<Run>, intent: NodeId, i: RunBrowserInput) -> Result<String, String> {
+    let violations = crate::sandbox::browser_violations(&i.script);
+    if !violations.is_empty() {
+        return Err(format!("script refused: {}", violations.join("; ")));
+    }
+    let work = crate::sandbox::Work::Browser(&i.script);
+    run_in_sandbox(run, intent, work, i.timeout_sec.unwrap_or(90.0).max(10.0)).await
+}
+
+async fn run_in_sandbox(
+    run: &Arc<Run>,
+    intent: NodeId,
+    work: crate::sandbox::Work<'_>,
+    timeout_secs: f64,
+) -> Result<String, String> {
+    let sandbox = run
+        .sandbox
+        .as_ref()
+        .ok_or("the sandbox is not configured for this run")?;
+    let (tool, text) = match work {
+        crate::sandbox::Work::Command(c) => ("run_command", c),
+        crate::sandbox::Work::Browser(s) => ("run_browser", s),
+    };
 
     // The host the intent is about, for the write lock and backoff.
     let host = run
@@ -792,8 +821,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         WritePolicy::Ask => match run
             .approver
             .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
+                "worker n{intent}: {tool} may send state-changing requests: {text}"
             ))
             .await
         {
@@ -814,10 +842,10 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
-        command: &i.command,
+        work,
         rules: &rules,
         allow_writes,
-        timeout_secs: i.timeout_sec.unwrap_or(60.0),
+        timeout_secs,
         workspace: &workspace,
     };
     let res = sandbox.run(&job).await?;
@@ -901,6 +929,13 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         out.push_str(&format!(
             "The sandbox sent {sent} HTTP request(s) in all.\n"
         ));
+    }
+    if res.requests_sent >= Some(crate::sandbox::MAX_REQUESTS_PER_JOB.into()) {
+        out.push_str(
+            "The limit of requests per job was reached and later ones were refused, so this \
+             result is partial: finding nothing does not rule anything out. Narrow the \
+             selection or split it over several runs.\n",
+        );
     }
     let tcp_total = res
         .tcp

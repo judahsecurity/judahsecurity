@@ -202,9 +202,19 @@ needs no account and only reads. Findings proved with a login need
 
 With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from
 `AGENT_PROBE_RUNNER_URL` and `AGENT_PROBE_RUNNER_TOKEN`), workers get
-`run_command`: a shell command run in Judah's probe sandbox, with curl, wget,
-jq, sqlmap, ffuf, python3, nmap (TCP connect scans through `proxychains4`) and
-nc. Each worker has its own workspace, so files persist between its commands.
+two tools that run in Judah's probe sandbox. Each worker has its own workspace,
+so files persist between its jobs.
+
+- `run_command` runs a shell command, with curl, wget, jq, python3, nc, sqlmap,
+  ffuf, katana, httpx, nuclei (templates in `/opt/nuclei-templates`) and nmap
+  (TCP connect scans through `proxychains4`).
+- `run_browser` runs a Python script that drives headless Chromium, for DOM XSS,
+  client-side routes and single-page apps. Workers queue for it, because the
+  runner has room for one browser at a time. It starts logged out. A bug that
+  shows only in the rendered page stays unverified, because no recorded response
+  contains the proof.
+
+Rules for both:
 
 - The command runs as an unprivileged user in `probe-runner`, on a network
   whose only way out is `probe-egress`.
@@ -219,7 +229,11 @@ nc. Each worker has its own workspace, so files persist between its commands.
   it read-only.
 - Commands that are destructive or cannot work are refused before they are
   sent: sqlmap's OS-shell, file-write and `--risk 3` options, `--dump-all`,
-  brute-force tools, nmap's brute/dos/exploit scripts, and raw-packet scans.
+  brute-force tools, nmap's brute/dos/exploit scripts, raw-packet scans, and any
+  nuclei run without `-etags dos,fuzz,bruteforce,intrusive` (nuclei's own ignore
+  list is not present in the sandbox).
+- One job may send 300 requests. When it reaches the limit, the worker is told
+  that the result is partial.
 - Every HTTP exchange the tool makes is recorded by the relay (HTTPS
   included) and added to the traffic ledger with its own request id, so a
   finding found with sqlmap is cited and verified like any other. The
@@ -345,7 +359,8 @@ platform features. In short:
   username and password (today an account is given as session material).
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
+- Confirming a finding that only the browser can show (DOM XSS).
+- The browser and shell tools acting as a test account.
 
 ## Provenance
 

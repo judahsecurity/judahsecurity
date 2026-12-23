@@ -2400,6 +2400,66 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     );
 }
 
+/// A browser script goes to the relay as a browser job under the same scope and
+/// policy, its traffic becomes evidence, and a job cut off by the request
+/// limit says that it is partial.
+#[tokio::test]
+async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
+    let (target, _) = serve(quote_breaks_sql).await;
+    let mut result: Value = serde_json::from_str(&relay_reply(&target)).unwrap();
+    result["requests_sent"] = json!(crate::sandbox::MAX_REQUESTS_PER_JOB);
+    let (relay, seen) = serve_full_with(200, result.to_string()).await;
+    let mock = MockHttpClient::new();
+    let page = "from prowl_browser import open_page\nprint(1)";
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "DOM XSS in search", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use("w1", "run_browser", json!({ "script": page }))),
+            reply(tool_use("w2", "run_browser", json!({ "script": " " }))),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let jobs: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _, _)| p == "/run")
+        .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(jobs.len(), 1, "the empty script never reached the relay");
+    assert_eq!(jobs[0]["script"], page);
+    assert_eq!(jobs[0]["browser"], true);
+    assert!(jobs[0].get("command").is_none());
+    assert_eq!(jobs[0]["scope_rules"]["exact"], json!(["127.0.0.1"]));
+    assert_eq!(jobs[0]["method_policy"]["allow_writes"], false);
+    assert_eq!(jobs[0]["timeout_sec"], 90.0);
+    assert_eq!(run.ledger.len(), 1);
+
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    let after_run = worker_reqs[1].to_string();
+    assert!(after_run.contains("1 HTTP request(s) recorded"));
+    assert!(after_run.contains("result is partial"));
+    assert!(worker_reqs[2].to_string().contains("script refused"));
+}
+
 /// Without a sandbox, workers are not offered run_command at all.
 #[tokio::test]
 async fn no_sandbox_no_run_command() {
@@ -2426,6 +2486,7 @@ async fn no_sandbox_no_run_command() {
     let w = &requests_of(&mock, "You are a worker")[0];
     let names = w["tools"].to_string();
     assert!(!names.contains("run_command"));
+    assert!(!names.contains("run_browser"));
     assert!(!w["system"].to_string().contains("isolated sandbox"));
 }
 

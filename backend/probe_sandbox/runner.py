@@ -37,6 +37,11 @@ MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
 MAX_SCANNER_TIMEOUT = float(os.environ.get("PROBE_MAX_SCANNER_TIMEOUT", "600"))
 MAX_COMMAND_BYTES = 8000
+# Writable memory each process of a shell command may allocate.
+SHELL_DATA_BYTES = 768 * 1024 * 1024
+# Go collects garbage harder near this, so nuclei can index every template
+# (about 1.1 GB otherwise) and stay under SHELL_DATA_BYTES.
+SHELL_GOMEMLIMIT = "600MiB"
 SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
@@ -122,7 +127,7 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
-def _limits(browser: bool = False) -> None:
+def _limits(browser: bool = False, shell: bool = False) -> None:
     if browser:
         # Chromium reserves far more address space than it uses and runs many
         # threads; the container's memory and pids limits bound it instead.
@@ -130,18 +135,28 @@ def _limits(browser: bool = False) -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
         resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
     else:
-        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+        if shell:
+            # Go programs (ffuf, nuclei, httpx, katana, naabu) reserve more than
+            # 512 MB of address space before main() and die at once under an
+            # RLIMIT_AS that size. RLIMIT_DATA counts writable memory instead.
+            resource.setrlimit(resource.RLIMIT_DATA, (SHELL_DATA_BYTES,) * 2)
+        else:
+            resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
-        resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        # nuclei opens its templates in parallel and panics at 256.
+        nofile = 2048 if shell else 256
+        resource.setrlimit(resource.RLIMIT_NOFILE, (nofile, nofile))
+        # Threads count, and jobs without a workspace share one uid.
+        nproc = 128 if shell else 64
+        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
     resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False,
-                     cwd: str = "") -> None:
+                     cwd: str = "", shell: bool = False) -> None:
     os.setsid()
-    _limits(browser)
+    _limits(browser, shell)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
@@ -336,6 +351,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             # Raw TCP (nmap -sT -Pn, nc, protocol clients): prefix with proxychains4.
             **({"PROBE_SOCKS": socks_url, "PROXYCHAINS_CONF_FILE": chains_path} if chains else {}),
             "TERM": "dumb",
+            **({"GOMEMLIMIT": SHELL_GOMEMLIMIT} if command else {}),
             # Playwright's Chromium lives in the image, not in the job's HOME.
             **{name: os.environ[name] for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
                if os.environ.get(name)},
@@ -345,7 +361,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
-                                                cwd=workdir),
+                                                cwd=workdir, shell=bool(command)),
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)

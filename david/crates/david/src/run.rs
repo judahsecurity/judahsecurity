@@ -142,7 +142,7 @@ pub struct Run {
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
     pub decider: Option<crate::decide::Decider>,
-    /// Judah's probe sandbox, if configured: enables `run_command`.
+    /// Judah's probe sandbox, if configured: enables `run_command` and `run_browser`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
