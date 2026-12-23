@@ -546,7 +546,11 @@ async fn preflight(args: PreflightArgs) -> Result<()> {
     let mut hosts = args.scope;
     hosts.push(host);
     let scope = Arc::new(Scope::new(&hosts, &[] as &[String])?);
-    let s = connect(args.services, &args.out)?;
+    // Nothing is reported. Compose sets the address also where no key is needed,
+    // because runs from the page report through their own callback.
+    let mut services = args.services;
+    services.judah.judah_url = None;
+    let s = connect(services, &args.out)?;
     let limits = NoiseProfile::Balanced.limits();
     let net = net::Net::new(scope.clone(), args.allow_internal, limits, s.proxy.as_ref())?;
     let report = preflight::check(&preflight::Setting {

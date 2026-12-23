@@ -14,8 +14,8 @@ real, authorized target.
       `ollama:MODEL` (start Ollama with `OLLAMA_CONTEXT_LENGTH=65536` or more).
 - [ ] **Service.** `DAVID_SERVICE_URL`, `DAVID_SERVICE_TOKEN`, and
       `mkdir -p data/david-runs && sudo chown 10001 data/david-runs`.
-- [ ] **Sandbox.** `AGENT_PROBE_RUNNER_URL`, `AGENT_PROBE_RUNNER_TOKEN`,
-      `AGENT_SANDBOX_BROWSER=true`. Rebuild both images; older ones lack nuclei,
+- [ ] **Sandbox.** `AGENT_PROBE_RUNNER_TOKEN` in `.env`; Compose sets the address
+      and turns the browser on. Rebuild both images; older ones lack nuclei,
       httpx and the exact scope rules.
 - [ ] **Caido** (optional). `DAVID_PROXY_URL` and
       `AEGIS_ASSESSMENT_PROXY_API_URL`, see `ENV_EXAMPLE.md`.
@@ -34,7 +34,7 @@ docker compose --profile david build david backend frontend probe-runner probe-e
 docker compose --profile david up -d
 ```
 
-If the probe sandbox or Caido is behind a profile in your setup, add that profile.
+With Caido, add `--profile caido-assessment`.
 
 Check everything at once. It opens the target's first page and sends the target
 nothing else, apart from logins if accounts are given:
@@ -95,6 +95,8 @@ cost, confirmed findings, false positives, and known bugs missed. Only then does
 - A real model, OpenAI's and Ollama's own servers.
 - The probe-runner image with its real base, Chromium and nmap, and David's own
   image, built and running together with the whole Compose stack.
-- The /agent page in a browser: the write question, the retest button, the panels.
+- The /agent page together with the real backend and David. Starting a run, the
+  write question and the retest button were tried in a browser against a stand-in
+  backend; the panels were not.
 - Logins with CAPTCHA, passkeys, or codes by email or text message: not
   supported. Give a session for those accounts.
