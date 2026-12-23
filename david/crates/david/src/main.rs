@@ -24,6 +24,7 @@ mod pricing;
 mod prompts;
 mod prove;
 mod race;
+mod race_proof;
 mod reach;
 mod retest;
 mod run;

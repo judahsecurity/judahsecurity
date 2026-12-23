@@ -83,7 +83,7 @@ impl Lead {
 pub fn is_request(ex: &Exchange) -> bool {
     !matches!(
         ex.method.as_str(),
-        crate::browser::METHOD | crate::blind::METHOD
+        crate::browser::METHOD | crate::blind::METHOD | crate::race_proof::METHOD
     )
 }
 

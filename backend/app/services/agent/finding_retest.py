@@ -45,7 +45,8 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # How David records a page visit with its steps, and a blind comparison of
 # several requests. Not HTTP methods: sent as one, the target's refusal would
 # read as "fixed".
-DAVID_ONLY = {"BROWSER": "a visit in David's browser", "COMPARE": "a blind comparison by David"}
+DAVID_ONLY = {"BROWSER": "a visit in David's browser", "COMPARE": "a blind comparison by David",
+              "RACE": "a race test by David"}
 REFUSED_STATUSES = frozenset({401, 403, 404, 405})
 MAX_REPLAYS = 3
 MAX_RETESTS_KEPT = 20

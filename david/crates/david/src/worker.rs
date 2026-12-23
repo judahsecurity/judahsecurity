@@ -615,6 +615,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "race_test" => {
+            let i = input!(RaceTestInput);
+            let r = race_test(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "read_response" => {
             let i = input!(ReadResponseInput);
             let r = read_response(run, i);
@@ -1345,6 +1351,62 @@ async fn blind_test(run: &Arc<Run>, intent: NodeId, i: BlindTestInput) -> Result
             "The target evaluated the input. To record it, cite {} with the quote \"{quote}\" and \
              {control} as the control; the comparison is then made again.",
             c.entry.id
+        ));
+    }
+    Ok(s)
+}
+
+async fn race_test(run: &Arc<Run>, intent: NodeId, i: RaceTestInput) -> Result<String, String> {
+    let pairs = |h: Vec<HeaderInput>| h.into_iter().map(|h| (h.name, h.value)).collect();
+    let capture = i.setup.as_ref().and_then(|s| s.capture.clone());
+    let t = crate::race_proof::Template {
+        request: crate::race_proof::Request {
+            method: i.method.trim().to_ascii_uppercase(),
+            url: i.url,
+            headers: pairs(i.headers),
+            body: i.body,
+        },
+        copies: i.copies,
+        setup: i.setup.map(|s| crate::race_proof::Request {
+            method: s.method.trim().to_ascii_uppercase(),
+            url: s.url,
+            headers: pairs(s.headers),
+            body: s.body,
+        }),
+        capture,
+        readback: i.readback,
+    };
+    t.check()?;
+    let cx = run.reach();
+    let hosts = t.hosts(&cx)?;
+    let writes = !is_safe_method(&t.request.method)
+        || t.setup.as_ref().is_some_and(|s| !is_safe_method(&s.method));
+    if writes {
+        for host in &hosts {
+            acquire_mutation_lease(run, intent, host).await?;
+        }
+        let what = format!(
+            "worker n{intent}: race test, up to 7 trials of {} x {} {}",
+            t.copies, t.request.method, t.request.url
+        );
+        run.approver.approve(what).await?;
+    }
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let o = crate::race_proof::run(&cx, &run.ledger, Some(intent), &t, identity).await?;
+    {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        for host in &hosts {
+            g.touch_asset(host, Some(intent));
+        }
+    }
+    let mut s = format!("race {}:\n{}", o.entry.id, o.entry.response_body);
+    if o.holds {
+        s.push_str(&format!(
+            "To record it, cite {} with the quote \"{}\" and {} as the control; the trials are \
+             then run again.",
+            o.entry.id,
+            crate::race_proof::PROOFS[usize::from(t.readback.is_none())],
+            o.control
         ));
     }
     Ok(s)

@@ -120,7 +120,7 @@ parameter, whose response does not contain the quotes. When you record the findi
 requests and the control are sent again. It is confirmed only if the quotes come back and the \
 control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
-or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
+or keep testing. A result that can happen only once, such as a one-time coupon, \
 cannot be confirmed this way: record it anyway and explain it.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
@@ -154,7 +154,8 @@ account can read or change another's. "
         },
         race = if s.allows("race_requests") {
             "For a suspected race condition, use race_requests rather than sending requests one after \
-another: sequential requests cannot show a race. A race on a state-changing request follows the \
+another: sequential requests cannot show a race. race_test then proves it, if you can name or \
+create a new object for each trial; without that a race stays unverified. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.\n\n"
         } else {
             ""

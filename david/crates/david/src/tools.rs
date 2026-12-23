@@ -65,6 +65,43 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetupInput {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Field of the JSON answer whose value fills {made} in the request, such as "coupon_id".
+    #[serde(default)]
+    pub capture: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RaceTestInput {
+    /// The request that may count only once, such as redeeming a code. {canary} is a word that is
+    /// new for each trial; {made} is what the setup created.
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Copies in each trial, 2 to 10. More than the limit allows.
+    pub copies: usize,
+    /// A request sent before each trial to create the object that is used up. May contain {canary}.
+    #[serde(default)]
+    pub setup: Option<SetupInput>,
+    /// Where the effect can be counted afterwards. Give it whenever there is such a page: answers
+    /// that all say OK may have counted once.
+    #[serde(default)]
+    pub readback: Option<crate::race_proof::Readback>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct BlindTestInput {
     /// condition: the answer should depend on a condition. delay: the answer should take longer.
     pub kind: crate::blind::Kind,
@@ -226,6 +263,13 @@ pub fn worker_tools(sandbox: bool, browser: bool, identities: bool) -> Vec<BetaT
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<RaceTestInput>("race_test").description(
+            "Prove a race condition. David runs trials, each on a new object: the copies one by \
+             one, which shows the limit, then at once, and counts how often they took effect. \
+             Sends up to 7 trials of up to 10 copies, so use race_requests first to see whether \
+             it is worth it. Every trial leaves its objects behind. The result can be cited in a \
+             finding.",
         ),
         BetaTool::for_type::<BlindTestInput>("blind_test").description(
             "Test for a blind injection, where the response never shows the result. For kind \
