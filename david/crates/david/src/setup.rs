@@ -252,6 +252,7 @@ fn assemble(
         lease_released: tokio::sync::Notify::new(),
         signals: Default::default(),
         surface: Default::default(),
+        obstacles: Default::default(),
         gate_shown: Default::default(),
         get_cache: Mutex::new(Default::default()),
         net: Net::new(

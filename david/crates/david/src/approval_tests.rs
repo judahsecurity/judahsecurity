@@ -200,3 +200,43 @@ async fn a_run_sends_no_more_writes_than_it_may() {
         "{report}"
     );
 }
+
+#[tokio::test]
+async fn a_note_reaches_a_worker_that_is_already_running() {
+    let (target, _) = serve(|_| (200, "text/plain", "ok".into())).await;
+    let mock = MockHttpClient::new();
+    let (asked, noted) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let get = |id: &str, path: &str| {
+        let input = json!({ "method": "GET", "url": format!("{target}{path}") });
+        reply(tool_use(id, "http_request", input))
+    };
+    let second = Reply {
+        signal: Some(asked.clone()),
+        wait_for: Some(noted.clone()),
+        ..get("w2", "/b")
+    };
+    script(
+        &mock,
+        vec![
+            dispatch("127.0.0.1"),
+            reply(end_turn("p2", "ok")),
+            // Woken by the note, then by the worker's end.
+            reply(end_turn("p3", "seen")),
+            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![get("w1", "/a"), second, get("w3", "/c"), finish("w4")],
+    );
+    let run = make_run(Setup::new(real_timer_client(&mock)));
+    let going = tokio::spawn(crate::engine::execute(run.clone()));
+    asked.notified().await;
+    run.control.steer("Leave /c alone.");
+    noted.notify_one();
+    going.await.unwrap().unwrap();
+    let told = told(&mock);
+    assert!(!told[0].contains("NEW OPERATOR NOTE"), "{}", told[0]);
+    assert!(
+        told[1].contains("NEW OPERATOR NOTE") && told[1].contains("Leave /c alone."),
+        "{told:#?}"
+    );
+    assert!(!told[2].contains("NEW OPERATOR NOTE"), "told once");
+}

@@ -28,6 +28,7 @@ mod prove;
 mod race;
 mod race_proof;
 mod reach;
+mod recall;
 mod retest;
 mod run;
 mod sandbox;

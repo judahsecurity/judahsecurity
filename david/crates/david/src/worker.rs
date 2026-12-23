@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use anthropic::types::beta::messages::{
     BetaClearToolUses20250919Edit, BetaClearToolUses20250919EditKeep,
-    BetaClearToolUses20250919EditTrigger, BetaContextManagementConfig, BetaInputTokensClearAtLeast,
-    BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
+    BetaClearToolUses20250919EditTrigger, BetaContentBlockParam, BetaContextManagementConfig,
+    BetaInputTokensClearAtLeast, BetaMessageParam, BetaStopReason, BetaTextBlockParam,
+    BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
 use david_core::{
@@ -218,6 +219,7 @@ pub async fn run_intent(
         &format!("Worker n{intent} ({}) {verb}: {title}", specialist.name),
     );
 
+    let obstacles = run.obstacles_text();
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut brief = format!(
@@ -230,6 +232,7 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        brief.push_str(&obstacles);
         if resumed {
             let lines = recorded_since(&run, &g, intent, 0, 0, 0);
             brief.push_str(&format!(
@@ -272,6 +275,13 @@ pub async fn run_intent(
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
     let mut first_turn = 0u64;
+    // Earlier notes shaped the intent already.
+    let mut notes_seen = run
+        .control
+        .steering
+        .lock()
+        .expect("steering poisoned")
+        .len();
     if let Some(mut w) = saved {
         if !w.pending.is_empty() {
             let results = interrupted_results(&run, intent, &w);
@@ -352,6 +362,21 @@ pub async fn run_intent(
                 }
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
+                }
+                let mut results: Vec<BetaContentBlockParam> =
+                    results.into_iter().map(Into::into).collect();
+                let notes: Vec<String> = {
+                    let all = run.control.steering.lock().expect("steering poisoned");
+                    all.iter().skip(notes_seen).cloned().collect()
+                };
+                if !notes.is_empty() {
+                    notes_seen += notes.len();
+                    let text = format!(
+                        "NEW OPERATOR NOTE (from the person running this engagement; follow it \
+                         within your intent, the scope and the rules):\n- {}",
+                        notes.join("\n- ")
+                    );
+                    results.push(BetaTextBlockParam::new(text).into());
                 }
                 params = params.add_message(BetaMessageParam::user(results));
                 // The state first: the results name facts and findings in it.
@@ -620,6 +645,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let r = race_test(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "search_traffic" => {
+            let i = input!(crate::recall::SearchTrafficInput);
+            let found = crate::recall::search(&run.ledger, &i);
+            let found = run.boundary.wrap("recorded traffic", &found);
+            (found, true, Step::Continue)
         }
         "read_response" => {
             let i = input!(ReadResponseInput);
@@ -1022,7 +1053,19 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
         workspace: &workspace,
     };
-    let res = sandbox.run(&job).await?;
+    let res = sandbox.run(&job).await;
+    {
+        let mut o = run.obstacles.lock().expect("obstacles poisoned");
+        let down = res.as_ref().err();
+        o.set(
+            "sandbox",
+            down.map(|e| format!("run_command did not work: {e}")),
+        );
+        if let Ok(r) = &res {
+            o.missing_programs(r.exit_code, &r.stderr);
+        }
+    }
+    let res = res?;
 
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
@@ -1836,6 +1879,17 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
             .get(id)
             .is_some_and(|e| e.status.is_some() && e.host == host)
     };
+    let cited: Vec<_> = i
+        .request_ids
+        .iter()
+        .filter_map(|id| run.ledger.get(id))
+        .filter(|e| e.host == host)
+        .collect();
+    if !cited.is_empty()
+        && let Err(e) = crate::recall::tested(&target, &cited)
+    {
+        return (format!("not recorded: {e}"), false, Step::Continue);
+    }
     let mut g = run.graph.lock().expect("graph poisoned");
     match g.dead_ends.record(
         target,

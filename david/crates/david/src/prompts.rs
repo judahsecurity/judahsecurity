@@ -100,7 +100,8 @@ continue with read-only requests.
 
 {race}{sandbox}{browser}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
-graph_detail to look up what other workers learned. Older tool results in this conversation \
+graph_detail to look up what other workers learned, and search_traffic to see what was already \
+sent and answered. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
 
 A tool result may end with what David's own scan noticed in the traffic. Follow a lead that \
@@ -111,7 +112,8 @@ Record what you learn as you go:
 authentication scheme, a parameter that reflects input). Facts are what the planner builds the \
 next intents from, so make the title specific.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
-Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
+Cite requests to that endpoint that sent the parameter with at least two different values. Name \
+exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \

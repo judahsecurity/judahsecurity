@@ -283,6 +283,11 @@ pub fn worker_tools(sandbox: bool, browser: bool, identities: bool) -> Vec<BetaT
             "Read more of a recorded response: a byte range of the body, or every match of some \
              text with context. Use it instead of repeating a request to see the rest.",
         ),
+        BetaTool::for_type::<crate::recall::SearchTrafficInput>("search_traffic").description(
+            "Find recorded requests of the whole run, by any worker, by text in the request or \
+             response, host, URL, method or status. Use it before sending something, to see \
+             whether it was sent already, and to find where a value or an error came up.",
+        ),
         BetaTool::for_type::<SearchGraphInput>("search_graph").description(
             "Find intents, facts and findings by words, including history the overview collapsed.",
         ),

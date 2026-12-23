@@ -101,6 +101,8 @@ pub struct Run {
     pub signals: Mutex<crate::signals::Signals>,
     /// What the target offers and which of it was tried.
     pub surface: Mutex<crate::surface::Surface>,
+    /// Trouble with the surroundings that later workers are told about.
+    pub obstacles: Mutex<crate::recall::Obstacles>,
     /// The planner was told what is untested when it tried to conclude.
     pub gate_shown: std::sync::atomic::AtomicBool,
     pub net: Net,
@@ -181,6 +183,23 @@ impl Control {
 }
 
 impl Run {
+    /// Obstacles as a section of a prompt; empty if there are none.
+    pub fn obstacles_text(&self) -> String {
+        let all = self
+            .obstacles
+            .lock()
+            .expect("obstacles poisoned")
+            .list(&self.ledger);
+        if all.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\nOBSTACLES met in this run (do not run into them again; one quick check whether \
+             they are gone is fine):\n- {}\n",
+            all.join("\n- ")
+        )
+    }
+
     /// Leave for `count` state-changing requests: the operator's, and as long
     /// as the run stays under its limit.
     pub async fn approve(&self, count: usize, what: String) -> Result<(), String> {

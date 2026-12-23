@@ -22,6 +22,7 @@ use serde::Deserialize;
 const CORE_TOOLS: &[&str] = &[
     "http_request",
     "read_response",
+    "search_traffic",
     "dns_lookup",
     "search_graph",
     "graph_detail",

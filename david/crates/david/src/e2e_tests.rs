@@ -257,6 +257,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         signals: Default::default(),
         surface: Default::default(),
+        obstacles: Default::default(),
         gate_shown: Default::default(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
@@ -844,6 +845,11 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                 json!({ "method": "GET", "url": format!("{target_url}/item?id=1'") }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_fact",
                 json!({ "title": "id is stored and reused by /report", "detail": "seen in r1", "host": "127.0.0.1" }),
@@ -863,7 +869,7 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                 json!({
                     "claim": "id on /item is not injectable", "vuln_class": "sqli",
                     "host": "127.0.0.1", "endpoint": "/item", "parameter": "id",
-                    "request_ids": ["r1"], "reason": "quote returns the normal page"
+                    "request_ids": ["r1", "r2"], "reason": "quote returns the normal page"
                 }),
             )),
             reply(tool_use(
@@ -885,12 +891,12 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
 
     let worker_reqs = requests_of(&mock, "You are a worker");
     assert!(
-        worker_reqs[3]
+        worker_reqs[4]
             .to_string()
             .contains("a claim that broad cannot close anything")
     );
     assert!(
-        worker_reqs[4]
+        worker_reqs[5]
             .to_string()
             .contains("recorded dead end d1 (sqli|127.0.0.1|/item|id)")
     );

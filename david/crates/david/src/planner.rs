@@ -23,6 +23,7 @@ pub struct RoundResult {
 
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     let open = run.untested(); // takes the graph's lock
+    let obstacles = run.obstacles_text();
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -51,6 +52,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        s.push_str(&obstacles);
         let leads = {
             let mut signals = run.signals.lock().expect("signals poisoned");
             signals.refresh(&run.ledger);
