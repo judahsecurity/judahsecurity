@@ -451,8 +451,23 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 ```
 
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
-`DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
+`DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4), and
+`DAVID_FALLBACK_MODELS`, such as `openai:MODEL,ollama:MODEL`: models that take over
+while Claude does not answer (`OPENAI_API_KEY`, `OLLAMA_BASE_URL`).
+Before the first real run, go through `david/docs/LIVE_RUN.md`.
 `AGENT_SANDBOX_BROWSER` also turns David's browser on or off.
+
+To see and replay David's requests in Caido, set up the `caido-assessment`
+service first (`docs/PROWL_CAIDO_CAPTURE.md`), then add:
+
+```bash
+DAVID_PROXY_URL=http://caido-assessment:8082
+AEGIS_ASSESSMENT_PROXY_API_URL=http://caido-assessment:8080
+```
+
+Caido then holds the traffic of all organizations' David runs, sessions of
+test accounts included, so limit its UI to people who may see that. Race tests,
+the browser, logins and sandbox tools do not go through it.
 See `david/README.md`.
 
 ---

@@ -914,7 +914,9 @@ def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
     assert (runner.resource.RLIMIT_NPROC, (400, 400)) in seen
     seen.clear()
     runner._limits()
-    assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
+    assert (runner.resource.RLIMIT_DATA, (768 * 1024 * 1024,) * 2) in seen
+    # Go tools (ffuf, nuclei, httpx) do not start under an address space limit.
+    assert runner.resource.RLIMIT_AS not in {kind for kind, _ in seen}
 
 
 def test_proxy_challenges_for_credentials(monkeypatch):

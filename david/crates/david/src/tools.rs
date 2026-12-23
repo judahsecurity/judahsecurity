@@ -65,6 +65,43 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetupInput {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Field of the JSON answer whose value fills {made} in the request, such as "coupon_id".
+    #[serde(default)]
+    pub capture: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RaceTestInput {
+    /// The request that may count only once, such as redeeming a code. {canary} is a word that is
+    /// new for each trial; {made} is what the setup created.
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Copies in each trial, 2 to 10. More than the limit allows.
+    pub copies: usize,
+    /// A request sent before each trial to create the object that is used up. May contain {canary}.
+    #[serde(default)]
+    pub setup: Option<SetupInput>,
+    /// Where the effect can be counted afterwards. Give it whenever there is such a page: answers
+    /// that all say OK may have counted once.
+    #[serde(default)]
+    pub readback: Option<crate::race_proof::Readback>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct BlindTestInput {
     /// condition: the answer should depend on a condition. delay: the answer should take longer.
     pub kind: crate::blind::Kind,
@@ -84,7 +121,8 @@ pub struct BlindTestInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
-    /// Tools: curl, wget, jq, sqlmap, ffuf, python3, nmap (TCP connect scans via
+    /// Tools: curl, wget, jq, sqlmap, ffuf (with -x $PROBE_PROXY), nuclei (pick
+    /// templates with -id or -tags), httpx, python3, nmap (TCP connect scans via
     /// `proxychains4 nmap -sT -Pn`), nc. Files persist between your commands.
     pub command: String,
     /// Seconds before the command is killed, 3 to 120. Default 60.
@@ -226,6 +264,13 @@ pub fn worker_tools(sandbox: bool, browser: bool, identities: bool) -> Vec<BetaT
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
         ),
+        BetaTool::for_type::<RaceTestInput>("race_test").description(
+            "Prove a race condition. David runs trials, each on a new object: the copies one by \
+             one, which shows the limit, then at once, and counts how often they took effect. \
+             Sends up to 7 trials of up to 10 copies, so use race_requests first to see whether \
+             it is worth it. Every trial leaves its objects behind. The result can be cited in a \
+             finding.",
+        ),
         BetaTool::for_type::<BlindTestInput>("blind_test").description(
             "Test for a blind injection, where the response never shows the result. For kind \
              condition, write the input so that it holds when {a} is greater than {b}, such as \
@@ -237,6 +282,11 @@ pub fn worker_tools(sandbox: bool, browser: bool, identities: bool) -> Vec<BetaT
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
              text with context. Use it instead of repeating a request to see the rest.",
+        ),
+        BetaTool::for_type::<crate::recall::SearchTrafficInput>("search_traffic").description(
+            "Find recorded requests of the whole run, by any worker, by text in the request or \
+             response, host, URL, method or status. Use it before sending something, to see \
+             whether it was sent already, and to find where a value or an error came up.",
         ),
         BetaTool::for_type::<SearchGraphInput>("search_graph").description(
             "Find intents, facts and findings by words, including history the overview collapsed.",
@@ -337,6 +387,9 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Why the listed untested surface is left as it is. Needed when some is left.
+    #[serde(default)]
+    pub untested_reason: Option<String>,
 }
 
 pub fn planner_tools() -> Vec<BetaTool> {
@@ -352,7 +405,9 @@ pub fn planner_tools() -> Vec<BetaTool> {
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
-        BetaTool::for_type::<ProveGoalInput>("prove_goal")
-            .description("End the engagement with a final summary."),
+        BetaTool::for_type::<ProveGoalInput>("prove_goal").description(
+            "End the engagement with a final summary. Refused once, with a list, while the target \
+             offers input that nobody has tried and there is budget to try it.",
+        ),
     ]
 }

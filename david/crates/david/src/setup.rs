@@ -12,6 +12,7 @@ use david_core::{
 };
 use david_judah::JudahClient;
 
+use crate::approval::Approver;
 use crate::checkpoint::{Checkpoint, Saved};
 use crate::decide::Decider;
 use crate::events::Events;
@@ -19,7 +20,7 @@ use crate::governor::NoiseProfile;
 use crate::identities::Identities;
 use crate::llm::Llm;
 use crate::net::Net;
-use crate::run::{Approver, Control, Run, RunConfig, WritePolicy};
+use crate::run::{Control, Run, RunConfig, WritePolicy};
 
 /// Saved with the run, so a resumed run keeps the scope, write policy and
 /// budget it was authorized with. Secrets do not belong here.
@@ -32,6 +33,8 @@ pub struct RunParams {
     pub authorized_by: String,
     pub goal: Option<String>,
     pub writes: WritePolicy,
+    #[serde(default = "default_max_writes")]
+    pub max_writes: usize,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
     pub max_workers: usize,
@@ -46,9 +49,18 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Given at each start and resume, like the sandbox.
+    #[serde(skip)]
+    pub proxy: Option<crate::net::TrafficProxy>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
+}
+
+pub const MAX_WRITES: usize = 500;
+
+fn default_max_writes() -> usize {
+    MAX_WRITES
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -95,6 +107,7 @@ pub fn resume_run(
     saved: Saved,
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    proxy: Option<crate::net::TrafficProxy>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -107,6 +120,7 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
+    p.proxy = proxy;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.names());
@@ -212,6 +226,13 @@ fn assemble(
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
+    let approvals = checkpoint
+        .progress
+        .lock()
+        .expect("progress poisoned")
+        .approvals
+        .clone();
+    let approver = Approver::new(p.writes, events.clone(), approvals);
     let control = Control::with_events(events);
     *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
@@ -230,16 +251,25 @@ fn assemble(
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         signals: Default::default(),
+        surface: Default::default(),
+        obstacles: Default::default(),
+        gate_shown: Default::default(),
         get_cache: Mutex::new(Default::default()),
-        net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
+        net: Net::new(
+            scope.clone(),
+            p.allow_internal,
+            p.noise.limits(),
+            p.proxy.as_ref(),
+        )?,
         llm,
         decider,
         sandbox: p.sandbox,
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,
-        approver: Approver::new(p.writes),
+        approver,
         cfg: RunConfig {
+            max_writes: p.max_writes,
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,

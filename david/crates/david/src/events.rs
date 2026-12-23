@@ -2,9 +2,10 @@
 //! findings, cost, and a final "done".
 //!
 //! Events use the shapes Judah's /agent page already renders (`thinking`,
-//! `tool_start`, `tool_complete`, `cost`, `steered`), plus two the backend
-//! consumes itself: `findings` (ingested under the session's organization)
-//! and `done` (the run's answer).
+//! `tool_start`, `tool_complete`, `cost`, `steered`), plus three the
+//! backend consumes itself: `findings` (ingested under the session's
+//! organization), `graph` (for the page's panels, see `panels`) and `done` (the
+//! run's answer).
 //!
 //! In service mode a background task batches events and posts them to the
 //! backend's callback endpoint with the run's own token. If the backend
@@ -29,7 +30,7 @@ const SUMMARY_MAX: usize = 300;
 const BATCH_MAX: usize = 50;
 const BATCH_WAIT: Duration = Duration::from_millis(250);
 
-fn clip(s: &str, max: usize) -> String {
+pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
@@ -95,7 +96,8 @@ impl Events {
         }));
     }
 
-    pub fn tool_start(&self, who: &str, tool: &str, args: &Value) {
+    /// `call` ties a start to its end; `host` is what the call is about.
+    pub fn tool_start(&self, who: &str, call: &str, tool: &str, args: &Value, host: &str) {
         let mut args_txt = args.to_string();
         args_txt = clip(&args_txt, TEXT_MAX);
         self.emit(json!({
@@ -103,17 +105,30 @@ impl Events {
             "tool_name": tool,
             "tool_args": args_txt,
             "worker": who,
+            "call_id": call,
+            "host": host,
             "iteration": self.seq.load(Ordering::Relaxed),
         }));
     }
 
-    pub fn tool_complete(&self, who: &str, tool: &str, ok: bool, output: &str) {
+    /// `requests` are the ids of what the call sent.
+    pub fn tool_complete(
+        &self,
+        who: &str,
+        call: &str,
+        tool: &str,
+        ok: bool,
+        output: &str,
+        requests: &[String],
+    ) {
         self.emit(json!({
             "type": "tool_complete",
             "tool_name": tool,
             "success": ok,
             "output_summary": clip(output, SUMMARY_MAX),
             "worker": who,
+            "call_id": call,
+            "requests": requests,
             "iteration": self.seq.load(Ordering::Relaxed),
         }));
     }

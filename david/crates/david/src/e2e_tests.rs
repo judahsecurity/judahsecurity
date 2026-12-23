@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 
 use crate::llm::{Llm, Profile, effort_from_str};
 use crate::net::Net;
-use crate::run::{Approver, Run, RunConfig, WritePolicy};
+use crate::run::{Run, RunConfig, WritePolicy};
 
 /// Serves HTTP/1.1 on 127.0.0.1. Every request body is saved; every reply is `reply(path)`.
 async fn serve(
@@ -129,6 +129,12 @@ fn reply(body: Value) -> Reply {
     }
 }
 
+/// A second `prove_goal`, for a run that ends with something listed untested.
+fn conclude_untested(summary: &str) -> Reply {
+    let input = json!({ "summary": summary, "untested_reason": "not part of this test" });
+    reply(tool_use("end", "prove_goal", input))
+}
+
 /// Queues the scripts on the mock. The planner and workers run at the same
 /// time, so each request takes the next reply of its own role, whichever role
 /// asks first.
@@ -201,6 +207,9 @@ struct Setup {
     sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
+    max_writes: usize,
+    /// Replaces all profiles.
+    llm: Option<Llm>,
     decider: bool,
     writes: WritePolicy,
     judah_url: Option<String>,
@@ -215,6 +224,8 @@ impl Setup {
             identities: Vec::new(),
             sandbox: None,
             more_clients: Vec::new(),
+            llm: None,
+            max_writes: 100,
             decider: false,
             writes: WritePolicy::Deny,
             judah_url: None,
@@ -245,18 +256,21 @@ fn make_run(s: Setup) -> Arc<Run> {
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
         signals: Default::default(),
+        surface: Default::default(),
+        obstacles: Default::default(),
+        gate_shown: Default::default(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
-        net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
-        llm: {
+        net: Net::new(scope.clone(), true, crate::governor::tests_limits(), None).unwrap(),
+        llm: s.llm.unwrap_or_else(|| {
             let mut profiles = vec![Profile::new("a", s.client, None)];
             for (k, c) in s.more_clients.into_iter().enumerate() {
                 profiles.push(Profile::new(format!("p{}", k + 2), c, None));
             }
             Llm::new("claude-opus-5-5", profiles).unwrap()
-        },
+        }),
         decider: s
             .decider
             .then(|| crate::decide::Decider::new("claude-haiku-5-5")),
@@ -267,10 +281,11 @@ fn make_run(s: Setup) -> Arc<Run> {
             sink: None,
         })
         .unwrap(),
-        approver: Approver::new(s.writes),
+        approver: crate::approval::Approver::new(s.writes, crate::events::Events::none(), vec![]),
         checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
+            max_writes: s.max_writes,
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -373,6 +388,8 @@ async fn planner_worker_evidence_and_report() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: Some(judah_url),
@@ -507,6 +524,8 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -553,6 +572,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
                 wait_for: Some(worker_started.clone()),
             },
             reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            conclude_untested("done"),
         ],
         vec![Reply {
             body: tool_use(
@@ -575,6 +595,8 @@ async fn worker_starts_while_planner_round_is_still_running() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -617,6 +639,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
                 signal: None,
                 wait_for: Some(worker_started.clone()),
             },
+            conclude_untested("enough"),
         ],
         vec![Reply {
             body: tool_use(
@@ -638,6 +661,8 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -820,6 +845,11 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                 json!({ "method": "GET", "url": format!("{target_url}/item?id=1'") }),
             )),
             reply(tool_use(
+                "w1b",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1") }),
+            )),
+            reply(tool_use(
                 "w2",
                 "record_fact",
                 json!({ "title": "id is stored and reused by /report", "detail": "seen in r1", "host": "127.0.0.1" }),
@@ -833,13 +863,23 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                     "host": "127.0.0.1", "endpoint": "", "request_ids": ["r1"], "reason": "x"
                 }),
             )),
+            // One value of the parameter is not a test of it. Refused.
+            reply(tool_use(
+                "w3b",
+                "record_dead_end",
+                json!({
+                    "claim": "id on /item is not injectable", "vuln_class": "sqli",
+                    "host": "127.0.0.1", "endpoint": "/item", "parameter": "id",
+                    "request_ids": ["r1"], "reason": "x"
+                }),
+            )),
             reply(tool_use(
                 "w4",
                 "record_dead_end",
                 json!({
                     "claim": "id on /item is not injectable", "vuln_class": "sqli",
                     "host": "127.0.0.1", "endpoint": "/item", "parameter": "id",
-                    "request_ids": ["r1"], "reason": "quote returns the normal page"
+                    "request_ids": ["r1", "r2"], "reason": "quote returns the normal page"
                 }),
             )),
             reply(tool_use(
@@ -861,12 +901,13 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
 
     let worker_reqs = requests_of(&mock, "You are a worker");
     assert!(
-        worker_reqs[3]
+        worker_reqs[4]
             .to_string()
             .contains("a claim that broad cannot close anything")
     );
+    assert!(worker_reqs[5].to_string().contains("not recorded: "));
     assert!(
-        worker_reqs[4]
+        worker_reqs[6]
             .to_string()
             .contains("recorded dead end d1 (sqli|127.0.0.1|/item|id)")
     );
@@ -1177,7 +1218,7 @@ async fn throttled_host_is_backed_off() {
     })
     .await;
     let scope = Arc::new(Scope::new(["127.0.0.1"], [""; 0]).unwrap());
-    let net = Net::new(scope, true, crate::governor::tests_limits()).unwrap();
+    let net = Net::new(scope, true, crate::governor::tests_limits(), None).unwrap();
     let call = |p: &str| crate::net::HttpCall {
         method: "GET".into(),
         url: format!("{url}{p}"),
@@ -1442,6 +1483,108 @@ async fn overloaded_profile_fails_over() {
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("Paused at the end: a."), "{report}");
     let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// Claude is overloaded in the middle of a run; a server with OpenAI's
+/// interface takes over the same conversation.
+#[tokio::test]
+async fn another_provider_goes_on_with_the_run() {
+    use axum::{Json, extract::State, routing::post};
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+    let seen: Seen = Default::default();
+    let app = axum::Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(async |State(s): State<Seen>, h: axum::http::HeaderMap, Json(v): Json<Value>| {
+                let key = h.get("authorization").map(|v| v.to_str().unwrap().to_string());
+                let planner = v["messages"][0]["content"].as_str().unwrap();
+                let planner = planner.contains("You are the planner");
+                // Only the planner's first turn here ends without a tool.
+                let system = v["messages"][0].clone();
+                let mut all = s.lock().unwrap();
+                let first = !all.iter().any(|(_, o)| o["messages"][0] == system);
+                all.push((key.unwrap_or_default(), v));
+                let call = |name: &str, args: Value| {
+                    json!({ "id": "c", "model": "local", "choices": [{ "finish_reason": "tool_calls",
+                        "message": { "content": "", "tool_calls": [{ "id": "call_1", "type": "function",
+                            "function": { "name": name, "arguments": args.to_string() } }] } }],
+                        "usage": { "prompt_tokens": 10, "completion_tokens": 5 } })
+                };
+                let done = json!({ "summary": "ok", "status": "done", "untested_reason": "test" });
+                Json(match (planner, first) {
+                    (false, _) => call("finish_intent", done),
+                    (true, true) => {
+                        json!({ "id": "c", "choices": [{ "finish_reason": "stop",
+                                "message": { "content": "waiting" } }] })
+                    }
+                    (true, _) => call("prove_goal", done),
+                })
+            }),
+        )
+        .with_state(seen.clone());
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let claude = MockHttpClient::new();
+    claude.push_json(
+        200,
+        tool_use(
+            "p1",
+            "dispatch_intent",
+            json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
+        ),
+    );
+    // The worker or the planner's next turn comes first.
+    for _ in 0..3 {
+        claude.push_json(
+            529,
+            json!({ "type": "error", "error": { "type": "overloaded_error", "message": "busy" } }),
+        );
+    }
+    let local = crate::openai::OpenAi::new(&base, Some("k".into()), "local", false, false);
+    let local = Client::builder()
+        .api_key("unused")
+        .http_client(local)
+        .build()
+        .unwrap();
+    let mut setup = Setup::new(claude.client());
+    setup.llm = Some(
+        Llm::new(
+            "claude-opus-5-5",
+            vec![
+                Profile::new("claude", no_retry_client(&claude), None),
+                Profile::new("local", local, Some("local".into())),
+            ],
+        )
+        .unwrap(),
+    );
+    let run = make_run(setup);
+    let done = crate::engine::execute(run.clone());
+    tokio::time::timeout(Duration::from_secs(20), done)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    let planner = |v: &Value| {
+        v["messages"][0]["content"]
+            .to_string()
+            .contains("You are the planner")
+    };
+    let (key, first) = seen.iter().find(|(_, v)| planner(v)).unwrap();
+    assert_eq!(key, "Bearer k");
+    assert_eq!(first["model"], "local");
+    let m = first["messages"].as_array().unwrap();
+    let call = m.iter().find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(call["tool_calls"][0]["function"]["name"], "dispatch_intent");
+    assert_eq!(m.last().unwrap()["role"], "tool", "{m:?}");
+    assert!(first["tools"].as_array().unwrap().len() > 3);
+    assert_eq!(
+        run.llm.costs.lock().unwrap().by_model["local"].input,
+        10 * 3
+    );
+    assert_eq!(run.llm.costs.lock().unwrap().total_usd(), None);
 }
 
 /// Two healthy profiles: successive workers go to different profiles.
@@ -1788,6 +1931,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        proxy: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1855,6 +1999,7 @@ async fn service_run_streams_events_to_the_backend() {
                 "prove_goal",
                 json!({ "summary": "One confirmed SQL injection." }),
             )),
+            conclude_untested("One confirmed SQL injection."),
         ],
         vec![
             reply(tool_use(
@@ -1933,6 +2078,17 @@ async fn service_run_streams_events_to_the_backend() {
         .find(|e| e["type"] == "tool_complete" && e["tool_name"] == "http_request")
         .unwrap();
     assert_eq!(get_done["success"], false);
+    // A start and its end share an id, and the panels get the whole picture.
+    let start = events
+        .iter()
+        .find(|e| e["type"] == "tool_start" && e["call_id"] == get_done["call_id"])
+        .unwrap();
+    assert_eq!(start["host"], "127.0.0.1");
+    assert_eq!(get_done["requests"], json!([]), "nothing was sent");
+    let graph = events.iter().rfind(|e| e["type"] == "graph").unwrap();
+    assert_eq!(graph["concluded"], true);
+    assert_eq!(graph["intents"][0]["status"], "done");
+    assert_eq!(graph["intents"][0]["host"], "127.0.0.1");
     assert!(
         get_done["output_summary"]
             .as_str()
@@ -2120,6 +2276,7 @@ async fn service_steer_reaches_the_planner() {
                 signal: Some(release.clone()),
                 wait_for: None,
             },
+            conclude_untested("steered and done"),
         ],
         vec![Reply {
             body: tool_use(
@@ -2233,7 +2390,7 @@ async fn service_refuses_bad_requests() {
             .send()
     };
     let mut b = start_body("ok-id", "app.example.com");
-    b["writes"] = json!("ask");
+    b["writes"] = json!("maybe");
     assert_eq!(post(b).await.unwrap().status(), 400);
     let mut b = start_body("ok-id", "app.example.com");
     b["scope"] = json!(["other.example.com"]);
@@ -2879,3 +3036,6 @@ mod specialist;
 
 #[path = "detection_tests.rs"]
 mod detection;
+
+#[path = "approval_tests.rs"]
+mod approval;

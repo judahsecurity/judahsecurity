@@ -116,6 +116,9 @@ pub fn changes_state(ex: &Exchange) -> bool {
     if ex.method == crate::blind::METHOD {
         return crate::blind::changes_state(ex);
     }
+    if ex.method == crate::race_proof::METHOD {
+        return crate::race_proof::changes_state(ex);
+    }
     match recipe(ex) {
         Some(r) => r.writes,
         None => !is_safe_method(&ex.method),

@@ -8,7 +8,7 @@ use david_core::{Exchange, NodeId, Receipt, Replayable, TrafficLedger, dedup};
 
 use crate::identities::{Identities, Identity, scrub};
 use crate::reach::{Bare, RENEWED, Reach};
-use crate::{blind, browser};
+use crate::{blind, browser, race_proof};
 
 /// Notes on an exchange who sent it, takes over cookies the response set, and
 /// removes the session from what is recorded.
@@ -48,17 +48,19 @@ pub fn plan(
 ) -> Result<Plan, String> {
     let access = dedup::is_access_control(vuln_type);
     let plan = Plan::new(ledger, request_ids, quotes, control, access)?;
-    // A comparison can also say that nothing was found.
-    if let Some(p) = plan.proofs.iter().find(|p| {
-        p.original.method == blind::METHOD
-            && !p.quotes.iter().any(|q| blind::PROOFS.contains(&q.trim()))
-    }) {
-        return Err(format!(
-            "comparison {} proves something only with the quote \"{}\" or \"{}\"",
-            p.original.id,
-            blind::PROOFS[0],
-            blind::PROOFS[1]
-        ));
+    // A comparison or a race can also say that nothing was found.
+    for p in &plan.proofs {
+        let (what, says) = match p.original.method.as_str() {
+            blind::METHOD => ("comparison", blind::PROOFS),
+            race_proof::METHOD => ("race", race_proof::PROOFS),
+            _ => continue,
+        };
+        if !p.quotes.iter().any(|q| says.contains(&q.trim())) {
+            return Err(format!(
+                "{what} {} proves something only with the quote \"{}\" or \"{}\"",
+                p.original.id, says[0], says[1]
+            ));
+        }
     }
     // Text on a page may only be displayed; a dialog shows that script ran.
     if dedup::normalize_class(vuln_type).as_deref() == Some("xss")
@@ -98,6 +100,9 @@ async fn repeat(
     }
     if original.method == blind::METHOD {
         return blind::repeat(cx, ledger, intent, original, identity).await;
+    }
+    if original.method == race_proof::METHOD {
+        return race_proof::repeat(cx, ledger, intent, original, identity).await;
     }
     let bare = Bare {
         method: original.method.clone(),

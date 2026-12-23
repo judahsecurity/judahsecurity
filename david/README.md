@@ -48,8 +48,8 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `blind_test`, `read_response`, `dns_lookup`,
-  `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`,
+  `http_request`, `race_requests`, `race_test`, `blind_test`, `read_response`,
+  `search_traffic`, `dns_lookup`, `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`,
   `record_finding` and `finish_intent`, and runs until it finishes or hits its turn or token cap.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
@@ -81,9 +81,8 @@ verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
-Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header. They are
-reported as unverified with the reason, so a person can judge them.
+Some real vulnerabilities cannot be confirmed this way: a one-time coupon, a
+missing header. They are reported as unverified with the reason, so a person can judge them.
 
 ### Blind bugs
 
@@ -101,6 +100,38 @@ entry of its own, with the method `COMPARE`. A finding that cites it is
 confirmed by making the whole comparison again with new numbers, and a retest
 does the same. A test with any method other than GET, HEAD or OPTIONS needs
 write permission, like any write.
+
+### Race bugs
+
+`race_test` proves a race. What a race leaves behind can be shown only once on
+one object, so every trial works on a new one: `{canary}` is a word David makes
+up for each trial, or a `setup` request creates the object and its id fills
+`{made}`. A trial sends 2 to 10 copies and counts how often they took effect, on
+a page that lists the result (`readback`) or, without one, by how many copies
+got the answer the first one gets.
+
+One trial sends the copies one after another and shows the limit. Up to five
+send them at once; two must go over that limit, and one after another must
+still give the same at the end. The entry (method `RACE`) is cited like any
+request, and made anew when the finding is checked or retested. The objects
+stay on the target.
+
+### What was not tested
+
+David builds a map of the target from its own traffic: links, forms, scripts,
+`robots.txt`, sitemaps and API descriptions (`surface.rs`). A page counts as
+tried once it was requested, a parameter once it was sent with two different
+values. The planner sees what is open. If it wants to conclude while something
+is, it is refused once with the list; after that it has to give a reason, which
+the report prints with the list.
+
+### What later workers are told
+
+- Programs the sandbox lacks, a sandbox that is down, and hosts that stopped
+  answering, until that changes.
+- Dead ends. One is recorded only if the cited requests went to that endpoint
+  and sent the parameter with at least two different values.
+- `search_traffic` finds any recorded request of the run, by any worker.
 
 ### Leads from recorded traffic
 
@@ -128,7 +159,7 @@ proves it, and only the tools that serve it.
 | `client-side` | XSS, open redirect, CSRF, CORS, prototype pollution | browser |
 | `access-control` | IDOR, privilege escalation, GraphQL | account comparison, browser |
 | `authentication` | login, tokens, reset and sign-up | account comparison, browser, commands |
-| `business-logic` | races, limits, prices, workflow steps | races, account comparison, browser |
+| `business-logic` | races, limits, prices, workflow steps | races and race tests, account comparison, browser |
 | `exposure` (reads only) | exposed files, misconfiguration, old versions | browser, commands |
 | `http-protocol` | cache poisoning, smuggling, as leads | commands |
 | `general` | anything else | all |
@@ -149,7 +180,7 @@ proves it, and only the tools that serve it.
 | Scope | Exact hosts, IPs and `*.domain` rules, plus `--exclude`. Anything else is refused before any packet is sent. |
 | Redirects | Never followed automatically. The model sees `Location`, and following it is a new request that is checked again. |
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
-| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
+| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks for each other request: on the terminal, or on the /agent page. No answer within 15 minutes is a no. `allow` allows every method. A run sends at most `--max-writes` (default 500) such requests. The report lists all of them and who allowed or declined what. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
 | Race tests | `race_requests` sends 2 to 20 copies that arrive together. Where an https server speaks HTTP/2, all copies share one connection and their last frames leave in one write; otherwise each has its own HTTP/1.1 connection and the last bytes are released together. The result says which was used. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
@@ -163,6 +194,13 @@ proves it, and only the tools that serve it.
 ```bash
 cd david
 cargo build --release
+```
+
+Check the setup first. This asks every model for one tool call, tries the
+sandbox, logs the test accounts in and opens the target's first page:
+
+```bash
+ANTHROPIC_API_KEY=... ./target/release/david preflight --target app.example.com
 ```
 
 A dry run writes everything locally and reports nothing to Judah:
@@ -252,8 +290,9 @@ not, to see whether they were fixed. It uses no model:
   person accepted or marked as a false positive.
 
 Judah's **Validate** button replays a confirmed David finding too, if its proof
-needs no account and only reads. Findings proved with a login need
-`david retest`.
+needs no account and only reads. **Retest David findings** on the /agent page does
+the rest: it runs this check on a saved run's findings, with the accounts from
+the **Test accounts** box.
 
 ## Sandboxed tools
 
@@ -369,8 +408,8 @@ read or change what belongs to another.
 
 `david serve` runs David as a service that Judah's backend starts runs on.
 Pick **David** in the agent menu on `/agent`, enter the target host, and
-optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
-sent).
+choose what happens to **Writes** (requests other than GET, HEAD and OPTIONS):
+refuse them, ask you each time, or allow them.
 
 - The backend owns the user, organization and session. It starts a run with
   the page's session id, the target and its scope (the target host plus any
@@ -382,10 +421,11 @@ sent).
   session's organization through the same ingestion path as other agents;
   the final answer is saved to the conversation.
 - **Stop** and **Steer** on the page reach the run. A steer is shown to the
-  planner as an operator note and wakes it at once.
+  planner as an operator note and wakes it at once. Workers that are running get
+  it with their next tool result.
 - The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
   never taken from a request. Requests to private or internal addresses are
-  always refused in service mode, and `ask` is not a write policy there.
+  always refused in service mode.
 - If David restarts, the backend notices within about 15 seconds and resumes
   the run, up to three times.
 - If the backend stops accepting a run's events (it restarted, or the
@@ -394,7 +434,8 @@ sent).
 
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
 $DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/resume`,
-`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
+`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`,
+`POST /v1/runs/{id}/approve`, `POST /v1/runs/{id}/retest`, `GET /v1/runs/{id}`, `GET /healthz`.
 
 Turning it on is described in `ENV_EXAMPLE.md` ("David (Rust agent) on the
 /agent page").
@@ -419,9 +460,28 @@ stored `ant auth login`. To spread load and survive outages, pass
 
 Keys are named by environment variable, never written in the file. Workers
 are assigned to healthy profiles in turn; the planner uses the first healthy
-one. A rate limit, overload, server error, timeout, connection failure or
-exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
+one. A rate limit, overload, server error, timeout, connection failure,
+exhausted credit, or a key or model the server refuses pauses that profile (1, then 5, then 30 minutes) and the same
 turn is retried on the next one.
+
+**Other providers.** When Claude does not answer at all, a run can go on with
+another model, in the middle of a conversation. The short way is
+`--fallback-models openai:MODEL,ollama:MODEL` (`DAVID_FALLBACK_MODELS`), with the
+key in `OPENAI_API_KEY` and Ollama at `OLLAMA_BASE_URL`. In the profiles file:
+
+```json
+{"name": "local", "provider": "ollama", "model": "qwen2.5:14b", "fallback": true}
+{"name": "gw", "provider": "openai_compatible", "base_url": "https://...", "model": "...", "api_key_env": "GW_KEY"}
+```
+
+`provider` is `anthropic` (default), `openai`, `ollama` or `openai_compatible`. A
+profile with `"fallback": true` answers only while all others are paused;
+without it the profile takes its share of the workers. `"reasoning": true`
+sends the effort level to models that accept `reasoning_effort`. Thinking,
+prompt caching and refusal fallbacks exist only with Claude. Token cost of
+other providers is counted, but has no dollar figure. Start Ollama with
+`OLLAMA_CONTEXT_LENGTH=65536` or more: its default context is too short for a
+worker and it cuts a long conversation without saying so.
 
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
@@ -449,11 +509,9 @@ the payload Judah receives.
 ## Not built yet
 
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
-platform features. In short:
-
-- Retests of findings proved with a login from the page (today: `david retest`).
-- David runs in the /agent page's ledger, attack-graph and replay panels.
-- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
+platform features. Known gaps: logins with CAPTCHA, passkeys, or codes by email or
+text message. No run with a real model has been scored yet;
+`docs/LIVE_RUN.md` says how to do the first one.
 
 ## Provenance
 

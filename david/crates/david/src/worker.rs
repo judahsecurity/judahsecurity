@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use anthropic::types::beta::messages::{
     BetaClearToolUses20250919Edit, BetaClearToolUses20250919EditKeep,
-    BetaClearToolUses20250919EditTrigger, BetaContextManagementConfig, BetaInputTokensClearAtLeast,
-    BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
+    BetaClearToolUses20250919EditTrigger, BetaContentBlockParam, BetaContextManagementConfig,
+    BetaInputTokensClearAtLeast, BetaMessageParam, BetaStopReason, BetaTextBlockParam,
+    BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
 use david_core::{
@@ -218,6 +219,7 @@ pub async fn run_intent(
         &format!("Worker n{intent} ({}) {verb}: {title}", specialist.name),
     );
 
+    let obstacles = run.obstacles_text();
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut brief = format!(
@@ -230,6 +232,7 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        brief.push_str(&obstacles);
         if resumed {
             let lines = recorded_since(&run, &g, intent, 0, 0, 0);
             brief.push_str(&format!(
@@ -272,6 +275,13 @@ pub async fn run_intent(
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
     let mut first_turn = 0u64;
+    // Earlier notes shaped the intent already.
+    let mut notes_seen = run
+        .control
+        .steering
+        .lock()
+        .expect("steering poisoned")
+        .len();
     if let Some(mut w) = saved {
         if !w.pending.is_empty() {
             let results = interrupted_results(&run, intent, &w);
@@ -352,6 +362,21 @@ pub async fn run_intent(
                 }
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
+                }
+                let mut results: Vec<BetaContentBlockParam> =
+                    results.into_iter().map(Into::into).collect();
+                let notes: Vec<String> = {
+                    let all = run.control.steering.lock().expect("steering poisoned");
+                    all.iter().skip(notes_seen).cloned().collect()
+                };
+                if !notes.is_empty() {
+                    notes_seen += notes.len();
+                    let text = format!(
+                        "NEW OPERATOR NOTE (from the person running this engagement; follow it \
+                         within your intent, the scope and the rules):\n- {}",
+                        notes.join("\n- ")
+                    );
+                    results.push(BetaTextBlockParam::new(text).into());
                 }
                 params = params.add_message(BetaMessageParam::user(results));
                 // The state first: the results name facts and findings in it.
@@ -482,6 +507,23 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
     }
 }
 
+/// The host a tool call is about: that of its URL, else the intent's.
+fn subject(run: &Run, intent: NodeId, input: &Value) -> String {
+    let named = input["host"].as_str().map(str::to_string);
+    let url = input["url"].as_str().and_then(|u| url::Url::parse(u).ok());
+    url.and_then(|u| u.host_str().map(str::to_string))
+        .or(named)
+        .or_else(|| {
+            let g = run.graph.lock().expect("graph poisoned");
+            let n = g.node(intent)?;
+            n.target
+                .as_ref()
+                .and_then(|t| t.host.clone())
+                .or(n.asset.clone())
+        })
+        .unwrap_or_else(|| run.target.clone())
+}
+
 async fn run_tool(
     run: &Arc<Run>,
     intent: NodeId,
@@ -503,7 +545,11 @@ async fn run_tool(
         }
     }
     let who = format!("n{intent}");
-    run.control.events.tool_start(&who, &call.name, &input);
+    let host = subject(run, intent, &input);
+    run.control
+        .events
+        .tool_start(&who, &call.id, &call.name, &input, &host);
+    let before = run.ledger.len();
     let (mut result, ok, step) = dispatch(run, intent, call).await;
     let noticed = {
         let mut signals = run.signals.lock().expect("signals poisoned");
@@ -517,9 +563,19 @@ async fn run_tool(
             run.boundary.wrap("recorded traffic", &lines)
         ));
     }
+    // Other workers record in between; only this one's requests are its own.
+    let sent: Vec<String> = run
+        .ledger
+        .ids()
+        .into_iter()
+        .skip(before)
+        .filter(|(i, _)| *i == Some(intent))
+        .map(|(_, id)| id)
+        .take(16)
+        .collect();
     run.control
         .events
-        .tool_complete(&who, &call.name, ok, &result);
+        .tool_complete(&who, &call.id, &call.name, ok, &result, &sent);
     guard.record(&call.name, &input, ok);
     let block = if ok {
         call.result(result)
@@ -583,6 +639,18 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let r = race_requests(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "race_test" => {
+            let i = input!(RaceTestInput);
+            let r = race_test(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "search_traffic" => {
+            let i = input!(crate::recall::SearchTrafficInput);
+            let found = crate::recall::search(&run.ledger, &i);
+            let found = run.boundary.wrap("recorded traffic", &found);
+            (found, true, Step::Continue)
         }
         "read_response" => {
             let i = input!(ReadResponseInput);
@@ -681,13 +749,15 @@ async fn http_request(
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
+        run.approve(
+            1,
+            format!(
                 "worker n{intent}: {} {}",
                 i.method.to_ascii_uppercase(),
                 i.url
-            ))
-            .await?;
+            ),
+        )
+        .await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let bare = Bare {
@@ -885,8 +955,7 @@ async fn sandbox_writes(run: &Run, intent: NodeId, what: String) -> (bool, Strin
     }
     match run.approver.policy() {
         WritePolicy::Deny => (false, String::new()),
-        WritePolicy::Allow => (true, String::new()),
-        WritePolicy::Ask => match run.approver.approve(what).await {
+        WritePolicy::Allow | WritePolicy::Ask => match run.approve(1, what).await {
             Ok(()) => (true, String::new()),
             Err(why) => (
                 false,
@@ -984,7 +1053,19 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
         workspace: &workspace,
     };
-    let res = sandbox.run(&job).await?;
+    let res = sandbox.run(&job).await;
+    {
+        let mut o = run.obstacles.lock().expect("obstacles poisoned");
+        let down = res.as_ref().err();
+        o.set(
+            "sandbox",
+            down.map(|e| format!("run_command did not work: {e}")),
+        );
+        if let Ok(r) = &res {
+            o.missing_programs(r.exit_code, &r.stderr);
+        }
+    }
+    let res = res?;
 
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
@@ -1153,14 +1234,16 @@ async fn compare_identities(
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
+        run.approve(
+            names.len(),
+            format!(
                 "worker n{intent}: {} {} as {}",
                 i.method.to_ascii_uppercase(),
                 i.url,
                 names.join(", ")
-            ))
-            .await?;
+            ),
+        )
+        .await?;
     }
 
     let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
@@ -1292,7 +1375,7 @@ async fn blind_test(run: &Arc<Run>, intent: NodeId, i: BlindTestInput) -> Result
             "worker n{intent}: blind test, up to 16 x {} {}",
             t.method, t.url
         );
-        run.approver.approve(what).await?;
+        run.approve(1, what).await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let c = crate::blind::compare(&cx, &run.ledger, Some(intent), &t, identity).await?;
@@ -1319,6 +1402,62 @@ async fn blind_test(run: &Arc<Run>, intent: NodeId, i: BlindTestInput) -> Result
     Ok(s)
 }
 
+async fn race_test(run: &Arc<Run>, intent: NodeId, i: RaceTestInput) -> Result<String, String> {
+    let pairs = |h: Vec<HeaderInput>| h.into_iter().map(|h| (h.name, h.value)).collect();
+    let capture = i.setup.as_ref().and_then(|s| s.capture.clone());
+    let t = crate::race_proof::Template {
+        request: crate::race_proof::Request {
+            method: i.method.trim().to_ascii_uppercase(),
+            url: i.url,
+            headers: pairs(i.headers),
+            body: i.body,
+        },
+        copies: i.copies,
+        setup: i.setup.map(|s| crate::race_proof::Request {
+            method: s.method.trim().to_ascii_uppercase(),
+            url: s.url,
+            headers: pairs(s.headers),
+            body: s.body,
+        }),
+        capture,
+        readback: i.readback,
+    };
+    t.check()?;
+    let cx = run.reach();
+    let hosts = t.hosts(&cx)?;
+    let writes = !is_safe_method(&t.request.method)
+        || t.setup.as_ref().is_some_and(|s| !is_safe_method(&s.method));
+    if writes {
+        for host in &hosts {
+            acquire_mutation_lease(run, intent, host).await?;
+        }
+        let what = format!(
+            "worker n{intent}: race test, up to 7 trials of {} x {} {}",
+            t.copies, t.request.method, t.request.url
+        );
+        run.approve(7 * t.copies, what).await?;
+    }
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let o = crate::race_proof::run(&cx, &run.ledger, Some(intent), &t, identity).await?;
+    {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        for host in &hosts {
+            g.touch_asset(host, Some(intent));
+        }
+    }
+    let mut s = format!("race {}:\n{}", o.entry.id, o.entry.response_body);
+    if o.holds {
+        s.push_str(&format!(
+            "To record it, cite {} with the quote \"{}\" and {} as the control; the trials are \
+             then run again.",
+            o.entry.id,
+            crate::race_proof::PROOFS[usize::from(t.readback.is_none())],
+            o.control
+        ));
+    }
+    Ok(s)
+}
+
 async fn race_requests(
     run: &Arc<Run>,
     intent: NodeId,
@@ -1333,14 +1472,16 @@ async fn race_requests(
     }
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
+        run.approve(
+            i.copies,
+            format!(
                 "worker n{intent}: race of {} x {} {}",
                 i.copies,
                 i.method.to_ascii_uppercase(),
                 i.url
-            ))
-            .await?;
+            ),
+        )
+        .await?;
     }
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
@@ -1519,8 +1660,7 @@ async fn prove(
             "worker n{intent}: repeat {} {} {}",
             ex.id, ex.method, ex.url
         );
-        run.approver
-            .approve(what)
+        run.approve(1, what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
@@ -1739,6 +1879,17 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
             .get(id)
             .is_some_and(|e| e.status.is_some() && e.host == host)
     };
+    let cited: Vec<_> = i
+        .request_ids
+        .iter()
+        .filter_map(|id| run.ledger.get(id))
+        .filter(|e| e.host == host)
+        .collect();
+    if !cited.is_empty()
+        && let Err(e) = crate::recall::tested(&target, &cited)
+    {
+        return (format!("not recorded: {e}"), false, Step::Continue);
+    }
     let mut g = run.graph.lock().expect("graph poisoned");
     match g.dead_ends.record(
         target,

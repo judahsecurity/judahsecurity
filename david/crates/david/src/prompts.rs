@@ -52,6 +52,11 @@ parameters, methods and accounts on the same endpoint remain open.
 ones with their class and endpoint, which takes them off the list. Many are harmless, so weigh \
 them against what you know.
 
+SURFACE lists endpoints and parameters that the target's own answers name and that nobody has \
+tried. It is a floor, not a plan: a parameter leaves the list once two values were sent, which \
+does not mean that it was tested well. Group what is alike into one intent. While something is \
+listed and there is budget, prove_goal is refused once, and then needs untested_reason.
+
 Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
@@ -95,7 +100,8 @@ continue with read-only requests.
 
 {race}{sandbox}{browser}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
-graph_detail to look up what other workers learned. Older tool results in this conversation \
+graph_detail to look up what other workers learned, and search_traffic to see what was already \
+sent and answered. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
 
 A tool result may end with what David's own scan noticed in the traffic. Follow a lead that \
@@ -106,7 +112,8 @@ Record what you learn as you go:
 authentication scheme, a parameter that reflects input). Facts are what the planner builds the \
 next intents from, so make the title specific.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
-Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
+Cite requests to that endpoint that sent the parameter with at least two different values. Name \
+exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
@@ -115,7 +122,7 @@ parameter, whose response does not contain the quotes. When you record the findi
 requests and the control are sent again. It is confirmed only if the quotes come back and the \
 control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
-or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
+or keep testing. A result that can happen only once, such as a one-time coupon, \
 cannot be confirmed this way: record it anyway and explain it.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
@@ -149,7 +156,8 @@ account can read or change another's. "
         },
         race = if s.allows("race_requests") {
             "For a suspected race condition, use race_requests rather than sending requests one after \
-another: sequential requests cannot show a race. A race on a state-changing request follows the \
+another: sequential requests cannot show a race. race_test then proves it, if you can name or \
+create a new object for each trial; without that a race stays unverified. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.\n\n"
         } else {
             ""
@@ -174,11 +182,13 @@ behind it: test that with http_request.\n\n"
             ""
         },
         sandbox = if c.sandbox && s.allows("run_command") {
-            "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
+            "run_command runs real tools (sqlmap, ffuf, nuclei, httpx, nmap -sT via proxychains4, curl, \
+python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
-one path list), and never point a tool at anything out of scope. Its recorded requests are \
-evidence like your own.\n\n"
+one path list, the nuclei templates of one product or CVE: 300 requests end a job), and never point a tool at anything out of scope. Its recorded requests are \
+evidence like your own, but a tool's verdict is not: a nuclei match is a lead to confirm from the \
+recorded answer. A 403 or 502 for a host you did not expect can be the sandbox's own refusal.\n\n"
         } else {
             ""
         },

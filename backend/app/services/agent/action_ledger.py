@@ -352,6 +352,15 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
             stage = ""
         if stage and item["status"] == "completed":
             stages[stage] += 1
+    if row.mode == "david":
+        # David plans by intent, shown as hypotheses. The platform agent's
+        # stages and its receipts for model calls do not exist for it.
+        coverage_extra = {
+            "model_calls": None, "completed_by_stage": None, "untested_stages": [],
+            "test_actions": sum(1 for item in actions.values() if item["evidence_ids"]),
+        }
+    else:
+        coverage_extra = {}
     return {
         "run_id": row.id, "session_id": row.session_id,
         "status": "interrupted" if deadline_passed else "stalled" if stalled else row.status,
@@ -393,7 +402,8 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
                      "published_findings": sum(1 for item in actions.values()
                                                if item["tool_name"] == "create_finding"
                                                and item["status"] == "completed"
-                                               and item["detail"] == "finding_published")},
+                                               and item["detail"] == "finding_published"),
+                     **coverage_extra},
         "actions": list(actions.values()),
         "hypotheses": hypothesis_rows,
     }

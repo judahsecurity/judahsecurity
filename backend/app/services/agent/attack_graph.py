@@ -582,6 +582,8 @@ def build_attack_graph(
 
 def load_session_proofs(db: Any, organization_id: int, session_id: str, limit: int = 200) -> List[Dict[str, Any]]:
     """Published agent findings for one session, shaped for ``build_attack_graph``."""
+    from sqlalchemy import and_, or_
+
     from app.models.asset import Asset
     from app.models.vulnerability import Vulnerability
 
@@ -590,8 +592,13 @@ def load_session_proofs(db: Any, organization_id: int, session_id: str, limit: i
         .join(Asset, Vulnerability.asset_id == Asset.id)
         .filter(
             Asset.organization_id == organization_id,
-            Vulnerability.detected_by == "agent",
-            Vulnerability.metadata_[("agent_detection", "session_id")].as_string() == str(session_id),
+            or_(
+                and_(Vulnerability.detected_by == "agent",
+                     Vulnerability.metadata_[("agent_detection", "session_id")].as_string() == str(session_id)),
+                # David's run id is the session's id.
+                and_(Vulnerability.detected_by == "david",
+                     Vulnerability.metadata_[("david", "run_id")].as_string() == str(session_id)),
+            ),
         )
         .order_by(Vulnerability.id.asc())
         .limit(limit)
@@ -601,6 +608,11 @@ def load_session_proofs(db: Any, organization_id: int, session_id: str, limit: i
     for v in rows:
         meta = v.metadata_ if isinstance(v.metadata_, dict) else {}
         det = meta.get("agent_detection") if isinstance(meta.get("agent_detection"), dict) else {}
+        chain = [s for s in (det.get("chain") or []) if isinstance(s, dict)]
+        david = meta.get("david") if v.detected_by == "david" else None
+        if isinstance(david, dict) and david.get("url"):
+            proof = david.get("proof") if isinstance(david.get("proof"), dict) else {}
+            chain = [{"tool": "david", "args": david["url"], "outcome": proof.get("reason") or ""}]
         host = ""
         if v.asset is not None:
             value = v.asset.value or ""
@@ -615,7 +627,7 @@ def load_session_proofs(db: Any, organization_id: int, session_id: str, limit: i
             "verification_level": v.verification_level,
             "verdict": v.last_validation_verdict,
             "not_demonstrated": det.get("not_demonstrated") or "",
-            "chain": [s for s in (det.get("chain") or []) if isinstance(s, dict)],
+            "chain": chain,
         })
     return proofs
 

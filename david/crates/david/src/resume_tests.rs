@@ -14,6 +14,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         authorized_by: "unit test".into(),
         goal: Some("Test the shop".into()),
         writes,
+        max_writes: setup::MAX_WRITES,
         noise: crate::governor::NoiseProfile::Aggressive,
         allow_internal: true,
         max_workers: 1,
@@ -26,6 +27,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         limits: BudgetLimits::default(),
         out_dir: dir.to_path_buf(),
         sandbox: None,
+        proxy: None,
         identities: Default::default(),
     }
 }
@@ -177,6 +179,7 @@ async fn a_cut_off_worker_goes_on_without_repeating_its_request() {
         saved,
         "tester",
         None,
+        None,
         Default::default(),
         llm(&mock),
         None,
@@ -283,6 +286,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
         saved,
         "t",
         None,
+        None,
         Default::default(),
         llm(&mock),
         None,
@@ -300,7 +304,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-async fn post(svc: &str, path: &str, body: Value) -> (u16, Value) {
+pub(super) async fn post(svc: &str, path: &str, body: Value) -> (u16, Value) {
     let r = reqwest::Client::new()
         .post(format!("{svc}{path}"))
         .bearer_auth(SERVICE_TOKEN)
@@ -311,7 +315,7 @@ async fn post(svc: &str, path: &str, body: Value) -> (u16, Value) {
     (r.status().as_u16(), r.json().await.unwrap_or_default())
 }
 
-async fn status(svc: &str, id: &str) -> Value {
+pub(super) async fn status(svc: &str, id: &str) -> Value {
     reqwest::Client::new()
         .get(format!("{svc}/v1/runs/{id}"))
         .bearer_auth(SERVICE_TOKEN)
@@ -323,7 +327,7 @@ async fn status(svc: &str, id: &str) -> Value {
         .unwrap()
 }
 
-async fn wait_for_status(svc: &str, id: &str, want: &str) -> Value {
+pub(super) async fn wait_for_status(svc: &str, id: &str, want: &str) -> Value {
     for _ in 0..400 {
         let s = status(svc, id).await;
         if s["status"] == want {
@@ -334,7 +338,7 @@ async fn wait_for_status(svc: &str, id: &str, want: &str) -> Value {
     panic!("{id} never became {want}: {}", status(svc, id).await);
 }
 
-fn resume_body() -> Value {
+pub(super) fn resume_body() -> Value {
     json!({ "resumed_by": "Judah user 9 (org 3)", "callback_token": "a-second-callback-token" })
 }
 
@@ -402,7 +406,11 @@ async fn service_resumes_a_stopped_run_and_resends_its_finding() {
         vec![
             (
                 "You are the planner",
-                vec![reply(end_turn("q1", "waiting")), conclude("q2")],
+                vec![
+                    reply(end_turn("q1", "waiting")),
+                    conclude("q2"),
+                    conclude_untested("Concluded."),
+                ],
             ),
             (SECOND, vec![finish_worker("x1")]),
         ],
@@ -525,6 +533,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         saved,
         "t",
         None,
+        None,
         Default::default(),
         llm(&mock),
         None,
@@ -608,6 +617,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
             saved,
             "t",
             None,
+            None,
             accounts(given),
             llm(&mock),
             None,
@@ -626,7 +636,18 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     );
     let (cp, saved) = Checkpoint::open(&dir).unwrap();
     let ids = accounts(&both);
-    let run = setup::resume_run(cp, saved, "t", None, ids, llm(&mock), None, dry(), none());
+    let run = setup::resume_run(
+        cp,
+        saved,
+        "t",
+        None,
+        None,
+        ids,
+        llm(&mock),
+        None,
+        dry(),
+        none(),
+    );
     let run = run.unwrap();
     run_to_end(&run).await;
     let who: Vec<_> = run

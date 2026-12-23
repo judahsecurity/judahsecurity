@@ -240,6 +240,9 @@ class Settings(BaseSettings):
     # runs on. Empty URL turns the David option off.
     DAVID_SERVICE_URL: str = ""
     DAVID_SERVICE_TOKEN: str = ""
+    # Set when David sends its requests through the assessment proxy (Caido):
+    # the backend then selects Caido's project before each run.
+    DAVID_PROXY_URL: str = ""
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
     AGENT_REQUEST_TIMEOUT_SECONDS: int = 7200  # Hard timeout for a single agent REST/WS turn (2h).
     # Per-run spend ceilings (0 disables). When reached the loop stops choosing

@@ -22,6 +22,7 @@ use serde::Deserialize;
 const CORE_TOOLS: &[&str] = &[
     "http_request",
     "read_response",
+    "search_traffic",
     "dns_lookup",
     "search_graph",
     "graph_detail",
@@ -200,7 +201,7 @@ Host header you set, and whether steps can be skipped or repeated.",
         name: "business-logic",
         about: "races, limits, prices, quantities and workflow steps",
         classes: &["race", "business-logic"],
-        tools: &["race_requests", "compare_identities", "browse"],
+        tools: &["race_requests", "race_test", "compare_identities", "browse"],
         read_only: false,
         guide: "Rules the application should keep and does not.
 - Go through the flow once as intended and write down the rule at each step: one use per coupon, \
@@ -208,8 +209,10 @@ a price set by the server, a limit, an order of steps.
 - Then break one rule at a time: a negative or fractional amount, a changed price or currency, a \
 step skipped or done twice, an id swapped between two steps, a value set that the page does not \
 offer.
-- Race: only where the server checks and then acts. Send a few copies at once, then read the \
-resulting state, which is the proof: two answers that both say OK may still have counted once.
+- Race: only where the server checks and then acts. Send a few copies at once with race_requests, \
+then read the resulting state: two answers that both say OK may still have counted once. If more \
+counted than the rule allows, prove it with race_test, which needs a new object for each trial \
+and a page where the effect can be counted.
 - Use small amounts and your own test accounts, and never complete a real payment. Say in the \
 summary what you left changed.
 - State the rule and the loss in the finding. A result that surprises you but costs nobody \

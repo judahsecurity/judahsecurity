@@ -1,6 +1,6 @@
 //! Sandboxed command execution through Judah's probe sandbox.
 //!
-//! Commands (curl, sqlmap, ffuf, nmap -sT via proxychains4, python ...) run
+//! Commands (curl, sqlmap, ffuf, nuclei, httpx, nmap -sT via proxychains4, python ...) run
 //! in `probe-runner`, an unprivileged container on a network whose only way
 //! out is `probe-egress`. David sends each job to the egress relay, which:
 //! - holds the job to exact scope rules (`scope_rules`: exact hosts,

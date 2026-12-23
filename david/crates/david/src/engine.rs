@@ -124,6 +124,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Err(e) => tracing::error!("worker task failed: {e}"),
                 }
                 flush(&run).await;
+                crate::panels::publish(&run);
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
                 checkpoint::save(&run).await;
@@ -148,6 +149,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     }
                 }
                 keep_rounds(&run, &sched);
+                crate::panels::publish(&run);
                 checkpoint::save(&run).await;
             }
             // The planner queued an intent mid-round: claim it now.
@@ -190,6 +192,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
     }
     flush(&run).await;
+    crate::panels::publish(&run);
     keep_rounds(&run, &sched);
     if let Some(cp) = &run.checkpoint {
         cp.set_status(status);
@@ -264,6 +267,46 @@ pub fn receipt_line(r: &david_core::Receipt) -> String {
         sent.join(", ")
     };
     format!("{}: {} ({sent})", r.verdict.as_str(), r.reason)
+}
+
+/// Report section: what the run may have changed on the target.
+fn changes(run: &Run) -> String {
+    let mut rows = std::collections::BTreeMap::<(String, String), (usize, String)>::new();
+    for ex in run
+        .ledger
+        .all()
+        .iter()
+        .filter(|e| crate::run::changes_data(e))
+    {
+        let url = ex.url.split(['?', '#']).next().unwrap_or_default();
+        let row = rows
+            .entry((url.replace('|', "%7C"), ex.method.clone()))
+            .or_default();
+        row.0 += 1;
+        row.1 = ex.id.clone();
+    }
+    let mut md = "## State-changing requests\n\n".to_string();
+    md.push_str(&format!(
+        "Policy: {}.\n\n",
+        run.approver.policy().describe()
+    ));
+    if rows.is_empty() {
+        md.push_str("None were sent.\n\n");
+    } else {
+        md.push_str("| Method | URL | Sent | Last |\n|---|---|---|---|\n");
+        for ((url, method), (n, last)) in rows {
+            md.push_str(&format!("| {method} | {url} | {n} | {last} |\n"));
+        }
+        md.push('\n');
+    }
+    let decided = run.approver.log();
+    for line in &decided {
+        md.push_str(&format!("- {}\n", line.replace('\n', " ")));
+    }
+    if !decided.is_empty() {
+        md.push('\n');
+    }
+    md
 }
 
 /// Writes the run's graph, traffic, findings and a short report to its directory.
@@ -385,6 +428,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         }
         md.push('\n');
     }
+    md.push_str(&changes(run));
     let leads = {
         let mut signals = run.signals.lock().expect("signals poisoned");
         signals.refresh(&run.ledger);
@@ -395,6 +439,21 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             "## Leads nobody followed\n\nSigns in the recorded traffic. Not confirmed.\n\n",
         );
         md.push_str(&format!("{leads}\n"));
+    }
+    let open = run.untested();
+    if !open.lines.is_empty() || open.need_writes > 0 {
+        md.push_str("## Surface not tested\n\n");
+        if let Some(why) = &graph.untested_reason {
+            md.push_str(&format!("The planner's reason: {why}\n\n"));
+        }
+        md.push_str(&open.list(200));
+        if open.need_writes > 0 {
+            md.push_str(&format!(
+                "- {} inputs need requests that change data, which this run could not send\n",
+                open.need_writes
+            ));
+        }
+        md.push('\n');
     }
     md.push_str("## Intents\n\n");
     for n in graph.nodes.iter().filter(|n| n.status.is_some()) {

@@ -352,6 +352,17 @@ def get_prior_chain_context(
 
 
 def get_session_chain(session_id: str, organization_id: Optional[int]) -> Dict[str, Any]:
+    """The attack chain of a session: the platform agent's from Neo4j, else
+    that of a David run, which is kept in the database."""
+    chain = _recorded_chain(session_id, organization_id)
+    if not chain.get("meta"):
+        from app.services.david_panels import session_chain
+
+        return session_chain(session_id, organization_id) or chain
+    return chain
+
+
+def _recorded_chain(session_id: str, organization_id: Optional[int]) -> Dict[str, Any]:
     """
     Fetch the full attack chain graph for a session owned by ``organization_id``.
     Returns nodes and edges suitable for frontend force-graph visualization.

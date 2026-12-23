@@ -22,7 +22,7 @@ use david_core::{Exchange, ExplorationGraph, IntentStatus, NodeId, TrafficLedger
 use regex::{Regex, RegexSet};
 
 /// Bytes of a body that are read.
-const SCAN_MAX: usize = 128 * 1024;
+pub const SCAN_MAX: usize = 128 * 1024;
 /// Different paths with one answer before it counts as a catch-all.
 const SAME_PATHS: usize = 5;
 /// Different requests in a row to one endpoint, all answered the same.
@@ -79,8 +79,16 @@ impl Lead {
     }
 }
 
+/// Not an entry that stands for several requests, such as a browser visit.
+pub fn is_request(ex: &Exchange) -> bool {
+    !matches!(
+        ex.method.as_str(),
+        crate::browser::METHOD | crate::blind::METHOD | crate::race_proof::METHOD
+    )
+}
+
 /// Text the target chose, kept to one short line.
-fn tidy(s: &str) -> String {
+pub fn tidy(s: &str) -> String {
     let one: String = s.chars().filter(|c| !c.is_control()).take(100).collect();
     one
 }
@@ -156,11 +164,7 @@ impl Signals {
         let Ok(url) = url::Url::parse(&ex.url) else {
             return;
         };
-        // Entries that are not one HTTP request, such as a browser visit.
-        if matches!(
-            ex.method.as_str(),
-            crate::browser::METHOD | crate::blind::METHOD
-        ) {
+        if !is_request(ex) {
             return;
         }
         let endpoint = normalize_endpoint(&ex.url).unwrap_or_else(|| "/".into());
@@ -254,7 +258,7 @@ impl Signals {
     }
 }
 
-fn hash(v: &impl Hash) -> u64 {
+pub fn hash(v: &impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
@@ -276,7 +280,7 @@ fn escape(s: &str) -> String {
 }
 
 /// Header of a recorded head, by lowercase name.
-fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines().skip(1).find_map(|l| {
         let (k, v) = l.split_once(':')?;
         k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
@@ -284,7 +288,7 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The request's parameters: query, form body, and top-level JSON text.
-fn inputs(ex: &Exchange, url: &url::Url) -> Vec<(String, String)> {
+pub fn inputs(ex: &Exchange, url: &url::Url) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     let body = ex.request_raw.split_once("\n\n").map_or("", |(_, b)| b);
     if let Ok(serde_json::Value::Object(o)) = serde_json::from_str(body) {
@@ -417,12 +421,12 @@ fn leads(ex: &Exchange, url: &url::Url, inputs: &[(String, String)], body: &str)
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use chrono::Utc;
     use david_core::Target;
 
-    fn ex(url: &str, status: u16, head: &str, body: &str) -> Exchange {
+    pub fn ex(url: &str, status: u16, head: &str, body: &str) -> Exchange {
         let parsed = url::Url::parse(url).unwrap();
         Exchange {
             id: String::new(),

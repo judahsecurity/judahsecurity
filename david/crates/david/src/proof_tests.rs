@@ -214,6 +214,7 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
         by: "tester".into(),
         identities: Default::default(),
         sandbox: None,
+        proxy: None,
         judah: JudahClient::new(JudahConfig {
             base_url: None,
             api_key: None,
@@ -221,6 +222,8 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
             sink: Some(dir.join("reported.jsonl")),
         })
         .unwrap(),
+        approver: None,
+        events: crate::events::Events::none(),
     }
 }
 

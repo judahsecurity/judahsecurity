@@ -90,6 +90,9 @@ pub struct ExplorationGraph {
     /// following and which steps wait on which facts.
     pub plan: String,
     pub goal_proved: Option<String>,
+    /// Why the planner concluded with untested surface left, if it did.
+    #[serde(default)]
+    pub untested_reason: Option<String>,
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
@@ -103,6 +106,7 @@ impl ExplorationGraph {
             assets: BTreeMap::new(),
             plan: String::new(),
             goal_proved: None,
+            untested_reason: None,
             dead_ends: DeadEnds::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);

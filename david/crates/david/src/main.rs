@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod approval;
 mod blind;
 mod browser;
 mod checkpoint;
@@ -18,12 +19,17 @@ mod identities;
 mod llm;
 mod login;
 mod net;
+mod openai;
+mod panels;
 mod planner;
+mod preflight;
 mod pricing;
 mod prompts;
 mod prove;
 mod race;
+mod race_proof;
 mod reach;
+mod recall;
 mod retest;
 mod run;
 mod sandbox;
@@ -32,6 +38,7 @@ mod server;
 mod setup;
 mod signals;
 mod specialists;
+mod surface;
 mod tools;
 mod worker;
 
@@ -66,6 +73,9 @@ enum Command {
     Retest(Box<RetestArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
+    /// Check that models, sandbox, browser, proxy, test accounts and target
+    /// work before a run. Opens the target's first page and nothing else.
+    Preflight(Box<PreflightArgs>),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -74,6 +84,23 @@ enum Command {
         exclude: Vec<String>,
         hosts: Vec<String>,
     },
+}
+
+#[derive(Parser)]
+struct PreflightArgs {
+    /// Host or URL of the authorized target.
+    #[arg(long)]
+    target: String,
+    /// More hosts in scope, such as a single sign-on provider for logins.
+    #[arg(long = "scope")]
+    scope: Vec<String>,
+    #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
+    out: PathBuf,
+    /// Allow loopback and private addresses, for lab targets.
+    #[arg(long)]
+    allow_internal: bool,
+    #[command(flatten)]
+    services: ServiceArgs,
 }
 
 #[derive(Parser)]
@@ -99,12 +126,19 @@ struct ServeArgs {
     model: String,
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
+    /// Models to go on with when no other profile answers, in this order:
+    /// "openai:MODEL" (key in OPENAI_API_KEY) or "ollama:MODEL" (at
+    /// OLLAMA_BASE_URL), separated by commas.
+    #[arg(long, env = "DAVID_FALLBACK_MODELS", default_value = "")]
+    fallback_models: String,
     #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
     #[command(flatten)]
     sandbox: SandboxArgs,
+    #[command(flatten)]
+    proxy: ProxyArgs,
 }
 
 #[derive(Parser)]
@@ -136,6 +170,9 @@ struct RunArgs {
     /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
     #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
     writes: WritePolicy,
+    /// State-changing requests the run may send in all.
+    #[arg(long, default_value_t = setup::MAX_WRITES)]
+    max_writes: usize,
     /// Workers running at the same time.
     #[arg(long, default_value_t = 2)]
     max_workers: usize,
@@ -186,8 +223,15 @@ struct ServiceArgs {
     /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
+    /// Models to go on with when no other profile answers, in this order:
+    /// "openai:MODEL" (key in OPENAI_API_KEY) or "ollama:MODEL" (at
+    /// OLLAMA_BASE_URL), separated by commas.
+    #[arg(long, env = "DAVID_FALLBACK_MODELS", default_value = "")]
+    fallback_models: String,
     #[command(flatten)]
     sandbox: SandboxArgs,
+    #[command(flatten)]
+    proxy: ProxyArgs,
     /// JSON file of test accounts for access-control testing:
     /// [{"name": "alice", "headers": {"Authorization": "env:ALICE_TOKEN"},
     ///   "cookies": {"session": "env:ALICE_SESSION"}, "notes": "owns order 1001",
@@ -204,6 +248,23 @@ struct ServiceArgs {
 
     #[command(flatten)]
     judah: JudahArgs,
+}
+
+#[derive(clap::Args)]
+struct ProxyArgs {
+    /// Send HTTP requests through this intercepting proxy (Caido), such as
+    /// http://caido-assessment:8082, so they can be inspected there.
+    #[arg(long, env = "DAVID_PROXY_URL")]
+    proxy_url: Option<String>,
+    /// PEM file of the CA the proxy signs with.
+    #[arg(long, env = "DAVID_PROXY_CA")]
+    proxy_ca: Option<String>,
+}
+
+impl ProxyArgs {
+    fn connect(self) -> Result<Option<net::TrafficProxy>> {
+        net::TrafficProxy::optional(self.proxy_url, self.proxy_ca)
+    }
 }
 
 #[derive(clap::Args)]
@@ -268,6 +329,8 @@ struct RetestArgs {
     #[command(flatten)]
     sandbox: SandboxArgs,
     #[command(flatten)]
+    proxy: ProxyArgs,
+    #[command(flatten)]
     judah: JudahArgs,
 }
 
@@ -297,6 +360,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Preflight(args) => preflight(*args).await,
         Command::Run(args) => run(*args).await,
         Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => retest(*args).await,
@@ -304,10 +368,14 @@ async fn main() -> Result<()> {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
             let model = args.model.clone();
+            let fallbacks = args.fallback_models.clone();
             // Fail at start, not on the first run, if the model client cannot be built.
-            let factory: server::LlmFactory = Arc::new(move || match &llm_config {
-                Some(path) => Llm::from_config(model.clone(), std::path::Path::new(path)),
-                None => Llm::from_env(model.clone()),
+            let factory: server::LlmFactory = Arc::new(move || {
+                match &llm_config {
+                    Some(path) => Llm::from_config(model.clone(), std::path::Path::new(path)),
+                    None => Llm::from_env(model.clone()),
+                }?
+                .with_fallbacks(&fallbacks)
             });
             factory()?;
             let sandbox = args.sandbox.connect()?;
@@ -325,6 +393,7 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    proxy: args.proxy.connect()?,
                 },
             )
             .await
@@ -344,6 +413,7 @@ async fn run(args: RunArgs) -> Result<()> {
         decider,
         judah,
         sandbox,
+        proxy,
         identities,
     } = connect(args.services, &out_dir)?;
 
@@ -356,6 +426,7 @@ async fn run(args: RunArgs) -> Result<()> {
             authorized_by: args.authorized_by,
             goal: args.goal,
             writes: args.writes,
+            max_writes: args.max_writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
@@ -374,6 +445,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox,
+            proxy,
             identities,
         },
         llm,
@@ -395,6 +467,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         saved,
         &args.resumed_by,
         services.sandbox,
+        services.proxy,
         services.identities,
         services.llm,
         services.decider,
@@ -409,6 +482,7 @@ struct Services {
     decider: Option<Decider>,
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
+    proxy: Option<net::TrafficProxy>,
     identities: identities::Identities,
 }
 
@@ -417,12 +491,14 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
     let llm = match non_empty(args.llm_config) {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
         None => Llm::from_env(args.model)?,
-    };
+    }
+    .with_fallbacks(&args.fallback_models)?;
     Ok(Services {
         llm,
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         sandbox: args.sandbox.connect()?,
+        proxy: args.proxy.connect()?,
         identities: load_identities(args.identities)?,
     })
 }
@@ -457,6 +533,45 @@ fn load_identities(path: Option<String>) -> Result<identities::Identities> {
     }
 }
 
+async fn preflight(args: PreflightArgs) -> Result<()> {
+    let target = args.target.trim();
+    let url = match target.contains("://") {
+        true => target.to_string(),
+        false => format!("https://{target}/"),
+    };
+    let host = url::Url::parse(&url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    let host = host.with_context(|| format!("{target} is not a host or URL"))?;
+    let mut hosts = args.scope;
+    hosts.push(host);
+    let scope = Arc::new(Scope::new(&hosts, &[] as &[String])?);
+    // Nothing is reported. Compose sets the address also where no key is needed,
+    // because runs from the page report through their own callback.
+    let mut services = args.services;
+    services.judah.judah_url = None;
+    let s = connect(services, &args.out)?;
+    let limits = NoiseProfile::Balanced.limits();
+    let net = net::Net::new(scope.clone(), args.allow_internal, limits, s.proxy.as_ref())?;
+    let report = preflight::check(&preflight::Setting {
+        llm: &s.llm,
+        decision_model: s.decider.as_ref().map(|d| d.model()),
+        net: &net,
+        scope: &scope,
+        sandbox: s.sandbox.as_ref(),
+        proxied: s.proxy.is_some(),
+        identities: &s.identities,
+        url: &url,
+        out: &args.out,
+    })
+    .await;
+    print!("{}", report.text());
+    if !report.ready() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 async fn retest(args: RetestArgs) -> Result<()> {
     let done = retest::retest(retest::Request {
         dir: args.dir.clone(),
@@ -464,7 +579,10 @@ async fn retest(args: RetestArgs) -> Result<()> {
         by: args.retested_by,
         identities: load_identities(args.identities)?,
         sandbox: args.sandbox.connect()?,
+        proxy: args.proxy.connect()?,
         judah: connect_judah(args.judah, &args.dir)?,
+        approver: None,
+        events: events::Events::none(),
     })
     .await?;
     for (f, r) in &done {

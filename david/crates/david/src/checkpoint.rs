@@ -75,6 +75,9 @@ pub struct Progress {
     pub resumes: Vec<Resume>,
     /// Service mode: the `done` event, for a backend that missed it.
     pub done: Option<Value>,
+    /// What the operator allowed and declined.
+    #[serde(default)]
+    pub approvals: Vec<String>,
 }
 
 impl Progress {
@@ -84,6 +87,7 @@ impl Progress {
             planner_rounds: 0,
             resumes: Vec::new(),
             done: None,
+            approvals: Vec::new(),
         }
     }
 }
@@ -431,7 +435,10 @@ impl Checkpoint {
             params: self.params.clone(),
             boundary_nonce: run.boundary.nonce().to_string(),
             sandbox_nonce: run.sandbox_nonce.clone(),
-            progress: self.progress.lock().expect("progress poisoned").clone(),
+            progress: Progress {
+                approvals: run.approver.log(),
+                ..self.progress.lock().expect("progress poisoned").clone()
+            },
             graph,
             findings,
             unsent,

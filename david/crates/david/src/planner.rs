@@ -2,6 +2,7 @@
 //! conclude. Each round is a fresh, short conversation.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam,
@@ -21,6 +22,8 @@ pub struct RoundResult {
 }
 
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
+    let open = run.untested(); // takes the graph's lock
+    let obstacles = run.obstacles_text();
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -49,6 +52,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        s.push_str(&obstacles);
         let leads = {
             let mut signals = run.signals.lock().expect("signals poisoned");
             signals.refresh(&run.ledger);
@@ -59,6 +63,22 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 "\nLEADS (signs David's own scan of the recorded traffic found and no intent has \
                  taken up; not proof):\n{}",
                 run.boundary.wrap("recorded traffic", &leads)
+            ));
+        }
+        s.push_str(&format!(
+            "\nSURFACE (what recorded answers name: {} endpoints; {} untested):\n",
+            open.known,
+            open.lines.len()
+        ));
+        if !open.lines.is_empty() {
+            let list = open.list(SURFACE_SHOWN);
+            s.push_str(&run.boundary.wrap("recorded traffic", &list));
+            s.push('\n');
+        }
+        if open.need_writes > 0 {
+            s.push_str(&format!(
+                "{} more need requests that change data, which this run may not send.\n",
+                open.need_writes
             ));
         }
         s
@@ -137,12 +157,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
-                            Ok(i) => {
-                                run.graph.lock().expect("graph poisoned").goal_proved =
-                                    Some(i.summary);
-                                proved = true;
-                                ("engagement concluded".into(), true)
-                            }
+                            Ok(i) => match conclude(run, i) {
+                                Ok(()) => {
+                                    proved = true;
+                                    ("engagement concluded".into(), true)
+                                }
+                                Err(why) => (why, false),
+                            },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         other => (format!("unknown tool {other}"), false),
@@ -180,6 +201,36 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         dispatched,
         proved: false,
     })
+}
+
+/// Untested places listed each round, and when a conclusion is refused.
+const SURFACE_SHOWN: usize = 30;
+
+/// Ends the engagement, unless there is surface nobody has tried and budget to
+/// try it. The planner may still leave it, but only knowingly: it is shown the
+/// list first, and its reason goes in the report with what was left.
+fn conclude(run: &Run, i: ProveGoalInput) -> Result<(), String> {
+    let open = run.untested();
+    let reason = i.untested_reason.map(|r| r.trim().to_string());
+    let reason = reason.filter(|r| !r.is_empty());
+    if !open.lines.is_empty() && run.budget.can_start_worker() {
+        let shown = run.gate_shown.swap(true, Ordering::SeqCst);
+        if !shown || reason.is_none() {
+            return Err(format!(
+                "not concluded: {} place(s) that the target's own answers name were never tried:\n{}\
+                 Dispatch workers for what could matter; one intent can cover several places of a \
+                 kind. If the rest is not worth testing, call prove_goal again with \
+                 untested_reason saying why. It goes in the report.",
+                open.lines.len(),
+                run.boundary
+                    .wrap("recorded traffic", &open.list(SURFACE_SHOWN))
+            ));
+        }
+    }
+    let mut g = run.graph.lock().expect("graph poisoned");
+    g.goal_proved = Some(i.summary);
+    g.untested_reason = reason;
+    Ok(())
 }
 
 /// Titles at least this similar, on the same host, are worth asking the

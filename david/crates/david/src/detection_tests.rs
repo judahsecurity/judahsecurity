@@ -222,3 +222,241 @@ async fn leads_reach_the_worker_and_then_the_planner() {
     let shown: Vec<bool> = planner.iter().map(listed).collect();
     assert_eq!(shown, [false, false, true, true, false]);
 }
+
+#[tokio::test]
+async fn a_run_does_not_end_over_input_nobody_tried() {
+    let (target, seen) = serve(|path| match path {
+        "/" => (
+            200,
+            "text/html",
+            "<a href='/item?id=1'>i</a><a href='/news'>n</a>".into(),
+        ),
+        _ => (200, "text/html", format!("page {path}")),
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let get = |id: &str, path: &str| {
+        let url = format!("{target}{path}");
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": url }),
+        ))
+    };
+    let dispatch = |id: &str, title: &str| {
+        let input =
+            json!({ "from_node": 0, "title": title, "rationale": "r", "host": "127.0.0.1" });
+        reply(tool_use(id, "dispatch_intent", input))
+    };
+    let prove = |id: &str| {
+        reply(tool_use(
+            id,
+            "prove_goal",
+            json!({ "summary": "all tested" }),
+        ))
+    };
+    script(
+        &mock,
+        vec![
+            dispatch("p1", "Map the shop"),
+            reply(end_turn("p2", "ok")),
+            prove("p3"),
+            dispatch("p4", "Vary the id of an item"),
+            reply(end_turn("p5", "ok")),
+            // One page is left: the list was shown, but no reason is given.
+            prove("p6"),
+            reply(tool_use(
+                "p7",
+                "prove_goal",
+                json!({ "summary": "all tested", "untested_reason": "news is static" }),
+            )),
+        ],
+        vec![
+            get("w1", "/"),
+            finish_worker("w2"),
+            get("w3", "/item?id=1"),
+            get("w4", "/item?id=2"),
+            finish_worker("w5"),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    let planner = requests_of(&mock, "You are the planner");
+    let refusal = |r: &Value| {
+        r["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+    };
+    let first = refusal(&planner[3]);
+    assert!(first.contains("not concluded: 2 place(s)"), "{first}");
+    assert!(first.contains("never tried with two values: id"), "{first}");
+    let second = refusal(&planner[6]);
+    assert!(second.contains("not concluded: 1 place(s)"), "{second}");
+    assert!(second.contains("/news (named in r1): never requested"));
+    let report = std::fs::read_to_string(run.cfg.out_dir.join("report.md")).unwrap();
+    assert!(
+        report.contains("The planner's reason: news is static"),
+        "{report}"
+    );
+}
+
+/// Codes, how often each was redeemed, and whether the check is atomic.
+#[derive(Default)]
+struct Coupons {
+    used: Mutex<std::collections::BTreeMap<String, usize>>,
+    fixed: std::sync::atomic::AtomicBool,
+}
+
+async fn coupons() -> (String, Arc<Coupons>) {
+    use axum::routing::post;
+    let s = Arc::new(Coupons::default());
+    let app = Router::new()
+        // Answers {"data":{"id":"code-<name>"}}.
+        .route(
+            "/coupons",
+            post(async |body: String| format!(r#"{{"data":{{"id":"code-{body}"}}}}"#)),
+        )
+        .route(
+            "/redeem",
+            post(async |State(s): State<Arc<Coupons>>, code: String| {
+                let before = s.used.lock().unwrap().get(&code).copied().unwrap_or(0);
+                if !s.fixed.load(SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                let mut used = s.used.lock().unwrap();
+                let now = used.entry(code).or_default();
+                if before > 0 || (s.fixed.load(SeqCst) && *now > 0) {
+                    return (axum::http::StatusCode::CONFLICT, "already used".to_string());
+                }
+                *now += 1;
+                (axum::http::StatusCode::OK, "redeemed".to_string())
+            }),
+        )
+        .route(
+            "/history",
+            get(async |State(s): State<Arc<Coupons>>| {
+                let used = s.used.lock().unwrap();
+                let each = |(code, n): (&String, &usize)| format!("<li>{code}</li>").repeat(*n);
+                used.iter().map(each).collect::<String>()
+            }),
+        )
+        // Counts every time: no limit, so no race.
+        .route(
+            "/vote",
+            post(async |State(s): State<Arc<Coupons>>, who: String| {
+                *s.used.lock().unwrap().entry(who).or_default() += 1;
+                "counted"
+            }),
+        )
+        .with_state(s.clone());
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, s)
+}
+
+fn race_input(url: &str, path: &str, readback: bool) -> Value {
+    let mut v = json!({ "method": "POST", "url": format!("{url}{path}"), "body": "{canary}",
+                        "copies": 6 });
+    if readback {
+        v["readback"] = json!({ "url": format!("{url}/history") });
+    }
+    v
+}
+
+#[tokio::test]
+async fn a_race_is_proved_on_new_objects_and_its_fix_is_seen() {
+    let (url, shop) = coupons().await;
+    let mock = MockHttpClient::new();
+    let test = |id: &str, input: Value| reply(tool_use(id, "race_test", input));
+    let mut made = race_input(&url, "/redeem", true);
+    made["body"] = json!("{made}");
+    made["setup"] = json!({ "method": "POST", "url": format!("{url}/coupons"),
+                            "body": "{canary}", "capture": "id" });
+    let mut fixed = made.clone();
+    fixed["copies"] = json!(50);
+    let mut none = race_input(&url, "/redeem", true);
+    none["body"] = json!("SUMMER");
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Race the coupon", "rationale": "r",
+                        "host": "127.0.0.1", "vuln_class": "race" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            test("w1", none),
+            test("w2", fixed),
+            test("w3", race_input(&url, "/vote", true)),
+            test("w4", race_input(&url, "/redeem", false)),
+            test("w5", made),
+            finish_worker("w6"),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+    let worker = requests_of(&mock, "You are a worker");
+    let told = |i: usize| {
+        let all = worker[i]["messages"].as_array().unwrap().clone();
+        all.last().unwrap().to_string()
+    };
+    assert!(
+        told(1).contains("needs an object of its own"),
+        "{}",
+        told(1)
+    );
+    assert!(told(2).contains("copies must be between"), "{}", told(2));
+    assert!(
+        told(3).contains("there is no limit to break"),
+        "{}",
+        told(3)
+    );
+    assert!(
+        told(4).contains(crate::race_proof::PROOFS[1]),
+        "{}",
+        told(4)
+    );
+    assert!(
+        told(5).contains(crate::race_proof::PROOFS[0]),
+        "{}",
+        told(5)
+    );
+
+    let races = run.ledger.all();
+    let race = races.iter().rfind(|e| e.method == "RACE").unwrap();
+    let control = told(5).split(" as the control").next().unwrap().to_string();
+    let control = control.rsplit(' ').next().unwrap().to_string();
+    // A race that found nothing is no proof, whatever else is quoted from it.
+    let quote = ["Result: ".to_string()];
+    let ids = [race.id.clone()];
+    let why = crate::prove::plan(&run.ledger, &ids, &quote, Some(&control), "race").err();
+    assert!(why.unwrap().contains("proves something only with"));
+    let check = async || {
+        let quote = [crate::race_proof::PROOFS[0].to_string()];
+        let ids = [race.id.clone()];
+        let plan = crate::prove::plan(&run.ledger, &ids, &quote, Some(&control), "race").unwrap();
+        let changes: Vec<bool> = plan.requests().map(crate::browser::changes_state).collect();
+        assert_eq!(changes, [true, true]);
+        crate::prove::check(&run.reach(), &run.ledger, None, &plan).await
+    };
+    let r = check().await;
+    assert_eq!(r.verdict, Verdict::Reproduced, "{r:?}");
+    shop.fixed.store(true, SeqCst);
+    let r = check().await;
+    assert_eq!(r.verdict, Verdict::Fixed, "{r:?}");
+}

@@ -1,6 +1,5 @@
 //! State shared by the planner and all workers during one engagement.
 
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +20,7 @@ use crate::net::Net;
 pub enum WritePolicy {
     /// Only GET, HEAD and OPTIONS.
     Deny,
-    /// Ask the operator on the terminal for every other method.
+    /// Ask the operator, on the terminal or on the page, for every other method.
     Ask,
     /// Allow every method.
     Allow,
@@ -51,54 +50,14 @@ pub fn is_safe_method(m: &str) -> bool {
     )
 }
 
-pub struct Approver {
-    policy: WritePolicy,
-    lock: tokio::sync::Mutex<()>,
-}
-
-impl Approver {
-    pub fn new(policy: WritePolicy) -> Self {
-        Self {
-            policy,
-            lock: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    pub fn policy(&self) -> WritePolicy {
-        self.policy
-    }
-
-    /// Decides a state-changing request. Returns `Err` with the reason when refused.
-    pub async fn approve(&self, what: String) -> Result<(), String> {
-        match self.policy {
-            WritePolicy::Allow => Ok(()),
-            WritePolicy::Deny => Err("state-changing requests are disabled for this run".into()),
-            WritePolicy::Ask => {
-                if !std::io::stdin().is_terminal() {
-                    return Err("this run has no operator terminal to approve the request".into());
-                }
-                let _one_at_a_time = self.lock.lock().await;
-                let answer = tokio::task::spawn_blocking(move || {
-                    let mut err = std::io::stderr();
-                    let _ = write!(err, "\n[approval] {what}\nAllow? [y/N] ");
-                    let _ = err.flush();
-                    let mut line = String::new();
-                    std::io::stdin().lock().read_line(&mut line).map(|_| line)
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-                if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-                    Ok(())
-                } else {
-                    Err("the operator declined this request".into())
-                }
-            }
-        }
-    }
+/// A request, not one of David's own entries, that may have changed data.
+pub fn changes_data(ex: &david_core::Exchange) -> bool {
+    crate::signals::is_request(ex) && !is_safe_method(&ex.method)
 }
 
 pub struct RunConfig {
+    /// State-changing requests the run may send in all.
+    pub max_writes: usize,
     pub max_workers: usize,
     pub max_planner_rounds: u32,
     /// How long the planner waits after a worker finishes, to batch several
@@ -140,6 +99,12 @@ pub struct Run {
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     /// What the recorded traffic shows, read from the ledger as it grows.
     pub signals: Mutex<crate::signals::Signals>,
+    /// What the target offers and which of it was tried.
+    pub surface: Mutex<crate::surface::Surface>,
+    /// Trouble with the surroundings that later workers are told about.
+    pub obstacles: Mutex<crate::recall::Obstacles>,
+    /// The planner was told what is untested when it tried to conclude.
+    pub gate_shown: std::sync::atomic::AtomicBool,
     pub net: Net,
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
@@ -151,7 +116,7 @@ pub struct Run {
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
     pub judah: JudahClient,
-    pub approver: Approver,
+    pub approver: crate::approval::Approver,
     pub cfg: RunConfig,
     /// Saves the run's progress so it can be resumed; `None` in unit tests.
     pub checkpoint: Option<crate::checkpoint::Checkpoint>,
@@ -218,6 +183,40 @@ impl Control {
 }
 
 impl Run {
+    /// Obstacles as a section of a prompt; empty if there are none.
+    pub fn obstacles_text(&self) -> String {
+        let all = self
+            .obstacles
+            .lock()
+            .expect("obstacles poisoned")
+            .list(&self.ledger);
+        if all.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\nOBSTACLES met in this run (do not run into them again; one quick check whether \
+             they are gone is fine):\n- {}\n",
+            all.join("\n- ")
+        )
+    }
+
+    /// Leave for `count` state-changing requests: the operator's, and as long
+    /// as the run stays under its limit.
+    pub async fn approve(&self, count: usize, what: String) -> Result<(), String> {
+        let sent = self.ledger.count(changes_data);
+        let max = self.cfg.max_writes;
+        if self.approver.policy() != WritePolicy::Deny && sent + count > max {
+            return Err(format!(
+                "this run may send {max} state-changing requests and has sent {sent}; go on with \
+                 requests that only read"
+            ));
+        }
+        tokio::select! {
+            r = self.approver.approve(what) => r,
+            () = self.control.stopped() => Err("the run is being stopped".into()),
+        }
+    }
+
     pub fn reach(&self) -> crate::reach::Reach<'_> {
         crate::reach::Reach {
             net: &self.net,
@@ -227,6 +226,23 @@ impl Run {
             writes: self.approver.policy(),
             nonce: &self.sandbox_nonce,
         }
+    }
+
+    /// What the recorded traffic names and nobody has tried, hosts first.
+    pub fn untested(&self) -> crate::surface::Open {
+        let mut surface = self.surface.lock().expect("surface poisoned");
+        surface.refresh(&self.ledger, &self.scope);
+        let mut open = surface.open(self.approver.policy() != WritePolicy::Deny);
+        drop(surface);
+        let g = self.graph.lock().expect("graph poisoned");
+        let hosts: Vec<String> = g
+            .assets
+            .iter()
+            .filter(|(h, a)| a.requests == 0 && self.scope.allows(h))
+            .map(|(h, _)| format!("{h}: never contacted"))
+            .collect();
+        open.lines.splice(0..0, hosts);
+        open
     }
 
     pub fn has_browser(&self) -> bool {

@@ -17,9 +17,10 @@ export type AgentRunLedger = {
     fingerprinted_tool_calls?: number;
     exact_repeated_tool_calls?: number;
     failure_groups?: Array<{ tool_name: string; status: string; count: number; reason: string }>;
-    model_calls?: number;
+    /** null where the agent does not record them (David). */
+    model_calls?: number | null;
     test_actions?: number;
-    completed_by_stage?: Record<string, number>;
+    completed_by_stage?: Record<string, number> | null;
     hypotheses_by_state?: Record<string, number>;
     untested_stages?: string[];
     published_findings: number;
@@ -86,7 +87,7 @@ export function RunLedgerPanel({ run }: { run: AgentRunLedger | null }) {
           {run.coverage?.actions || 0} actions · {counts.completed || 0} completed · {counts.failed || 0} failed · {counts.interrupted || 0} interrupted · {counts.skipped || 0} skipped · {run.coverage?.published_findings || 0} published findings
         </p>
         <p className="text-muted-foreground">
-          {Math.round((run.coverage?.duration_seconds || 0) / 60)} min elapsed · {run.coverage?.model_calls || 0} model calls · {run.coverage?.fingerprinted_tool_calls
+          {Math.round((run.coverage?.duration_seconds || 0) / 60)} min elapsed · {run.coverage?.model_calls === null ? "" : `${run.coverage?.model_calls || 0} model calls · `}{run.coverage?.fingerprinted_tool_calls
             ? `${run.coverage.exact_repeated_tool_calls || 0} exact repeat calls among ${run.coverage.fingerprinted_tool_calls} fingerprinted calls`
             : "exact repeats unavailable for this run"}
         </p>
@@ -109,9 +110,11 @@ export function RunLedgerPanel({ run }: { run: AgentRunLedger | null }) {
               .map(([stage, count]) => `${stage === "http_requests" ? "logged HTTP exchanges" : stage.replaceAll("_", " ")} ${count}`).join(" · ")}
           </p>
         )}
-        <p className="text-muted-foreground">
-          Logged HTTP exchanges exclude requests made inside recon and scanner tools.
-        </p>
+        {run.coverage?.completed_by_stage && (
+          <p className="text-muted-foreground">
+            Logged HTTP exchanges exclude requests made inside recon and scanner tools.
+          </p>
+        )}
         {Boolean(run.input_testing?.checks) && (
           <div className="rounded-md border border-border/60 px-2.5 py-2 space-y-1">
             <p className="font-medium text-foreground">Input testing</p>
