@@ -30,6 +30,7 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod sweep;
 mod tools;
 mod worker;
 

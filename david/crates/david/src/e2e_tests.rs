@@ -1313,9 +1313,170 @@ async fn uploads_a_file_and_proves_it() {
         .matches("content-type:")
         .count();
     assert_eq!(types, 1, "{}", seen[0].1);
-    // Judah could not repeat a body that is not text.
+    // Judah could not repeat a body that is not text, so it is told not to.
     let sent = david_judah::to_unified(&f, "127.0.0.1", &|id| run.ledger.get(id), "t");
-    assert_eq!(sent["raw_data"]["evidence"], json!([]));
+    let evidence = sent["raw_data"]["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 2);
+    for e in evidence {
+        let body = e["request"]["body"].as_str().unwrap();
+        assert!(body.starts_with("[redacted: "), "{body}");
+    }
+}
+
+/// A reply cut off at the length limit.
+fn cut_off(id: &str) -> Reply {
+    let mut body = tool_use(
+        id,
+        "finish_intent",
+        json!({ "summary": "half a", "status": "done" }),
+    );
+    body["stop_reason"] = json!("max_tokens");
+    reply(body)
+}
+
+/// A planner and a worker each hit the length limit: they are asked again,
+/// what was cut off is not carried out, and the work goes on.
+#[tokio::test]
+async fn a_reply_that_is_too_long_is_asked_for_again() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            cut_off("p0"),
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Look", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            cut_off("w1"),
+            cut_off("w2"),
+            reply(tool_use(
+                "w3",
+                "record_fact",
+                json!({ "title": "t", "detail": "d" }),
+            )),
+            cut_off("w4"),
+            finish_worker("w5"),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.count_status(IntentStatus::Done), 1);
+    assert_eq!(g.node(1).unwrap().outcome.as_deref(), Some("ok"));
+    for role in ["You are a worker", "You are the planner"] {
+        for r in requests_of(&mock, role) {
+            let m = r["messages"].as_array().unwrap();
+            let roles: Vec<&str> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+            assert!(roles.windows(2).all(|w| w[0] != w[1]), "{roles:?}");
+            assert!(!r["messages"].to_string().contains("half a"));
+        }
+    }
+    let again = &requests_of(&mock, "You are a worker")[1];
+    assert!(again["messages"][0].to_string().contains("length limit"));
+}
+
+/// Replies that are always too long end the intent with the reason.
+#[tokio::test]
+async fn replies_that_stay_too_long_end_the_intent() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Look", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![cut_off("w1"), cut_off("w2"), cut_off("w3")],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.count_status(IntentStatus::Failed), 1);
+    let why = g.node(1).unwrap().outcome.clone().unwrap();
+    assert!(why.contains("length limit"), "{why}");
+}
+
+/// One call requests every untouched read endpoint as each identity, leaves
+/// out what may change something, and the planner sees the answers without
+/// the endpoints counting as tested.
+#[tokio::test]
+async fn a_sweep_tries_every_read_endpoint_once() {
+    let (url, seen) = serve(|p| match p {
+        "/" => (200, "text/html", "<script src=/app.js></script>".into()),
+        "/app.js" => (
+            200,
+            "application/javascript",
+            "http.get('/api/notes');http.get('/api/orders/'+id);http.post('/api/orders',{a:1});\
+             http.get('/logout');http.get('/api/seen')"
+                .into(),
+        ),
+        "/api/orders/1" => (401, "text/plain", "no".into()),
+        _ => (200, "application/json", "{\"secret\":1}".into()),
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let sweep = |id: &str| reply(tool_use(id, "sweep_endpoints", json!({})));
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Sweep", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            send("w1", "GET", format!("{url}/")),
+            send("w2", "GET", format!("{url}/api/seen")),
+            sweep("w3"),
+            sweep("w4"),
+            finish_worker("w5"),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    let mut paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        ["/", "/api/notes", "/api/orders/1", "/api/seen", "/app.js"]
+    );
+    let worker = requests_of(&mock, "You are a worker");
+    let table = worker[3].to_string();
+    assert!(
+        table.contains("swept 2 endpoint(s) with 2 request(s)"),
+        "{table}"
+    );
+    assert!(
+        table.contains("GET /api/orders/{id} | anonymous: 401"),
+        "{table}"
+    );
+    assert!(table.contains("/logout"));
+    assert!(worker[4].to_string().contains("swept 0 endpoint(s)"));
+    let planner = requests_of(&mock, "You are the planner")
+        .pop()
+        .unwrap()
+        .to_string();
+    assert!(
+        planner.contains("GET /api/notes [sweep: anonymous 200 r"),
+        "{planner}"
+    );
+    assert!(
+        planner.contains("of which 4 were never requested by a test; 2 of those"),
+        "{planner}"
+    );
 }
 
 /// Large responses come back as a short preview; the worker reads the rest

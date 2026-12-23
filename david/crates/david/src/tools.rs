@@ -43,12 +43,28 @@ pub struct FormPartInput {
     /// The content as base64 instead of value, for a file that is not text.
     #[serde(default)]
     pub base64: Option<String>,
+    /// Entries of a zip archive to send as the content, instead of value.
+    #[serde(default)]
+    pub zip: Vec<ZipEntryInput>,
+    /// Pads the content with spaces to this many bytes, at most 1048576, to test a size limit.
+    #[serde(default)]
+    pub pad_to: Option<usize>,
     /// Makes this part a file with this name. Sent as given, so "../x" or "x.php.png" work.
     #[serde(default)]
     pub filename: Option<String>,
     /// Content type claimed for this part. A file without one is application/octet-stream.
     #[serde(default)]
     pub content_type: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ZipEntryInput {
+    /// Path inside the archive, stored as given. To test whether "../" escapes the upload
+    /// folder, use a new harmless file name: extracting may overwrite an existing file.
+    pub name: String,
+    /// Content as text.
+    #[serde(default)]
+    pub value: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -88,6 +104,9 @@ pub struct CompareIdentitiesInput {
     pub headers: Vec<HeaderInput>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Parts of a multipart/form-data body, instead of body, as in http_request.
+    #[serde(default)]
+    pub form: Vec<FormPartInput>,
     /// Identities to send it as, 2 to 6, such as ["alice", "bob", "anonymous"].
     pub identities: Vec<String>,
     /// The identity that owns the object; its response and markers are the
@@ -106,6 +125,9 @@ pub struct RaceRequestsInput {
     pub headers: Vec<HeaderInput>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Parts of a multipart/form-data body, instead of body, as in http_request.
+    #[serde(default)]
+    pub form: Vec<FormPartInput>,
     /// Copies to send at the same moment, 2 to 20.
     pub copies: usize,
     /// Send every copy as this test account, or "anonymous".
@@ -168,6 +190,16 @@ pub struct ListEndpointsInput {
 const LIST_ENDPOINTS: &str = "List the endpoints named in the site's pages, scripts and API \
     description, with methods, parameters and whether they were ever requested. David reads the \
     scripts itself, in full, when a page is requested.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SweepEndpointsInput {
+    /// Who to send each request as, 1 to 3: saved accounts and "anonymous". Default: anonymous.
+    #[serde(default)]
+    pub identities: Vec<String>,
+    /// Only endpoints whose path contains this text.
+    #[serde(default)]
+    pub filter: Option<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DnsLookupInput {
@@ -271,6 +303,12 @@ pub fn worker_tools(sandbox: bool, accounts: bool) -> Vec<BetaTool> {
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<SweepEndpointsInput>("sweep_endpoints").description(
+            "Send one GET to each known read endpoint that nobody has tried, as each identity \
+             given, and return a table of status, type, size and the start of the answer. One \
+             call replaces dozens of requests. Ids in paths are sent as 1. Paths that sound as if \
+             they change something are left out and listed.",
+        ),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
         BetaTool::for_type::<RecordFactInput>("record_fact")

@@ -48,11 +48,13 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `list_endpoints`, `dns_lookup`, `search_graph`,
+  `http_request`, `race_requests`, `read_response`, `list_endpoints`,
+  `sweep_endpoints`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
-  `http_request` builds file uploads (`multipart/form-data`) from a list of parts,
-  text or binary.
+  The request tools build file uploads (`multipart/form-data`) from a list of parts:
+  text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
+  A reply cut off at the length limit is asked for again, twice in a row at most.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead
@@ -68,7 +70,10 @@ API that Aegis Vanguard uses.
   only sent to the site it was used on. Code, not the model, extracts the
   endpoints with their methods and parameter names, and compares them with the
   recorded traffic. The planner sees each round which were never requested, and
-  `list_endpoints` gives planner and workers the full list. The map is saved
+  `list_endpoints` gives planner and workers the full list. `sweep_endpoints` sends
+  one GET to each untouched read endpoint, as up to three identities, in one tool
+  call; paths that sound as if a GET changes something are left out. The planner
+  sees the answers, and a swept endpoint still counts as untested. The map is saved
   with the run. It is read from text, not by running the scripts, so it can miss
   an endpoint or name one that does not exist; "requested" does not mean
   "tested".

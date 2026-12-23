@@ -22,6 +22,8 @@ pub const AGENT_TYPE: &str = "david";
 
 /// Longest request or response text attached to a finding.
 const EVIDENCE_MAX: usize = 16 * 1024;
+/// Longest request body sent to Judah, which cuts longer ones short.
+const REQUEST_BODY_MAX: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct JudahConfig {
@@ -243,6 +245,19 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         .filter(|(k, _)| !k.trim().eq_ignore_ascii_case("set-cookie"))
         .map(|(k, v)| (k.trim().to_string(), json!(v.trim())))
         .collect();
+    // Judah keeps and sends bodies as text. It does not repeat a request whose
+    // body says it was redacted; a retest by David sends the original bytes.
+    let request_body = match replay.bytes() {
+        Ok(None) => String::new(),
+        Ok(Some(b)) if replay.body_base64.is_none() && b.len() <= REQUEST_BODY_MAX => {
+            replay.body.clone().unwrap_or_default()
+        }
+        Ok(Some(b)) => format!(
+            "[redacted: {} bytes that are not kept here; retest this finding with David]",
+            b.len()
+        ),
+        Err(_) => return None,
+    };
     Some(json!({
         "id": ex.id,
         "role": match role { Role::Proof => "proof", Role::Control => "baseline" },
@@ -254,7 +269,7 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
             "method": ex.method,
             "url": ex.url,
             "headers": request_headers,
-            "body": replay.body.clone().unwrap_or_default(),
+            "body": request_body,
         },
         "response": {
             "status": ex.status,
@@ -318,15 +333,8 @@ pub fn to_unified(
         f.title.clone()
     };
 
-    // Judah sends bodies as text, so it could not repeat one that is not.
-    let binary = |r: &david_core::Receipt| {
-        r.checks
-            .iter()
-            .filter_map(|c| traffic(&c.request)?.replay)
-            .any(|r| r.body_base64.is_some())
-    };
     let evidence: Vec<Value> = match &f.proof {
-        Some(r) if verified && !binary(r) => r
+        Some(r) if verified => r
             .checks
             .iter()
             .filter_map(|c| evidence(f, c.role, &traffic(&c.request)?))

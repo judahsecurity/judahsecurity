@@ -195,9 +195,19 @@ async fn fetch(
     source
 }
 
-fn requested(run: &Run) -> Vec<Requested> {
+/// Every answered request except those of sweeps.
+pub fn requested(run: &Run) -> Vec<Requested> {
+    let swept = run
+        .endpoints
+        .lock()
+        .expect("endpoints poisoned")
+        .sweep_requests();
     run.ledger
-        .map(|e| e.status.and_then(|_| Requested::new(&e.method, &e.url)))
+        .map(|e| {
+            e.status
+                .filter(|_| !swept.contains(&e.id))
+                .and_then(|_| Requested::new(&e.method, &e.url))
+        })
         .into_iter()
         .flatten()
         .collect()
@@ -221,6 +231,18 @@ fn shown(run: &Run, lines: &[String]) -> String {
         .wrap("endpoints in the site's code", &lines.join("\n"))
 }
 
+/// ` [sweep: alice 200 r12, anonymous 401 r11]`, or nothing.
+fn sweep_note(map: &crate::endpoints::EndpointMap, e: &crate::endpoints::Endpoint) -> String {
+    let Some(by) = map.sweep_of(e) else {
+        return String::new();
+    };
+    let got: Vec<String> = by
+        .iter()
+        .map(|(who, s)| format!("{who} {} {}", s.status, s.request))
+        .collect();
+    format!(" [sweep: {}]", got.join(", "))
+}
+
 /// What the planner sees: how much is known, and what was never requested.
 pub fn for_planner(run: &Run) -> Option<String> {
     let sent = requested(run);
@@ -233,13 +255,22 @@ pub fn for_planner(run: &Run) -> Option<String> {
     let unused: Vec<String> = all
         .iter()
         .filter(|(_, used)| !used)
-        .map(|(e, _)| line(e, several))
+        .map(|(e, _)| format!("{}{}", line(e, several), sweep_note(&map, e)))
         .collect();
+    let swept = all
+        .iter()
+        .filter(|(e, used)| !used && map.sweep_of(e).is_some())
+        .count();
     let mut s = format!(
         "ENDPOINTS named in the site's own pages and scripts: {}, of which {} were never requested",
         all.len(),
         unused.len()
     );
+    if swept > 0 {
+        s.push_str(&format!(
+            " by a test; {swept} of those got one GET in a sweep, with the answer shown"
+        ));
+    }
     if unused.is_empty() {
         s.push('.');
         return Some(s);
@@ -270,7 +301,8 @@ pub fn list(run: &Run, filter: Option<&str>, never_requested: bool) -> String {
         .filter(|(_, used)| !(never_requested && *used))
         .map(|(e, used)| {
             let mark = if used { "requested" } else { "never requested" };
-            format!("{} [{mark}] from {}", line(e, true), e.source)
+            let sweep = sweep_note(&map, e);
+            format!("{} [{mark}]{sweep} from {}", line(e, true), e.source)
         })
         .filter(|l| l.to_ascii_lowercase().contains(&want))
         .collect();

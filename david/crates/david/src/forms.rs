@@ -5,31 +5,153 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::tools::FormPartInput;
+use crate::tools::{FormPartInput, ZipEntryInput};
 
 const BOUNDARY: &str = "----DavidFormBoundary";
 
+/// Bytes of one form. Enough to pass common size limits, not to strain a host.
+pub const SIZE_MAX: usize = 1024 * 1024;
+
+/// A request's headers and body, with the names of the files in it.
+pub struct Built {
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    /// For the operator: `, uploading "a.php"`, or empty.
+    pub files: String,
+}
+
+/// The body of a request: `form` if it has parts, else `body` as typed.
+pub fn request(
+    mut headers: Vec<(String, String)>,
+    body: Option<String>,
+    form: &[FormPartInput],
+) -> Result<Built, String> {
+    if form.is_empty() {
+        check_typed(&headers, body.as_deref())?;
+        return Ok(Built {
+            headers,
+            body: body.map(String::into_bytes),
+            files: String::new(),
+        });
+    }
+    if body.is_some_and(|b| !b.is_empty()) {
+        return Err("give either body or form, not both".into());
+    }
+    let (content_type, body) = build(form)?;
+    headers.retain(|(k, _)| {
+        !["content-type", "content-length"]
+            .iter()
+            .any(|h| k.trim().eq_ignore_ascii_case(h))
+    });
+    headers.push(("Content-Type".into(), content_type));
+    let names: Vec<String> = form
+        .iter()
+        .filter_map(|p| p.filename.as_ref())
+        .map(|f| format!("{f:?}"))
+        .collect();
+    Ok(Built {
+        headers,
+        body: Some(body),
+        files: if names.is_empty() {
+            String::new()
+        } else {
+            format!(", uploading {}", names.join(", "))
+        },
+    })
+}
+
+/// The bytes of one part.
+fn content(p: &FormPartInput) -> Result<Vec<u8>, String> {
+    let given = [p.value.is_some(), p.base64.is_some(), !p.zip.is_empty()];
+    if given.iter().filter(|g| **g).count() > 1 {
+        return Err("give only one of value, base64 and zip".into());
+    }
+    let mut out = if let Some(b) = &p.base64 {
+        let b: String = b.split_whitespace().collect();
+        STANDARD
+            .decode(b)
+            .map_err(|e| format!("invalid base64: {e}"))?
+    } else if !p.zip.is_empty() {
+        zip(&p.zip)?
+    } else {
+        p.value.clone().unwrap_or_default().into_bytes()
+    };
+    if let Some(size) = p.pad_to {
+        if !p.zip.is_empty() {
+            return Err("a zip archive cannot be padded; make an entry larger".into());
+        }
+        if size > SIZE_MAX {
+            return Err(format!("pad_to is at most {SIZE_MAX} bytes"));
+        }
+        if size > out.len() {
+            out.resize(size, b' ');
+        }
+    }
+    Ok(out)
+}
+
+/// A zip archive with the entries stored uncompressed, under exactly the
+/// names given.
+fn zip(entries: &[ZipEntryInput]) -> Result<Vec<u8>, String> {
+    let small = |n: usize| u32::try_from(n).map_err(|_| "the archive is too large".to_string());
+    let (mut out, mut directory) = (Vec::new(), Vec::new());
+    for e in entries {
+        let (name, data) = (e.name.as_bytes(), e.value.as_bytes());
+        let name_len = u16::try_from(name.len()).map_err(|_| "an entry name is too long")?;
+        // Version, UTF-8 names, stored, 1 January 1980, checksum, sizes.
+        let mut common = Vec::new();
+        for v in [20u16, 0x0800, 0, 0, 0x21] {
+            common.extend(v.to_le_bytes());
+        }
+        for v in [crc32(data), small(data.len())?, small(data.len())?] {
+            common.extend(v.to_le_bytes());
+        }
+        common.extend(name_len.to_le_bytes());
+        common.extend(0u16.to_le_bytes());
+
+        directory.extend(b"PK\x01\x02\x14\x00");
+        directory.extend(&common);
+        directory.extend([0u8; 10]);
+        directory.extend(small(out.len())?.to_le_bytes());
+        directory.extend(name);
+
+        out.extend(b"PK\x03\x04");
+        out.extend(&common);
+        out.extend(name);
+        out.extend(data);
+    }
+    let count = u16::try_from(entries.len()).map_err(|_| "too many entries")?;
+    let at = small(out.len())?;
+    let size = small(directory.len())?;
+    out.extend(directory);
+    out.extend(b"PK\x05\x06\x00\x00\x00\x00");
+    out.extend(count.to_le_bytes());
+    out.extend(count.to_le_bytes());
+    out.extend(size.to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    Ok(out)
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |mut c, b| {
+        c ^= u32::from(*b);
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+        }
+        c
+    })
+}
+
 /// The `Content-Type` and body for `parts`. The same parts give the same
 /// bytes, so a repeat of the request is the same request.
-pub fn build(parts: &[FormPartInput]) -> Result<(String, Vec<u8>), String> {
+fn build(parts: &[FormPartInput]) -> Result<(String, Vec<u8>), String> {
     let mut contents = Vec::new();
     for p in parts {
-        contents.push(match (&p.value, &p.base64) {
-            (Some(_), Some(_)) => {
-                return Err(format!(
-                    "form part {:?} has both value and base64; give one",
-                    p.name
-                ));
-            }
-            (Some(v), None) => v.as_bytes().to_vec(),
-            (None, Some(b)) => {
-                let b: String = b.split_whitespace().collect();
-                STANDARD
-                    .decode(b)
-                    .map_err(|e| format!("form part {:?}: invalid base64: {e}", p.name))?
-            }
-            (None, None) => Vec::new(),
-        });
+        contents.push(content(p).map_err(|e| format!("form part {:?}: {e}", p.name))?);
+    }
+    if contents.iter().map(Vec::len).sum::<usize>() > SIZE_MAX {
+        return Err(format!("the form is larger than {SIZE_MAX} bytes"));
     }
     let boundary = (0..)
         .map(|n| format!("{BOUNDARY}{n}"))
@@ -77,7 +199,7 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 
 /// Refuses a multipart body typed by hand without the line ends it needs:
 /// servers answer it with a parse error that says nothing about the upload.
-pub fn check_typed(headers: &[(String, String)], body: Option<&str>) -> Result<(), String> {
+fn check_typed(headers: &[(String, String)], body: Option<&str>) -> Result<(), String> {
     let multipart = headers.iter().any(|(k, v)| {
         k.trim().eq_ignore_ascii_case("content-type")
             && v.trim()
@@ -90,8 +212,8 @@ pub fn check_typed(headers: &[(String, String)], body: Option<&str>) -> Result<(
     if multipart && typed {
         return Err(
             "nothing was sent: this multipart body has no CRLF line ends, so the server \
-                    could not read it (escapes such as \\r\\n are sent as typed). Use http_request \
-                    with form instead of body"
+                    could not read it (escapes such as \\r\\n are sent as typed). Use form instead \
+                    of body"
                 .into(),
         );
     }
@@ -155,6 +277,45 @@ mod tests {
         assert!(build(&[p]).is_err());
         let clash = part("a", "----DavidFormBoundary0");
         assert!(build(&[clash]).unwrap().0.ends_with("DavidFormBoundary1"));
+    }
+
+    #[test]
+    fn large_files_and_archives() {
+        let mut p = FormPartInput {
+            pad_to: Some(150_000),
+            ..part("file", "%PDF-1.4")
+        };
+        let c = content(&p).unwrap();
+        assert_eq!((c.len(), &c[..9]), (150_000, &b"%PDF-1.4 "[..]));
+        p.pad_to = Some(3);
+        assert_eq!(content(&p).unwrap(), b"%PDF-1.4", "never cut short");
+        p.pad_to = Some(SIZE_MAX + 1);
+        assert!(content(&p).is_err());
+
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let entry = |name: &str, value: &str| ZipEntryInput {
+            name: name.into(),
+            value: value.into(),
+        };
+        p = FormPartInput {
+            name: "file".into(),
+            zip: vec![entry("../../up.txt", "one"), entry("b/ü.txt", "")],
+            ..Default::default()
+        };
+        let z = content(&p).unwrap();
+        if let Ok(path) = std::env::var("DAVID_ZIP_OUT") {
+            std::fs::write(path, &z).unwrap();
+        }
+        assert!(z.starts_with(b"PK\x03\x04") && holds(&z, b"../../up.txtonePK\x03\x04"));
+        // The end record points at the directory.
+        let end = &z[z.len() - 22..];
+        let at = u32::from_le_bytes(end[16..20].try_into().unwrap()) as usize;
+        assert!(z[at..].starts_with(b"PK\x01\x02"));
+        p.pad_to = Some(1);
+        assert!(content(&p).is_err());
+        p.pad_to = None;
+        p.value = Some("x".into());
+        assert!(content(&p).is_err());
     }
 
     #[test]

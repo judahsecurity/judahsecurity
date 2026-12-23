@@ -28,7 +28,7 @@ const LOOK_BACK: usize = 60_000;
 /// Time spent on one file; a script can be written to be slow to read.
 const TIME_MAX: Duration = Duration::from_secs(10);
 /// Stands for a part of the URL that is only known when the code runs.
-const HOLE: &str = "{id}";
+pub const HOLE: &str = "{id}";
 
 /// One endpoint as the code names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -756,6 +756,16 @@ pub struct EndpointMap {
     items: Vec<Endpoint>,
     /// Script files already read, so each is fetched once.
     read: BTreeSet<String>,
+    /// What a sweep got: endpoint -> identity -> what came back.
+    #[serde(default)]
+    swept: BTreeMap<String, BTreeMap<String, Swept>>,
+}
+
+/// The answer to one request of a sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swept {
+    pub request: String,
+    pub status: u16,
 }
 
 impl EndpointMap {
@@ -767,6 +777,27 @@ impl EndpointMap {
     /// Lets a script that could not be fetched be tried again.
     pub fn release(&mut self, script: &str) {
         self.read.remove(script);
+    }
+
+    /// Keeps the answer a sweep got from `e` as `identity`.
+    pub fn note_sweep(&mut self, e: &Endpoint, identity: &str, got: Swept) {
+        self.swept
+            .entry(line_id(e))
+            .or_default()
+            .insert(identity.to_string(), got);
+    }
+
+    pub fn sweep_of(&self, e: &Endpoint) -> Option<&BTreeMap<String, Swept>> {
+        self.swept.get(&line_id(e))
+    }
+
+    /// Ids of the requests sweeps sent. They look at an endpoint, no more, so
+    /// they do not make it one that was tested.
+    pub fn sweep_requests(&self) -> BTreeSet<String> {
+        self.swept
+            .values()
+            .flat_map(|by| by.values().map(|s| s.request.clone()))
+            .collect()
     }
 
     /// Adds what a file at `base` named. `in_scope` decides about other hosts.
@@ -865,6 +896,11 @@ impl EndpointMap {
         });
         out
     }
+}
+
+fn line_id(e: &Endpoint) -> String {
+    let method = e.method.as_deref().unwrap_or("?");
+    format!("{method} {}{}", e.origin, e.path)
 }
 
 /// `POST /api/orders/{id} (coupon, note)`.

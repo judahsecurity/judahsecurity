@@ -5,7 +5,8 @@ use std::sync::Arc;
 use anthropic::types::beta::messages::{
     BetaClearToolUses20250919Edit, BetaClearToolUses20250919EditKeep,
     BetaClearToolUses20250919EditTrigger, BetaContextManagementConfig, BetaInputTokensClearAtLeast,
-    BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
+    BetaMessageContentParam, BetaMessageParam, BetaStopReason, BetaTextBlockParam,
+    BetaToolResultBlockParam, BetaToolUseBlock, MessageCreateParams,
 };
 use chrono::Utc;
 use david_core::budget::WRAP_UP_TURNS;
@@ -179,9 +180,7 @@ fn interrupted_results(
                 format!("Interrupted by the same restart ({}).", call.name)
             };
             BetaToolResultBlockParam::new(call.id.clone())
-                .add_block(anthropic::types::beta::messages::BetaTextBlockParam::new(
-                    text,
-                ))
+                .add_block(BetaTextBlockParam::new(text))
                 .is_error(true)
         })
         .collect()
@@ -275,6 +274,7 @@ pub async fn run_intent(
     let mut spent = 0u64;
     let mut first_turn = 0u64;
     let mut warned = false;
+    let mut cut = 0;
     if let Some(mut w) = saved {
         if !w.pending.is_empty() {
             let results = interrupted_results(&run, intent, &w);
@@ -322,6 +322,7 @@ pub async fn run_intent(
 
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
+                cut = 0;
                 let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
                 // Saved before any call runs, so a restart knows they may have.
                 params = params.add_message(reply);
@@ -350,9 +351,7 @@ pub async fn run_intent(
                 for call in &calls {
                     let (mut result, step) = run_tool(&run, intent, call, &mut guard).await;
                     if let Some(news) = lease_news(&run, intent) {
-                        result = result.add_block(
-                            anthropic::types::beta::messages::BetaTextBlockParam::new(news),
-                        );
+                        result = result.add_block(BetaTextBlockParam::new(news));
                     }
                     results.push(result);
                     if let Step::Finish { status, summary } = step {
@@ -366,9 +365,7 @@ pub async fn run_intent(
                 if !warned && let Some(note) = wrap_up_note(&run, turn + 1, spent) {
                     warned = true;
                     if let Some(last) = results.pop() {
-                        results.push(last.add_block(
-                            anthropic::types::beta::messages::BetaTextBlockParam::new(note),
-                        ));
+                        results.push(last.add_block(BetaTextBlockParam::new(note)));
                     }
                 }
                 params = params.add_message(BetaMessageParam::user(results));
@@ -397,6 +394,22 @@ pub async fn run_intent(
                     format!("the model declined this intent: {:?}", reply.stop_details),
                 );
             }
+            Some(BetaStopReason::MaxTokens) if cut < CUT_REPLIES => {
+                cut += 1;
+                tracing::warn!(
+                    intent,
+                    "a reply hit the length limit and is asked for again"
+                );
+                params = after_cut_reply(params);
+            }
+            Some(BetaStopReason::MaxTokens) => {
+                return finish(
+                    &run,
+                    intent,
+                    IntentStatus::Failed,
+                    format!("{} replies in a row hit the length limit", cut + 1),
+                );
+            }
             other => {
                 return finish(
                     &run,
@@ -413,6 +426,34 @@ pub async fn run_intent(
         IntentStatus::Failed,
         format!("no conclusion after {} turns", limits.intent_turns),
     )
+}
+
+/// Replies in a row that may hit the length limit before a role gives up.
+pub const CUT_REPLIES: u32 = 2;
+
+/// Asks again after a reply that was cut off at the length limit. The reply is
+/// left out: a tool call in it may be incomplete.
+pub fn after_cut_reply(mut params: MessageCreateParams) -> MessageCreateParams {
+    let note = BetaTextBlockParam::new(
+        "[David: your last reply reached the length limit before it was complete, so it was \
+         dropped and none of its tool calls ran. Do not work through long material in your head. \
+         Take one small step now: make the next tool call, or record what you have and finish.]",
+    );
+    // Added to the last message, as two user messages in a row are not
+    // accepted everywhere.
+    match params.messages.last_mut() {
+        Some(BetaMessageParam::User(m)) => {
+            if let BetaMessageContentParam::Text(t) = &m.content {
+                let first = BetaTextBlockParam::new(t.clone());
+                m.content = BetaMessageContentParam::Blocks(vec![first.into()]);
+            }
+            if let BetaMessageContentParam::Blocks(b) = &mut m.content {
+                b.push(note.into());
+            }
+        }
+        _ => params.messages.push(BetaMessageParam::user(vec![note])),
+    }
+    params
 }
 
 /// Tells a worker that it is about to be stopped, while it can still record
@@ -660,6 +701,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let out = crate::mapper::list(run, i.filter.as_deref(), i.never_requested);
             (out, true, Step::Continue)
         }
+        "sweep_endpoints" => {
+            let i = input!(SweepEndpointsInput);
+            let r = crate::sweep::sweep(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "graph_detail" => {
             let i = input!(GraphDetailInput);
             let ids: Vec<_> = i.node_ids.into_iter().take(10).collect();
@@ -740,39 +787,17 @@ async fn http_request(
 ) -> Result<String, String> {
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    let mut what = String::new();
-    let body = if i.form.is_empty() {
-        crate::forms::check_typed(&headers, i.body.as_deref())?;
-        i.body.map(String::into_bytes)
-    } else {
-        if i.body.is_some_and(|b| !b.is_empty()) {
-            return Err("give either body or form, not both".into());
-        }
-        let (content_type, body) = crate::forms::build(&i.form)?;
-        headers.retain(|(k, _)| {
-            !["content-type", "content-length"]
-                .iter()
-                .any(|h| k.trim().eq_ignore_ascii_case(h))
-        });
-        headers.push(("Content-Type".into(), content_type));
-        let files: Vec<String> = i
-            .form
-            .iter()
-            .filter_map(|p| p.filename.as_ref())
-            .map(|f| format!("{f:?}"))
-            .collect();
-        if !files.is_empty() {
-            what = format!(", uploading {}", files.join(", "));
-        }
-        Some(body)
-    };
+    let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let crate::forms::Built {
+        mut headers,
+        body,
+        files,
+    } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: {} {}{what}",
+                "worker n{intent}: {} {}{files}",
                 i.method.to_ascii_uppercase(),
                 i.url
             ))
@@ -1180,13 +1205,17 @@ async fn compare_identities(
     }
 
     let (_, host) = run.net.check_url(&i.url)?;
-    let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    crate::forms::check_typed(&base, i.body.as_deref())?;
+    let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let crate::forms::Built {
+        headers: base,
+        body,
+        files,
+    } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: {} {} as {}",
+                "worker n{intent}: {} {}{files} as {}",
                 i.method.to_ascii_uppercase(),
                 i.url,
                 names.join(", ")
@@ -1204,11 +1233,7 @@ async fn compare_identities(
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(
-            &run.identities,
-            &headers,
-            i.body.as_deref().map(str::as_bytes),
-        );
+        let replay = replayable(&run.identities, &headers, body.as_deref());
         if let Some(id) = &identity {
             id.apply(&mut headers);
         }
@@ -1216,7 +1241,7 @@ async fn compare_identities(
             method: i.method.clone(),
             url: i.url.clone(),
             headers,
-            body: i.body.clone().map(String::into_bytes),
+            body: body.clone(),
             redact: secrets.clone(),
         };
         let mut ex = run.net.send(&call, Some(intent)).await?;
@@ -1331,14 +1356,17 @@ async fn race_requests(
             crate::race::MAX_COPIES
         ));
     }
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    crate::forms::check_typed(&headers, i.body.as_deref())?;
+    let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let crate::forms::Built {
+        mut headers,
+        body,
+        files,
+    } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: race of {} x {} {}",
+                "worker n{intent}: race of {} x {} {}{files}",
                 i.copies,
                 i.method.to_ascii_uppercase(),
                 i.url
@@ -1358,7 +1386,7 @@ async fn race_requests(
         url,
         host: host.clone(),
         headers,
-        body: i.body,
+        body,
         copies: i.copies,
     };
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;

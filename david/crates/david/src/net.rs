@@ -190,7 +190,7 @@ impl Net {
         let request_raw = format!(
             "{method} {path} HTTP/1.1\nhost: {}\n{raw_headers}\n{}",
             url.host_str().unwrap_or_default(),
-            String::from_utf8_lossy(call.body.as_deref().unwrap_or_default())
+            recorded(call.body.as_deref().unwrap_or_default())
         );
 
         // Waits for the host's rate limit, in-flight cap and any backoff;
@@ -282,6 +282,19 @@ impl Net {
         ips.dedup();
         Ok(ips.into_iter().map(|ip| (ip, is_internal(ip))).collect())
     }
+}
+
+/// Bytes of a sent body shown in the record. A repeat uses the whole body.
+const SENT_SHOWN_MAX: usize = 64 * 1024;
+
+/// What was sent, as text for the record.
+pub fn recorded(sent: &[u8]) -> String {
+    let shown = &sent[..sent.len().min(SENT_SHOWN_MAX)];
+    let mut s = String::from_utf8_lossy(shown).into_owned();
+    if shown.len() < sent.len() {
+        s.push_str(&format!("\n[{} more bytes sent]", sent.len() - shown.len()));
+    }
+    s
 }
 
 fn error_chain(e: &dyn std::error::Error) -> String {

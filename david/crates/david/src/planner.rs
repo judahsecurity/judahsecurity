@@ -82,6 +82,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         run.cfg.planner_effort.clone(),
     );
     let mut dispatched = 0usize;
+    let mut cut = 0;
     let mut affinity = run.llm.planner_affinity();
 
     for _ in 0..MAX_TURNS_PER_ROUND {
@@ -194,6 +195,11 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
             Some(BetaStopReason::EndTurn) => break,
             Some(BetaStopReason::Refusal) => {
                 bail!("the model declined to plan: {:?}", reply.stop_details)
+            }
+            Some(BetaStopReason::MaxTokens) if cut < crate::worker::CUT_REPLIES => {
+                cut += 1;
+                tracing::warn!("a planner reply hit the length limit and is asked for again");
+                params = crate::worker::after_cut_reply(params);
             }
             other => bail!("planner stopped: {other:?}"),
         }

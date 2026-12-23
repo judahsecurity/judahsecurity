@@ -36,7 +36,7 @@ pub struct RaceSpec {
     pub url: url::Url,
     pub host: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    pub body: Option<Vec<u8>>,
     pub copies: usize,
 }
 
@@ -87,16 +87,17 @@ pub fn build_request(spec: &RaceSpec) -> Result<Vec<u8>, String> {
         // Plain bodies, so responses can be quoted as evidence.
         req.push_str("Accept-Encoding: identity\r\n");
     }
-    let body = spec.body.as_deref().unwrap_or("");
+    let body = spec.body.as_deref().unwrap_or_default();
     if !body.is_empty() && !has("content-length") {
         req.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     req.push_str("Connection: close\r\n\r\n");
-    req.push_str(body);
+    let mut req = req.into_bytes();
+    req.extend_from_slice(body);
     if req.len() < 2 {
         return Err("request too short to hold back a final byte".into());
     }
-    Ok(req.into_bytes())
+    Ok(req)
 }
 
 async fn resolve(
@@ -274,7 +275,7 @@ pub async fn race(
         }));
     }
 
-    let request_raw = String::from_utf8_lossy(&wire).replace("\r\n", "\n");
+    let request_raw = crate::net::recorded(&wire).replace("\r\n", "\n");
     let mut exchanges = Vec::with_capacity(spec.copies);
     let mut releases = Vec::with_capacity(spec.copies);
     for t in tasks {
@@ -338,7 +339,7 @@ mod tests {
             host: url.host_str().unwrap().into(),
             url,
             headers: vec![("Cookie".into(), "s=1".into())],
-            body: body.map(str::to_string),
+            body: body.map(|b| b.as_bytes().to_vec()),
             copies: 2,
         }
     }

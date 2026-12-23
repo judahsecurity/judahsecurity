@@ -19,7 +19,7 @@ Status: **done**, **partial**, or **missing**.
 | One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken for a non-read request and held through the worker's next turn; a steady writer gives way after four turns; waiters queue in order and give up after `--lease-wait-secs` |
 | Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
 | Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
-| Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and matched with the recorded traffic, so the planner sees each round what was never requested; no gate; `endpoints.rs`, `mapper.rs` |
+| Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; no gate; `endpoints.rs`, `mapper.rs`, `sweep.rs` |
 
 ## Context and tokens
 

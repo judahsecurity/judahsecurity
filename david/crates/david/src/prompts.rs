@@ -39,8 +39,12 @@ goes there.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
 - list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
-requested: they are surface nobody has looked at. Cover the ones that matter before you conclude, \
-grouping related ones in one intent.
+requested: they are surface nobody has looked at. Early in the \
+run, once endpoints are known, dispatch one intent that sweeps them with sweep_endpoints, as \
+anonymous and as an ordinary account if there is one: it tries every untouched read endpoint in \
+one step. The list then shows what each answered. Plan tests from that, first where private data \
+came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
+intent.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -101,7 +105,7 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
-Send every file upload with the form parameter of http_request, not a body you type.
+Send every file upload with the form parameter, not a body you type.
 
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
