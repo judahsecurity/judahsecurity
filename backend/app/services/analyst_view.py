@@ -145,6 +145,31 @@ def _runtime_unused(vuln: Any) -> dict[str, str]:
     return out
 
 
+def _code(vuln: Any) -> dict[str, Any]:
+    meta = getattr(vuln, "metadata_", None) or {}
+    code = meta.get("code_reachability") if isinstance(meta, dict) else None
+    return code if isinstance(code, dict) and code.get("verdict") else {}
+
+
+def _code_break_point(vuln: Any) -> dict[str, Any] | None:
+    """From static code reachability: drop an unused dependency, or change the call site."""
+    code = _code(vuln)
+    package, manifest = code.get("package") or "the package", code.get("manifest") or "the manifest"
+    evidence = code.get("evidence") or []
+    if code.get("verdict") == "not_applicable":
+        return {"effort": "config", "action": f"Remove {package} from {manifest}: application code never imports it",
+                "breaks": "The vulnerable package is no longer shipped", "certain": True,
+                "evidence": str(code.get("reason") or "")[:300]}
+    if code.get("verdict") == "called" and evidence:
+        first = evidence[0]
+        more = f" and {len(evidence) - 1} other place{'s' if len(evidence) > 2 else ''}" if len(evidence) > 1 else ""
+        return {"effort": "input",
+                "action": f"Remove or guard the call to the vulnerable function at {first['file']}:{first['line']}{more}",
+                "breaks": "The application no longer reaches the vulnerable function",
+                "certain": True, "evidence": str(first.get("snippet") or "")[:300]}
+    return None
+
+
 def _input_guard(vuln: Any) -> dict[str, Any] | None:
     """Block the input Oracle says triggers the bug, before it reaches the component."""
     oracle = _oracle(vuln)
@@ -225,6 +250,9 @@ def break_points(checks: list[dict[str, Any]], graph_path: dict[str, Any] | None
                     "certain": c["status"] == "holds",
                 })
                 break
+    code_option = _code_break_point(vuln)
+    if code_option:
+        options.append(code_option)
     guard = _input_guard(vuln)
     if guard:
         options.append(guard)
@@ -322,6 +350,16 @@ def verdict(final: dict[str, Any], path: dict[str, Any], checks: list[dict[str, 
         if unknown:
             line += f"; {unknown} not yet verified"
         parts.append(line + ".")
+    code = _code(vuln)
+    if code.get("verdict") == "not_applicable":
+        parts.append(f"Application code never imports {code.get('package')} (static analysis).")
+    elif code.get("verdict") == "not_reachable":
+        parts.append(f"Application code imports {code.get('package')} but never references the vulnerable "
+                     "functions the advisory lists (static analysis).")
+    elif code.get("verdict") == "called":
+        ev = (code.get("evidence") or [{}])[0]
+        parts.append(f"Application code calls a vulnerable function of {code.get('package')} "
+                     f"({ev.get('file')}:{ev.get('line')}).")
     if (fix or {}).get("state") == "none":
         parts.append(f"No patched release of {fix.get('package') or 'the affected package'} exists yet: "
                      "break the attack at one of the points below.")

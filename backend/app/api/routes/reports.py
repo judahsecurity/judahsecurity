@@ -51,7 +51,7 @@ def check_asset_access(db: Session, user: User, asset_id: int) -> Asset:
 @router.get("/assets/{asset_id}/report")
 def generate_asset_report(
     asset_id: int,
-    format: str = Query("pdf", description="Output format: pdf, html or docx"),
+    format: str = Query("pdf", description="Output format: pdf, html, docx, csv or md"),
     include_info: bool = Query(False, description="Include informational findings"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
@@ -178,6 +178,19 @@ def generate_findings_report(
                   detail={"finding_ids": request.finding_ids[:200]})
     
     try:
+        if format.lower() == "csv":
+            return Response(
+                content=report_service.generate_findings_report_csv(request.finding_ids),
+                media_type="text/csv",
+                headers={"Content-Disposition": 'attachment; filename="findings.csv"'},
+            )
+        if format.lower() in ("md", "markdown"):
+            return Response(
+                content=report_service.generate_findings_report_markdown(
+                    request.finding_ids, report_title=request.report_title),
+                media_type="text/markdown",
+                headers={"Content-Disposition": 'attachment; filename="findings.md"'},
+            )
         if format.lower() == "docx":
             docx_bytes = report_service.generate_findings_report_docx(
                 finding_ids=request.finding_ids,

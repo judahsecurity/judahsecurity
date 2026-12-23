@@ -525,6 +525,14 @@ try:
             status = None
             retry_after = None
             try:
+                from app.services.agent import egress_audit
+
+                egress_audit.record(source="in_process", host=request.url.host,
+                                    port=request.url.port or "", method=request.method,
+                                    allowed=True)
+            except Exception:
+                logger.debug("egress audit record failed", exc_info=True)
+            try:
                 response = await self._inner.handle_async_request(request)
                 status = response.status_code
                 retry_after = response.headers.get("retry-after")

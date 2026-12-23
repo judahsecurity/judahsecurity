@@ -14,7 +14,7 @@ reproduce each lead with fresh in-session receipts. Leads that fail the
 session's scope rule, name an unknown vulnerability class, or match an
 existing candidate's id or root cause are dropped.
 
-Gated by ``AGENT_SETTLEMENT_BACKFILL`` (off by default) so the A/B harness can
+Gated by ``AGENT_SETTLEMENT_BACKFILL`` (on by default, as in docker-compose.yml) so the A/B harness can
 measure it before it becomes a default.
 """
 

@@ -51,3 +51,18 @@ class AgentHypothesisCoverage(Base):
     blocked_reason = Column(String(300), nullable=False, default="")
     evidence_ids = Column(JSON, nullable=False, default=list)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AgentRunGoalSpec(Base):
+    """Operator-chosen run goals for one agent session (run_goals.py).
+
+    Without a row the session uses AGENT_RUN_GOAL_TEMPLATE. ``version``
+    changes on every save so a running brain picks the new goals up.
+    """
+    __tablename__ = "agent_run_goal_specs"
+
+    session_id = Column(String(64), primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    goals = Column(JSON, nullable=False, default=list)
+    version = Column(String(32), nullable=False, default="")
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)

@@ -85,6 +85,9 @@ Rules:
   runs as soon as step 1 records a positive fact (which it then receives), and is
   dropped if step 1 ends with nothing. New tasks get ids in order starting at
   {next_id}, so a chain can be sent in one round. Independent inputs run in parallel.
+- Run goals marked [x] are proven: spend tasks on the open ones. Code closes a goal when
+  the verifier confirms a finding with recorded evidence; you cannot close one.
+- Name the open run goal each task serves in "goal" (e.g. "G2"), or "" if none.
 - At most {max_intents} new tasks. Zero tasks is valid when every direction is covered or
   the next step waits on a running task. Set "done": true only when the remaining facts
   are exhausted.
@@ -99,7 +102,7 @@ Return ONLY JSON:
 {{"done": false, "cancel": [], "steer": [], "todo": [{{"step": str, "done": false}}],
   "intents": [{{"title": str, "specialist": str, "target": "in-scope URL", "parameter": str,
   "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": "",
-  "after": ""}}]}}
+  "after": "", "goal": ""}}]}}
 
 Facts (id, summary, confidence, negative, source, from_task):
 {facts}
@@ -109,7 +112,7 @@ Your to-do list from earlier rounds:
 
 Current state:
 {overview}
-{rejected}{lessons}
+{rejected}{lessons}{goals}
 Goal (restated last; every task must serve it): {objective}
 """
 
@@ -173,6 +176,8 @@ class Intent:
     after: str = ""            # a task that must yield a positive fact first (chains)
     steering: List[str] = field(default_factory=list)   # planner notes not yet read
     steered: int = 0           # notes delivered to the worker
+    goal: str = ""             # run goal (run_goals.py) the task serves
+    candidates: List[str] = field(default_factory=list)  # finding candidates it submitted
 
     def take_steering(self) -> List[str]:
         """Pending planner notes for the running worker (each read once)."""
@@ -200,6 +205,10 @@ class Intent:
             row["verdict"] = self.verdict
         if self.summary:
             row["result"] = self.summary[:300]
+        if self.goal:
+            row["goal"] = self.goal
+        if self.candidates:
+            row["candidates"] = list(self.candidates)[:12]
         return row
 
 
@@ -654,6 +663,7 @@ class HuntEngine:
         linger_seconds: float = 0.0,
         prior: Optional[Dict[str, Any]] = None,
         lessons: str = "",
+        goals: Optional[Callable[[], Dict[str, Any]]] = None,
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -712,6 +722,10 @@ class HuntEngine:
         # Finished routes from earlier hunts in this run (see load_prior).
         self.prior_routes: List[Intent] = []
         self.load_prior(prior)
+        # Run goals (run_goals.py): {"text": str, "all_met": bool}. The hunt
+        # stops once every goal is met by proof, like an ARTEX task.
+        self._goals = goals
+        self.goal_state: Dict[str, Any] = {}
 
     # -- facts ----------------------------------------------------------------
     def add_fact(self, *, summary: str, source: str, confidence: str = "observed",
@@ -787,6 +801,9 @@ class HuntEngine:
                 status=str(row["status"]), verdict=str(row.get("verdict") or ""),
                 summary=str(row.get("result") or "")[:300],
                 yields=[ids[y] for y in row.get("yields") or [] if y in ids],
+                parents=[ids[p] for p in row.get("parents") or [] if p in ids],
+                goal=str(row.get("goal") or ""),
+                candidates=[str(c) for c in row.get("candidates") or []][:12],
                 # Every earlier fact predates this hunt: a retry needs a new one.
                 fact_seq=len(self.facts)))
         self.todo = [dict(t) for t in prior.get("todo") or []
@@ -881,9 +898,28 @@ class HuntEngine:
             facts=self._facts_view(), todo=self._todo_view(),
             next_id=f"T{len(self.intents) + 1}",
             overview=self._overview(self.prior_routes[-10:] + self.intents),
-            rejected=self._rejected_view(),
+            rejected=self._rejected_view(), goals=self._goals_view(),
             lessons=(f"\n{self.lessons}\n" if self.lessons else ""),
         )
+
+    def _goal_id(self, value: Any) -> str:
+        """A goal id the run actually has; anything else is dropped, not refused."""
+        wanted = str(value or "").strip().upper()
+        goals = ((self.goal_state.get("progress") or {}).get("goals") or [])
+        return wanted if any(str(g.get("id") or "").upper() == wanted for g in goals) else ""
+
+    def _poll_goals(self) -> Dict[str, Any]:
+        if self._goals is None:
+            return {}
+        try:
+            self.goal_state = dict(self._goals() or {})
+        except Exception:
+            logger.debug("run goal evaluation failed", exc_info=True)
+        return self.goal_state
+
+    def _goals_view(self) -> str:
+        text = str(self._poll_goals().get("text") or "")
+        return f"\n{text}" if text else ""
 
     def _rejected_view(self) -> str:
         """Last round's rejected tasks, and the recovery note, for the planner.
@@ -938,7 +974,7 @@ class HuntEngine:
         intent = Intent(id=f"T{len(self.intents) + 1}", title=title, specialist=specialist,
                         target=target, parameter=parameter, objective=objective,
                         round=self.rounds, parents=parents, differs_by=differs_by,
-                        fact_seq=len(self.facts))
+                        fact_seq=len(self.facts), goal=self._goal_id(row.get("goal")))
         same = [i for i in self.prior_routes + self.intents if i.key() == intent.key()]
         if any(i.status in ("waiting", "queued", "running") for i in same):
             self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
@@ -1152,6 +1188,8 @@ class HuntEngine:
             return stop if isinstance(stop, str) else "stopped"
         if self._out_of_time():
             return "deadline"
+        if self._goals is not None and self._poll_goals().get("all_met"):
+            return "goals_met"
         return ""
 
     async def _planner_loop(self) -> None:
@@ -1222,6 +1260,7 @@ class HuntEngine:
             intent.verdict = str(report.get("verdict") or "")
             intent.summary = str(report.get("summary") or "")
             intent.key_findings = [str(x) for x in report.get("key_findings") or []][:8]
+            intent.candidates = [str(x) for x in report.get("candidates") or [] if str(x)][:12]
             self._record_worker_facts(intent, report)
         except asyncio.CancelledError:
             intent.status = "cancelled"
@@ -1299,6 +1338,7 @@ class HuntEngine:
             "lease_waits": self.lease_waits,
             "negations_scoped": self.negations_scoped,
             "steers": self.steers,
+            "goals": self.goal_state.get("progress") or {},
             "elapsed_seconds": round(elapsed, 1),
         }
 
@@ -1318,6 +1358,13 @@ def format_summary(summary: Dict[str, Any]) -> str:
     if summary["rejected"]:
         lines.append(f"Rejected planner tasks: {len(summary['rejected'])} "
                      f"({'; '.join(r['reason'] for r in summary['rejected'][:5])}).")
+    goals = summary.get("goals") or {}
+    if goals.get("total"):
+        lines.append(f"Run goals met by proof: {goals.get('met', 0)}/{goals['total']}.")
+        for goal in goals.get("goals") or []:
+            if goal.get("status") != "met" and goal.get("unbound"):
+                lines.append(f"- {goal['id']}: confirmed without evidence recorded in this run "
+                             f"({', '.join(goal['unbound'][:3])}); bind the proof request.")
     lines.append("Workers submit candidates only; the independent verifier decides true or "
                  "false positive before anything is published.")
     return "\n".join(lines)

@@ -146,6 +146,15 @@ def _path(organization_id: int, session_id: str) -> Path:
     return _DIR / f"{int(organization_id)}_{sid}.json"
 
 
+def _context_by_kind(session_id: str) -> Optional[Dict[str, Dict[str, int]]]:
+    try:
+        from app.services.agent.context_telemetry import snapshot
+
+        return snapshot(session_id) or None
+    except Exception:
+        return None
+
+
 def _target_requests(organization_id: int, session_id: str) -> Optional[Dict[str, int]]:
     """The session's request counter: the ceiling's (used, refused, limit), or
     without a ceiling the in-process tally (a lower bound), else None."""
@@ -198,6 +207,7 @@ def save_run_snapshot(
         "original_objective": state.get("original_objective"),
         "reported_cost_usd": (state.get("token_usage") or {}).get("cost_usd"),
         "cache_by_agent": (state.get("token_usage") or {}).get("cache_by_agent"),
+        "context_by_kind": _context_by_kind(session_id),
         "target_requests": _target_requests(organization_id, session_id),
         "reauthentication_required": reauthentication_required,
     })

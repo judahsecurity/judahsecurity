@@ -28,6 +28,21 @@ router = APIRouter(prefix="/agent/confirmations", tags=["agent-confirmations"])
 class DecidePayload(BaseModel):
     approved: bool
     reason: Optional[str] = None
+    # "run": also approve this tool against the same hosts for the rest of the
+    # session (never for the riskiest tools, deletes, scope or governance).
+    remember: Optional[str] = None
+
+
+def _risk(pc) -> dict:
+    """Deterministic risk score for the approval card (no model call)."""
+    try:
+        from app.services.agent.governance.risk_scorer import assess
+
+        verdict = assess(pc.tool_name, pc.tool_args or {})
+        return {"score": verdict.score, "level": verdict.level,
+                "reasons": verdict.reasons[:6]}
+    except Exception:
+        return {}
 
 
 @router.get("")
@@ -56,6 +71,8 @@ def list_confirmations(
             "ai_review": pc.ai_review,
             # Risky class / risk score reasons when governance requires a human.
             "governance": public_view(pc),
+            # Risk score for every pending call (ARTEX intercept/risk.go).
+            "risk": _risk(pc),
         }
         for pc in pending
     ]
@@ -89,7 +106,9 @@ def decide_confirmation(
           organization_id=pc.organization_id, target=getattr(pc, "tool_name", "") or "",
           detail={"session_id": getattr(pc, "session_id", ""), "reason": payload.reason or ""})
     record_decision(pc, current_user, approved=payload.approved, reason=payload.reason or "")
+    remembered = bool(payload.approved and payload.remember == "run" and get_store().remember(pc))
     return {
+        "remembered": remembered,
         "token": decided.token,
         "status": decided.status,
         "decided_by": decided.decided_by,

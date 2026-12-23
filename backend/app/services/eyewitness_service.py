@@ -483,7 +483,11 @@ class EyeWitnessService:
         try:
             # Try using PIL if available
             from PIL import Image
-            with Image.open(file_path) as img:
+
+            from app.services.playwright_screenshot import SCREENSHOT_IMAGE_FORMATS
+
+            # Screenshots only; Pillow refuses other formats (see there).
+            with Image.open(file_path, formats=SCREENSHOT_IMAGE_FORMATS) as img:
                 return img.size
         except ImportError:
             # Fallback: read PNG header

@@ -3335,6 +3335,14 @@ def format_engagement_brain_for_prompt(
                 f"  - id={h.id} {h.title[:80]} | tested as {h.identity or 'anonymous'}; "
                 f"untested: {', '.join(h.untested_dimensions[:6])}"
             )
+    try:
+        from app.services.agent.reassessment import advisory as _reassessment
+
+        note = _reassessment(brain)
+    except Exception:
+        note = ""
+    if note:
+        lines.append(note)
     if open_hyps:
         lines.append("Open hypothesis queue (dispatch specialists for these):")
         pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}

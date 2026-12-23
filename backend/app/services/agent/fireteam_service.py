@@ -1973,7 +1973,8 @@ async def _run_specialist_body(
         ]
     allowed_tools.extend(
         t for t in ("read_evidence", "search_evidence", "list_test_identities",
-                    "list_created_records", "request_delete_approval") if t not in allowed_tools
+                    "list_created_records", "request_delete_approval", "request_scope_host")
+        if t not in allowed_tools
     )
     if profile.name in ("auth_logic", "independent_verifier", "api_logic", "coverage"):
         allowed_tools.extend(
@@ -1998,7 +1999,8 @@ async def _run_specialist_body(
     if getattr(tools_manager, "_source_dir", ""):
         # Source-aware run: every specialist can read the code behind the
         # surface it is testing; code_sast also turns scans into live leads.
-        allowed_tools.extend(t for t in ("read_source_file", "grep_source") if t not in allowed_tools)
+        allowed_tools.extend(t for t in ("read_source_file", "grep_source", "list_source_routes")
+                             if t not in allowed_tools)
         if profile.name == "code_sast" and "scan_source_leads" not in allowed_tools:
             allowed_tools.append("scan_source_leads")
     from app.services.agent.custom_probe import custom_probe_mode

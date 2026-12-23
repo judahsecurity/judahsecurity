@@ -124,8 +124,9 @@ type osvRef struct {
 }
 
 type osvAff struct {
-	Package osvPkg    `json:"package"`
-	Ranges  []osvRange `json:"ranges"`
+	Package           osvPkg          `json:"package"`
+	Ranges            []osvRange      `json:"ranges"`
+	EcosystemSpecific json.RawMessage `json:"ecosystem_specific,omitempty"`
 }
 
 type osvPkg struct {

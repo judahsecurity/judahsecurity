@@ -154,7 +154,14 @@ def outcome(organization_id: int, session_id: str) -> Dict[str, Any]:
         "environment_blocked": int(((brain.get("gate_events") or {})
                                     .get("environment_blocked_tools")) or 0),
         "world_model": _world_model(brain),
+        "context": _context(snapshot),
     }
+
+
+def _context(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.agent.context_telemetry import summary
+
+    return summary(snapshot.get("context_by_kind"))
 
 
 def _world_model(brain: Dict[str, Any]) -> Dict[str, Any]:

@@ -24,7 +24,7 @@
 # - graphql-cop (GraphQL security auditor)
 # =============================================================================
 
-FROM python:3.11-slim-bookworm AS builder
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS builder
 
 # Install build dependencies.
 # build-essential is required because jsluice pulls in go-tree-sitter which
@@ -42,40 +42,44 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Automatically detect architecture (amd64 or arm64)
 WORKDIR /tools
 
+# Every download is checked against tool-checksums.sha256 before it is used
+# (scripts/fetch_verified.sh); a mismatch or a missing line fails the build.
+COPY tool-checksums.sha256 /tools-checksums.sha256
+COPY scripts/fetch_verified.sh /usr/local/bin/fetch-verified
+RUN chmod +x /usr/local/bin/fetch-verified
+
 # Set architecture variable and download tools using curl (more reliable with GitHub redirects)
 # Updated to latest versions with arm64 support (Jan 2026)
 ARG TARGETARCH
 RUN if [ "$TARGETARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; fi && \
     echo "Building for architecture: $PD_ARCH" && \
     # Nuclei v3.7.0
-    curl -sL "https://github.com/projectdiscovery/nuclei/releases/download/v3.7.0/nuclei_3.7.0_linux_${PD_ARCH}.zip" -o nuclei.zip && \
+    fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.7.0/nuclei_3.7.0_linux_${PD_ARCH}.zip" nuclei.zip && \
     unzip -o -q nuclei.zip -d /tools && rm nuclei.zip && \
     # Subfinder v2.12.0
-    curl -sL "https://github.com/projectdiscovery/subfinder/releases/download/v2.12.0/subfinder_2.12.0_linux_${PD_ARCH}.zip" -o subfinder.zip && \
+    fetch-verified "https://github.com/projectdiscovery/subfinder/releases/download/v2.12.0/subfinder_2.12.0_linux_${PD_ARCH}.zip" subfinder.zip && \
     unzip -o -q subfinder.zip -d /tools && rm subfinder.zip && \
     # HTTPX v1.8.1
-    curl -sL "https://github.com/projectdiscovery/httpx/releases/download/v1.8.1/httpx_1.8.1_linux_${PD_ARCH}.zip" -o httpx.zip && \
+    fetch-verified "https://github.com/projectdiscovery/httpx/releases/download/v1.8.1/httpx_1.8.1_linux_${PD_ARCH}.zip" httpx.zip && \
     unzip -o -q httpx.zip -d /tools && rm httpx.zip && \
     # Naabu v2.4.0
-    curl -sL "https://github.com/projectdiscovery/naabu/releases/download/v2.4.0/naabu_2.4.0_linux_${PD_ARCH}.zip" -o naabu.zip && \
+    fetch-verified "https://github.com/projectdiscovery/naabu/releases/download/v2.4.0/naabu_2.4.0_linux_${PD_ARCH}.zip" naabu.zip && \
     unzip -o -q naabu.zip -d /tools && rm naabu.zip && \
     # DNSX v1.2.3
-    curl -sL "https://github.com/projectdiscovery/dnsx/releases/download/v1.2.3/dnsx_1.2.3_linux_${PD_ARCH}.zip" -o dnsx.zip && \
+    fetch-verified "https://github.com/projectdiscovery/dnsx/releases/download/v1.2.3/dnsx_1.2.3_linux_${PD_ARCH}.zip" dnsx.zip && \
     unzip -o -q dnsx.zip -d /tools && rm dnsx.zip && \
     # Katana v1.4.0
-    curl -sL "https://github.com/projectdiscovery/katana/releases/download/v1.4.0/katana_1.4.0_linux_${PD_ARCH}.zip" -o katana.zip && \
+    fetch-verified "https://github.com/projectdiscovery/katana/releases/download/v1.4.0/katana_1.4.0_linux_${PD_ARCH}.zip" katana.zip && \
     unzip -o -q katana.zip -d /tools && rm katana.zip
 
 # Install Go tools (GAU, puredns, subjack, jsluice, uncover) built with a recent toolchain
-# Debian bookworm ships Go 1.19 which is too old; use a pinned Go from golang.org.
+# Debian bookworm ships Go 1.19 which is too old; Go comes from the golang image
+# pinned by digest, and GOTOOLCHAIN's download is checked by Go's checksum database.
 # Go 1.26.x (1.25 is out of support). subjack stays pinned to its v3.0.0 commit.
 # Every tool is pinned: an @latest that raises its Go requirement breaks the build.
 ENV GOTOOLCHAIN=go1.26.12
 ENV GO_VERSION=1.26.12
-RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then GO_ARCH="arm64"; else GO_ARCH="amd64"; fi && \
-    curl -sSfL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o /tmp/go.tgz && \
-    rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
+COPY --from=golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
 # CGO is required by jsluice -> go-tree-sitter (C parsers).
 ENV CGO_ENABLED=1
@@ -99,7 +103,7 @@ RUN go install github.com/lc/gau/v2/cmd/gau@v2.2.4 && \
 # Download Kiterunner (API endpoint brute-forcer)
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then KR_ARCH="arm64"; else KR_ARCH="amd64"; fi && \
-    curl -sL "https://github.com/assetnote/kiterunner/releases/download/v1.0.2/kiterunner_1.0.2_linux_${KR_ARCH}.tar.gz" -o kiterunner.tgz && \
+    fetch-verified "https://github.com/assetnote/kiterunner/releases/download/v1.0.2/kiterunner_1.0.2_linux_${KR_ARCH}.tar.gz" kiterunner.tgz && \
     tar -xzf kiterunner.tgz -C /tools && rm kiterunner.tgz || echo "Kiterunner download skipped"
 
 # Make all tools executable
@@ -111,7 +115,7 @@ RUN chmod +x /tools/*
 # Atlas (pius binary)  - attack-surface cartographer
 # Argus (titus binary) - all-seeing secrets scanner
 # =============================================================================
-FROM golang:1.26-bookworm AS praetorian-builder
+FROM golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS praetorian-builder
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV GOBIN=/praetorian-bin
 RUN mkdir -p /praetorian-bin && \
@@ -123,30 +127,40 @@ RUN mkdir -p /praetorian-bin && \
 # Hermes (trufflehog v3): prebuilt binary from trufflesecurity/trufflehog
 # Janus  (OWASP ZAP):      stable Linux release + packaged python scripts
 # =============================================================================
-FROM debian:bookworm-slim AS aegis-builder
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS aegis-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl ca-certificates tar \
     && rm -rf /var/lib/apt/lists/*
+COPY tool-checksums.sha256 /tools-checksums.sha256
+COPY scripts/fetch_verified.sh /usr/local/bin/fetch-verified
+RUN chmod +x /usr/local/bin/fetch-verified
 
-# Hermes: TruffleHog v3 (~80MB). Install script handles arch detection.
+# Hermes: TruffleHog v3 (~80MB), a pinned release checked against its checksum.
+ARG TRUFFLEHOG_VERSION=3.100.2
 RUN mkdir -p /aegis-bin && \
-    curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh \
-        | sh -s -- -b /aegis-bin
+    ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARCH" = "arm64" ]; then TH_ARCH="arm64"; else TH_ARCH="amd64"; fi && \
+    fetch-verified "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_${TH_ARCH}.tar.gz" /tmp/th.tgz && \
+    tar -xzf /tmp/th.tgz -C /aegis-bin trufflehog && rm /tmp/th.tgz
 
 # Janus: OWASP ZAP 2.16.x stable release (ships zap-baseline.py / zap-full-scan.py)
 ARG ZAP_VERSION=2.16.1
 RUN mkdir -p /aegis-zap && \
-    curl -sSfL "https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Linux.tar.gz" \
-        -o /tmp/zap.tgz && \
+    fetch-verified "https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Linux.tar.gz" \
+        /tmp/zap.tgz && \
     tar -xzf /tmp/zap.tgz -C /aegis-zap --strip-components=1 && \
     rm /tmp/zap.tgz
 
 # =============================================================================
 # Final Image
 # =============================================================================
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 
 LABEL maintainer="ASM Platform"
+
+COPY tool-checksums.sha256 /tools-checksums.sha256
+COPY scripts/fetch_verified.sh /usr/local/bin/fetch-verified
+RUN chmod +x /usr/local/bin/fetch-verified
 LABEL description="Scanner worker with security scanning tools"
 
 # Install runtime dependencies including Chrome for EyeWitness/screenshots
@@ -189,8 +203,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG DOCKER_CLI_VERSION=27.5.1
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then DARCH="aarch64"; else DARCH="x86_64"; fi && \
-    curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
-      | tar -xz -C /tmp && \
+    fetch-verified "https://download.docker.com/linux/static/stable/${DARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
+      /tmp/docker.tgz "${DARCH}-docker-${DOCKER_CLI_VERSION}.tgz" && \
+    tar -xzf /tmp/docker.tgz -C /tmp && rm /tmp/docker.tgz && \
     mv /tmp/docker/docker /usr/local/bin/docker && \
     rm -rf /tmp/docker && \
     chmod +x /usr/local/bin/docker
@@ -208,7 +223,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir -e ./packages/asm_scanner_core -e ./packages/aegis_praetorium
 
 # Install ParamSpider for URL parameter discovery (from GitHub since not on PyPI)
-RUN pip install --no-cache-dir git+https://github.com/devanshbatham/ParamSpider.git || echo "ParamSpider installation skipped"
+RUN pip install --no-cache-dir git+https://github.com/devanshbatham/ParamSpider.git@c44bdaae54789b237028e309b603d1aa5ad52e5e || echo "ParamSpider installation skipped"
 
 # Install Knockpy (subdomain brute-forcer)
 RUN pip install --no-cache-dir knockpy || echo "Knockpy installation skipped"
@@ -220,7 +235,7 @@ RUN pip install --no-cache-dir schemathesis || echo "Schemathesis installation s
 RUN pip install --no-cache-dir graphql-cop || echo "graphql-cop installation skipped"
 
 # puredns needs a list of public resolvers for wildcard filtering; ship a copy
-RUN curl -sSfL https://raw.githubusercontent.com/trickest/resolvers/main/resolvers.txt \
+RUN curl -sSfL https://raw.githubusercontent.com/trickest/resolvers/6047aa832a85852caa6ec7d0c2e071bd823a749e/resolvers.txt \
         -o /opt/resolvers.txt || echo "" > /opt/resolvers.txt
 
 # Themis (Prowler) - cloud CSPM for AWS/Azure/GCP/Kubernetes.
@@ -234,7 +249,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm \
     && rm -rf /var/lib/apt/lists/* || echo "Retire.js installation skipped"
 
 # jwt_tool (JWT testing & exploitation - ticarpi/jwt_tool)
-RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool.git /opt/jwt_tool \
+RUN git init -q /opt/jwt_tool && git -C /opt/jwt_tool fetch -q --depth 1 https://github.com/ticarpi/jwt_tool.git 3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b && git -C /opt/jwt_tool checkout -q FETCH_HEAD \
     && pip install --no-cache-dir pycryptodomex termcolor cprint requests \
     && printf '#!/bin/sh\nexec python3 /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool \
     && chmod +x /usr/local/bin/jwt_tool \
@@ -244,8 +259,11 @@ RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool.git /opt/jwt_tool \
 RUN pip install --no-cache-dir semgrep || echo "Semgrep installation skipped"
 
 # Trivy (container / filesystem / IaC vulnerability scanner)
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-        | sh -s -- -b /usr/local/bin \
+ARG TRIVY_VERSION=0.77.0
+RUN ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARCH" = "arm64" ]; then TV_ARCH="ARM64"; else TV_ARCH="64bit"; fi && \
+    (fetch-verified "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TV_ARCH}.tar.gz" /tmp/trivy.tgz && \
+     tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy && rm /tmp/trivy.tgz) \
     || echo "Trivy installation skipped"
 
 # Browser for reliable headless crawl + screenshots in Docker (no display needed).
@@ -257,7 +275,7 @@ RUN playwright install --with-deps chromium \
     || echo "WARNING: playwright browser install failed; deep_crawl will use /usr/bin/chromium"
 
 # Install EyeWitness for screenshots (optional fallback)
-RUN git clone --depth 1 https://github.com/RedSiege/EyeWitness.git /opt/EyeWitness && \
+RUN git init -q /opt/EyeWitness && git -C /opt/EyeWitness fetch -q --depth 1 https://github.com/RedSiege/EyeWitness.git e0988606e784f522fa4312bb70e2067a8fcf9cbe && git -C /opt/EyeWitness checkout -q FETCH_HEAD && \
     cd /opt/EyeWitness && \
     if [ -f "Python/requirements.txt" ]; then \
         pip install --no-cache-dir -r Python/requirements.txt && \

@@ -65,7 +65,7 @@ import {
   Clock,
   Zap,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
@@ -192,7 +192,10 @@ function GenerateDialog({
     } catch (err: any) {
       const detail = err?.response?.data?.detail;
       // 409: a template already exists for this CVE — offer to generate anyway.
-      if (err?.response?.status === 409 && detail?.error === 'template_already_exists') {
+      if (err?.response?.status === 409 && detail?.error === 'external_check_available') {
+        toast({ title: 'Safe external check available', description: detail.message });
+        window.location.href = detail.path || '/emerging-checks';
+      } else if (err?.response?.status === 409 && detail?.error === 'template_already_exists') {
         const proceed = window.confirm(
           `${detail.message}\n\nGenerate a custom (secondary) template anyway?`
         );
@@ -294,12 +297,14 @@ function TemplateDetail({
   open,
   onClose,
   onStatusChange,
+  onReviewed,
   onDelete,
 }: {
   template: Template | null;
   open: boolean;
   onClose: () => void;
   onStatusChange: (id: number, status: string) => void;
+  onReviewed: (id: number) => void;
   onDelete: (id: number) => void;
 }) {
   const { toast } = useToast();
@@ -308,32 +313,27 @@ function TemplateDetail({
 
   if (!template) return null;
 
-  const handleActivate = async (skipValidation = false) => {
+  const handleActivate = async () => {
     setToggling(true);
     try {
-      await api.post(
-        `/nuclei-templates/${template.id}/activate`,
-        null,
-        { params: skipValidation ? { skip_validation: true } : undefined },
-      );
+      await api.post(`/nuclei-templates/${template.id}/activate`);
       toast({ title: 'Template activated' });
       onStatusChange(template.id, 'active');
     } catch (err: any) {
       const detail = err?.response?.data?.detail;
-      // 422: nuclei -validate rejected the template — show why + offer override.
-      if (err?.response?.status === 422 && detail?.error === 'template_validation_failed') {
-        const proceed = window.confirm(
-          `${detail.message}\n\n${detail.validation_output || ''}\n\nActivate anyway (skip validation)?`
-        );
-        if (proceed) {
-          setToggling(false);
-          return handleActivate(true);
-        }
-        toast({ title: 'Validation failed', description: detail.message, variant: 'destructive' });
-      } else {
-        const msg = typeof detail === 'string' ? detail : (detail?.message || 'Failed to activate');
-        toast({ title: 'Failed to activate', description: msg, variant: 'destructive' });
-      }
+      const msg = typeof detail === 'string' ? detail : (detail?.message || 'Failed to activate');
+      toast({ title: 'Failed to activate', description: detail?.validation_output ? `${msg} ${detail.validation_output}` : msg, variant: 'destructive' });
+    } finally { setToggling(false); }
+  };
+
+  const handleReview = async () => {
+    setToggling(true);
+    try {
+      await api.put(`/nuclei-templates/${template.id}`, { validated: true });
+      onReviewed(template.id);
+      toast({ title: 'Analyst review recorded' });
+    } catch (err) {
+      toast({ title: 'Could not record review', description: getApiErrorMessage(err), variant: 'destructive' });
     } finally { setToggling(false); }
   };
 
@@ -450,8 +450,9 @@ function TemplateDetail({
           </Button>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={onClose}>Close</Button>
+            {!template.validated && <Button variant="outline" size="sm" onClick={handleReview} disabled={toggling}>Mark reviewed</Button>}
             {template.status !== 'active' && (
-              <Button size="sm" onClick={() => handleActivate()} disabled={toggling} className="gap-1 bg-emerald-600 hover:bg-emerald-700">
+              <Button size="sm" onClick={handleActivate} disabled={toggling || !template.validated} className="gap-1 bg-emerald-600 hover:bg-emerald-700">
                 {toggling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 Activate
               </Button>
@@ -810,6 +811,11 @@ function DetectionCoveragePageContent() {
     if (selected?.id === id) setSelected(prev => prev ? { ...prev, status: status as Template['status'] } : prev);
   };
 
+  const handleReviewed = (id: number) => {
+    setTemplates(prev => prev.map(t => t.id === id ? { ...t, validated: true } : t));
+    if (selected?.id === id) setSelected(prev => prev ? { ...prev, validated: true } : prev);
+  };
+
   const handleDelete = (id: number) => {
     setTemplates(prev => prev.filter(t => t.id !== id));
   };
@@ -1036,6 +1042,7 @@ function DetectionCoveragePageContent() {
         open={!!selected}
         onClose={() => setSelected(null)}
         onStatusChange={handleStatusChange}
+        onReviewed={handleReviewed}
         onDelete={handleDelete}
       />
     </MainLayout>

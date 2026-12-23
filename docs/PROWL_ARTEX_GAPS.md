@@ -435,6 +435,58 @@ Fixed on the way: `tool_gaps` was dropped whenever the engagement brain was re-p
 The sidecar and triage images were not built here (no Docker daemon); `docker compose config`
 validates both overlays.
 
+## Parity pass 3: whole-system audit (2026-12-22)
+
+Three read-only audits compared ARTEX's remaining subsystems with Prowl
+(intercept/guard/sandbox/egress; llmpool/llmpolicy/llmrec/sidequestion/knowledge;
+traffic/wire/android/sourceintel/report/notify). Built:
+
+| ARTEX | Prowl | Default |
+|---|---|---|
+| llmpool failover on refusals, transient errors; rate limit is not quota | `model_router.classify_llm_failure`: cyber_policy / content-policy refusals, 429/5xx/overload/transport fail over without tripping the breaker; real credit/quota/auth trips it | on |
+| Window-aware pool order | fallback members too small for the request are skipped (`AGENT_OLLAMA_CONTEXT_TOKENS`) | on |
+| noa_budget pre-flight, overflow recovery | trace compacts by size (`AGENT_COMPACT_TRACE_CHARS`); a provider overflow error compacts on the next turn | on |
+| llmrec context telemetry | `context_telemetry.py`: sizes per part per call kind, `context` in the outcome | on |
+| llmrec wire recorder | `llm_recorder.py`, redacted gzip JSON | off (`AGENT_LLM_RECORD`) |
+| session affinity / prompt_cache_key | official OpenAI members get `prompt_cache_key` | on |
+| reassessment advisory | `reassessment.py`: 3+ recent kills on one route without a candidate point to untested cells | on |
+| taskclock | run clock (time, spend, iteration) in the planner prompt | on |
+| target_redirect per-hop scope | in-process clients never follow a redirect off scope | on |
+| target_gate host approval / network_access | `request_scope_host(host, reason)`: always a person | on |
+| asset block rules | RoE `scope_out` refuses agent calls (`roe_exclusions.py`) | with RoE enabled |
+| interception rules allow/deny/ask | `operator_rules.py`, org setting `tool_rules`, validated on save | per org |
+| always-allow | approve with `remember: "run"` (tool + hosts, per session; never risky/forced approvals) | per decision |
+| risk score on every approval | `/agent/confirmations` returns `risk` | on |
+| closed judge operator_policy + timeout | RoE text as a policy question; 20 s timeout to a human | with AI reviewer |
+| stateful guard (per-host mutation lease) | `host_lease.py` across all specialists | on |
+| egress checkpoint detection | `bot_checkpoint.py` (Cloudflare, Vercel, AWS WAF, DataDome, PerimeterX, Akamai) | on |
+| target health | `target_health.py`: warn at 6, pause 60 s at 12 consecutive transport failures | on |
+| sandbox never-reach list | CGNAT and IPv4 inside mapped/NAT64/6to4 are non-public | on |
+| wire RawHTTP / H2 | `send_raw_http` (`raw_wire.py`): exact bytes, pipelined, H2 unnormalised; a person approves every call | human-gated |
+| access gaps / producer-consumer / ai_surface | `traffic_intel.py` passive leads | on |
+| sourceintel route inventory | `list_source_routes` + api_authz hypotheses | source runs |
+| scan_ingest | `ingest_scan_artifact` + `scan` upload kind | on |
+| report quality, CSV/Markdown | verification level, retest, bound exchanges; `format=csv|md` | on |
+| android split/FileProvider/frameworks | `android_surface.py` | on |
+| side questions | `POST/GET /agent/sessions/{id}/ask` | on |
+| skill index | `load_skill(name, reference)`, names in the tool index | on |
+| settlement wrap-up | `AGENT_SETTLEMENT_BACKFILL` defaults on | on |
+
+Deliberately not built, with the reason:
+
+- **Landlock, argv AST shell parsing, kernel egress guard (iptables/ipset/dnsmasq), persistence-tool
+  approval.** probe-runner already holds no secrets and reaches only scope + OAST through
+  probe-egress; Prowl has no tool that writes skills or MCP config. Separate infra finding:
+  the scanner service mounts `docker.sock` and holds `DATABASE_URL`/`SECRET_KEY`; worth a
+  deployment review.
+- **Proxy rewrite rules, SOCKS5/raw TCP/UDP capture, task archive/S3, inbound chat bridge.**
+  Infrastructure or thick-client features outside web assessments; Caido covers rewrite rules.
+- **Multi-channel notifications (Slack/Teams/webhook), Ghidra per-function decompile, offline
+  identity diff by evidence id, OTel GenAI per-call spans, offline ATT&CK/CWE/WSTG pack, NOA
+  model-chosen compaction, DEX call-site anchors.** Low value for the core loop; the taxonomy
+  pack also needs a licensing review (CC-BY-SA for WSTG) and the source data.
+- **JEPA active mode, Dreamer.** As before: off/unbuilt in ARTEX too.
+
 ## Not planned
 
 - **JEPA world model.** Built as a recorder plus a shadow scorer (see "Parity pass 2" below);
@@ -459,3 +511,161 @@ validates both overlays.
 | 6 Prompt items | S | — |
 
 Phases 1–3 change what Prowl believes. Re-run the scorecard after each one.
+
+## ARTEX v0.7.2 end-to-end run: what it showed that Prowl lacked
+
+A public write-up ran ARTEX v0.7.2 with DeepSeek V4 Pro against Juice Shop 20.5.0. The run
+ended "done" with all five task goals met by proof in 13 minutes, for about $0.49. Compared
+with Prowl:
+
+| # | ARTEX | Prowl | State |
+|---|---|---|---|
+| A1 | Task goals from a template; the task is done when every goal is met by proof | One objective sentence restated in prompts | **done**: `run_goals.py` |
+| A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | **built, off by default**: `AGENT_SCANNER_SANDBOX` |
+| A3 | Every egress allow/deny decision is kept in a tamper-evident audit log and shown on the task | Decisions go to the application log; counts stay in memory | **done**: `egress_audit.py` |
+| A4 | Goal → intent → fact → finding graph with spawns/yields/proves edges, findings anchored to assets | Hunt facts carry lineage inside one hunt; the brain keeps flat lists | **done**: `exploration_graph.py` |
+| A5 | Base images pinned by digest; downloaded scanner binaries checksummed | Floating tags (`python:3.11-slim`, `ubuntu:24.04`, `:latest` probe images) | **done** for images and downloads; pip/npm installs open |
+| A6 | Model reasoning mode off for workers and the judge (it burned budget and broke JSON) | Not set per role | **done**: `AGENT_MODEL_THINKING` |
+
+### A1: run goals (`backend/app/services/agent/run_goals.py`)
+
+- The `web` template has five goals: authentication bypass or session forgery, access to
+  another user's data, server-side injection, client-side execution or redirection, and
+  sensitive data exposure. Each lists the `PROOFS_BY_CLASS` classes that satisfy it. Hygiene
+  classes and `known_cve` close none.
+- Code closes a goal, never the model. A goal is met only by a candidate the verifier marked
+  `confirmed` that cites an evidence_id in this run's evidence store (ARTEX bench-v2 rule R2).
+  A confirmed candidate without in-run evidence is listed as `unbound` on the goal and in the
+  hunt summary, so the gap between found and counted shows.
+- Saved as `engagement_brain["run_goals"]`; shown to the hunt planner before the goal anchor.
+- `AGENT_RUN_GOALS`:
+  - `off`
+  - `track` (default): evaluate, show the planner, and stop the hunt with
+    `stop_reason=goals_met` once all goals are met.
+  - `enforce`: also lets `complete` pass the tester-loop and methodology gates when every goal
+    is met. The background-execution block still applies.
+- `AGENT_RUN_GOAL_TEMPLATE` selects the template (`web`).
+- Operator goals per session: `PUT /agent/sessions/{id}/run-goals` (refused while a run is
+  in progress) stores up to 10 goals in `agent_run_goal_specs`. Each goal has a title, proof
+  classes from `PROOFS_BY_CLASS`, and an optional title pattern. `DELETE` returns to the
+  template. A new spec version starts the goals over the next time they are evaluated.
+- `GET /agent/sessions/{id}/run-state` returns the goals, the exploration graph and its
+  summary, and the latest run's egress audit check. The agent page's Details tab shows it as
+  "Run goals": met/total, what proved each goal, confirmed findings missing in-run traffic,
+  egress allowed/denied with whether the log is intact, graph counts, and a goal editor.
+- Unmeasured, like everything else here, until Phase 0 runs.
+
+### A3: egress audit (`backend/app/services/agent/egress_audit.py`)
+
+- Every egress decision is a row in the run's action ledger: event `egress_allow` or
+  `egress_deny`, phase `egress`, with source, method, host, port and reason. No new table.
+- Sources: `forward_proxy` (scanners and the browser), `probe_egress` (model-written probes,
+  chained from the relay's per-job log) and `in_process` (Prowl's governed httpx client).
+- The rows form a hash chain per run (`fingerprint = sha256(previous + record)`). `verify`
+  and `verify_run` report edited, deleted or reordered rows. The chain continues across
+  restarts from the last row in the ledger.
+- One background writer keeps rows in decision order and off the event loop. Past
+  `AGENT_EGRESS_AUDIT_MAX` rows (20000) allowed decisions are only counted; denials are
+  always written. `AGENT_EGRESS_AUDIT=false` turns it off.
+- `scripts/export_agent_run.py` adds `egress` (allowed, denied, by source, top denied
+  targets, `chain_intact`) and `run_goals`.
+- Not done: the run's UI card. Raw-TCP scanners still bypass every proxy (A2), so their
+  connections are not in the log.
+
+### A6: reasoning mode per task tier, and DeepSeek V4 (`llm_factory.py`, `model_router.py`)
+
+- `AGENT_MODEL_THINKING` is a default mode plus `task=mode` overrides, e.g. `off` (default)
+  or `off,reasoning=provider`. Tasks are the router tiers (reasoning, offensive, report, recon,
+  vision); modes are `off`, `on`, `provider` (send nothing). `get_llm_for_task` passes the
+  tier's mode to the model and to its credit fallbacks; other `build_chat_model` callers get
+  the default.
+- DeepSeek V4 takes it as `thinking: {"type": "enabled" | "disabled"}` in the request body.
+  Other providers get nothing yet: Anthropic thinking is already off unless configured, and
+  OpenAI reasoning models cannot turn it off.
+- DeepSeek retired `deepseek-chat` and `deepseek-reasoner`, the same mistake that broke the
+  write-up's judge. The default is now `deepseek-v4-pro`; old names in org configs map to
+  `deepseek-flash` / `deepseek-v4-pro` with a warning (`RETIRED_MODEL_ALIASES`).
+- The price table has both V4 models at peak rates, with their cache-hit price (2-3% of
+  input, not the 50% assumed for other providers). The write-up's run, 6.65M input (6.34M
+  cached) and 78k output on V4 Pro, prices at about $1.00 peak and $0.50 off-peak; the
+  write-up reports $0.49 off-peak.
+
+### A5: pinned images and verified downloads
+
+- Every external `FROM` in the seven Dockerfiles, every image docker-compose pulls, and the
+  Go toolchain copied into the scanner builder are pinned by multi-arch index digest
+  (`image:tag@sha256:…`). All 18 digests resolved on 2026-12-21. The probe images stay
+  `:latest` because compose builds them from this repo.
+- Every release archive both backend images download goes through
+  `scripts/fetch_verified.sh`. It checks the file against `backend/tool-checksums.sha256` (48
+  entries, amd64 and arm64) and deletes it on a mismatch or a missing line. Most hashes come
+  from each release's published checksum file. naabu, katana, feroxbuster, ZAP, the Docker
+  CLI and ASTF publish none, so they were hashed from the download on 2026-12-21 and are
+  marked as trust-on-first-use.
+- The two `curl | sh` installers from `main` are gone: trivy (both images, now v0.77.0) and
+  trufflehog (scanner image, now v3.100.2) install from checksummed release archives. The
+  scanner image's Go comes from the pinned `golang` image instead of go.dev.
+- `git clone` of masscan, massdns, EyeWitness, jwt_tool, WhatWeb and testssl.sh, and the
+  ParamSpider pip install, fetch a fixed commit. puredns' resolver list is read at a fixed
+  commit.
+- `tests/test_image_pinning.py` fails on an unpinned `FROM` or compose image, a download
+  without checksums for both architectures, a piped installer, a release download outside
+  `fetch-verified`, a bare clone, or an unpinned `git+` install.
+- Not done:
+  - Unpinned `pip install` of single tools (knockpy, schemathesis, sqlmap, sslyze, semgrep,
+    prowler, …) and `npm install -g retire`. They need version pins plus hashes (`pip
+    --require-hashes`).
+  - apt packages are not pinned.
+  - Images were not built end to end here: the sandbox can't reach the Debian mirror. The
+    checksum helper was run against real downloads (match, mismatch, missing entry).
+
+### A2: scanners in probe-runner (`backend/app/services/agent/scanner_sandbox.py`)
+
+- With `AGENT_SCANNER_SANDBOX` on, during an agent run `MCPServer._run_command` sends nuclei,
+  httpx, katana, ffuf, sqlmap, nmap and naabu to probe-runner as a shell job through the
+  sandbox_shell relay. Those jobs sit on `probe_net` (no route out) and exit only through
+  probe-egress. Scope, method policy, the request ceiling, pacing, exchange recording, the
+  write ledger and the egress audit all apply.
+- Each HTTP tool gets its own proxy flag pointing at the job's `$HTTPS_PROXY`, and any
+  proxy flag the agent passed is dropped. nmap runs as `proxychains4 nmap -sT -Pn` and naabu
+  as `-s c`. nuclei uses the image's templates (`-ud /opt/nuclei-templates -duc`).
+- Modes:
+  - `off` (default): unchanged.
+  - `prefer`: sandbox what can be sandboxed. A command with a local file argument (other than
+    `/opt/wordlists`), a raw-packet scan type, no scope or no runner runs in the backend as
+    before, and is logged.
+  - `isolated`: inside an agent run, refuse every target-facing tool that cannot be sandboxed:
+    the toolbox, plus every tool in `SCANNER_PROXY_FLAGS` and `RAW_TCP_RATE_FLAGS`. That
+    includes dalfox, nikto, wpscan, masscan and hydra, which the runner does not carry yet.
+    Every `execute_browser` session, scoped or not, launches through the run's forward
+    proxy, or is refused when there is none.
+- Scanner jobs get their own limits: probe-egress `PROBE_MAX_SCANNER_REQUESTS` (5000) and
+  `PROBE_MAX_SCANNER_TIMEOUT` (600 s) in probe-egress and probe-runner. The backend reserves
+  `AGENT_SCANNER_SANDBOX_REQUESTS` (2000) per job from the run ceiling and refunds what is
+  unused. A script job cannot claim scanner limits.
+- The runner image now carries nuclei 3.7.0, httpx 1.8.1, katana 1.4.0 and naabu 2.4.0, each
+  checksummed, plus nuclei-templates v10.5.4 at a fixed commit, beside ffuf, nmap and sqlmap.
+- Not done:
+  - The default is `off` until the runner image is built and a run is checked end to end.
+    The sandbox here cannot reach the Debian mirror to build it.
+  - Scanners that write output files the backend parses fall back (`prefer`) or are refused
+    (`isolated`). Each needs its wrapper changed to read stdout.
+  - `execute_deep_crawl` is not routed.
+  - Recon tools that need public DNS or third-party APIs (subfinder, dnsx, amass, gau) stay
+    in the backend by design.
+
+### A4: exploration graph (`backend/app/services/agent/exploration_graph.py`)
+
+- Nodes: goals, hunt tasks, facts, findings and assets. Edges: goal -spawns-> task, fact
+  -spawns-> task, task -yields-> fact, task -yields-> finding, finding -proves-> goal, finding
+  -touches-> asset.
+- The planner now names the open run goal each task serves (`"goal"`). Unknown ids are
+  dropped, not refused. Each task records the candidates its worker submitted. Routes carried
+  into a later hunt keep their parent facts, goal and candidates.
+- After each hunt its tasks and facts are merged into `engagement_brain["exploration"]`.
+  Facts are keyed by content, so one fact carried across hunts stays one node. Goals and
+  findings are read live from the brain when the graph is built, and edges whose ends are
+  gone are dropped.
+- The run export carries the graph and a summary (counts by node and edge type; for each
+  goal, how many tasks it spawned and which finding proved it).
+- Not done: a UI view, and links from fireteam (non-hunt) work into the graph.
