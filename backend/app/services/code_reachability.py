@@ -102,6 +102,9 @@ class PackageHit:
     version: str
     direct: bool | None
     cves: dict[str, str | None] = field(default_factory=dict)  # CVE → fixed version
+    # For a transitive package: each direct dependency that pulls it in, with
+    # the shortest chain, e.g. ("express", ["express@4.17.1", "body-parser@1.19.0", "qs@6.7.0"]).
+    introduced_by: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
 # ── Inventory (trivy) ───────────────────────────────────────────────────────
@@ -119,11 +122,36 @@ def run_trivy(source_dir: str, *, timeout: int = TRIVY_TIMEOUT) -> dict[str, Any
     return json.loads(proc.stdout or "{}")
 
 
+def introducing_chains(packages: list[dict[str, Any]], target_id: str) -> list[tuple[str, list[str]]]:
+    """Direct dependencies whose closure contains ``target_id``, each with its
+    shortest chain (breadth-first over trivy's DependsOn graph)."""
+    graph = {str(p.get("ID")): [str(d) for d in (p.get("DependsOn") or [])] for p in packages if p.get("ID")}
+    names = {str(p.get("ID")): str(p.get("Name")) for p in packages if p.get("ID")}
+    out = []
+    for p in packages:
+        if p.get("Relationship") != "direct" or not p.get("ID"):
+            continue
+        start = str(p["ID"])
+        seen, queue = {start}, [[start]]
+        while queue:
+            chain = queue.pop(0)
+            if chain[-1] == target_id:
+                out.append((names.get(start, start), chain))
+                break
+            for nxt in graph.get(chain[-1], []):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(chain + [nxt])
+    return sorted(out, key=lambda c: (len(c[1]), c[0]))
+
+
 def parse_trivy(data: dict[str, Any]) -> list[PackageHit]:
     hits: dict[tuple[str, str, str], PackageHit] = {}
     for result in data.get("Results") or []:
         target, eco = str(result.get("Target") or ""), str(result.get("Type") or "")
-        relationship = {(p.get("Name"), p.get("Version")): p.get("Relationship") for p in result.get("Packages") or []}
+        packages = list(result.get("Packages") or [])
+        relationship = {(p.get("Name"), p.get("Version")): p.get("Relationship") for p in packages}
+        ids = {(p.get("Name"), p.get("Version")): p.get("ID") for p in packages}
         for vuln in result.get("Vulnerabilities") or []:
             cve = str(vuln.get("VulnerabilityID") or "")
             if not cve.startswith("CVE-"):
@@ -134,6 +162,9 @@ def parse_trivy(data: dict[str, Any]) -> list[PackageHit]:
                 rel = relationship.get((name, version))
                 hits[key] = PackageHit(target, eco, name, version,
                                        True if rel == "direct" else False if rel == "indirect" else None)
+                pkg_id = vuln.get("PkgID") or ids.get((name, version))
+                if rel == "indirect" and pkg_id:
+                    hits[key].introduced_by = introducing_chains(packages, str(pkg_id))
             hits[key].cves[cve] = vuln.get("FixedVersion") or None
     return list(hits.values())
 
@@ -275,7 +306,12 @@ def analyze_package(root: Path, hit: PackageHit, cve: str, affected: list[dict[s
     pattern, name_trusted = import_pattern(lang, hit.name)
     if pattern is None:
         return {**base, "verdict": None, "reason": "Package names do not map to import names in this ecosystem"}
+    if hit.introduced_by:
+        base["introduced_by"] = [d for d, _ in hit.introduced_by]
+        base["dependency_path"] = " > ".join(hit.introduced_by[0][1])
     app, tests = find_imports(root, lang, suffixes, pattern)
+    if not app and hit.direct is False and hit.introduced_by:
+        return _transitive_verdict(root, lang, suffixes, eco_trusted, hit, base, tests)
     if not app:
         caveat = "imported only by tests" if tests else None
         if hit.direct is not True:
@@ -304,6 +340,30 @@ def analyze_package(root: Path, hit: PackageHit, cve: str, affected: list[dict[s
             "reason": "Imported, but no listed function is referenced (dynamic calls and reflection are not seen)"}
 
 
+def _transitive_verdict(root: Path, lang: str, suffixes: tuple[str, ...], eco_trusted: bool, hit: PackageHit,
+                        base: dict[str, Any], tests: list[dict[str, Any]]) -> dict[str, Any]:
+    """A transitive package only loads through the direct dependencies that pull
+    it in. If none of them is imported, neither is it."""
+    imported = []
+    for direct, _chain in hit.introduced_by:
+        pattern, trusted = import_pattern(lang, direct)
+        if pattern is None or not (eco_trusted and trusted):
+            return {**base, "verdict": None, "reason": f"Pulled in by {direct}, whose use cannot be ruled out "
+                    "by an import search in this ecosystem"}
+        app, _ = find_imports(root, lang, suffixes, pattern)
+        if app:
+            imported.append((direct, app[0]))
+    if imported:
+        direct, ev = imported[0]
+        return {**base, "verdict": None, "evidence": [ev],
+                "reason": f"Pulled in by {direct}, which application code imports; whether {direct} reaches the "
+                          f"vulnerable code in {hit.name} needs a trace through its code (phase 2)"}
+    via = ", ".join(d for d, _ in hit.introduced_by)
+    return {**base, "verdict": NOT_APPLICABLE, "evidence": tests[:MAX_EVIDENCE],
+            "reason": f"Only pulled in by {via}, which application code never imports; it may still run as a "
+                      "command-line or build tool"}
+
+
 def verify_evidence(root: Path, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep only evidence whose snippet is really at that line of that file."""
     kept = []
@@ -319,11 +379,13 @@ def verify_evidence(root: Path, evidence: list[dict[str, Any]]) -> list[dict[str
 
 
 def combine(results: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """One verdict per finding across packages and checkouts: the strongest evidence of use wins."""
+    """One verdict per finding across packages and checkouts: the strongest
+    evidence of use wins. With no verdict anywhere, keep a result that says
+    which direct dependency introduces the package, for remediation."""
     judged = [r for r in results if r.get("verdict") in VERDICT_ORDER]
-    if not judged:
-        return None
-    return min(judged, key=lambda r: VERDICT_ORDER.index(r["verdict"]))
+    if judged:
+        return min(judged, key=lambda r: VERDICT_ORDER.index(r["verdict"]))
+    return next((r for r in results if r.get("introduced_by")), None)
 
 
 def analyze_checkout(source_dir: str, trivy_json: dict[str, Any], affected_for: Any) -> dict[str, list[dict[str, Any]]]:
@@ -410,7 +472,8 @@ def analyze_repository(db: Any, repo: Any, *, trivy_json: dict[str, Any] | None 
             else:
                 meta["code_reachability"] = {
                     **best, "analyzed_at": now_iso(),
-                    "repositories": sorted({r.name for r, res in per_repo if res.get("verdict")}),
+                    "repositories": sorted({r.name for r, res in per_repo
+                                            if res.get("verdict") or res.get("introduced_by")}),
                 }
             if (old.get("verdict"), old.get("package")) != ((best or {}).get("verdict"), (best or {}).get("package")):
                 changed_assets.add(vuln.asset_id)

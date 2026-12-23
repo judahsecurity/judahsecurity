@@ -264,3 +264,73 @@ def test_analyst_view_names_the_call_site_and_unused_dependency():
         "verdict": "not_applicable", "package": "qs", "manifest": "package-lock.json", "reason": "never imported"}})
     assert break_points([], None, unused, {"state": "unknown"})[0]["action"] == (
         "Remove qs from package-lock.json: application code never imports it")
+
+
+# ── Transitive dependencies (phase 2a) ──────────────────────────────────────
+
+def graph_result(vulns):
+    packages = [
+        {"ID": "express@4.17.1", "Name": "express", "Version": "4.17.1", "Relationship": "direct",
+         "DependsOn": ["body-parser@1.19.0", "qs@6.7.0"]},
+        {"ID": "request@2.88.0", "Name": "request", "Version": "2.88.0", "Relationship": "direct",
+         "DependsOn": ["tough-cookie@2.4.3"]},
+        {"ID": "body-parser@1.19.0", "Name": "body-parser", "Version": "1.19.0", "Relationship": "indirect",
+         "DependsOn": ["qs@6.7.0", "express@4.17.1"]},  # a cycle must not loop
+        {"ID": "qs@6.7.0", "Name": "qs", "Version": "6.7.0", "Relationship": "indirect"},
+        {"ID": "tough-cookie@2.4.3", "Name": "tough-cookie", "Version": "2.4.3", "Relationship": "indirect"},
+    ]
+    return {"Results": [{"Target": "package-lock.json", "Type": "npm", "Packages": packages,
+                         "Vulnerabilities": [{"VulnerabilityID": c, "PkgName": n, "InstalledVersion": v,
+                                              "PkgID": f"{n}@{v}", "FixedVersion": f} for c, n, v, f in vulns]}]}
+
+
+def test_shortest_chain_from_each_direct_dependency():
+    pkgs = graph_result([])["Results"][0]["Packages"]
+    assert cr.introducing_chains(pkgs, "qs@6.7.0") == [("express", ["express@4.17.1", "qs@6.7.0"])]
+    assert cr.introducing_chains(pkgs, "tough-cookie@2.4.3") == [
+        ("request", ["request@2.88.0", "tough-cookie@2.4.3"])]
+
+
+def test_transitive_package_of_an_unimported_dependency_is_not_applicable(tmp_path):
+    write(tmp_path, {"src/app.js": "const express = require('express');\n"})
+    out = run(tmp_path, graph_result([("CVE-2023-26136", "tough-cookie", "2.4.3", "4.1.3")]))
+    [r] = out["CVE-2023-26136"]
+    assert r["verdict"] == "not_applicable" and r["reason"].startswith("Only pulled in by request")
+    assert (r["introduced_by"], r["dependency_path"]) == (["request"], "request@2.88.0 > tough-cookie@2.4.3")
+
+
+def test_transitive_package_of_an_imported_dependency_waits_for_a_trace(tmp_path):
+    write(tmp_path, {"src/app.js": "const express = require('express');\n"})
+    out = run(tmp_path, graph_result([("CVE-2022-24999", "qs", "6.7.0", "6.7.3")]))
+    [r] = out["CVE-2022-24999"]
+    assert r["verdict"] is None and "Pulled in by express, which application code imports" in r["reason"]
+    assert r["evidence"][0]["file"] == "src/app.js" and r["dependency_path"] == "express@4.17.1 > qs@6.7.0"
+    # No verdict, but the dependency path is kept for remediation.
+    assert cr.combine([r]) is r
+
+
+def test_transitive_patch_names_the_direct_dependency_and_the_override():
+    from app.services.analyst_view import break_points
+
+    vuln = SimpleNamespace(cve_id="CVE-2022-24999", title="qs", metadata_={
+        "oracle": {"recommendation_text": "Upgrade qs"},
+        "code_reachability": {"verdict": None, "package": "qs", "ecosystem": "npm", "direct": False,
+                              "fixed_version": "6.7.3", "introduced_by": ["express"],
+                              "dependency_path": "express@4.17.1 > qs@6.7.0"}})
+    patch = break_points([], None, vuln, {"state": "available", "package": "qs", "versions": ["6.7.3"]})[-1]
+    assert patch["action"] == ('Upgrade express to a release that resolves qs 6.7.3 or later, '
+                               'or force it with an npm "overrides" entry')
+    assert patch["evidence"] == "Dependency path: express@4.17.1 > qs@6.7.0" and patch["certain"] is True
+
+
+def test_dependency_info_without_a_verdict_is_not_sent_to_oracle():
+    from app.services import oracle_enrichment_service as oes
+
+    vuln = SimpleNamespace(asset=SimpleNamespace(), cve_id="CVE-1", metadata_={"code_reachability": {
+        "verdict": None, "cve_id": "CVE-1", "introduced_by": ["express"]}})
+    original = oes._build_oracle_asset
+    try:
+        oes._build_oracle_asset = lambda asset: {"asset_id": "1", "signals": {}}
+        assert "code_reachability" not in oes._oracle_asset_for(vuln)["signals"]
+    finally:
+        oes._build_oracle_asset = original
