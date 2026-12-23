@@ -58,6 +58,7 @@ services:
       # there returns "David is not configured on this server".
       - DAVID_SERVICE_URL=${DAVID_SERVICE_URL:-}
       - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
+      - DAVID_PROXY_URL=${DAVID_PROXY_URL:-}
       - AEGIS_INTERACTSH_RPC_ENABLED=${AEGIS_INTERACTSH_RPC_ENABLED:-true}
       - AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=${AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS:-35}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
@@ -578,6 +579,10 @@ services:
       - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
       - DAVID_SANDBOX_BROWSER=${AGENT_SANDBOX_BROWSER:-true}
+      # Optional: send David's HTTP requests through Caido, such as
+      # http://caido-assessment:8082 (profile caido-assessment).
+      - DAVID_PROXY_URL=${DAVID_PROXY_URL:-}
+      - DAVID_PROXY_CA=${DAVID_PROXY_CA:-/certs/caido/ca.crt}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
@@ -585,6 +590,7 @@ services:
       - RUST_LOG=${DAVID_LOG:-info}
     volumes:
       - ./data/david-runs:/work/david-runs
+      - caido_assessment_ca_public:/certs/caido:ro
     networks:
       - asm_network
 

@@ -214,6 +214,7 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
         by: "tester".into(),
         identities: Default::default(),
         sandbox: None,
+        proxy: None,
         judah: JudahClient::new(JudahConfig {
             base_url: None,
             api_key: None,

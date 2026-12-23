@@ -84,7 +84,8 @@ pub struct BlindTestInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
-    /// Tools: curl, wget, jq, sqlmap, ffuf, python3, nmap (TCP connect scans via
+    /// Tools: curl, wget, jq, sqlmap, ffuf (with -x $PROBE_PROXY), nuclei (pick
+    /// templates with -id or -tags), httpx, python3, nmap (TCP connect scans via
     /// `proxychains4 nmap -sT -Pn`), nc. Files persist between your commands.
     pub command: String,
     /// Seconds before the command is killed, 3 to 120. Default 60.

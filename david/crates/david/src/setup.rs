@@ -46,6 +46,9 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Given at each start and resume, like the sandbox.
+    #[serde(skip)]
+    pub proxy: Option<crate::net::TrafficProxy>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -95,6 +98,7 @@ pub fn resume_run(
     saved: Saved,
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    proxy: Option<crate::net::TrafficProxy>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -107,6 +111,7 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
+    p.proxy = proxy;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.names());
@@ -231,7 +236,12 @@ fn assemble(
         lease_released: tokio::sync::Notify::new(),
         signals: Default::default(),
         get_cache: Mutex::new(Default::default()),
-        net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
+        net: Net::new(
+            scope.clone(),
+            p.allow_internal,
+            p.noise.limits(),
+            p.proxy.as_ref(),
+        )?,
         llm,
         decider,
         sandbox: p.sandbox,

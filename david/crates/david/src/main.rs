@@ -106,6 +106,8 @@ struct ServeArgs {
     no_decision_model: bool,
     #[command(flatten)]
     sandbox: SandboxArgs,
+    #[command(flatten)]
+    proxy: ProxyArgs,
 }
 
 #[derive(Parser)]
@@ -189,6 +191,8 @@ struct ServiceArgs {
     llm_config: Option<String>,
     #[command(flatten)]
     sandbox: SandboxArgs,
+    #[command(flatten)]
+    proxy: ProxyArgs,
     /// JSON file of test accounts for access-control testing:
     /// [{"name": "alice", "headers": {"Authorization": "env:ALICE_TOKEN"},
     ///   "cookies": {"session": "env:ALICE_SESSION"}, "notes": "owns order 1001",
@@ -205,6 +209,23 @@ struct ServiceArgs {
 
     #[command(flatten)]
     judah: JudahArgs,
+}
+
+#[derive(clap::Args)]
+struct ProxyArgs {
+    /// Send HTTP requests through this intercepting proxy (Caido), such as
+    /// http://caido-assessment:8082, so they can be inspected there.
+    #[arg(long, env = "DAVID_PROXY_URL")]
+    proxy_url: Option<String>,
+    /// PEM file of the CA the proxy signs with.
+    #[arg(long, env = "DAVID_PROXY_CA")]
+    proxy_ca: Option<String>,
+}
+
+impl ProxyArgs {
+    fn connect(self) -> Result<Option<net::TrafficProxy>> {
+        net::TrafficProxy::optional(self.proxy_url, self.proxy_ca)
+    }
 }
 
 #[derive(clap::Args)]
@@ -269,6 +290,8 @@ struct RetestArgs {
     #[command(flatten)]
     sandbox: SandboxArgs,
     #[command(flatten)]
+    proxy: ProxyArgs,
+    #[command(flatten)]
     judah: JudahArgs,
 }
 
@@ -326,6 +349,7 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    proxy: args.proxy.connect()?,
                 },
             )
             .await
@@ -345,6 +369,7 @@ async fn run(args: RunArgs) -> Result<()> {
         decider,
         judah,
         sandbox,
+        proxy,
         identities,
     } = connect(args.services, &out_dir)?;
 
@@ -375,6 +400,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox,
+            proxy,
             identities,
         },
         llm,
@@ -396,6 +422,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         saved,
         &args.resumed_by,
         services.sandbox,
+        services.proxy,
         services.identities,
         services.llm,
         services.decider,
@@ -410,6 +437,7 @@ struct Services {
     decider: Option<Decider>,
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
+    proxy: Option<net::TrafficProxy>,
     identities: identities::Identities,
 }
 
@@ -424,6 +452,7 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         sandbox: args.sandbox.connect()?,
+        proxy: args.proxy.connect()?,
         identities: load_identities(args.identities)?,
     })
 }
@@ -465,6 +494,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         by: args.retested_by,
         identities: load_identities(args.identities)?,
         sandbox: args.sandbox.connect()?,
+        proxy: args.proxy.connect()?,
         judah: connect_judah(args.judah, &args.dir)?,
     })
     .await?;

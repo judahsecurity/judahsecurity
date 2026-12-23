@@ -68,7 +68,7 @@ IMAGE_REF = os.environ.get("PROBE_IMAGE_REF", "")
 # the inventory below changes the fingerprint, so a tool that "appeared" shows.
 _INVENTORY_TOOLS = (
     "bash", "sh", "curl", "wget", "jq", "nmap", "ffuf", "sqlmap",
-    "nc", "proxychains4", "python3", "playwright", "chromium",
+    "nuclei", "httpx", "nc", "proxychains4", "python3", "playwright", "chromium",
 )
 
 
@@ -121,6 +121,9 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
+JOB_MEMORY = 768 * 1024 * 1024
+
+
 def _limits(browser: bool = False) -> None:
     if browser:
         # Chromium reserves far more address space than it uses and runs many
@@ -129,7 +132,10 @@ def _limits(browser: bool = False) -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
         resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
     else:
-        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+        # Writable private memory, not address space (RLIMIT_AS): Go programs
+        # (ffuf, nuclei, httpx) reserve far more than they use and would not
+        # even start under an address space limit of this size.
+        resource.setrlimit(resource.RLIMIT_DATA, (JOB_MEMORY,) * 2)
         resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
         resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))

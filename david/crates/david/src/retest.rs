@@ -33,6 +33,7 @@ pub struct Request {
     pub identities: Identities,
     /// For findings proved in a browser, and accounts that log in with one.
     pub sandbox: Option<SandboxClient>,
+    pub proxy: Option<crate::net::TrafficProxy>,
     pub judah: JudahClient,
 }
 
@@ -74,7 +75,12 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     }
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
-    let net = Net::new(scope.clone(), p.allow_internal, p.noise.limits())?;
+    let net = Net::new(
+        scope.clone(),
+        p.allow_internal,
+        p.noise.limits(),
+        req.proxy.as_ref(),
+    )?;
     let approver = Approver::new(p.writes);
     let number = (1..)
         .find(|n| !req.dir.join(format!("retest-{n}.json")).exists())

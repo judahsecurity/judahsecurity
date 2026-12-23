@@ -26,6 +26,31 @@ RUN ARCH=$(dpkg --print-architecture) \
        "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${FFUF_ARCH}.tar.gz" \
     && tar -xzf /tmp/ffuf.tgz -C /usr/local/bin ffuf \
     && rm -f /tmp/ffuf.tgz
+# nuclei and ProjectDiscovery's httpx, with the HTTP templates (the others need
+# a connection the sandbox does not have). The Python package httpx installs a
+# command of the same name, which this replaces. Checksums are the releases'.
+ARG NUCLEI_VERSION=3.11.1
+ARG PD_HTTPX_VERSION=1.13.1
+# nuclei-templates v10.5.4, by commit so that its content cannot change.
+ARG NUCLEI_TEMPLATES_COMMIT=e7a2f7f0267cc447568b0463bf398a85685e6793
+RUN set -eu; ARCH=$(dpkg --print-architecture); [ "$ARCH" = arm64 ] || ARCH=amd64; \
+    mkdir -p /opt/projectdiscovery /opt/nuclei-templates; cd /tmp; \
+    for tool in "nuclei $NUCLEI_VERSION" "httpx $PD_HTTPX_VERSION"; do \
+      set -- $tool; zip="$1_$2_linux_$ARCH.zip"; \
+      base="https://github.com/projectdiscovery/$1/releases/download/v$2"; \
+      curl -fsSLO "$base/$zip"; \
+      curl -fsSL "$base/$1_$2_checksums.txt" | grep " $zip\$" | sha256sum -c -; \
+      python -m zipfile -e "$zip" "/tmp/$1"; \
+      install -m 0755 "/tmp/$1/$1" "/opt/projectdiscovery/$1"; \
+      echo "$1 $2" > "/opt/projectdiscovery/$1.version"; \
+      rm -rf "$zip" "/tmp/$1"; \
+    done; \
+    curl -fsSL "https://github.com/projectdiscovery/nuclei-templates/archive/$NUCLEI_TEMPLATES_COMMIT.tar.gz" \
+      | tar -xz -C /opt/nuclei-templates --strip-components=1 --wildcards \
+          '*/http' '*/helpers' '*/.nuclei-ignore'; \
+    chmod -R a+rX /opt/projectdiscovery /opt/nuclei-templates
+COPY --chmod=0755 probe_sandbox/scanner.sh /usr/local/bin/nuclei
+COPY --chmod=0755 probe_sandbox/scanner.sh /usr/local/bin/httpx
 COPY wordlists/ /opt/wordlists/
 # Headless Chromium for sandbox_browser jobs. Browsers live outside any job's
 # HOME so every unprivileged workspace uid can run them.

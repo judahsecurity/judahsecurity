@@ -249,7 +249,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
-        net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
+        net: Net::new(scope.clone(), true, crate::governor::tests_limits(), None).unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
             for (k, c) in s.more_clients.into_iter().enumerate() {
@@ -1177,7 +1177,7 @@ async fn throttled_host_is_backed_off() {
     })
     .await;
     let scope = Arc::new(Scope::new(["127.0.0.1"], [""; 0]).unwrap());
-    let net = Net::new(scope, true, crate::governor::tests_limits()).unwrap();
+    let net = Net::new(scope, true, crate::governor::tests_limits(), None).unwrap();
     let call = |p: &str| crate::net::HttpCall {
         method: "GET".into(),
         url: format!("{url}{p}"),
@@ -1788,6 +1788,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        proxy: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

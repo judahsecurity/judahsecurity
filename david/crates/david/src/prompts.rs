@@ -174,11 +174,13 @@ behind it: test that with http_request.\n\n"
             ""
         },
         sandbox = if c.sandbox && s.allows("run_command") {
-            "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
+            "run_command runs real tools (sqlmap, ffuf, nuclei, httpx, nmap -sT via proxychains4, curl, \
+python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
-one path list), and never point a tool at anything out of scope. Its recorded requests are \
-evidence like your own.\n\n"
+one path list, the nuclei templates of one product or CVE: 300 requests end a job), and never point a tool at anything out of scope. Its recorded requests are \
+evidence like your own, but a tool's verdict is not: a nuclei match is a lead to confirm from the \
+recorded answer. A 403 or 502 for a host you did not expect can be the sandbox's own refusal.\n\n"
         } else {
             ""
         },

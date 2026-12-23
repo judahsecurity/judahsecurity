@@ -574,3 +574,28 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
     finally:
         unregister_run(session_id)
         clear_stop(session_id)
+
+
+@pytest.mark.asyncio
+async def test_caido_is_made_ready_before_a_run(monkeypatch):
+    from app.services.agent import assessment_proxy_bootstrap as caido
+
+    asked = []
+
+    async def ready(url):
+        asked.append(url)
+
+    async def broken(_url):
+        raise caido.AssessmentProxyNotReady("guest login failed")
+
+    monkeypatch.setattr(caido, "ensure_project", ready)
+    monkeypatch.setenv("AEGIS_ASSESSMENT_PROXY_API_URL", "http://caido:8080")
+    monkeypatch.setattr(david_bridge.settings, "DAVID_PROXY_URL", "")
+    await david_bridge._ready_proxy()
+    assert asked == []
+    monkeypatch.setattr(david_bridge.settings, "DAVID_PROXY_URL", "http://caido:8082")
+    await david_bridge._ready_proxy()
+    assert asked == ["http://caido:8080"]
+    monkeypatch.setattr(caido, "ensure_project", broken)
+    with pytest.raises(david_bridge.DavidError, match="guest login failed"):
+        await david_bridge._ready_proxy()

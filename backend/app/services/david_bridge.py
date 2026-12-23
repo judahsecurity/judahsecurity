@@ -179,6 +179,24 @@ def target_host(target: str) -> str:
     return host.strip(".").lower()
 
 
+async def _ready_proxy() -> None:
+    """Caido forwards nothing until a project is selected, and forgets it when
+    it restarts. Without that every request of the run would fail."""
+    if not settings.DAVID_PROXY_URL:
+        return
+    from app.services.agent import assessment_proxy_bootstrap as caido
+
+    api = caido.proxy_api_url()
+    if not api:
+        logger.warning("DAVID_PROXY_URL without AEGIS_ASSESSMENT_PROXY_API_URL: "
+                       "a project must be selected in Caido by hand")
+        return
+    try:
+        await caido.ensure_project(api)
+    except Exception as exc:
+        raise DavidError(f"The traffic proxy for David (Caido) is not ready: {exc}") from exc
+
+
 def _service_url(path: str) -> str:
     return settings.DAVID_SERVICE_URL.rstrip("/") + path
 
@@ -212,6 +230,7 @@ async def start(
     if writes not in ("deny", "allow"):
         raise DavidError("writes must be 'deny' or 'allow'")
     accounts = clean_identities(identities)
+    await _ready_proxy()
 
     run = DavidRun(
         session_id=session_id,
@@ -293,6 +312,7 @@ async def resume(
     if not enabled():
         raise DavidError("David is not configured on this server (DAVID_SERVICE_URL)")
     accounts = clean_identities(identities)
+    await _ready_proxy()
     # Left behind if the run was stopped but David never reported its end.
     previous = _runs.get(session_id)
     run = DavidRun(
