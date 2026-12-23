@@ -55,6 +55,12 @@ type AffectedPackage struct {
 type AffectedSymbol struct {
 	Path    string   `json:"path,omitempty"`
 	Symbols []string `json:"symbols"`
+	// Source is where the names came from. "osv" (or empty) is a curated list
+	// from the advisory database; "advisory_text" and "fix_commit" are names
+	// extracted from the advisory's prose or its fix commit, which can be
+	// incomplete: they may prove a call, never the absence of one.
+	Source    string `json:"source,omitempty"`
+	Reference string `json:"reference,omitempty"`
 }
 
 // CVSSVector is a CVSS score from a single source. Multiple vectors per CVE

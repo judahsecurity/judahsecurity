@@ -251,6 +251,58 @@ def _go_alias(lines: list[str], import_path: str) -> str | None:
     return None
 
 
+def import_bindings(lang: str, text: str, package: str) -> tuple[set[str], set[str]]:
+    """(module aliases, names imported directly) that bind ``package`` in one file.
+
+    ``const _ = require('lodash')`` gives alias ``_``; ``import { template } from
+    'lodash'`` and ``from yaml import load`` give names. Only these count, so
+    ``json.load`` in a file that also imports yaml is not a call of yaml's load.
+    """
+    aliases: set[str] = set()
+    names: set[str] = set()
+    if lang == "js":
+        pkg = re.escape(package) + r"(?:/[^'\"]*)?"
+        for m in re.finditer(rf"""(?:const|let|var)\s+([\w$]+|\{{[^}}]*\}})\s*=\s*require\(\s*['"]{pkg}['"]\s*\)""", text):
+            target = m.group(1)
+            if target.startswith("{"):
+                names |= {n.split(":")[-1].strip() for n in target.strip("{}").split(",") if n.strip()}
+            else:
+                aliases.add(target)
+        for m in re.finditer(rf"""import\s+(?:([\w$]+)\s*,?\s*)?(?:\*\s+as\s+([\w$]+)\s*)?(?:\{{([^}}]*)\}}\s*)?from\s+['"]{pkg}['"]""", text):
+            aliases |= {g for g in (m.group(1), m.group(2)) if g}
+            for part in (m.group(3) or "").split(","):
+                part = part.strip()
+                if part:
+                    names.add(part.split(" as ")[-1].strip())
+    elif lang == "py":
+        modules, _trusted = _python_import_names(package)
+        for mod in modules:
+            mod_re = re.escape(mod)
+            for m in re.finditer(rf"^\s*import\s+({mod_re}(?:\.\w+)*)(?:\s+as\s+(\w+))?", text, re.M):
+                aliases.add(m.group(2) or m.group(1))
+            for m in re.finditer(rf"^\s*from\s+{mod_re}(?:\.\w+)*\s+import\s+\(?([^)\n]+)", text, re.M):
+                for part in m.group(1).split(","):
+                    part = part.strip()
+                    if part and part != "*":
+                        names.add(part.split(" as ")[-1].strip())
+    return aliases - {""}, names - {""}
+
+
+def _qualified_call_patterns(lang: str, text: str, package: str, symbols: list[str]) -> list[re.Pattern[str]]:
+    aliases, names = import_bindings(lang, text, package)
+    pats = []
+    for sym in symbols:
+        last = re.split(r"::|\.", sym)[-1]
+        if not last:
+            continue
+        if aliases:
+            alt = "|".join(re.escape(a) for a in sorted(aliases, key=len, reverse=True))
+            pats.append(re.compile(rf"(?<![\w$.])(?:{alt})\.{re.escape(last)}\s*\("))
+        if last in names:
+            pats.append(re.compile(rf"(?<![\w$.]){re.escape(last)}\s*\("))
+    return pats
+
+
 def find_calls(root: Path, lang: str, import_files: list[str], symbols: list[dict[str, Any]],
                package: str) -> list[dict[str, Any]]:
     """References to listed vulnerable functions in files that import the package."""
@@ -272,6 +324,8 @@ def find_calls(root: Path, lang: str, import_files: list[str], symbols: list[dic
                         pats.append(re.compile(rf"\b{re.escape(sym)}\s*\("))
                     else:
                         pats.append(re.compile(rf"\b{re.escape(alias)}\.{re.escape(sym)}\b"))
+            elif lang in ("js", "py"):
+                pats = _qualified_call_patterns(lang, "\n".join(lines), package, names)
             else:
                 # Rust paths and plain names: match the last segment as a call or reference.
                 pats = [re.compile(rf"\b{re.escape(re.split(r'::|\.', s)[-1])}\s*[\(!]") for s in names]
@@ -281,6 +335,55 @@ def find_calls(root: Path, lang: str, import_files: list[str], symbols: list[dic
                     if len(found) >= MAX_EVIDENCE:
                         return found
     return found
+
+
+# ── Names from Oracle's analysis ───────────────────────────────────────────
+
+_BACKTICK = re.compile(r"`([^`\n]{2,80})`")
+_CALL = re.compile(r"\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\(\)")
+_IDENT = re.compile(r"^[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$][\w$]*)*$")
+_NAMED_BEFORE = re.compile(r"\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s+(?:function|method)s?\b")
+_NAMED_AFTER = re.compile(r"\b(?:function|method)\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b")
+_STOP = {"true", "false", "null", "undefined", "none", "string", "object", "array", "function", "options", "option",
+         "the", "a", "an", "this", "that", "these", "any", "each", "vulnerable", "affected", "same", "following",
+         "internal", "helper", "callback", "handler", "custom", "user", "main", "public", "private", "static",
+         "async", "new", "default", "hash", "is", "in", "of", "to", "by", "via", "and", "or"}
+
+
+def names_from_text(text: str) -> list[str]:
+    """Code names in prose; same rules as Oracle's derived_symbols.go."""
+    out: list[str] = []
+
+    def add(name: str, plain_ok: bool = False) -> None:
+        name = name.strip().removesuffix("()")
+        if not name or name.lower() in _STOP or not _IDENT.match(name) or name in out:
+            return
+        if not plain_ok and not re.search(r"[._:A-Z]", name):
+            return
+        out.append(name)
+
+    for m in _BACKTICK.finditer(text or ""):
+        add(m.group(1))
+    for m in _CALL.finditer(text or ""):
+        add(m.group(1), plain_ok=True)
+    for rx in (_NAMED_BEFORE, _NAMED_AFTER):
+        for m in rx.finditer(text or ""):
+            if len(m.group(1)) > 2:
+                add(m.group(1), plain_ok=True)
+    return out[:20]
+
+
+def oracle_hints(vulns: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
+    """CVE → names in Oracle's ``affected_component``, as a derived group."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for vuln in vulns:
+        meta = getattr(vuln, "metadata_", None) or {}
+        oracle = meta.get("oracle") if isinstance(meta, dict) else None
+        names = names_from_text(str((oracle or {}).get("affected_component") or ""))
+        cve = str(getattr(vuln, "cve_id", "") or "").upper()
+        if names and cve and cve not in out:
+            out[cve] = [{"symbols": names, "source": "oracle_analysis"}]
+    return out
 
 
 # ── Verdict ─────────────────────────────────────────────────────────────────
@@ -296,7 +399,32 @@ def symbols_for(affected: list[dict[str, Any]] | None, ecosystem_name: str, pack
     return out
 
 
-def analyze_package(root: Path, hit: PackageHit, cve: str, affected: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+_SOURCE_LABEL = {"advisory_text": "the advisory text", "fix_commit": "the fix commit",
+                 "oracle_analysis": "Oracle's analysis of the advisory"}
+
+
+def _derived_verdict(root: Path, lang: str, app: list[dict[str, Any]], derived: list[dict[str, Any]],
+                     hit: PackageHit, base: dict[str, Any]) -> dict[str, Any]:
+    """Names taken from prose, a fix commit or Oracle can show a call, never
+    rule one out: they may miss entry points or name internal helpers."""
+    names = sorted({s for g in derived for s in g["symbols"]})
+    sources = sorted({str(g.get("source")) for g in derived})
+    labels = " and ".join(_SOURCE_LABEL.get(s, s) for s in sources)
+    refs = sorted({str(g["reference"]) for g in derived if g.get("reference")})
+    out = {**base, "symbols": names, "symbols_source": sources, "symbols_reference": refs[:3]}
+    for group in derived:
+        calls = find_calls(root, lang, [e["file"] for e in app], [group], hit.name)
+        if calls:
+            label = _SOURCE_LABEL.get(str(group.get("source")), str(group.get("source")))
+            return {**out, "verdict": CALLED, "evidence": calls,
+                    "reason": f"Application code calls a function named in {label}"}
+    return {**out, "verdict": IMPORTED, "evidence": app[:MAX_EVIDENCE],
+            "reason": f"Imported; no call to the functions named in {labels} ({', '.join(names[:5])}) was found, "
+                      "but those names may be incomplete, so this does not rule a call out"}
+
+
+def analyze_package(root: Path, hit: PackageHit, cve: str, affected: list[dict[str, Any]] | None,
+                    hints: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """Verdict for one CVE in one package of one checkout, or None when none can be trusted."""
     lang, suffixes, eco_trusted = _ECOSYSTEMS.get(hit.ecosystem, (None, (), False))
     base = {"cve_id": cve, "package": hit.name, "version": hit.version, "ecosystem": hit.ecosystem,
@@ -327,7 +455,12 @@ def analyze_package(root: Path, hit: PackageHit, cve: str, affected: list[dict[s
         return {**base, "verdict": NOT_APPLICABLE, "evidence": tests[:MAX_EVIDENCE],
                 "reason": "Application code never imports it" + (f" ({caveat})" if caveat else "")
                 + "; it may still run as a command-line or build tool"}
-    symbols = symbols_for(affected, hit.ecosystem, hit.name)
+    groups = symbols_for(affected, hit.ecosystem, hit.name) + list(hints or [])
+    curated = [g for g in groups if str(g.get("source") or "osv") == "osv"]
+    derived = [g for g in groups if str(g.get("source") or "osv") != "osv"]
+    if not curated and derived:
+        return _derived_verdict(root, lang, app, derived, hit, base)
+    symbols = curated
     if not symbols:
         return {**base, "verdict": IMPORTED, "evidence": app[:MAX_EVIDENCE],
                 "reason": "Imported; the advisory lists no affected functions to look for"}
@@ -388,13 +521,15 @@ def combine(results: list[dict[str, Any]]) -> dict[str, Any] | None:
     return next((r for r in results if r.get("introduced_by")), None)
 
 
-def analyze_checkout(source_dir: str, trivy_json: dict[str, Any], affected_for: Any) -> dict[str, list[dict[str, Any]]]:
-    """CVE → per-package results for one checkout. ``affected_for(cve)`` returns Oracle's OSV packages."""
+def analyze_checkout(source_dir: str, trivy_json: dict[str, Any], affected_for: Any,
+                     hints_for: Any = None) -> dict[str, list[dict[str, Any]]]:
+    """CVE → per-package results for one checkout. ``affected_for(cve)`` returns
+    Oracle's OSV packages; ``hints_for(cve)`` extra derived name groups."""
     root = Path(source_dir)
     out: dict[str, list[dict[str, Any]]] = {}
     for hit in parse_trivy(trivy_json):
         for cve in hit.cves:
-            result = analyze_package(root, hit, cve, affected_for(cve))
+            result = analyze_package(root, hit, cve, affected_for(cve), hints_for(cve) if hints_for else None)
             if result is None:
                 continue
             if result.get("evidence"):
@@ -439,7 +574,12 @@ def analyze_repository(db: Any, repo: Any, *, trivy_json: dict[str, Any] | None 
             cache[cve] = load_affected(db, cve)
         return cache[cve]
 
-    repo.results = analyze_checkout(source_dir, trivy_json, affected_for)
+    linked_assets = [a for (a,) in db.query(Asset.id).filter(
+        Asset.organization_id == repo.organization_id, Asset.id.in_(list(repo.asset_ids or []) or [-1])).all()]
+    hint_vulns = db.query(Vulnerability).filter(
+        Vulnerability.asset_id.in_(linked_assets or [-1]), Vulnerability.cve_id.isnot(None)).all()
+    hints = oracle_hints(hint_vulns)
+    repo.results = analyze_checkout(source_dir, trivy_json, affected_for, lambda cve: hints.get(cve.upper()))
     repo.last_analyzed_at = datetime.utcnow()
     repo.last_status, repo.last_error = "ok", None
     verdicts = [r.get("verdict") or "none" for rs in repo.results.values() for r in rs]

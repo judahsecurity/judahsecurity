@@ -334,3 +334,77 @@ def test_dependency_info_without_a_verdict_is_not_sent_to_oracle():
         assert "code_reachability" not in oes._oracle_asset_for(vuln)["signals"]
     finally:
         oes._build_oracle_asset = original
+
+
+# ── Names derived from prose, fix commits and Oracle (phase 2b) ─────────────
+
+def test_import_bindings_follow_the_files_own_aliases():
+    js = ("const _ = require('lodash');\nconst { template, merge: deepMerge } = require('lodash');\n"
+          "import lo from 'lodash';\nimport * as L from 'lodash/fp';\nimport { zipObjectDeep as z } from 'lodash';\n")
+    assert cr.import_bindings("js", js, "lodash") == ({"_", "lo", "L"}, {"template", "deepMerge", "z"})
+    py = "import yaml\nimport yaml as y\nfrom yaml import load, full_load as fl\nimport json\n"
+    assert cr.import_bindings("py", py, "PyYAML") == ({"yaml", "y"}, {"load", "fl"})
+
+
+def test_another_modules_function_of_the_same_name_is_not_a_call(tmp_path):
+    write(tmp_path, {"app/cfg.py": "import yaml\nimport json\n\ndef read(f):\n    return json.load(f)\n"})
+    hits = trivy(result("poetry.lock", "poetry", [("PyYAML", "5.3", "direct")],
+                        [("CVE-2020-14343", "PyYAML", "5.3", "5.4")]))
+    derived = [{"name": "pyyaml", "symbols": [{"symbols": ["load"], "source": "advisory_text"}]}]
+    [r] = run(tmp_path, hits, {"CVE-2020-14343": derived})["CVE-2020-14343"]
+    assert r["verdict"] == "imported"  # json.load is not yaml.load
+
+
+def test_a_fix_commit_name_can_prove_a_call(tmp_path):
+    write(tmp_path, {"src/render.js": "const _ = require('lodash');\nmodule.exports = (q) => _.template(q.t)({});\n"})
+    hits = trivy(result("package-lock.json", "npm", [("lodash", "4.17.15", "direct")],
+                        [("CVE-2021-23337", "lodash", "4.17.15", "4.17.21")]))
+    commit = "https://github.com/lodash/lodash/commit/3469357cff396a26c363f8c1b5a91dde28ba4b1c"
+    derived = [{"name": "lodash", "symbols": [{"symbols": ["_.template"], "source": "fix_commit", "reference": commit}]}]
+    [r] = run(tmp_path, hits, {"CVE-2021-23337": derived})["CVE-2021-23337"]
+    assert (r["verdict"], r["symbols_source"], r["symbols_reference"]) == ("called", ["fix_commit"], [commit])
+    assert r["evidence"][0]["line"] == 2 and r["reason"] == "Application code calls a function named in the fix commit"
+
+
+def test_derived_names_never_rule_a_call_out(tmp_path):
+    write(tmp_path, {"src/a.js": "const _ = require('lodash');\n_.map([1], String);\n"})
+    hits = trivy(result("package-lock.json", "npm", [("lodash", "4.17.15", "direct")],
+                        [("CVE-2021-23337", "lodash", "4.17.15", "4.17.21")]))
+    derived = [{"name": "lodash", "symbols": [{"symbols": ["_.template"], "source": "advisory_text"}]}]
+    [r] = run(tmp_path, hits, {"CVE-2021-23337": derived})["CVE-2021-23337"]
+    assert r["verdict"] == "imported" and "does not rule a call out" in r["reason"]
+
+
+def test_a_curated_list_takes_precedence_over_derived_names(tmp_path):
+    write(tmp_path, {"cmd/api/main.go": GO_MAIN})
+    curated_and_prose = [{**GO_SYMBOLS[0], "symbols": GO_SYMBOLS[0]["symbols"] + [
+        {"symbols": ["language.Make"], "source": "advisory_text"}]}]
+    [r] = run(tmp_path, go_vuln(), {"CVE-2022-32149": curated_and_prose})["CVE-2022-32149"]
+    assert r["verdict"] == "called" and r["symbols"] == ["MatchStrings", "ParseAcceptLanguage"]
+
+
+def test_names_from_text_matches_oracles_rules():
+    assert cr.names_from_text("Command injection via `_.template`'s `variable` option; `yaml.load()` and "
+                              "`FullLoader`; call safe_load() instead.") == ["_.template", "yaml.load", "FullLoader",
+                                                                             "safe_load"]
+    assert cr.names_from_text("through the full_load method, from any callback function") == ["full_load"]
+
+
+def test_oracles_affected_component_becomes_a_hint(db, tmp_path, monkeypatch):
+    import app.services.fix_status as fs
+
+    monkeypatch.setattr(fs, "load_affected", lambda db, cve: None)
+    vuln, _, repo, _ = seed(db, tmp_path)
+    vuln.cve_id = "CVE-2020-14343"
+    vuln.metadata_ = {"oracle": {"affected_component": "the `full_load` method of PyYAML (FullLoader)"}}
+    write(tmp_path / "api", {"app/cfg.py": "import yaml\n\ndef read(f):\n    return yaml.full_load(f)\n"})
+    db.commit()
+    hits = trivy(result("poetry.lock", "poetry", [("PyYAML", "5.3", "direct")],
+                        [("CVE-2020-14343", "PyYAML", "5.3", "5.4")]))
+
+    cr.analyze_repository(db, repo, trivy_json=hits)
+
+    code = vuln.metadata_["code_reachability"]
+    assert (code["verdict"], code["symbols_source"]) == ("called", ["oracle_analysis"])
+    assert code["evidence"][0] == {"file": "app/cfg.py", "line": 4, "kind": "call",
+                                   "snippet": "return yaml.full_load(f)"}

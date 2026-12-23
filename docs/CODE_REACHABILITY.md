@@ -37,6 +37,26 @@ vulnerability database is downloaded on first use.
    records the lists from OSV (`oracle.cves.affected_packages[].symbols`). The
    Go vulnerability database lists them for nearly every entry and RustSec for
    many; most other databases do not.
+   When the database lists none, names are derived instead
+   (`aegis-oracle/internal/modules/ingest/derived_symbols.go` and
+   `names_from_text`), with their source kept:
+   - **advisory text**: names in backticks that look like code
+     (`` `_.template` ``, `` `FullLoader` ``), `name()` mentions, and prose
+     such as "the full_load method";
+   - **fix commit**: GitHub commits and pull requests the advisory links (up
+     to three): names in the commit message, and functions defined on
+     changed lines or named in hunk headers, test files excluded;
+   - **Oracle's analysis**: names in its `affected_component` for the finding.
+
+   Derived names can be incomplete (a fix may change an internal helper; prose
+   may name one entry point). They can prove a call, never rule one out: a
+   match gives `called`, no match leaves `imported` with a note of what was
+   searched. A curated list, when there is one, is used alone.
+
+   In JavaScript and Python a call only counts through the file's own import
+   of the package: `_.template(` after `const _ = require('lodash')`, or
+   `template(` after `import { template } from 'lodash'`. `json.load` in a
+   file that also imports yaml is not a call of yaml's `load`.
 4. **Evidence check.** Every `file:line` is re-read from the checkout and must
    contain the recorded snippet, or it is dropped.
 
@@ -101,7 +121,7 @@ the verdict is removed on the next run.
 
 - Trace through the imported direct dependency for transitive packages it
   pulls in.
-- Find the affected functions when the advisory lists none (advisory text,
-  fix commit), with a Prowl source-to-sink trace that turns `called` into
-  reachable or not, and Strix-style evidence rules.
+- A Prowl source-to-sink trace that turns `called` into reachable or not,
+  with Strix-style evidence rules, and that finds affected functions where
+  neither the advisory nor its fix names them.
 - Run govulncheck for Go modules, for a real call graph.
