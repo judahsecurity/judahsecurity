@@ -81,7 +81,7 @@ async def test_start_reports_service_refusals_and_forgets_the_run():
                                  authorized_by="u", target="  ", goal="g")
     with pytest.raises(david_bridge.DavidError, match="writes"):
         await david_bridge.start(session_id="s4", organization_id=1, user_id=1,
-                                 authorized_by="u", target="a.com", goal="g", writes="ask")
+                                 authorized_by="u", target="a.com", goal="g", writes="maybe")
 
 
 def test_not_enabled_without_settings(monkeypatch):
@@ -411,7 +411,7 @@ async def test_start_passes_identities_to_david():
 def david_service(monkeypatch):
     """A stand-in David service: ``status`` is what GET answers, ``resume`` the
     status code of a resume. Records the resume requests."""
-    svc = SimpleNamespace(status={}, resume=202, resumes=[])
+    svc = SimpleNamespace(status={}, resume=202, resumes=[], calls=[])
 
     def handler(request: httpx.Request):
         assert request.headers["authorization"] == "Bearer svc-token-0123456789-abcdef"
@@ -419,7 +419,11 @@ def david_service(monkeypatch):
             if svc.status is None:
                 raise httpx.ConnectError("down")
             return httpx.Response(200 if svc.status else 404, json=svc.status)
-        assert request.url.path.endswith("/resume")
+        action = request.url.path.rsplit("/", 1)[1]
+        assert action in ("resume", "retest", "approve")
+        if action != "resume":
+            svc.calls.append((action, json.loads(request.content)))
+            return httpx.Response(202, json={})
         svc.resumes.append(json.loads(request.content))
         return httpx.Response(svc.resume, json={"error": "the run is still in progress"})
 
@@ -497,21 +501,28 @@ async def test_a_refused_resume_leaves_the_earlier_run_in_place(david_service):
     assert david_bridge._runs["r4"] is run
 
 
+@pytest.mark.parametrize("kind", ["resume", "retest"])
 @pytest.mark.parametrize("conv, allowed", [
     ({"user_id": 7, "organization_id": 3, "mode": "david"}, True),
     ({"user_id": 7, "organization_id": 3, "mode": "agent"}, False),
     (None, False),
 ])
 @pytest.mark.asyncio
-async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
+async def test_websocket_resume(monkeypatch, david_service, conv, allowed, kind):
     session_id = str(uuid4())
     messages, saved = [], []
-    david_service.status = {"status": "interrupted", "resumable": True, "identities": ["alice"]}
+    david_service.status = {"status": "interrupted", "resumable": True, "findings": 2,
+                            "identities": ["alice"]}
+
+    def asked():
+        retests = [body for action, body in david_service.calls if action == "retest"]
+        return david_service.resumes if kind == "resume" else retests
+
     alice = {"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}
 
     class FakeSocket:
         def __init__(self):
-            self.script = [{"type": "init", "token": "t"}, {"type": "david_resume", "identities": [alice]}]
+            self.script = [{"type": "init", "token": "t"}, {"type": f"david_{kind}", "identities": [alice]}]
 
         async def accept(self):
             pass
@@ -523,10 +534,10 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
             if self.script:
                 return self.script.pop(0)
             if allowed:
-                while not david_service.resumes:
+                while not asked():
                     await asyncio.sleep(0.005)
                 david_service.status = {}
-                token = david_service.resumes[0]["callback_token"]
+                token = asked()[0]["callback_token"]
                 await david_bridge.handle_events(
                     session_id, token,
                     [{"type": "done", "answer": "Resumed answer", "task_complete": True}], send,
@@ -563,14 +574,16 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
         offered = any(m.get("type") == "david_resumable" for m in messages)
         if allowed:
             assert offered, "the page is told on connect"
+            offer = next(m for m in messages if m.get("type") == "david_retestable")
+            assert (offer["findings"], offer["accounts"]) == (2, ["alice"])
             assert next(m for m in messages if m.get("type") == "david_resumable")["accounts"] == ["alice"]
-            assert david_service.resumes[0]["identities"][0]["headers"] == alice["headers"]
+            assert asked()[0]["identities"][0]["headers"] == alice["headers"]
             assert "t-123456" not in json.dumps([messages, [a[5] for a, _ in saved]])
-            assert "analyst@example.com" in david_service.resumes[0]["resumed_by"]
+            assert "analyst@example.com" in asked()[0]["resumed_by" if kind == "resume" else "retested_by"]
             assert [a[5] for a, _ in saved] == ["Resumed answer"]
         else:
-            assert not offered and not david_service.resumes and not saved
-            assert any("no David run to resume" in m.get("message", "") for m in messages)
+            assert not offered and not asked() and not saved
+            assert any(f"no David run to {kind}" in m.get("message", "") for m in messages)
     finally:
         unregister_run(session_id)
         clear_stop(session_id)
@@ -599,3 +612,54 @@ async def test_caido_is_made_ready_before_a_run(monkeypatch):
     monkeypatch.setattr(caido, "ensure_project", broken)
     with pytest.raises(david_bridge.DavidError, match="guest login failed"):
         await david_bridge._ready_proxy()
+
+
+@pytest.mark.asyncio
+async def test_only_the_owner_answers_the_open_question(david_service):
+    run = _register(session_id="a1")
+    sent = []
+
+    async def send(_sid, msg):
+        sent.append(msg)
+
+    question = {"type": "approval_request", "approval": 4, "what": "worker n1: POST https://x/"}
+    await david_bridge.handle_events("a1", run.token, [question], send)
+    assert sent == [question]
+    assert david_bridge.open_approval("a1", run.user_id) == question
+    assert david_bridge.open_approval("a1", run.user_id + 1) is None
+
+    async def answer(user=run.user_id, org=run.organization_id, number=4):
+        return await david_bridge.approve("a1", user, org, number, True, False, "me")
+
+    assert not await answer(user=run.user_id + 1)
+    assert not await answer(org=run.organization_id + 1)
+    assert not await answer(number=3)
+    assert david_service.calls == []
+    assert await answer()
+    assert david_service.calls == [
+        ("approve", {"approval": 4, "allow": True, "all": False, "by": "me"})]
+    await david_bridge.handle_events("a1", run.token, [{"type": "approval_done", "approval": 4}], send)
+    assert david_bridge.open_approval("a1", run.user_id) is None
+    assert not await answer()
+
+
+@pytest.mark.asyncio
+async def test_a_retest_is_asked_for_and_never_taken_for_the_run(david_service):
+    alice = [{"name": "alice", "headers": {"Authorization": "Bearer t-123456"}}]
+    david_service.status = {"status": "finished", "findings": 2, "identities": ["alice"],
+                            "resumable": False, "done": {"answer": "The old answer"}}
+    assert await david_bridge.saved("t1") == {"resumable": False, "findings": 2, "accounts": ["alice"]}
+    run = await david_bridge.resume(session_id="t1", organization_id=3, user_id=7,
+                                    resumed_by="u", identities=alice, retest=True)
+    action, body = david_service.calls[0]
+    assert (action, body["retested_by"], body["callback_token"]) == ("retest", "u", run.token)
+    assert body["identities"][0]["headers"] == alice[0]["headers"]
+    # In progress: keep waiting. Gone without a word: not the run's old answer.
+    david_service.status = {"status": "retesting"}
+    waiting = asyncio.create_task(david_bridge.wait("t1", timeout_s=10))
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    david_service.status = {"status": "finished", "done": {"answer": "The old answer"}}
+    with pytest.raises(david_bridge.DavidError, match="Start it again"):
+        await waiting
+    assert not david_service.resumes

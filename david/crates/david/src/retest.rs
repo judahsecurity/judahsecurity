@@ -14,12 +14,13 @@ use david_core::{Finding, NodeId, Receipt, Scope, TrafficLedger, Verification};
 use david_judah::JudahClient;
 use serde_json::json;
 
+use crate::approval::Approver;
 use crate::checkpoint::Held;
 use crate::engine::receipt_line;
+use crate::events::Events;
 use crate::identities::Identities;
 use crate::net::Net;
 use crate::reach::Reach;
-use crate::run::Approver;
 use crate::sandbox::SandboxClient;
 
 /// Receipts kept per finding.
@@ -35,6 +36,9 @@ pub struct Request {
     pub sandbox: Option<SandboxClient>,
     pub proxy: Option<crate::net::TrafficProxy>,
     pub judah: JudahClient,
+    /// Shared with the service, so that the page can answer.
+    pub approver: Option<Arc<Approver>>,
+    pub events: Events,
 }
 
 fn node_id(text: &str) -> Result<NodeId> {
@@ -55,6 +59,15 @@ fn apply(f: &mut Finding, r: &Receipt) {
     f.retests.push(r.clone());
     let extra = f.retests.len().saturating_sub(MAX_RETESTS);
     f.retests.drain(..extra);
+}
+
+/// The results as text for the page.
+pub fn answer(done: &[(Finding, Receipt)]) -> String {
+    let mut s = format!("**Retest of {} finding(s)**\n", done.len());
+    for (f, r) in done {
+        s.push_str(&format!("\n- {}: {}", f.title, receipt_line(r)));
+    }
+    s
 }
 
 pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
@@ -81,7 +94,9 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
         p.noise.limits(),
         req.proxy.as_ref(),
     )?;
-    let approver = Approver::new(p.writes);
+    let approver = req
+        .approver
+        .unwrap_or_else(|| Arc::new(Approver::new(p.writes, Events::none(), Vec::new())));
     let number = (1..)
         .find(|n| !req.dir.join(format!("retest-{n}.json")).exists())
         .expect("some number is free");
@@ -108,6 +123,8 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
         let mut receipt = check(f, &recorded, &sent, &cx, &approver).await;
         receipt.by = Some(by.clone());
         tracing::info!(finding = f.node, "retest: {}", receipt_line(&receipt));
+        let line = format!("Retest of \"{}\": {}", f.title, receipt_line(&receipt));
+        req.events.thinking("testing", &line);
         apply(&mut held.state.findings[i], &receipt);
         done.push((held.state.findings[i].clone(), receipt));
     }
@@ -141,6 +158,13 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
 
     let reported: Vec<Finding> = done.iter().map(|(f, _)| f.clone()).collect();
     let traffic = |id: &str| recorded.get(id);
+    if req.events.is_live() {
+        let nodes = reported.iter().map(|f| f.node).collect();
+        let unified = reported
+            .iter()
+            .map(|f| david_judah::to_unified(f, &p.target, &traffic, &p.id));
+        req.events.findings(nodes, unified.collect());
+    }
     req.judah
         .submit(&reported, &p.target, traffic, &p.id)
         .await

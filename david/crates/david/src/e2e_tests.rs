@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 
 use crate::llm::{Llm, Profile, effort_from_str};
 use crate::net::Net;
-use crate::run::{Approver, Run, RunConfig, WritePolicy};
+use crate::run::{Run, RunConfig, WritePolicy};
 
 /// Serves HTTP/1.1 on 127.0.0.1. Every request body is saved; every reply is `reply(path)`.
 async fn serve(
@@ -207,6 +207,7 @@ struct Setup {
     sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
+    max_writes: usize,
     /// Replaces all profiles.
     llm: Option<Llm>,
     decider: bool,
@@ -224,6 +225,7 @@ impl Setup {
             sandbox: None,
             more_clients: Vec::new(),
             llm: None,
+            max_writes: 100,
             decider: false,
             writes: WritePolicy::Deny,
             judah_url: None,
@@ -278,10 +280,11 @@ fn make_run(s: Setup) -> Arc<Run> {
             sink: None,
         })
         .unwrap(),
-        approver: Approver::new(s.writes),
+        approver: crate::approval::Approver::new(s.writes, crate::events::Events::none(), vec![]),
         checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
+            max_writes: s.max_writes,
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -385,6 +388,7 @@ async fn planner_worker_evidence_and_report() {
         sandbox: None,
         more_clients: Vec::new(),
         llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: Some(judah_url),
@@ -520,6 +524,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         sandbox: None,
         more_clients: Vec::new(),
         llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -590,6 +595,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         sandbox: None,
         more_clients: Vec::new(),
         llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -655,6 +661,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         sandbox: None,
         more_clients: Vec::new(),
         llm: None,
+        max_writes: 100,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -2366,7 +2373,7 @@ async fn service_refuses_bad_requests() {
             .send()
     };
     let mut b = start_body("ok-id", "app.example.com");
-    b["writes"] = json!("ask");
+    b["writes"] = json!("maybe");
     assert_eq!(post(b).await.unwrap().status(), 400);
     let mut b = start_body("ok-id", "app.example.com");
     b["scope"] = json!(["other.example.com"]);
@@ -3012,3 +3019,6 @@ mod specialist;
 
 #[path = "detection_tests.rs"]
 mod detection;
+
+#[path = "approval_tests.rs"]
+mod approval;

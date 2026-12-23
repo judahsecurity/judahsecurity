@@ -269,6 +269,46 @@ pub fn receipt_line(r: &david_core::Receipt) -> String {
     format!("{}: {} ({sent})", r.verdict.as_str(), r.reason)
 }
 
+/// Report section: what the run may have changed on the target.
+fn changes(run: &Run) -> String {
+    let mut rows = std::collections::BTreeMap::<(String, String), (usize, String)>::new();
+    for ex in run
+        .ledger
+        .all()
+        .iter()
+        .filter(|e| crate::run::changes_data(e))
+    {
+        let url = ex.url.split(['?', '#']).next().unwrap_or_default();
+        let row = rows
+            .entry((url.replace('|', "%7C"), ex.method.clone()))
+            .or_default();
+        row.0 += 1;
+        row.1 = ex.id.clone();
+    }
+    let mut md = "## State-changing requests\n\n".to_string();
+    md.push_str(&format!(
+        "Policy: {}.\n\n",
+        run.approver.policy().describe()
+    ));
+    if rows.is_empty() {
+        md.push_str("None were sent.\n\n");
+    } else {
+        md.push_str("| Method | URL | Sent | Last |\n|---|---|---|---|\n");
+        for ((url, method), (n, last)) in rows {
+            md.push_str(&format!("| {method} | {url} | {n} | {last} |\n"));
+        }
+        md.push('\n');
+    }
+    let decided = run.approver.log();
+    for line in &decided {
+        md.push_str(&format!("- {}\n", line.replace('\n', " ")));
+    }
+    if !decided.is_empty() {
+        md.push('\n');
+    }
+    md
+}
+
 /// Writes the run's graph, traffic, findings and a short report to its directory.
 pub async fn write_artifacts(run: &Run) -> Result<()> {
     let dir = &run.cfg.out_dir;
@@ -388,6 +428,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         }
         md.push('\n');
     }
+    md.push_str(&changes(run));
     let leads = {
         let mut signals = run.signals.lock().expect("signals poisoned");
         signals.refresh(&run.ledger);

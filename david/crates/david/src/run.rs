@@ -1,6 +1,5 @@
 //! State shared by the planner and all workers during one engagement.
 
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +20,7 @@ use crate::net::Net;
 pub enum WritePolicy {
     /// Only GET, HEAD and OPTIONS.
     Deny,
-    /// Ask the operator on the terminal for every other method.
+    /// Ask the operator, on the terminal or on the page, for every other method.
     Ask,
     /// Allow every method.
     Allow,
@@ -51,54 +50,14 @@ pub fn is_safe_method(m: &str) -> bool {
     )
 }
 
-pub struct Approver {
-    policy: WritePolicy,
-    lock: tokio::sync::Mutex<()>,
-}
-
-impl Approver {
-    pub fn new(policy: WritePolicy) -> Self {
-        Self {
-            policy,
-            lock: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    pub fn policy(&self) -> WritePolicy {
-        self.policy
-    }
-
-    /// Decides a state-changing request. Returns `Err` with the reason when refused.
-    pub async fn approve(&self, what: String) -> Result<(), String> {
-        match self.policy {
-            WritePolicy::Allow => Ok(()),
-            WritePolicy::Deny => Err("state-changing requests are disabled for this run".into()),
-            WritePolicy::Ask => {
-                if !std::io::stdin().is_terminal() {
-                    return Err("this run has no operator terminal to approve the request".into());
-                }
-                let _one_at_a_time = self.lock.lock().await;
-                let answer = tokio::task::spawn_blocking(move || {
-                    let mut err = std::io::stderr();
-                    let _ = write!(err, "\n[approval] {what}\nAllow? [y/N] ");
-                    let _ = err.flush();
-                    let mut line = String::new();
-                    std::io::stdin().lock().read_line(&mut line).map(|_| line)
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-                if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-                    Ok(())
-                } else {
-                    Err("the operator declined this request".into())
-                }
-            }
-        }
-    }
+/// A request, not one of David's own entries, that may have changed data.
+pub fn changes_data(ex: &david_core::Exchange) -> bool {
+    crate::signals::is_request(ex) && !is_safe_method(&ex.method)
 }
 
 pub struct RunConfig {
+    /// State-changing requests the run may send in all.
+    pub max_writes: usize,
     pub max_workers: usize,
     pub max_planner_rounds: u32,
     /// How long the planner waits after a worker finishes, to batch several
@@ -155,7 +114,7 @@ pub struct Run {
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
     pub judah: JudahClient,
-    pub approver: Approver,
+    pub approver: crate::approval::Approver,
     pub cfg: RunConfig,
     /// Saves the run's progress so it can be resumed; `None` in unit tests.
     pub checkpoint: Option<crate::checkpoint::Checkpoint>,
@@ -222,6 +181,23 @@ impl Control {
 }
 
 impl Run {
+    /// Leave for `count` state-changing requests: the operator's, and as long
+    /// as the run stays under its limit.
+    pub async fn approve(&self, count: usize, what: String) -> Result<(), String> {
+        let sent = self.ledger.count(changes_data);
+        let max = self.cfg.max_writes;
+        if self.approver.policy() != WritePolicy::Deny && sent + count > max {
+            return Err(format!(
+                "this run may send {max} state-changing requests and has sent {sent}; go on with \
+                 requests that only read"
+            ));
+        }
+        tokio::select! {
+            r = self.approver.approve(what) => r,
+            () = self.control.stopped() => Err("the run is being stopped".into()),
+        }
+    }
+
     pub fn reach(&self) -> crate::reach::Reach<'_> {
         crate::reach::Reach {
             net: &self.net,

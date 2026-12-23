@@ -121,6 +121,11 @@ impl TrafficLedger {
         self.inner.lock().expect("ledger poisoned").len()
     }
 
+    pub fn count(&self, which: impl Fn(&Exchange) -> bool) -> usize {
+        let inner = self.inner.lock().expect("ledger poisoned");
+        inner.iter().filter(|e| which(e)).count()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

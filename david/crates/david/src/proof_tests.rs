@@ -222,6 +222,8 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
             sink: Some(dir.join("reported.jsonl")),
         })
         .unwrap(),
+        approver: None,
+        events: crate::events::Events::none(),
     }
 }
 

@@ -14,6 +14,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         authorized_by: "unit test".into(),
         goal: Some("Test the shop".into()),
         writes,
+        max_writes: setup::MAX_WRITES,
         noise: crate::governor::NoiseProfile::Aggressive,
         allow_internal: true,
         max_workers: 1,
@@ -303,7 +304,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-async fn post(svc: &str, path: &str, body: Value) -> (u16, Value) {
+pub(super) async fn post(svc: &str, path: &str, body: Value) -> (u16, Value) {
     let r = reqwest::Client::new()
         .post(format!("{svc}{path}"))
         .bearer_auth(SERVICE_TOKEN)
@@ -314,7 +315,7 @@ async fn post(svc: &str, path: &str, body: Value) -> (u16, Value) {
     (r.status().as_u16(), r.json().await.unwrap_or_default())
 }
 
-async fn status(svc: &str, id: &str) -> Value {
+pub(super) async fn status(svc: &str, id: &str) -> Value {
     reqwest::Client::new()
         .get(format!("{svc}/v1/runs/{id}"))
         .bearer_auth(SERVICE_TOKEN)
@@ -326,7 +327,7 @@ async fn status(svc: &str, id: &str) -> Value {
         .unwrap()
 }
 
-async fn wait_for_status(svc: &str, id: &str, want: &str) -> Value {
+pub(super) async fn wait_for_status(svc: &str, id: &str, want: &str) -> Value {
     for _ in 0..400 {
         let s = status(svc, id).await;
         if s["status"] == want {
@@ -337,7 +338,7 @@ async fn wait_for_status(svc: &str, id: &str, want: &str) -> Value {
     panic!("{id} never became {want}: {}", status(svc, id).await);
 }
 
-fn resume_body() -> Value {
+pub(super) fn resume_body() -> Value {
     json!({ "resumed_by": "Judah user 9 (org 3)", "callback_token": "a-second-callback-token" })
 }
 

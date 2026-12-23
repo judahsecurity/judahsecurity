@@ -33,6 +33,7 @@ use david_judah::{JudahClient, JudahConfig};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::approval::{Answer, Approver};
 use crate::checkpoint::{self, Checkpoint, Status};
 use crate::decide::Decider;
 use crate::events::{self, Callback};
@@ -61,6 +62,13 @@ struct Inner {
     cfg: ServiceConfig,
     http: reqwest::Client,
     runs: Mutex<HashMap<String, Arc<Run>>>,
+    retests: Mutex<HashMap<String, Retesting>>,
+}
+
+/// A retest in progress of a saved run.
+struct Retesting {
+    approver: Arc<Approver>,
+    task: tokio::task::AbortHandle,
 }
 
 #[derive(Clone)]
@@ -75,6 +83,7 @@ pub fn router(cfg: ServiceConfig) -> Router {
         cfg,
         http,
         runs: Mutex::new(HashMap::new()),
+        retests: Mutex::new(HashMap::new()),
     }));
     Router::new()
         .route("/healthz", get(healthz))
@@ -83,6 +92,8 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/runs/{id}/approve", post(approve))
+        .route("/v1/runs/{id}/retest", post(retest_run))
         .with_state(state)
 }
 
@@ -168,12 +179,14 @@ pub struct StartRun {
     pub goal: Option<String>,
     /// Who authorized the run, as the backend records it (user and organization).
     pub authorized_by: String,
-    /// "deny" (default) or "allow". "ask" needs a terminal and is refused here.
+    /// "deny" (default), "ask" (each request waits for `approve`) or "allow".
     #[serde(default)]
     pub writes: Option<String>,
     /// "quiet", "balanced" (default) or "aggressive".
     #[serde(default)]
     pub noise: Option<String>,
+    #[serde(default)]
+    pub max_writes: Option<usize>,
     #[serde(default)]
     pub max_workers: Option<usize>,
     #[serde(default)]
@@ -205,14 +218,8 @@ async fn start_run(
     }
     let writes = match req.writes.as_deref().map(write_policy) {
         None => WritePolicy::Deny,
-        Some(Some(WritePolicy::Ask)) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "writes=ask needs a terminal; use deny or allow",
-            );
-        }
         Some(Some(w)) => w,
-        Some(None) => return err(StatusCode::BAD_REQUEST, "writes must be deny or allow"),
+        Some(None) => return err(StatusCode::BAD_REQUEST, "writes must be deny, ask or allow"),
     };
     let noise = match req.noise.as_deref() {
         None | Some("balanced") => NoiseProfile::Balanced,
@@ -253,6 +260,7 @@ async fn start_run(
         authorized_by: req.authorized_by,
         goal: req.goal,
         writes,
+        max_writes: req.max_writes.unwrap_or(setup::MAX_WRITES),
         noise,
         allow_internal: false,
         max_workers,
@@ -284,13 +292,14 @@ async fn start_run(
 /// Why no run with this id may begin now, if so.
 fn refuse_to_begin(state: &AppState, id: &str) -> Option<Response> {
     let runs = state.0.runs.lock().expect("runs poisoned");
-    if runs.contains_key(id) {
+    let retests = state.0.retests.lock().expect("retests poisoned");
+    if runs.contains_key(id) || retests.contains_key(id) {
         return Some(err(
             StatusCode::CONFLICT,
             "a run with this id is already in progress",
         ));
     }
-    (runs.len() >= state.0.cfg.max_runs).then(|| {
+    (runs.len() + retests.len() >= state.0.cfg.max_runs).then(|| {
         err(
             StatusCode::TOO_MANY_REQUESTS,
             "the service is running as many runs as it allows",
@@ -471,7 +480,7 @@ async fn resume_run(
         Ok(Some(s)) if s.progress.status == Status::Finished => {
             return err(StatusCode::CONFLICT, "the run already finished");
         }
-        Ok(Some(s)) if s.params.allow_internal || s.params.writes == WritePolicy::Ask => {
+        Ok(Some(s)) if s.params.allow_internal => {
             return err(
                 StatusCode::CONFLICT,
                 "the run was started from the command line; resume it there",
@@ -537,8 +546,167 @@ async fn stop_run(
             )
                 .into_response()
         }
-        None => err(StatusCode::NOT_FOUND, "no such run in progress"),
+        None => {
+            let stopped = state
+                .0
+                .retests
+                .lock()
+                .expect("retests poisoned")
+                .remove(&id);
+            match stopped {
+                Some(r) => {
+                    r.task.abort();
+                    let said = json!({ "run_id": id, "status": "stopped" });
+                    (StatusCode::ACCEPTED, Json(said)).into_response()
+                }
+                None => err(StatusCode::NOT_FOUND, "no such run in progress"),
+            }
+        }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approve {
+    /// Number of the question, from its `approval_request`.
+    approval: u64,
+    allow: bool,
+    /// Allow the rest of the run's requests too.
+    #[serde(default)]
+    all: bool,
+    by: String,
+}
+
+/// The operator's answer to a state-changing request in `ask` mode.
+async fn approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<Approve>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if req.by.trim().is_empty() {
+        return err(StatusCode::BAD_REQUEST, "who answered must be recorded");
+    }
+    let answer = Answer {
+        allow: req.allow,
+        all: req.all,
+        by: req.by,
+    };
+    let taken = match find(&state, &id) {
+        Some(run) => run.approver.answer(req.approval, answer),
+        None => {
+            let retests = state.0.retests.lock().expect("retests poisoned");
+            match retests.get(&id) {
+                Some(r) => r.approver.answer(req.approval, answer),
+                None => return err(StatusCode::NOT_FOUND, "no such run in progress"),
+            }
+        }
+    };
+    if !taken {
+        return err(StatusCode::CONFLICT, "that question is no longer open");
+    }
+    let said = json!({ "run_id": id, "status": "answered" });
+    (StatusCode::ACCEPTED, Json(said)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetestRun {
+    retested_by: String,
+    callback_token: String,
+    /// Such as `n4`; empty means every finding.
+    #[serde(default)]
+    findings: Vec<String>,
+    #[serde(default)]
+    identities: Vec<crate::identities::IdentitySpec>,
+}
+
+/// Sends a saved run's proofs again, under the run's own scope and write
+/// policy. Reports like a run: events, then `done`.
+async fn retest_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<RetestRun>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&id) {
+        return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    if req.callback_token.len() < 16 {
+        return err(StatusCode::BAD_REQUEST, "callback_token is too short");
+    }
+    let identities = match crate::identities::Identities::from_specs(req.identities, false) {
+        Ok(i) => i,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("identities: {e}")),
+    };
+    if let Some(refusal) = refuse_to_begin(&state, &id) {
+        return refusal;
+    }
+    let dir = state.0.cfg.out_root.join(&id);
+    let writes = match read_saved(&dir).await {
+        Ok(None) => return err(StatusCode::NOT_FOUND, "no such run"),
+        Ok(Some(s)) if s.params.allow_internal => {
+            return err(
+                StatusCode::CONFLICT,
+                "the run was started from the command line; retest it there",
+            );
+        }
+        Ok(Some(s)) if s.findings.is_empty() => {
+            return err(StatusCode::CONFLICT, "the run has no findings to retest");
+        }
+        Ok(Some(s)) => s.params.writes,
+        Err(e) => return err(StatusCode::CONFLICT, format!("{e:#}")),
+    };
+    let parts = match parts(&state, &id, &req.callback_token) {
+        Ok(p) => p,
+        Err(refusal) => return *refusal,
+    };
+    let events = parts.stream.events.clone();
+    let approver = Arc::new(Approver::new(writes, events.clone(), Vec::new()));
+    let request = crate::retest::Request {
+        dir,
+        findings: req.findings,
+        by: req.retested_by,
+        identities,
+        sandbox: state.0.cfg.sandbox.clone(),
+        proxy: state.0.cfg.proxy.clone(),
+        judah: parts.judah,
+        approver: Some(approver.clone()),
+        events: events.clone(),
+    };
+    // Held until the retest is listed, so that it cannot end before.
+    let mut retests = state.0.retests.lock().expect("retests poisoned");
+    if retests.contains_key(&id) {
+        return err(
+            StatusCode::CONFLICT,
+            "a run with this id is already in progress",
+        );
+    }
+    let (st, run_id, stream) = (state.clone(), id.clone(), parts.stream);
+    let task = tokio::spawn(async move {
+        let result = crate::retest::retest(request).await;
+        let answer = match &result {
+            Ok(done) => crate::retest::answer(done),
+            Err(e) => format!("The retest failed: {e:#}"),
+        };
+        events.emit(json!({
+            "type": "done", "answer": answer, "task_complete": result.is_ok(),
+            "stopped": false, "findings": result.map_or(0, |d| d.len()), "retest": true,
+        }));
+        stream.finish().await;
+        let mut retests = st.0.retests.lock().expect("retests poisoned");
+        retests.remove(&run_id);
+    });
+    let task = task.abort_handle();
+    retests.insert(id.clone(), Retesting { approver, task });
+    let said = json!({ "run_id": id, "status": "retesting" });
+    (StatusCode::ACCEPTED, Json(said)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -601,6 +769,9 @@ async fn run_status(
 async fn saved_status(state: &AppState, id: &str) -> Response {
     if !valid_id(id) {
         return err(StatusCode::NOT_FOUND, "no such run");
+    }
+    if (state.0.retests.lock().expect("retests poisoned")).contains_key(id) {
+        return Json(json!({ "run_id": id, "status": "retesting" })).into_response();
     }
     match read_saved(&state.0.cfg.out_root.join(id)).await {
         Ok(Some(s)) => {

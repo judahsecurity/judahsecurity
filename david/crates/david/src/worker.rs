@@ -718,13 +718,15 @@ async fn http_request(
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
+        run.approve(
+            1,
+            format!(
                 "worker n{intent}: {} {}",
                 i.method.to_ascii_uppercase(),
                 i.url
-            ))
-            .await?;
+            ),
+        )
+        .await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let bare = Bare {
@@ -922,8 +924,7 @@ async fn sandbox_writes(run: &Run, intent: NodeId, what: String) -> (bool, Strin
     }
     match run.approver.policy() {
         WritePolicy::Deny => (false, String::new()),
-        WritePolicy::Allow => (true, String::new()),
-        WritePolicy::Ask => match run.approver.approve(what).await {
+        WritePolicy::Allow | WritePolicy::Ask => match run.approve(1, what).await {
             Ok(()) => (true, String::new()),
             Err(why) => (
                 false,
@@ -1190,14 +1191,16 @@ async fn compare_identities(
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
+        run.approve(
+            names.len(),
+            format!(
                 "worker n{intent}: {} {} as {}",
                 i.method.to_ascii_uppercase(),
                 i.url,
                 names.join(", ")
-            ))
-            .await?;
+            ),
+        )
+        .await?;
     }
 
     let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
@@ -1329,7 +1332,7 @@ async fn blind_test(run: &Arc<Run>, intent: NodeId, i: BlindTestInput) -> Result
             "worker n{intent}: blind test, up to 16 x {} {}",
             t.method, t.url
         );
-        run.approver.approve(what).await?;
+        run.approve(1, what).await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let c = crate::blind::compare(&cx, &run.ledger, Some(intent), &t, identity).await?;
@@ -1389,7 +1392,7 @@ async fn race_test(run: &Arc<Run>, intent: NodeId, i: RaceTestInput) -> Result<S
             "worker n{intent}: race test, up to 7 trials of {} x {} {}",
             t.copies, t.request.method, t.request.url
         );
-        run.approver.approve(what).await?;
+        run.approve(7 * t.copies, what).await?;
     }
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let o = crate::race_proof::run(&cx, &run.ledger, Some(intent), &t, identity).await?;
@@ -1426,14 +1429,16 @@ async fn race_requests(
     }
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
+        run.approve(
+            i.copies,
+            format!(
                 "worker n{intent}: race of {} x {} {}",
                 i.copies,
                 i.method.to_ascii_uppercase(),
                 i.url
-            ))
-            .await?;
+            ),
+        )
+        .await?;
     }
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
@@ -1612,8 +1617,7 @@ async fn prove(
             "worker n{intent}: repeat {} {} {}",
             ex.id, ex.method, ex.url
         );
-        run.approver
-            .approve(what)
+        run.approve(1, what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }

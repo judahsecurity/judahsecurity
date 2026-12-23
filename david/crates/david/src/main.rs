@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod approval;
 mod blind;
 mod browser;
 mod checkpoint;
@@ -147,6 +148,9 @@ struct RunArgs {
     /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
     #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
     writes: WritePolicy,
+    /// State-changing requests the run may send in all.
+    #[arg(long, default_value_t = setup::MAX_WRITES)]
+    max_writes: usize,
     /// Workers running at the same time.
     #[arg(long, default_value_t = 2)]
     max_workers: usize,
@@ -399,6 +403,7 @@ async fn run(args: RunArgs) -> Result<()> {
             authorized_by: args.authorized_by,
             goal: args.goal,
             writes: args.writes,
+            max_writes: args.max_writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
@@ -514,6 +519,8 @@ async fn retest(args: RetestArgs) -> Result<()> {
         sandbox: args.sandbox.connect()?,
         proxy: args.proxy.connect()?,
         judah: connect_judah(args.judah, &args.dir)?,
+        approver: None,
+        events: events::Events::none(),
     })
     .await?;
     for (f, r) in &done {

@@ -1808,15 +1808,26 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     await asyncio.sleep(1)
                 if run_in_progress() and wait_s:
                     return
-                accounts = await david_bridge.resumable(session_id)
-                if accounts is not None:
-                    await ws_manager.send_message(session_id, {
-                        "type": "david_resumable", "accounts": accounts,
-                    })
+                state = await david_bridge.saved(session_id)
+                if state is not None:
+                    if state["resumable"]:
+                        await ws_manager.send_message(session_id, {
+                            "type": "david_resumable", "accounts": state["accounts"],
+                        })
+                    if state["findings"]:
+                        await ws_manager.send_message(session_id, {
+                            "type": "david_retestable", "accounts": state["accounts"],
+                            "findings": state["findings"],
+                        })
                     return
 
-        if getattr(existing, "mode", None) == "david" and not run_in_progress():
-            await offer_david_resume()
+        if getattr(existing, "mode", None) == "david":
+            from app.services.david_bridge import open_approval
+
+            if not run_in_progress():
+                await offer_david_resume()
+            elif question := open_approval(session_id, user_id):
+                await websocket.send_json(question)
 
         while True:
             data = await websocket.receive_json()
@@ -1870,8 +1881,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
                         continue
                     writes = data.get("writes") or "deny"
-                    if writes not in ("deny", "allow"):
-                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                    if writes not in david_bridge.WRITES:
+                        await websocket.send_json({"type": "error", "message": david_bridge.WRITES_ERROR})
                         continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
@@ -2164,7 +2175,20 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     "run_in_progress": in_flight or has_running_task(session_id),
                 })
 
-            elif msg_type == "david_resume":
+            elif msg_type == "david_approve":
+                from app.services import david_bridge as _david
+                taken = await _david.approve(
+                    session_id, user_id, org_id, data.get("approval"),
+                    data.get("allow") is True, data.get("all") is True,
+                    f"Judah user {getattr(user, 'email', '') or user_id} (user id {user_id})",
+                )
+                if not taken:
+                    await websocket.send_json({
+                        "type": "steer_queued", "queued": False, "run_in_progress": run_in_progress(),
+                        "message": "David no longer waits for this answer",
+                    })
+
+            elif msg_type in ("david_resume", "david_retest"):
                 if run_in_progress():
                     await websocket.send_json({
                         "type": "error",
@@ -2191,14 +2215,15 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 finally:
                     db_check.close()
                 if not owned:
-                    await websocket.send_json({"type": "error", "message": "This session has no David run to resume"})
+                    await websocket.send_json({"type": "error", "message": f"This session has no David run to {msg_type.removeprefix('david_')}"})
                     continue
                 resumed_by = (
                     f"Judah user {getattr(user, 'email', '') or user_id} (user id {user_id}), "
-                    f"organization id {org_id}, resumed from /agent"
+                    f"organization id {org_id}, from /agent"
                 )
 
-                async def _resume_david(who=resumed_by, accts=resume_accounts):
+                async def _resume_david(who=resumed_by, accts=resume_accounts,
+                                        again=msg_type == "david_retest"):
                     from app.services import david_bridge, david_panels
 
                     known = await asyncio.to_thread(david_panels.load_graph, org_id, session_id)
@@ -2207,12 +2232,13 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await david_bridge.resume(
                             session_id=session_id, organization_id=org_id,
                             user_id=user_id, resumed_by=who, identities=accts,
-                            ledger_id=record,
+                            ledger_id=record, retest=again,
                         )
                         await ws_manager.send_message(session_id, {
                             "type": "thinking",
-                            "phase": "planning",
-                            "thought": "David resumed the run from its saved progress",
+                            "phase": "testing" if again else "planning",
+                            "thought": "David is sending the proofs of its findings again" if again
+                            else "David resumed the run from its saved progress",
                         })
                         await finish_david(record)
                     except asyncio.CancelledError:

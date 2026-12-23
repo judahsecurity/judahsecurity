@@ -45,8 +45,11 @@ from app.services import david_panels
 logger = logging.getLogger(__name__)
 
 # Events the page renders directly.
-PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered",
+               "approval_request", "approval_done"}
 MAX_EVENTS_PER_POST = 200
+WRITES = ("deny", "ask", "allow")
+WRITES_ERROR = "writes must be 'deny', 'ask' or 'allow'"
 MAX_SCOPE_HOSTS = 50
 # How often ``wait`` asks David whether the run is still in progress, and how
 # many times in one ``wait`` it resumes a run that David's restart cut off.
@@ -151,6 +154,10 @@ class DavidRun:
     # Test accounts, with session secrets: only in memory while the run lasts,
     # to give them back to David if it restarts. Never logged or stored.
     identities: List[Dict[str, Any]] = field(default_factory=list, repr=False)
+    # Not a run but a retest of a saved run's findings.
+    retest: bool = False
+    # David's question about a state-changing request, while it is open.
+    approval: Optional[Dict[str, Any]] = None
 
 
 _runs: Dict[str, DavidRun] = {}
@@ -227,8 +234,8 @@ async def start(
     if not host:
         raise DavidError("David needs a target host")
     hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
-    if writes not in ("deny", "allow"):
-        raise DavidError("writes must be 'deny' or 'allow'")
+    if writes not in WRITES:
+        raise DavidError(WRITES_ERROR)
     accounts = clean_identities(identities)
     await _ready_proxy()
 
@@ -297,6 +304,21 @@ async def resumable(session_id: str) -> Optional[List[str]]:
     return [str(n) for n in names] if isinstance(names, list) else []
 
 
+async def saved(session_id: str) -> Optional[Dict[str, Any]]:
+    """What the page can do with this session's saved run: resume it, retest
+    its findings, and the names of the test accounts either needs."""
+    s = await status(session_id)
+    if not s or s.get("status") not in ("interrupted", "stopped", "failed", "finished"):
+        return None
+    names = s.get("identities")
+    findings = s.get("findings")
+    return {
+        "resumable": s.get("resumable") is True,
+        "findings": findings if isinstance(findings, int) else 0,
+        "accounts": [str(n) for n in names] if isinstance(names, list) else [],
+    }
+
+
 async def resume(
     *,
     session_id: str,
@@ -305,8 +327,10 @@ async def resume(
     resumed_by: str,
     identities: Any = None,
     ledger_id: Optional[str] = None,
+    retest: bool = False,
 ) -> DavidRun:
-    """Asks David to go on with a saved run. The caller has checked that the
+    """Asks David to go on with a saved run, or with ``retest`` to check its
+    findings again. The caller has checked that the
     session belongs to this user and organization, and that it is not waiting
     for the run already. David itself refuses to resume a run in progress."""
     if not enabled():
@@ -322,6 +346,7 @@ async def resume(
         token=secrets.token_urlsafe(32),
         identities=accounts,
         ledger_id=ledger_id,
+        retest=retest,
     )
     _runs[session_id] = run
     try:
@@ -336,13 +361,14 @@ async def resume(
 
 
 async def _request_resume(run: DavidRun, resumed_by: str) -> None:
-    body: Dict[str, Any] = {"resumed_by": resumed_by, "callback_token": run.token}
+    action, by = ("retest", "retested_by") if run.retest else ("resume", "resumed_by")
+    body: Dict[str, Any] = {by: resumed_by, "callback_token": run.token}
     if run.identities:
         body["identities"] = run.identities
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(
-                _service_url(f"/v1/runs/{run.session_id}/resume"), json=body, headers=_headers()
+                _service_url(f"/v1/runs/{run.session_id}/{action}"), json=body, headers=_headers()
             )
     except httpx.HTTPError as exc:
         raise DavidError(f"David service unreachable: {exc}") from exc
@@ -351,7 +377,7 @@ async def _request_resume(run: DavidRun, resumed_by: str) -> None:
             detail = r.json().get("error") or r.text
         except Exception:
             detail = r.text
-        raise DavidError(f"David did not resume the run ({r.status_code}): {detail}")
+        raise DavidError(f"David did not {action} the run ({r.status_code}): {detail}")
 
 
 async def _recover(run: DavidRun, resumes: int) -> int:
@@ -360,6 +386,11 @@ async def _recover(run: DavidRun, resumes: int) -> int:
     resumes one that David's restart cut off. Returns the resumes so far."""
     s = await status(run.session_id)
     if s is None or run.finished.is_set():
+        return resumes
+    if run.retest:
+        # The answer David has saved is the run's, not the retest's.
+        if s.get("status") != "retesting":
+            raise DavidError("David's retest ended without an answer. Start it again.")
         return resumes
     if isinstance(s.get("done"), dict):
         run.done = s["done"]
@@ -429,6 +460,26 @@ async def steer(session_id: str, message: str) -> bool:
     return await _post(f"/v1/runs/{session_id}/steer", {"message": message})
 
 
+async def approve(session_id: str, user_id: int, organization_id: int,
+                  approval: Any, allow: bool, everything: bool, by: str) -> bool:
+    """Passes on the operator's answer to David's question. Only the user who
+    owns the run may answer, and only the question that is open."""
+    run = _runs.get(session_id)
+    if run is None or (run.user_id, run.organization_id) != (user_id, organization_id):
+        return False
+    if not run.approval or run.approval.get("approval") != approval:
+        return False
+    return await _post(f"/v1/runs/{session_id}/approve", {
+        "approval": approval, "allow": allow, "all": everything, "by": by,
+    })
+
+
+def open_approval(session_id: str, user_id: int) -> Optional[Dict[str, Any]]:
+    """The question a page that connects in the middle of a run must show."""
+    run = _runs.get(session_id)
+    return run.approval if run is not None and run.user_id == user_id else None
+
+
 def _ingest_findings(run: DavidRun, findings: List[dict]) -> int:
     """Files findings under the run's organization. Returns how many were taken."""
     from app.db.database import SessionLocal
@@ -489,6 +540,10 @@ async def handle_events(session_id: str, token: str, events: List[dict], send) -
         if not isinstance(ev, dict):
             continue
         kind = ev.get("type")
+        if kind == "approval_request":
+            run.approval = ev
+        elif kind == "approval_done":
+            run.approval = None
         if kind in PAGE_EVENTS:
             await send(session_id, ev)
             if kind in ("tool_start", "tool_complete"):

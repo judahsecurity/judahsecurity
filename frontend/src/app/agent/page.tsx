@@ -730,8 +730,12 @@ function AgentPageContent() {
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
-  // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
-  const [davidWrites, setDavidWrites] = useState(false);
+  // David only: state-changing requests (POST, PUT, DELETE). Refused by default.
+  const [davidWrites, setDavidWrites] = useState<'deny' | 'ask' | 'allow'>('deny');
+  // David's question about one such request, while it waits for an answer.
+  const [davidApproval, setDavidApproval] = useState<{ sessionId: string; approval: number; what: string } | null>(null);
+  // Session whose saved David run has findings that can be checked again.
+  const [davidRetestable, setDavidRetestable] = useState<{ sessionId: string; accounts: string[]; findings: number } | null>(null);
   // Session whose David run was cut off or stopped and can be resumed.
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
@@ -1136,6 +1140,15 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'approval_request') {
+      setDavidApproval({ sessionId: sid, approval: Number(data.approval), what: String(data.what ?? '') });
+    } else if (msgType === 'approval_done') {
+      setDavidApproval(null);
+    } else if (msgType === 'david_retestable') {
+      setDavidRetestable({
+        sessionId: sid, findings: Number(data.findings) || 0,
+        accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [],
+      });
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
@@ -1453,6 +1466,8 @@ function AgentPageContent() {
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
     setDavidResumable(null);
+    setDavidRetestable(null);
+    setDavidApproval(null);
     stopRequestedRef.current = false;
 
     try {
@@ -1474,7 +1489,7 @@ function AgentPageContent() {
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
-          wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          wsMsg.writes = davidWrites;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -1602,11 +1617,20 @@ function AgentPageContent() {
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
   };
 
-  const handleDavidResume = () => {
-    const message: Record<string, unknown> = { type: 'david_resume' };
-    const needed = davidResumable?.accounts ?? [];
+  const handleDavidApproval = (allow: boolean, all = false) => {
+    if (!davidApproval) return;
+    if (!sendViaWs({ type: 'david_approve', approval: davidApproval.approval, allow, all })) {
+      toast({ variant: 'destructive', title: 'Not connected', description: 'Reconnect and try again.' });
+      return;
+    }
+    setDavidApproval(null);
+  };
+
+  const handleDavidSaved = (type: 'david_resume' | 'david_retest') => {
+    const message: Record<string, unknown> = { type };
+    const needed = (type === 'david_retest' ? davidRetestable : davidResumable)?.accounts ?? [];
     if (needed.length) {
-      // Account sessions are never saved, so a resume needs them again.
+      // Account sessions are never saved, so they are needed again.
       setMode('david');
       try {
         const accounts = parseDavidAccounts(davidAccounts);
@@ -1626,6 +1650,8 @@ function AgentPageContent() {
     stopRequestedRef.current = false;
     lastAgentActivityRef.current = Date.now();
     setDavidResumable(null);
+    setDavidRetestable(null);
+    setDavidApproval(null);
     setLiveSteps([]);
     setLoading(true);
   };
@@ -2403,6 +2429,17 @@ function AgentPageContent() {
                   </div>
                 </div>
 
+                {davidApproval?.sessionId === sessionId && loading && (
+                  <div role="alertdialog" aria-label="David asks for approval" className="mb-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+                    <p className="font-medium">David wants to send a request that may change data</p>
+                    <p className="my-2 whitespace-pre-wrap break-all font-mono text-xs">{davidApproval.what}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" onClick={() => handleDavidApproval(true)}>Allow once</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => handleDavidApproval(false)}>Decline</Button>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => handleDavidApproval(true, true)}>Allow all in this run</Button>
+                    </div>
+                  </div>
+                )}
                 {/* Composer */}
                 <div className="shrink-0 px-4 pb-4">
                   <div className="mx-auto w-full max-w-3xl space-y-2">
@@ -2526,15 +2563,19 @@ function AgentPageContent() {
         )}
 
         {mode === 'david' && (
-          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
-            <input
-              type="checkbox"
-              checked={davidWrites}
-              onChange={(event) => setDavidWrites(event.target.checked)}
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="POST, PUT, PATCH and DELETE requests. Reading is always allowed inside the scope.">
+            Writes
+            <select
+              value={davidWrites}
+              onChange={(event) => setDavidWrites(event.target.value as 'deny' | 'ask' | 'allow')}
               disabled={loading}
-              aria-label="Allow David to send state-changing requests"
-            />
-            Allow writes
+              aria-label="State-changing requests by David"
+              className="h-7 rounded border bg-background px-1 text-xs"
+            >
+              <option value="deny">refuse</option>
+              <option value="ask">ask me</option>
+              <option value="allow">allow</option>
+            </select>
           </label>
         )}
 
@@ -2544,10 +2585,22 @@ function AgentPageContent() {
             variant="outline"
             size="sm"
             className="h-7 text-xs"
-            onClick={handleDavidResume}
+            onClick={() => handleDavidSaved('david_resume')}
             title="Go on from the saved progress, with the same target, scope, write setting and budget"
           >
             Resume David run
+          </Button>
+        )}
+        {davidRetestable?.sessionId === sessionId && !loading && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={() => handleDavidSaved('david_retest')}
+            title="Send the recorded proofs again, with the run's scope and write setting, to see which findings are fixed"
+          >
+            Retest {davidRetestable.findings} David finding{davidRetestable.findings === 1 ? '' : 's'}
           </Button>
         )}
         {mode === 'david' && (
