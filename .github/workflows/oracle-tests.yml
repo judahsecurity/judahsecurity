@@ -1,0 +1,52 @@
+name: oracle
+
+on:
+  push:
+    branches: [main, 'codex/**']
+    paths:
+      - 'aegis-oracle/**'
+      - '.github/workflows/oracle-tests.yml'
+  pull_request:
+    paths:
+      - 'aegis-oracle/**'
+      - '.github/workflows/oracle-tests.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: aegis-oracle
+    env:
+      # Runs the store tests that need a real database (they skip without it).
+      ORACLE_TEST_PG_DSN: postgres://postgres:postgres@localhost:5432/oracle_test?sslmode=disable
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: oracle_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: aegis-oracle/go.mod
+          cache-dependency-path: aegis-oracle/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test ./... -count=1
+      - name: Database-backed store tests must run, not skip
+        run: |
+          go test ./internal/store/pg/ -run Affected -count=1 -v | tee /tmp/store-tests.log
+          if grep -q -- "--- SKIP" /tmp/store-tests.log; then echo "store tests were skipped" >&2; exit 1; fi
