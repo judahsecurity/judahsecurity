@@ -338,7 +338,7 @@ the payload Judah receives.
 
 ## Not built yet
 
-`docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
+`docs/PARITY.md` tracks David's efficiency mechanisms and Judah's
 platform features. In short:
 
 - Browser capture for authenticated targets, and logging accounts in from a
@@ -351,5 +351,5 @@ platform features. In short:
 
 The design (planner and workers over a dual graph, evidence-bound findings,
 loop guards, an untrusted-output boundary) follows ideas described in the
-public documentation of ARTEX (github.com/BaaRai/ARTEX). No ARTEX source code
-was copied or translated: ARTEX is AGPL-3.0, and David is written from scratch.
+public documentation of other agent projects. No third-party source code was
+copied or translated: David is written from scratch.

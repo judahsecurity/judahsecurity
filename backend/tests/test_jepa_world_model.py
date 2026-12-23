@@ -1,4 +1,4 @@
-"""World-model recorder, shadow scorer and trainer (ARTEX docs/jepa.md parity)."""
+"""World-model recorder, shadow scorer and trainer."""
 
 import json
 import os

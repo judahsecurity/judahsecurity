@@ -6,9 +6,7 @@ one. Left alone, that negative closes a whole class for the planner. This
 module flags such claims so the caller can keep the fact but mark it as
 inferred and local-only, which leaves the route open for a re-check.
 
-Idea from ARTEX's negation audit (github.com/BaaRai/ARTEX,
-agent/negation_audit.go); this is an independent implementation with its own
-rules. Deterministic: no model call.
+Deterministic: no model call.
 """
 
 from __future__ import annotations

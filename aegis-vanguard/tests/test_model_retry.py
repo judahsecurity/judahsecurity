@@ -1,6 +1,6 @@
 """Model-provider retry: 429 / overload / 5xx must not silently end a hunter.
 
-Regression for the failure mode seen in a public ARTEX run on Juice Shop, where
+Regression for the failure mode seen in a public agent run on Juice Shop, where
 seven workers died on provider HTTP 429 before their first tool call and the
 gap looked like a skill gap.
 """

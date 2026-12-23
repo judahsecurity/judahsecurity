@@ -41,8 +41,7 @@ NEVER_AI_TOOLS = frozenset({
 
 # Closed-question review: the model answers a fixed, code-owned question set
 # with yes | no | unknown and one evidence line each, in one call; the decision
-# is taken here, in code, from the answers (ARTEX's closed judge,
-# intercept/closed_judge.go; independent implementation and wording). The
+# is taken here, in code, from the answers (a closed-question judge). The
 # reviewer still never denies: anything but a clean set of answers goes to a
 # human.
 QUESTIONS = (

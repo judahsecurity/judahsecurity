@@ -638,7 +638,7 @@ async def test_validate_button_does_not_replay_logged_in_proofs_or_leave_scope(m
     assert out["retest"]["verdict"] != "reproduced"
 
 
-# --- Phase 4 (docs/PROWL_ARTEX_GAPS.md): proof indicators are quoted verbatim ---
+# --- Phase 4 (docs/PROWL_PLANNER_WORKER_GAPS.md): proof indicators are quoted verbatim ---
 
 
 def test_proof_indicator_must_appear_in_recorded_response():

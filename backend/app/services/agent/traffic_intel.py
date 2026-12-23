@@ -14,10 +14,6 @@ Three analyzers read every recorded HTTP exchange of the run together:
 
 Leads go through ``passive_signals`` like the other traffic signals (an open
 hypothesis via ``add_hypothesis``); they are never findings.
-
-Ideas from ARTEX's traffic analyzers (github.com/BaaRai/ARTEX,
-traffic/access_gaps.go, traffic/producer_consumer.go, traffic/ai_surface.go);
-independent implementation.
 """
 
 from __future__ import annotations

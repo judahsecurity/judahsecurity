@@ -13,9 +13,6 @@ Nothing here parses or executes the file. Parsers (har_traffic,
 android_surface, ghidra_headless, grpc_assessment for ``proto``: a .proto
 file, a ZIP of .proto files or a compiled FileDescriptorSet) read it as
 untrusted data.
-
-Modelled on ARTEX's workspace-relative artifact handling for its
-android/ghidra/bbot ingest tools (independent implementation).
 """
 
 from __future__ import annotations

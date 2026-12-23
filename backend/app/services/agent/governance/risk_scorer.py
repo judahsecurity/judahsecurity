@@ -1,10 +1,5 @@
 """Explainable pre-tool risk score with prompt-injection taint.
 
-Modelled on ARTEX-Ultra ``security/policy`` (``assess.go``: weighted signals,
-each with an id/title/level/weight/evidence, summed into a verdict;
-``taint.go``: a task that consumed flagged content carries that fact into its
-later calls). Independent Python implementation for Judah's Prowl agent.
-
 Rules:
 
 * Every verdict keeps its signals, so a decision can be explained afterwards.

@@ -1,9 +1,9 @@
-"""Tamper-evident log of every egress decision a run makes (ARTEX's egress audit).
+"""Tamper-evident log of every egress decision a run makes.
 
-ARTEX writes each connection decision of a task's egress proxy (allowed or
+This module writes each connection decision of a task's egress proxy (allowed or
 denied, and why) to an audit log the operator can check, and shows the counts
-on the task. Prowl's forward proxy and probe-egress only wrote denials to the
-application log and kept counts in memory.
+on the run. Before it, Prowl's forward proxy and probe-egress only wrote
+denials to the application log and kept counts in memory.
 
 Each decision becomes a row in the run's action ledger (``AgentActionReceipt``,
 event ``egress_allow`` / ``egress_deny``, phase ``egress``), so no new table is

@@ -4,7 +4,6 @@
 #   GHIDRA_RUNNER_TOKEN=$(openssl rand -hex 24) \
 #   docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d --build
 # Without it, analyze_binary_ghidra reports "not configured" and does nothing.
-# Modelled on ARTEX docker-compose.ghidra.yml.
 services:
   backend:
     environment:

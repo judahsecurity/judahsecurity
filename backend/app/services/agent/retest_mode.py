@@ -12,9 +12,6 @@ recorded verdict on every named finding:
    original preconditions (e.g. log in as the proof's identity) and replay
    again; it does not re-prove the finding with new payloads;
 3. ``record_finding_retest`` with the verdict and the argument against it.
-
-Mirrors ARTEX's dedicated retest sessions (github.com/BaaRai/ARTEX,
-agent/retester.go); independent implementation.
 """
 
 from __future__ import annotations

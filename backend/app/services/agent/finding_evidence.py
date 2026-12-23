@@ -24,10 +24,6 @@ file; ``backend/scripts/verify_evidence_bundle.py`` wraps it as a CLI. A pass
 means the bundled files agree with their recorded hashes. It does not judge the
 finding, and without a digest received through a separate trusted channel it
 cannot show that nothing was left out.
-
-Idea borrowed from ARTEX's finding traffic evidence and offline verifier
-(github.com/BaaRai/ARTEX, docs/vulnerability-traffic-evidence.md);
-independent implementation.
 """
 
 from __future__ import annotations
@@ -178,8 +174,7 @@ def indicator_missing(snapshot: Mapping[str, Any], indicator: str) -> str:
     A retest calls the finding fixed when the indicator is absent from the
     replay (finding_retest.judge_replay), so an indicator the proof response
     never contained would report a live issue as fixed. The indicator must be
-    quoted from the recorded response itself, as ARTEX requires of evidence
-    quotes (server/finding_verification.go).
+    quoted from the recorded response itself.
     """
     if not indicator:
         return ""

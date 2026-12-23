@@ -13681,7 +13681,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
-            # Goal -> task -> fact -> finding lineage of this hunt (ARTEX graph).
+            # Goal -> task -> fact -> finding lineage of this hunt.
             # Bookkeeping only: it never fails the hunt.
             try:
                 from app.services.agent import exploration_graph

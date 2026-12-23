@@ -16,10 +16,6 @@ answers identically every time. Each call is new, so the exact-repeat checks
 never fire, but the route is a constant gate: more values cannot change the
 answer. After ``AGENT_SWEEP_GUARD_THRESHOLD`` such calls the tool is refused
 on that route and told to change something structural or escalate.
-
-Ideas borrowed from ARTEX's fail-loop, poll-loop and constant-gate guards
-(github.com/BaaRai/ARTEX, agent/failloop.go, agent/antipoll.go,
-agent/gate_constant.go); this is an independent implementation.
 """
 
 from __future__ import annotations

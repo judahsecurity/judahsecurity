@@ -15,10 +15,6 @@ report, which the reserve pays for, instead of planning until the hard cap
 cuts it off.
 
 With no run cap configured nothing here applies and behavior is unchanged.
-
-Idea borrowed from ARTEX's hierarchical budgets and wrap-up reserve
-(github.com/BaaRai/ARTEX, agent/budget.go, agent/wrapup.go); this is an
-independent implementation, in USD rather than tokens/turns.
 """
 
 from __future__ import annotations

@@ -14,9 +14,6 @@ gateway errors) per host across all tools of the engagement:
 
 Any successful call to the host clears its streak. Target answers such as
 403 or 404 are results, not health failures.
-
-Idea from ARTEX's target health tracker (github.com/BaaRai/ARTEX,
-traffic/target_health.go, server/stagnation.go); independent implementation.
 """
 
 from __future__ import annotations

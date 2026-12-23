@@ -173,7 +173,7 @@ class RunResult:
 
 
 # --- Transient model-provider errors (rate limits, overload, 5xx) ---
-# ARTEX lost 7 of ~50 workers to provider 429s in an 18h Juice Shop run; each
+# A public agent run lost 7 of ~50 workers to provider 429s in 18h on Juice Shop; each
 # died before its first tool call and showed up as a coverage hole. Retry these
 # with backoff instead of ending the hunter's loop.
 _MODEL_MAX_RETRIES = int(os.environ.get("VANGUARD_MODEL_MAX_RETRIES", "6") or 6)

@@ -1,4 +1,4 @@
-"""The planner sees time and spend left (ARTEX taskclock parity)."""
+"""The planner sees time and spend left."""
 
 from types import SimpleNamespace
 

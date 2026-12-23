@@ -8,9 +8,6 @@ holds ``THRESHOLD`` or more of them with no candidate finding on it is
 reported, with orthogonal work: untested coverage cells and open hypotheses
 on other routes. The advisory is a short block in the commander's brain
 view; it changes nothing on its own.
-
-Idea from ARTEX's reassessment advisory (github.com/BaaRai/ARTEX,
-agent/reassessment.go, single-route fixation); independent implementation.
 """
 
 from __future__ import annotations

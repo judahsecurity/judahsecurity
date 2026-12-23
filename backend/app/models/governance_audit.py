@@ -1,8 +1,7 @@
 """Append-only, hash-chained governance audit records (one chain per organization).
 
 Each row stores ``prev_hash`` and ``hash = SHA-256(canonical JSON of the record
-fields + prev_hash)``; see ``app/services/audit_chain.py``. The design follows
-ARTEX-Ultra's ``security/audit`` hash chain (independent implementation).
+fields + prev_hash)``; see ``app/services/audit_chain.py``.
 
 There is deliberately no foreign key to organizations or users: deleting an
 organization or user must not cascade-delete (and so silently break) the chain.

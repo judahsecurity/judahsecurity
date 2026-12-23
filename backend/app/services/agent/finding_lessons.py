@@ -22,9 +22,6 @@ automatically and there is no separate lesson state to drift.
   unchanged. Use this to measure whether they would help.
 * ``inject``: the lessons are added to the lead agent's context as a framed
   data block (they carry finding titles, which are agent/target text).
-
-Idea borrowed from ARTEX's RSI lessons (github.com/BaaRai/ARTEX,
-docs/rsi-lessons.md); independent implementation.
 """
 
 from __future__ import annotations

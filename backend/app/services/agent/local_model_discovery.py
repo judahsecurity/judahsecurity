@@ -14,9 +14,6 @@ Safety rules:
   (``trust_env=False``), no redirects, a ~700 ms timeout and a 256 KiB body cap.
 - A 401/403 still proves a gateway is listening; it is reported as detected
   with ``auth_required`` and no model list.
-
-Idea borrowed from ARTEX-Ultra's local gateway catalog
-(server/local_gateways.go); this is an independent implementation.
 """
 
 from __future__ import annotations

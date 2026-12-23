@@ -1,4 +1,4 @@
-# Aligning Prowl with ARTEX's planner/worker model
+# Aligning Prowl with a planner/worker model
 
 Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off in
 the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
@@ -9,15 +9,14 @@ roll back. Governance and decision triage stay in `shadow`. All five gaps are
 closed. Tracking issue:
 judahsecurity/judahsecurity#226.
 
-Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
-`docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
-loop's shape, not from the language: a planner fills a queue of small intents,
+The reference design is a public planner/worker agent written in Go. Its speed
+comes from the loop's shape, not from the language: a planner fills a queue of small intents,
 N workers claim and run them concurrently, and the planner wakes only when the
 graph changes. This doc maps that shape onto what Prowl already has.
 
 ## What Prowl already matches
 
-| ARTEX | Prowl today |
+| Reference design | Prowl today |
 |---|---|
 | Planner over a graph | Penetration Task Graph (`penetration_task_graph.py`): schedules ready nodes over methodology cards and hypotheses |
 | Short-lived workers with fresh context | Fireteam specialists (`fireteam_service.py`): scoped role, allowlist, brain slice, summary contract |
@@ -31,7 +30,7 @@ graph changes. This doc maps that shape onto what Prowl already has.
 
 1. **Waves are batched.** The commander calls `fireteam_dispatch`, waits for
    every specialist in the wave, then plans the next wave. One slow specialist
-   holds the others' free slots idle. ARTEX workers claim the next intent as
+   holds the others' free slots idle. Its workers claim the next intent as
    soon as they finish.
 2. **Attack waves wait for the browser walk.** Recon itself is already
    parallel: at kickoff the orchestrator runs the early recon streams
@@ -45,10 +44,10 @@ graph changes. This doc maps that shape onto what Prowl already has.
    `MemorySaver`. Only scheduled autonomy runs persist to Postgres.
 4. **No shared per-host egress limit.** Request-rate limits exist per specialist
    contract, but nothing caps the total load all specialists put on one host.
-   ARTEX's `egress` package has a per-host token bucket, concurrency cap, 429/503
+   Its `egress` package has a per-host token bucket, concurrency cap, 429/503
    backoff and short GET caching.
 5. **No provider rotation.** Failover moves to another provider only after an
-   error. ARTEX assigns successive intents to providers A, B, A, B so parallel
+   error. The reference design assigns successive intents to providers A, B, A, B so parallel
    workers don't share one rate limit.
 6. **Commander analysis ran on the flagship model.** Addressed by
    judahsecurity/judahsecurity#219 (`AGENT_ANALYZE_TASK`, and
@@ -178,7 +177,7 @@ What it covers:
 
 ##### Per-run forward proxy (`egress_forward_proxy.py`)
 
-Modeled on ARTEX's per-task egress proxy. When `AGENT_EGRESS_PROFILE` is not
+Modeled on the reference design's per-task egress proxy. When `AGENT_EGRESS_PROFILE` is not
 `passthrough` and the caller is inside an agent run, the first scanner or
 browser launch of a run starts an asyncio HTTP/HTTPS forward proxy on
 `127.0.0.1:<ephemeral port>` for that run's governor key (profile,
@@ -314,8 +313,7 @@ passing `rotation_scope` to `get_llm_for_task` once per run.
 
 #### 4c: model-layer resilience (streaming failover, persisted breakers, local models)
 
-Independent Python implementations of ideas in ARTEX `llmpool/pool.go`,
-`server/llmpool.go`, `llmpolicy/` and ARTEX-Ultra `server/local_gateways.go`.
+Independent Python implementations of ideas in the reference design.
 
 - **Mid-stream-safe failover** (always on). `ResilientFallbackChatModel` now
   implements `_stream`/`_astream`. It fails over to the next provider (same
@@ -351,13 +349,13 @@ Independent Python implementations of ideas in ARTEX `llmpool/pool.go`,
   values the router reads. `LOCAL_MODEL_DISCOVERY_ENABLED` (default on) turns
   the endpoint off.
 
-### Phase 5: guards and memory borrowed from ARTEX's agent
+### Phase 5: guards and memory
 
-These follow ideas in ARTEX's `agent/` package and `docs/rsi-lessons.md`.
-ARTEX is AGPL-3.0, so only the ideas are borrowed: every module below is an
+These follow ideas in the reference design.
+Only the ideas are borrowed, no code: every module below is an
 independent Python implementation.
 
-| ARTEX idea | Prowl | Default |
+| Idea | Prowl | Default |
 |---|---|---|
 | Adversarial gate before `report_finding` | `AGENT_SELF_CHALLENGE` (already built: reachability, preconditions, downstream controls, scope, benign explanation, strongest objection, disproof test) | **now on** |
 | Fail-loop and poll-loop guards (`failloop.go`, `antipoll.go`) | `loop_guard.py`, in Joshua's tool node and the specialist loop | on (`AGENT_LOOP_GUARD`, threshold 3) |
@@ -441,7 +439,7 @@ without failing its check.
   exported. A pass does not judge the finding.
 
 **Retests replay the recorded proof; they do not re-prove** (`finding_retest.py`,
-`retest_mode.py`). ARTEX's retester lets the agent re-prove the finding. We
+`retest_mode.py`). The reference design's retester lets the agent re-prove the finding. We
 deliberately diverge: an agent that improvises a new attack can credit a
 different bug (a bypass) to the old finding, call it fixed because its own
 attempts failed, and give different answers on different days. A retest here
@@ -526,8 +524,7 @@ candidates satisfy it automatically; otherwise the agent passes
 `evidence_refs`. Static `source_verified` findings and version-only CVE leads
 are exempt.
 
-**Cold-node digests** (`cold_graph.py`, after ARTEX `coldgraph.go` /
-`compaction.go`; `AGENT_COLD_GRAPH_COMPACTION`, default `autonomy`). On long
+**Cold-node digests** (`cold_graph.py`; `AGENT_COLD_GRAPH_COMPACTION`, default `autonomy`). On long
 runs the brain's settled cards and approaches outgrow the planner prompt, and
 older ones simply fell off the rendering. Each planner round (Joshua's plan
 step) marks nodes hot or cold:
@@ -559,8 +556,7 @@ a restart only restarts the cold clocks. Specialist openings
 (`current_autonomy_limits` set); `on` for every run, `off` to disable. It is
 additive and fails open, so `autonomy` is the default.
 
-**Closed-list decision triage** (`decision_triage.py`, after ARTEX
-`triage.go`; `AGENT_DECISION_TRIAGE`, default `shadow`). A tiny prompt to the
+**Closed-list decision triage** (`decision_triage.py`; `AGENT_DECISION_TRIAGE`, default `shadow`). A tiny prompt to the
 cheapest model (the org's `recon` tier, or an OpenAI-compatible endpoint set by
 `AGENT_TRIAGE_BASE_URL` + `AGENT_TRIAGE_MODEL`, e.g. llama.cpp or Ollama
 `/v1`) answers a closed-list question: options become letters, `max_tokens` is
@@ -585,7 +581,7 @@ first; the `variant_of` parent excluded) are offered as options.
 
 Move to `enforce` once the shadow logs show the duplicate answers are right.
 
-**Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
+**Not borrowed: the reference design's discovery checklist.** Its five checks before a route
 space may be called exhausted (wordlist run, nested paths, parameters, method
 matrix, static/JS review) are already enforced by Prowl's completion gate
 (`tester_loop.complete_blocked_reason`: crawl, directory brute force counting
@@ -594,10 +590,10 @@ coverage). Adding a second checklist would duplicate it.
 
 ### Phase 6: worker efficiency (sweep guard, compaction, layered budgets, projection)
 
-Four more ideas from ARTEX's `agent/` package, again as independent Python
+Four more ideas from the reference design, again as independent Python
 implementations. All four are on by default; each has its own flag.
 
-| ARTEX idea | Prowl | Flag (default) |
+| Idea | Prowl | Flag (default) |
 |---|---|---|
 | Constant-gate / sweep-loop detector (`gate_constant.go`) | `loop_guard.check_sweep`, inside `check_before_call` (Joshua's tool node and the specialist loop) | `AGENT_SWEEP_GUARD` (on), `AGENT_SWEEP_GUARD_THRESHOLD` (5) |
 | Worker compaction and tool-output spill (`compaction.go`) | `specialist_compaction.py`, in `_run_specialist` | `AGENT_SPECIALIST_COMPACTION` (on), `_CHARS` (80000), `_KEEP_TURNS` (4), `_DIGEST_CHARS` (300) |
@@ -692,5 +688,5 @@ agent in Python.
 
 ## Not copying
 
-- ARTEX's single binary with an embedded UI. It is a packaging choice and
+- The reference design's single binary with an embedded UI. It is a packaging choice and
   doesn't change run speed.

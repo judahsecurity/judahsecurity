@@ -18,9 +18,6 @@ not filed again:
 When any axis is ambiguous the fingerprint is empty and the finding is filed
 as before, so this never produces a false collision. Different entry points,
 parameters or classes stay separate findings.
-
-Idea borrowed from ARTEX's finding fingerprint (github.com/BaaRai/ARTEX,
-agent/finding_fingerprint.go); independent implementation.
 """
 
 from __future__ import annotations

@@ -16,10 +16,6 @@ uncompacted old turns have accumulated, and then compacts all of them at once.
 Between two compactions the transcript stays append-only, so the cached
 prompt prefix (``prompt_cache.conversation_breakpoints``) keeps hitting; a
 compaction rewrites the prefix once instead of on every turn.
-
-Idea borrowed from ARTEX's worker compaction and tool-output spill
-(github.com/BaaRai/ARTEX, agent/compaction.go); this is an independent
-implementation.
 """
 
 from __future__ import annotations

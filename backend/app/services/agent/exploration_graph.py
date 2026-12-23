@@ -1,6 +1,6 @@
-"""Goal -> intent -> fact -> finding graph of a run (ARTEX's exploration graph).
+"""Goal -> intent -> fact -> finding graph of a run.
 
-ARTEX shows each task as a graph: the goal spawns intents, intents yield
+Each run is shown as a graph: the goal spawns intents, intents yield
 facts, facts spawn further intents, and findings prove goals, each finding
 anchored to the asset it touched. Prowl kept the pieces apart: hunt facts
 had lineage inside one hunt, the brain kept flat lists, and nothing tied a

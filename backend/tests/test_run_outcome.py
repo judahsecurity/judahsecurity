@@ -1,4 +1,4 @@
-"""Run outcome and skill gaps, served by the agent API (ARTEX task_outcome/skill_gaps)."""
+"""Run outcome and skill gaps, served by the agent API."""
 
 from app.services.agent import run_outcome
 

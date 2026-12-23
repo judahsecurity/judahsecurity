@@ -1,4 +1,4 @@
-"""Run goals close only on verified, in-run proof (ARTEX task goals)."""
+"""Run goals close only on verified, in-run proof."""
 
 import asyncio
 import json

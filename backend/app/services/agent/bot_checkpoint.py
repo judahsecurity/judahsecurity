@@ -3,9 +3,8 @@
 A Cloudflare, Vercel, AWS WAF, DataDome or PerimeterX challenge answers every
 plain HTTP request the same way: a 403/429/503 (or a 200 interstitial) with a
 challenge page. Repeating curl, httpx or a scanner against it only burns
-requests. ARTEX turns such a response into a non-retryable error that points
-at the browser (github.com/BaaRai/ARTEX, egress/checkpoint.go); independent
-implementation here.
+requests. This module turns such a response into a non-retryable error that
+points at the browser.
 
 ``detect(status, headers, body)`` names the vendor or returns "".
 ``assessment_proxy`` calls ``note_response`` from its httpx response hook;

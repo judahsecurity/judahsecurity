@@ -165,7 +165,7 @@ async def _guard_redirect_scope(response) -> None:
 
     The forward proxy and probe-egress check every hop, but in-process
     clients with follow_redirects=True only had the first URL checked by the
-    tool guard (ARTEX intercept/target_redirect.go checks each hop). Runs
+    tool guard. Runs
     before httpx follows the redirect, so nothing is sent off scope. Outside a
     run, or with no scope registered, it does nothing.
     """

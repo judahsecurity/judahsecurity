@@ -5,8 +5,8 @@ that is not running fails the same way on every call, whatever the arguments.
 The loop guard only stops identical calls, so specialists kept spending turns
 on them with new arguments, and each new specialist rediscovered the failure.
 
-ARTEX stops a worker at the first environmental failure and asks the operator
-for one exact fix (github.com/BaaRai/ARTEX, agent/worker.go). Here:
+A specialist stops at an environmental failure and the operator gets one exact
+fix:
 
 * ``classify`` recognises an environmental failure from a tool's error text
   and says what the operator has to fix;

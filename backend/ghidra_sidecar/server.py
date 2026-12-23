@@ -6,7 +6,6 @@ shared bearer token (GHIDRA_RUNNER_TOKEN / AGENT_GHIDRA_TOKEN). One analysis
 runs at a time; uploads above GHIDRA_RUNNER_MAX_BYTES are refused.
 
 Reuses backend/app/services/agent/ghidra_headless.run_local unchanged.
-Modelled on ARTEX's ghidra-headless-rest sidecar overlay (independent code).
 """
 
 from __future__ import annotations

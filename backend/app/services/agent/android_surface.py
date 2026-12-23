@@ -31,10 +31,6 @@ endpoints inside the run's network scope become observations/hypothesis cards
 out of scope) is returned as intel only and never adds scope. Device-only checks (exported
 component delivery, provider access, deep-link handling, pinning) are listed as
 ``device_required`` leads, not coverage.
-
-Modelled on ARTEX ``android/axml.go``, ``android/surface.go``,
-``agent/android_ingest_tool.go`` (#1494 ingest rules) and
-``skills/android-surface``. Independent implementation.
 """
 
 from __future__ import annotations

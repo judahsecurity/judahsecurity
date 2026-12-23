@@ -1,6 +1,6 @@
 """Keep every finding and report in one language.
 
-A public ARTEX run on Juice Shop came back with Chinese section headings and
+A public agent run on Juice Shop came back with Chinese section headings and
 16 of 24 findings in Chinese although the prompt was English. Models drift
 toward the language of their training data or of earlier tool output. This
 module sets one output language for every agent (``AEGIS_REPORT_LANGUAGE``,

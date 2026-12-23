@@ -13,8 +13,7 @@ the model, never included in the evidence API or bundle, and never part of the
 snapshot hash. Credential headers (Authorization, Cookie, ...) are not kept at
 all: a replay authenticates as the run's named test identity instead.
 
-ARTEX keeps the original bytes of bound traffic for exact replay; this keeps
-that ability without giving the model the secrets. Independent implementation.
+This keeps exact replay possible without giving the model the secrets.
 """
 
 from __future__ import annotations
