@@ -101,6 +101,8 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
+Send every file upload with the form parameter of http_request, not a body you type.
+
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 

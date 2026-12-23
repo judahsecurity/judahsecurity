@@ -12,6 +12,7 @@ mod e2e_tests;
 mod endpoints;
 mod engine;
 mod events;
+mod forms;
 mod governor;
 mod identities;
 mod llm;

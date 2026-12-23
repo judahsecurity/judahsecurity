@@ -21,12 +21,34 @@ pub struct HttpRequestInput {
     /// Extra request headers. Host cannot be overridden.
     #[serde(default)]
     pub headers: Vec<HeaderInput>,
-    /// Request body, sent as is.
+    /// Request body, sent exactly as typed: `\r\n` inside it is not turned into a line end.
     #[serde(default)]
     pub body: Option<String>,
+    /// Parts of a multipart/form-data body, instead of body: use this for every file upload. The
+    /// body and its Content-Type header are built for you.
+    #[serde(default)]
+    pub form: Vec<FormPartInput>,
     /// Send as this test account (its session is added for you), or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct FormPartInput {
+    /// Name of the form field, such as "file".
+    pub name: String,
+    /// The field's text, or the file's content as text.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// The content as base64 instead of value, for a file that is not text.
+    #[serde(default)]
+    pub base64: Option<String>,
+    /// Makes this part a file with this name. Sent as given, so "../x" or "x.php.png" work.
+    #[serde(default)]
+    pub filename: Option<String>,
+    /// Content type claimed for this part. A file without one is application/octet-stream.
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -740,24 +740,50 @@ async fn http_request(
 ) -> Result<String, String> {
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
+    let mut headers: Vec<(String, String)> =
+        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let mut what = String::new();
+    let body = if i.form.is_empty() {
+        crate::forms::check_typed(&headers, i.body.as_deref())?;
+        i.body.map(String::into_bytes)
+    } else {
+        if i.body.is_some_and(|b| !b.is_empty()) {
+            return Err("give either body or form, not both".into());
+        }
+        let (content_type, body) = crate::forms::build(&i.form)?;
+        headers.retain(|(k, _)| {
+            !["content-type", "content-length"]
+                .iter()
+                .any(|h| k.trim().eq_ignore_ascii_case(h))
+        });
+        headers.push(("Content-Type".into(), content_type));
+        let files: Vec<String> = i
+            .form
+            .iter()
+            .filter_map(|p| p.filename.as_ref())
+            .map(|f| format!("{f:?}"))
+            .collect();
+        if !files.is_empty() {
+            what = format!(", uploading {}", files.join(", "));
+        }
+        Some(body)
+    };
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: {} {}",
+                "worker n{intent}: {} {}{what}",
                 i.method.to_ascii_uppercase(),
                 i.url
             ))
             .await?;
     }
     let mut identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     // A saved account's token pasted in by hand is still that account.
     if identity.is_none() && i.as_identity.is_none() {
         identity = run.identities.holder_of(&headers);
     }
-    let replay = replayable(&run.identities, &headers, i.body.as_deref());
+    let replay = replayable(&run.identities, &headers, body.as_deref());
     if let Some(id) = &identity {
         id.apply(&mut headers);
     }
@@ -765,7 +791,7 @@ async fn http_request(
         method: i.method,
         url: i.url,
         headers,
-        body: i.body,
+        body,
         redact: run.identities.secrets(),
     };
 
@@ -1154,6 +1180,8 @@ async fn compare_identities(
     }
 
     let (_, host) = run.net.check_url(&i.url)?;
+    let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    crate::forms::check_typed(&base, i.body.as_deref())?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
@@ -1166,7 +1194,6 @@ async fn compare_identities(
             .await?;
     }
 
-    let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     let secrets = run.identities.secrets();
     // (name, request id, exchange)
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
@@ -1177,7 +1204,11 @@ async fn compare_identities(
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(&run.identities, &headers, i.body.as_deref());
+        let replay = replayable(
+            &run.identities,
+            &headers,
+            i.body.as_deref().map(str::as_bytes),
+        );
         if let Some(id) = &identity {
             id.apply(&mut headers);
         }
@@ -1185,7 +1216,7 @@ async fn compare_identities(
             method: i.method.clone(),
             url: i.url.clone(),
             headers,
-            body: i.body.clone(),
+            body: i.body.clone().map(String::into_bytes),
             redact: secrets.clone(),
         };
         let mut ex = run.net.send(&call, Some(intent)).await?;
@@ -1300,6 +1331,9 @@ async fn race_requests(
             crate::race::MAX_COPIES
         ));
     }
+    let mut headers: Vec<(String, String)> =
+        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    crate::forms::check_typed(&headers, i.body.as_deref())?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
@@ -1315,8 +1349,6 @@ async fn race_requests(
     // burst itself is the point of the test, so it is not spread out.
     let _ticket = run.net.governor().acquire(&host).await?;
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     if let Some(id) = &identity {
         id.apply(&mut headers);
     }

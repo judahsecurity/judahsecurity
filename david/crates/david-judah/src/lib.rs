@@ -318,8 +318,15 @@ pub fn to_unified(
         f.title.clone()
     };
 
+    // Judah sends bodies as text, so it could not repeat one that is not.
+    let binary = |r: &david_core::Receipt| {
+        r.checks
+            .iter()
+            .filter_map(|c| traffic(&c.request)?.replay)
+            .any(|r| r.body_base64.is_some())
+    };
     let evidence: Vec<Value> = match &f.proof {
-        Some(r) if verified => r
+        Some(r) if verified && !binary(r) => r
             .checks
             .iter()
             .filter_map(|c| evidence(f, c.role, &traffic(&c.request)?))
@@ -462,7 +469,7 @@ mod tests {
                     .iter()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
-                body: None,
+                ..Default::default()
             }),
             at: Utc::now(),
         };

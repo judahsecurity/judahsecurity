@@ -51,6 +51,8 @@ API that Aegis Vanguard uses.
   `http_request`, `race_requests`, `read_response`, `list_endpoints`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
+  `http_request` builds file uploads (`multipart/form-data`) from a list of parts,
+  text or binary.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead

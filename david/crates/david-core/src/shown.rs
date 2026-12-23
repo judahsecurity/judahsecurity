@@ -295,7 +295,7 @@ mod tests {
         part.request_raw.push_str("range: bytes=0-3");
         part.replay = Some(Replayable {
             headers: vec![("Range".into(), "bytes=0-3".into())],
-            body: None,
+            ..Default::default()
         });
         refused(class, q, with(part), "only a part");
         let mut long = ex("GET", "/rest/other", 200, "application/json", "{}");
@@ -424,6 +424,7 @@ mod tests {
             save.replay = Some(Replayable {
                 headers: Vec::new(),
                 body: Some(serde_json::json!({ "comment": { "text": payload } }).to_string()),
+                ..Default::default()
             });
             let list = vec![
                 save,

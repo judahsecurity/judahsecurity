@@ -1222,6 +1222,102 @@ async fn a_read_after_a_write_is_not_answered_from_the_cache() {
     assert_eq!(seen.lock().unwrap().len(), 3, "read, write, read");
 }
 
+/// A file is uploaded from its parts, a hand-typed multipart body is refused
+/// before it is sent, and the proof uploads the same file again.
+#[tokio::test]
+async fn uploads_a_file_and_proves_it() {
+    // Says "stored" only to a complete upload of a script, whatever type it claims.
+    let (url, seen) = serve_full_by(
+        |body| {
+            let whole = body.contains("filename=\"shell.php\"\r\nContent-Type: image/png\r\n\r\n")
+                && body.ends_with("\r\n------DavidFormBoundary0--\r\n");
+            if whole { 201 } else { 400 }
+        },
+        "{\"result\":\"answered\"}".into(),
+    )
+    .await;
+    let upload = |id: &str, file: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({
+                "method": "POST", "url": format!("{url}/upload"),
+                "headers": [{ "name": "content-type", "value": "multipart/form-data" }],
+                "form": [
+                    { "name": "note", "value": "hi" },
+                    { "name": "file", "filename": file, "content_type": "image/png",
+                      "base64": "iVBORw0KGgoA/zw/cGhwID8+" },
+                ],
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Test the upload", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({
+                    "method": "POST", "url": format!("{url}/upload"),
+                    "headers": [{ "name": "Content-Type", "value": "multipart/form-data; boundary=x" }],
+                    "body": r#"--x\r\nContent-Disposition: form-data; name="file"\r\n\r\na\r\n--x--"#,
+                }),
+            )),
+            upload("w2", "shell.php"),
+            upload("w3", "photo.png"),
+            reply(tool_use(
+                "w4",
+                "record_finding",
+                json!({
+                    "title": "Upload accepts scripts", "severity": "high",
+                    "vuln_type": "file-upload", "host": "127.0.0.1", "description": "d",
+                    "reproduction": "r", "request_ids": ["r1"], "quotes": ["201 Created"],
+                    "control_request_id": "r2"
+                }),
+            )),
+            finish_worker("w5"),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    run_to_end(&run).await;
+
+    let worker = requests_of(&mock, "You are a worker");
+    assert!(worker[1].to_string().contains("nothing was sent"));
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert_eq!(
+        f.verification,
+        david_core::Verification::Verified,
+        "{:?}",
+        f.proof
+    );
+    let seen = seen.lock().unwrap();
+    let bodies: Vec<&String> = seen.iter().map(|r| &r.2).collect();
+    assert_eq!(bodies.len(), 4, "two uploads, each sent again");
+    assert_eq!(bodies[0], bodies[2]);
+    assert_eq!(bodies[1], bodies[3]);
+    let types = seen[0]
+        .1
+        .to_ascii_lowercase()
+        .matches("content-type:")
+        .count();
+    assert_eq!(types, 1, "{}", seen[0].1);
+    // Judah could not repeat a body that is not text.
+    let sent = david_judah::to_unified(&f, "127.0.0.1", &|id| run.ledger.get(id), "t");
+    assert_eq!(sent["raw_data"]["evidence"], json!([]));
+}
+
 /// Large responses come back as a short preview; the worker reads the rest
 /// from the ledger with read_response, its requests ask the API to clear old
 /// tool results, and the planner reads collapsed history with graph_detail.

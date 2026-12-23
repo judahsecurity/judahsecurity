@@ -79,7 +79,7 @@ pub struct HttpCall {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    pub body: Option<Vec<u8>>,
     /// Secret values (an identity's session) and the labels that replace them
     /// in the recorded request and response.
     pub redact: Vec<(String, String)>,
@@ -190,7 +190,7 @@ impl Net {
         let request_raw = format!(
             "{method} {path} HTTP/1.1\nhost: {}\n{raw_headers}\n{}",
             url.host_str().unwrap_or_default(),
-            call.body.as_deref().unwrap_or("")
+            String::from_utf8_lossy(call.body.as_deref().unwrap_or_default())
         );
 
         // Waits for the host's rate limit, in-flight cap and any backoff;

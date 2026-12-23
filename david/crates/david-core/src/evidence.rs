@@ -8,6 +8,8 @@
 
 use std::sync::Mutex;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +51,34 @@ pub struct Exchange {
 pub struct Replayable {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The body instead, when it is not text, such as an uploaded image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
+}
+
+impl Replayable {
+    pub fn new(headers: Vec<(String, String)>, body: Option<&[u8]>) -> Self {
+        let text = body.map(std::str::from_utf8);
+        Self {
+            headers,
+            body: text.and_then(Result::ok).map(str::to_string),
+            body_base64: match text {
+                Some(Err(_)) => body.map(|b| STANDARD.encode(b)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The body as it was sent.
+    pub fn bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        match &self.body_base64 {
+            Some(b) => STANDARD
+                .decode(b)
+                .map(Some)
+                .map_err(|e| format!("the recorded body cannot be read: {e}")),
+            None => Ok(self.body.clone().map(String::into_bytes)),
+        }
+    }
 }
 
 /// Request headers that carry a session or another credential.
@@ -397,11 +427,24 @@ mod tests {
         assert!(l.verify_identities(&[]).is_err());
     }
 
+    #[test]
+    fn a_repeat_sends_the_same_bytes() {
+        for body in [&b"a=1"[..], b"\x89PNG\r\n\x1a\n\x00\xff"] {
+            let r = Replayable::new(Vec::new(), Some(body));
+            let saved = serde_json::to_string(&r).unwrap();
+            let r: Replayable = serde_json::from_str(&saved).unwrap();
+            assert_eq!(r.bytes().unwrap().as_deref(), Some(body));
+        }
+        let old: Replayable = serde_json::from_str(r#"{"headers":[],"body":"a=1"}"#).unwrap();
+        assert_eq!(old, Replayable::new(Vec::new(), Some(b"a=1")));
+        assert_eq!(Replayable::default().bytes(), Ok(None));
+    }
+
     fn with_auth(value: &str, status: u16) -> Exchange {
         let mut e = exchange("admin@example.com and everyone else", Some(status));
         e.replay = Some(Replayable {
             headers: vec![("Authorization".into(), value.into())],
-            body: None,
+            ..Default::default()
         });
         e
     }

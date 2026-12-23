@@ -348,6 +348,7 @@ fn sandbox_replay(req: &Value, sent: &str, url: &url::Url) -> Option<Replayable>
     Some(Replayable {
         headers,
         body: (!body.is_empty()).then(|| body.to_string()),
+        body_base64: None,
     })
 }
 

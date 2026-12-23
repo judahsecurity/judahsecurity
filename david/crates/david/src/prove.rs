@@ -26,15 +26,13 @@ pub fn settle_identity(all: &Identities, id: &Identity, ex: &mut Exchange) {
 pub fn replayable(
     all: &Identities,
     headers: &[(String, String)],
-    body: Option<&str>,
+    body: Option<&[u8]>,
 ) -> Option<Replayable> {
     let secrets = all.configured_secrets();
     let clean = |t: &str| !secrets.iter().any(|(s, _)| t.contains(s.as_str()));
-    let ok = headers.iter().all(|(_, v)| clean(v)) && body.is_none_or(clean);
-    ok.then(|| Replayable {
-        headers: headers.to_vec(),
-        body: body.map(str::to_string),
-    })
+    let ok = headers.iter().all(|(_, v)| clean(v))
+        && body.is_none_or(|b| clean(&String::from_utf8_lossy(b)));
+    ok.then(|| Replayable::new(headers.to_vec(), body))
 }
 
 /// Sends one recorded request again. The repeat is recorded in `ledger`.
@@ -58,7 +56,7 @@ async fn repeat(
         method: original.method.clone(),
         url: original.url.clone(),
         headers,
-        body: recipe.body.clone(),
+        body: recipe.bytes()?,
         redact: identities.secrets(),
     };
     let mut ex = net.send(&call, intent).await?;
