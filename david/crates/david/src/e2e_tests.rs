@@ -1048,6 +1048,180 @@ async fn one_state_changing_worker_per_host() {
     );
 }
 
+fn send(id: &str, method: &str, url: String) -> Reply {
+    reply(tool_use(
+        id,
+        "http_request",
+        json!({ "method": method, "url": url }),
+    ))
+}
+
+use resume::finish_worker;
+
+fn two_intents() -> Vec<Reply> {
+    let intent = |id: &str, title: &str| {
+        reply(tool_use(
+            id,
+            "dispatch_intent",
+            json!({ "from_node": 0, "title": title, "rationale": "", "host": "127.0.0.1" }),
+        ))
+    };
+    vec![
+        intent("p1", "Update profile name"),
+        intent("p2", "Upload avatar file"),
+        reply(end_turn("p3", "ok")),
+        reply(end_turn("p4", "ok")),
+        reply(tool_use("p5", "prove_goal", json!({ "summary": "done" }))),
+    ]
+}
+
+/// A run with two workers and writes allowed, whose workers wait `wait` for
+/// their turn to write.
+fn two_writers(mock: &MockHttpClient, wait: Duration) -> Arc<Run> {
+    let mut setup = Setup::new(real_timer_client(mock));
+    setup.writes = WritePolicy::Allow;
+    setup.max_workers = 2;
+    let mut run = make_run(setup);
+    Arc::get_mut(&mut run).unwrap().cfg.lease_wait = wait;
+    run
+}
+
+/// The second worker's write waits until the first has read back what its own
+/// write did, and then goes out although the first worker is still at work.
+#[tokio::test]
+async fn a_waiting_write_goes_out_while_the_first_worker_works_on() {
+    let (url, seen) = serve(|_| (200, "text/plain", "saved".into())).await;
+    let mock = MockHttpClient::new();
+    let a_posted = Arc::new(Notify::new());
+    let b_wrote = Arc::new(Notify::new());
+    script_routes(
+        &mock,
+        vec![
+            ("You are the planner", two_intents()),
+            (
+                "Your intent [n1]",
+                vec![
+                    send("a1", "POST", format!("{url}/profile")),
+                    Reply {
+                        signal: Some(a_posted.clone()),
+                        ..send("a2", "GET", format!("{url}/profile"))
+                    },
+                    // A goes on only once B's write was answered.
+                    Reply {
+                        wait_for: Some(b_wrote.clone()),
+                        ..send("a3", "POST", format!("{url}/profile?again"))
+                    },
+                    finish_worker("a4"),
+                ],
+            ),
+            (
+                "Your intent [n2]",
+                vec![
+                    Reply {
+                        wait_for: Some(a_posted),
+                        ..send("b1", "POST", format!("{url}/avatar"))
+                    },
+                    Reply {
+                        signal: Some(b_wrote),
+                        ..finish_worker("b2")
+                    },
+                ],
+            ),
+        ],
+    );
+    let run = two_writers(&mock, Duration::from_secs(8));
+    run_to_end(&run).await;
+
+    let paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(paths, ["/profile", "/profile", "/avatar", "/profile?again"]);
+    assert!(
+        mock.requests()
+            .iter()
+            .map(|r| r.json().to_string())
+            .filter(|b| b.contains("Your intent [n1]"))
+            .any(|b| b.contains("intent n2 could change state on 127.0.0.1")),
+        "A is told that B may have changed the host"
+    );
+}
+
+/// A worker that writes in every turn lets a waiting one in between.
+#[tokio::test]
+async fn a_steady_writer_lets_a_waiting_worker_in() {
+    let (url, seen) = serve(|_| (200, "text/plain", "saved".into())).await;
+    let mock = MockHttpClient::new();
+    let a_posted = Arc::new(Notify::new());
+    let mut a: Vec<Reply> = (0..12)
+        .map(|k| send(&format!("a{k}"), "POST", format!("{url}/a{k}")))
+        .collect();
+    a[1].signal = Some(a_posted.clone());
+    // A goes on only once B is in the queue.
+    let b_waits = Arc::new(Notify::new());
+    a[1].wait_for = Some(b_waits.clone());
+    a.push(finish_worker("a-end"));
+    script_routes(
+        &mock,
+        vec![
+            ("You are the planner", two_intents()),
+            ("Your intent [n1]", a),
+            (
+                "Your intent [n2]",
+                vec![
+                    Reply {
+                        wait_for: Some(a_posted),
+                        ..send("b1", "POST", format!("{url}/avatar"))
+                    },
+                    finish_worker("b2"),
+                ],
+            ),
+        ],
+    );
+    let run = two_writers(&mock, Duration::from_secs(8));
+    let watched = run.clone();
+    let watch = tokio::spawn(async move {
+        while !watched.leases.lock().unwrap().waited_for("127.0.0.1") {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        b_waits.notify_one();
+    });
+    run_to_end(&run).await;
+    watch.await.unwrap();
+    let paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(paths.len(), 13, "every write was sent: {paths:?}");
+    let b = paths.iter().position(|p| p == "/avatar").unwrap();
+    assert_eq!(b, david_core::dedup::LEASE_TURNS as usize, "{paths:?}");
+}
+
+/// A read after a write is sent again, even if the same read was just made.
+#[tokio::test]
+async fn a_read_after_a_write_is_not_answered_from_the_cache() {
+    let (url, seen) = serve(|_| (200, "text/plain", "page".into())).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Change the name", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            send("w1", "GET", format!("{url}/me")),
+            send("w2", "GET", format!("{url}/me")),
+            send("w3", "PUT", format!("{url}/me")),
+            send("w4", "GET", format!("{url}/me")),
+            finish_worker("w5"),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    run_to_end(&run).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "read, write, read");
+}
+
 /// Large responses come back as a short preview; the worker reads the rest
 /// from the ledger with read_response, its requests ask the API to clear old
 /// tool results, and the planner reads collapsed history with graph_detail.
@@ -1877,6 +2051,15 @@ async fn serve_full(status: u16) -> (String, Seen) {
 
 /// `serve_full` with a fixed JSON reply body.
 async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
+    serve_full_by(move |_| status, reply).await
+}
+
+/// `serve_full_with`, with the status chosen by request body.
+async fn serve_full_by(
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
+    reply: String,
+) -> (String, Seen) {
+    let status = Arc::new(status);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -1886,6 +2069,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
             let (mut sock, _) = listener.accept().await.unwrap();
             let seen = seen2.clone();
             let reply = reply.clone();
+            let status = status.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
@@ -1921,6 +2105,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
                         } else {
                             reply
                         };
+                        let status = status(&body);
                         seen.lock().unwrap().push((path, head, body));
                         let resp = format!(
                             "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",

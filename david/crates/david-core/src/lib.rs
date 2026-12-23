@@ -18,7 +18,7 @@ mod shown;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
-pub use dedup::{DeadEnd, DeadEnds, MutationLeases, Target};
+pub use dedup::{DeadEnd, DeadEnds, Lease, MutationLeases, Target};
 pub use evidence::{Exchange, Replayable, TrafficLedger};
 pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};

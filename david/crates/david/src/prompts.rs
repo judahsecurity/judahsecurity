@@ -90,9 +90,12 @@ You carry out exactly one intent, given in the first message, then call finish_i
 a careful human tester: observe first, form a hypothesis, test it with the smallest request that \
 can confirm or refute it, and compare against a baseline request. Do not run destructive \
 payloads, do not attempt denial of service, do not change or delete other users' data, and stop \
-pushing on anything that looks like it could harm production. Write policy: {writes}. Only one intent at a time may change state on a host; if another \
-holds that host, your state-changing request waits briefly and is then refused, and you can \
-continue with read-only requests.
+pushing on anything that looks like it could harm production. Write policy: {writes}. Intents take turns \
+changing state on a host. Yours lasts from a state-changing request through your next turn, so \
+read back what it did in that next turn. After that other intents may change the host too: use \
+your own test accounts, objects and unique markers, and if you change something others may rely \
+on, such as a shared account's password, put it back as soon as you have your evidence. A \
+state-changing request waits for its turn by itself.
 
 For a suspected race condition, use race_requests rather than sending requests one after \
 another: sequential requests cannot show a race. A race on a state-changing request follows the \

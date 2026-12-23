@@ -98,14 +98,18 @@ impl Approver {
     }
 }
 
+/// Default for [`RunConfig::lease_wait`]. A steady writer gives way after
+/// [`david_core::dedup::LEASE_TURNS`] turns, usually about a minute.
+pub const LEASE_WAIT_SECS: u64 = 180;
+
 pub struct RunConfig {
     pub max_workers: usize,
     pub max_planner_rounds: u32,
     /// How long the planner waits after a worker finishes, to batch several
     /// completions into one round.
     pub planner_debounce: std::time::Duration,
-    /// How long a worker waits for another intent's mutation lease on a host
-    /// before its state-changing request is refused.
+    /// How long a worker waits for its turn to change state on a host before
+    /// its request is refused.
     pub lease_wait: std::time::Duration,
     /// How long an identical GET or HEAD is answered from the earlier
     /// exchange. Zero turns the cache off.

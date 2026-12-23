@@ -348,7 +348,12 @@ pub async fn run_intent(
                 let mut results: Vec<BetaToolResultBlockParam> = Vec::new();
                 let mut finished = None;
                 for call in &calls {
-                    let (result, step) = run_tool(&run, intent, call, &mut guard).await;
+                    let (mut result, step) = run_tool(&run, intent, call, &mut guard).await;
+                    if let Some(news) = lease_news(&run, intent) {
+                        result = result.add_block(
+                            anthropic::types::beta::messages::BetaTextBlockParam::new(news),
+                        );
+                    }
                     results.push(result);
                     if let Step::Finish { status, summary } = step {
                         finished = Some((status, summary));
@@ -357,6 +362,7 @@ pub async fn run_intent(
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
                 }
+                end_lease_turn(&run, intent);
                 if !warned && let Some(note) = wrap_up_note(&run, turn + 1, spent) {
                     warned = true;
                     if let Some(last) = results.pop() {
@@ -430,43 +436,98 @@ fn wrap_up_note(run: &Run, turns: u64, spent: u64) -> Option<String> {
     ))
 }
 
-/// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
-/// for another intent to release it.
+/// Takes an intent out of a lease queue when it stops waiting, also when the
+/// worker is cancelled, so it never holds up the intents behind it.
+struct Queued<'a> {
+    run: &'a Run,
+    intent: NodeId,
+    host: &'a str,
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut l) = self.run.leases.lock() {
+            l.stop_waiting(self.host, self.intent);
+        }
+        self.run.lease_released.notify_waiters();
+    }
+}
+
+/// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
+/// for up to `lease_wait`. [`end_lease_turn`] gives it back.
 async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
-    let held = {
-        let leases = run.leases.lock().expect("leases poisoned");
-        leases.holder(host) == Some(intent)
-    };
+    let gave_way = run
+        .leases
+        .lock()
+        .expect("leases poisoned")
+        .give_way(host, intent);
+    let _queued = Queued { run, intent, host };
     let deadline = tokio::time::Instant::now() + run.cfg.lease_wait;
+    let mut told = false;
     loop {
         // Register for the release signal before checking, so a release
         // between the check and the wait is not missed.
         let released = run.lease_released.notified();
         tokio::pin!(released);
         released.as_mut().enable();
-        let taken = run
+        let lease = run
             .leases
             .lock()
             .expect("leases poisoned")
-            .try_acquire(host, intent);
-        let holder = match taken {
-            Ok(()) => {
+            .acquire(host, intent);
+        let ahead = match lease {
+            david_core::Lease::Wait(ahead) => ahead,
+            taken => {
+                // What was read before this write no longer describes the host.
+                run.get_cache.lock().expect("cache poisoned").clear();
                 // Saved before the request goes out, so after a restart no
                 // other intent changes this host while the outcome is unknown.
-                if !held {
+                if taken == david_core::Lease::Taken {
                     checkpoint::save(run).await;
                 }
                 return Ok(());
             }
-            Err(h) => h,
         };
+        if !told {
+            told = true;
+            tracing::info!(intent, "waits for n{ahead} to change state on {host}");
+            // Only now that this intent is in the queue behind the others.
+            if gave_way {
+                run.lease_released.notify_waiters();
+                continue;
+            }
+        }
         if tokio::time::timeout_at(deadline, released).await.is_err() {
             return Err(format!(
-                "intent n{holder} is changing state on {host}; only one intent may do that at a \
-                 time. Continue with read-only requests, or finish and leave the write for later"
+                "nothing was sent: intent n{ahead} is changing state on {host}, one intent may do \
+                 that at a time, and your turn did not come within {} s. Go on with read-only \
+                 requests and try this one again after them",
+                run.cfg.lease_wait.as_secs()
             ));
         }
     }
+}
+
+/// Ends the leases a finished turn no longer needs; see
+/// [`david_core::MutationLeases`].
+fn end_lease_turn(run: &Run, intent: NodeId) {
+    let ended = run.leases.lock().expect("leases poisoned").end_turn(intent);
+    if ended {
+        run.lease_released.notify_waiters();
+    }
+}
+
+/// Tells a worker that got a host back that others may have changed it.
+fn lease_news(run: &Run, intent: NodeId) -> Option<String> {
+    let (host, by) = run
+        .leases
+        .lock()
+        .expect("leases poisoned")
+        .take_news(intent)?;
+    Some(format!(
+        "[David: intent n{by} could change state on {host} since your last write there. Check \
+         again anything you rely on from before.]"
+    ))
 }
 
 fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {

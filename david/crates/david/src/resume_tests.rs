@@ -347,7 +347,18 @@ const SECOND: &str = r"]: Second\nRationale";
 /// on the same directory resumes it, and the finding is delivered then.
 #[tokio::test]
 async fn service_resumes_a_stopped_run_and_resends_its_finding() {
-    let (gone, _) = serve_full(404).await;
+    // Told only when the finding arrives, so the worker that made it is done.
+    let (gone, _) = serve_full_by(
+        |body| {
+            if body.contains(r#""type":"findings""#) {
+                404
+            } else {
+                200
+            }
+        },
+        "{}".into(),
+    )
+    .await;
     let id = "resume-1";
     let out = std::env::temp_dir().join(format!("david-svc-{}", std::process::id()));
     let mock = MockHttpClient::new();

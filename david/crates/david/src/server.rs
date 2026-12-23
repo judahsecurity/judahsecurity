@@ -257,7 +257,7 @@ async fn start_run(
         max_workers,
         max_planner_rounds: 30,
         planner_debounce: state.0.cfg.planner_debounce,
-        lease_wait: Duration::from_secs(30),
+        lease_wait: Duration::from_secs(crate::run::LEASE_WAIT_SECS),
         get_cache_ttl: Duration::from_secs(15),
         planner_effort: effort_from_str("high").expect("valid"),
         worker_effort: effort_from_str("high").expect("valid"),

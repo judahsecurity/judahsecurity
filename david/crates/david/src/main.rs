@@ -140,8 +140,8 @@ struct RunArgs {
     /// completions before its next round.
     #[arg(long, default_value_t = 1500)]
     planner_debounce_ms: u64,
-    /// How long a worker waits for another worker's write lock on a host.
-    #[arg(long, default_value_t = 30)]
+    /// How long a worker waits for its turn to change state on a host.
+    #[arg(long, default_value_t = run::LEASE_WAIT_SECS)]
     lease_wait_secs: u64,
     /// How hard to lean on each target host: request rate, requests in
     /// flight, jitter and backoff after 429/503.
