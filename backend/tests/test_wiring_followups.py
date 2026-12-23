@@ -1,4 +1,4 @@
-"""Follow-ups that connect the ARTEX-parity pieces to each other."""
+"""Follow-ups that connect the agent efficiency pieces to each other."""
 
 from app.services.agent.action_ledger import _LOGIC_TOOLS, _MAPPING_TOOLS
 from app.services.agent.artifact_tools import ARTIFACT_TOOLS

@@ -229,7 +229,6 @@ def hypothesis_fingerprint(hyp: "Hypothesis", target: str = "") -> str:
 
     Ids differ by source and title wording; this does not. Returns "" when the
     class, host or endpoint is unclear, so it never collides by guesswork.
-    Idea from ARTEX's closed-hypothesis check (agent/hypothesis.go).
     """
     from types import SimpleNamespace
 
@@ -298,7 +297,7 @@ MAX_TOOL_GAPS = 60
 
 
 def count_tool_gap(brain: Any, specialist: str, tool: str) -> None:
-    """Count a tool a specialist asked for but does not have (ARTEX's skill-gap
+    """Count a tool a specialist asked for but does not have (the skill-gap
     ledger). Kept as a dict gate counter, so it is saved in the snapshot and
     the export shows which profiles miss which tools. Only works on the dict
     form of the brain, which is what workers write to."""

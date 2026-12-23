@@ -19,10 +19,6 @@ The model works in a latent space, as a JEPA does:
 mean training error: about 1 for an ordinary answer, well above 1 for an
 answer the model did not expect. An untrained model answers neutral values
 and ``untrained: true``; the caller acts on nothing.
-
-ARTEX ships the same idea as a PyTorch sidecar (github.com/BaaRai/ARTEX,
-jepa/, jepa_service/, docs/jepa.md); this is an independent, smaller
-implementation.
 """
 
 from __future__ import annotations

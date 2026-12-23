@@ -24,9 +24,6 @@ parsers, memory and command sinks), and URLs/hosts/secrets in strings
 
 This module has no import-time dependency on the app so the sidecar image can
 reuse ``run_local`` unchanged.
-
-Modelled on ARTEX ``ghidra/client.go``, ``agent/tools_ghidra.go``,
-``skills/ghidra`` and ``docker-compose.ghidra.yml``. Independent implementation.
 """
 
 from __future__ import annotations

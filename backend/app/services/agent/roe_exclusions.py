@@ -6,8 +6,7 @@ agent's tools did not check them, so a call could reach a host the operator
 excluded. This refuses any agent tool call whose arguments name an excluded
 host or address, before it runs, whatever the session scope says.
 
-ARTEX checks asset block rules before scope (intercept/target_gate.go);
-independent implementation. Resolved addresses are not checked here: the
+Block rules are checked before scope. Resolved addresses are not checked here: the
 forward proxy and probe-egress pin and check addresses for traffic they carry.
 """
 

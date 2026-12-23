@@ -270,12 +270,12 @@ def clear_ollama_reachability_cache() -> None:
 
 # A provider content/safety refusal (OpenAI cyber_policy and friends): another
 # model may well accept the same request, so fail over to it, but the key is
-# fine, so the breaker is not tripped (ARTEX llmpool isContentPolicyRefusal).
+# fine, so the breaker is not tripped.
 _REFUSAL_MARKERS = ("cyber_policy", "content_policy_violation", "invalid_prompt",
                     "content_filter", "content management policy", "responsibleaipolicyviolation")
 # Ordinary rate limits that some providers word as "quota exceeded"
 # (Google quota metrics, RPM/TPM). They recover with time: fail over softly and
-# never count them as exhausted credit (ARTEX llmpolicy transientQuotaLimit).
+# never count them as exhausted credit.
 _TRANSIENT_QUOTA = re.compile(
     r"(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|"
     r"(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|"
@@ -345,7 +345,7 @@ def classify_llm_failure(exc: BaseException) -> str:
 
 
 # Context windows by provider (tokens), for skipping a fallback too small for
-# the request (ARTEX llmpool WindowTokens). Unknown providers are never skipped.
+# the request. Unknown providers are never skipped.
 _CONTEXT_WINDOWS = {
     "anthropic": 200_000, "openai": 128_000, "google": 1_000_000, "gemini": 1_000_000,
     "deepseek": 64_000, "mistral": 128_000,
@@ -563,7 +563,7 @@ def reset_provider_breakers() -> None:
 
 
 # ── Provider rotation ─────────────────────────────────────────────────────
-# ARTEX-style spreading of parallel work: successive specialist runs in one
+# Spreading of parallel work: successive specialist runs in one
 # session get providers A, B, A, B instead of all sharing one rate limit.
 # Enabled by ``settings.AGENT_PROVIDER_ROTATION`` and only for callers that
 # pass a ``rotation_scope`` to :func:`get_llm_for_task` (one call per run).
@@ -817,7 +817,7 @@ def is_official_openai(llm: Any) -> bool:
 
 def prompt_cache_kwargs(llm: Any, key: str) -> dict:
     """Call kwargs that route repeated prompts to the same OpenAI cache shard
-    (``prompt_cache_key``; ARTEX llmpolicy session affinity). Anthropic caches
+    (``prompt_cache_key``; session affinity). Anthropic caches
     by explicit breakpoints instead (prompt_cache.py); other providers get
     nothing, so a strict gateway never sees an unknown field."""
     if not key:
@@ -864,8 +864,7 @@ def per_model_kwargs(llm, kwargs: dict) -> dict:
 # the caller. Opening events that carry no output (Anthropic's message_start,
 # an empty text/thinking block start, usage-only chunks) are held back until
 # the first content chunk, so a provider that accepts the request and then
-# errors still lands in the safe window. Idea from ARTEX llmpool.Pool.Stream
-# (github.com/BaaRai/ARTEX, llmpool/pool.go); independent implementation.
+# errors still lands in the safe window.
 
 _EMPTY_WHEN_BLANK_BLOCKS = {"text": "text", "thinking": "thinking", "reasoning": "reasoning"}
 

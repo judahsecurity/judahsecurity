@@ -2,8 +2,7 @@
 
 Specialist contracts pace their own requests (``request_rate_per_second``,
 ``specialist_interval_ms``), but nothing capped the combined load several
-parallel specialists put on one host. This module does, modeled on ARTEX's
-``egress`` package:
+parallel specialists put on one host. This module does:
 
 * a token bucket per host (requests per second, with a small burst),
 * a cap on concurrent in-flight requests per host,

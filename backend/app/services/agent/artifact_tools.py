@@ -6,10 +6,6 @@ recon (bbot_recon). Mixed into ASMToolsManager; registered through
 ARTIFACT_TOOLS, with phase rules and docs merged by prompts.py from
 ARTIFACT_TOOL_PHASES / ARTIFACT_TOOL_DOCS.
 
-Capabilities modelled on ARTEX (traffic/har.go, traffic/replay.go,
-android/ + agent/android_ingest_tool.go, ghidra/ + skills/ghidra,
-agent/bbot_ingest.go + skills/bbot-recon). Independent implementations.
-
 This module imports nothing from tools.py at import time (tools.py imports it).
 """
 

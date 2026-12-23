@@ -734,7 +734,7 @@ You can add these to `.env` on the instance if you use the features; the app run
 | `TAVILY_API_KEY` | Agent web search (CVE/exploit research). Get key at [tavily.com](https://tavily.com). |
 | `AGENT_TOOL_OUTPUT_MAX_CHARS` | Max characters of tool output sent to the agent (default 20000). |
 | `AGENT_CHECKPOINTER` | `memory` (code default) or `postgres` (the `docker-compose.yml` default). Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
-| `AGENT_WORKER_POOL`, `AGENT_EARLY_ATTACK_WAVE`, `AGENT_PROVIDER_ROTATION`, `AGENT_EGRESS_PROFILE` | ARTEX-style planner/worker efficiency. Off / `passthrough` in code; `docker-compose.yml` turns them on (`balanced` egress). See `docs/PROWL_ARTEX_ALIGNMENT.md`. |
+| `AGENT_WORKER_POOL`, `AGENT_EARLY_ATTACK_WAVE`, `AGENT_PROVIDER_ROTATION`, `AGENT_EGRESS_PROFILE` | Planner/worker efficiency. Off / `passthrough` in code; `docker-compose.yml` turns them on (`balanced` egress). See `docs/PROWL_PLANNER_WORKER_ALIGNMENT.md`. |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Neo4j graph (attack surface relationships). |
 
 ### Agent checkpoints (`AGENT_CHECKPOINTER`)

@@ -23,9 +23,7 @@ is ever stored. The other three signals read the stored (redacted) record.
 A signal is a lead, never a finding: each becomes an open hypothesis through
 ``add_hypothesis`` (so a lead that restates a killed idea is not re-added),
 and it needs the normal proof and independent verification to be filed.
-Idea from ARTEX's ``traffic_signals`` and ``agent/passive_signals.go``
-(github.com/BaaRai/ARTEX); independent implementation. ARTEX's source-map and
-cookie-flag signals are covered here by ``js_intelligence`` and
+Source-map and cookie-flag signals are covered by ``js_intelligence`` and
 ``hygiene_checks``.
 """
 

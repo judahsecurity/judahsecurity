@@ -217,7 +217,7 @@ downloads, `DELETE` removes. Files are stored per organization and session under
 `AGENT_ARTIFACT_DIR` (default `$AEGIS_EVIDENCE_DIR/agent_artifacts`), mode 0600, and the
 agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code lives in
 `artifact_tools.py`, `har_traffic.py`, `android_surface.py`, `ghidra_headless.py` and
-`bbot_recon.py`; the capabilities are modelled on ARTEX (independent Python code).
+`bbot_recon.py`.
 
 * **HAR.** `import_har(artifact_id, identity, register_session)` records in-scope
   entries as redacted `http_exchange` evidence (`source=har_import`, searchable),

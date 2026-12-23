@@ -1,4 +1,4 @@
-"""ARTEX-parity efficiency: sweep guard, specialist compaction, layered
+"""Worker efficiency: sweep guard, specialist compaction, layered
 budgets with a wrap-up reserve, and scoped worker context."""
 
 import asyncio

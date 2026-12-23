@@ -1,4 +1,4 @@
-"""Goal -> task -> fact -> finding graph (ARTEX A4)."""
+"""Goal -> task -> fact -> finding graph."""
 
 import asyncio
 import json

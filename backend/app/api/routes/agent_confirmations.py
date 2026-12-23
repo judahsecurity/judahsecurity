@@ -71,7 +71,7 @@ def list_confirmations(
             "ai_review": pc.ai_review,
             # Risky class / risk score reasons when governance requires a human.
             "governance": public_view(pc),
-            # Risk score for every pending call (ARTEX intercept/risk.go).
+            # Risk score for every pending call.
             "risk": _risk(pc),
         }
         for pc in pending

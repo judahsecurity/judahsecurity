@@ -26,8 +26,7 @@ proof and with a baseline control, all in code:
   ``AGENT_RETEST_UPDATES_STATUS``.
 
 The same engine serves the agent tools and the platform's Validate button
-(``finding_revalidation_service``). Idea borrowed from ARTEX's retester
-(github.com/BaaRai/ARTEX, agent/retester.go); independent implementation.
+(``finding_revalidation_service``).
 """
 
 from __future__ import annotations

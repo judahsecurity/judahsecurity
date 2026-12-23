@@ -1,10 +1,10 @@
 # David: parity tracker
 
-David's goal is to be at least as fast and efficient as ARTEX, plus the parts
-of Prowl that are better than ARTEX, written from scratch in Rust. ARTEX is
-AGPL-3.0: we take its design, never its code.
+David's goal is to be at least as fast and efficient as the best open agent
+designs, plus the strengths of Prowl, written from scratch in Rust. We take
+ideas from other projects, never their code.
 
-"As efficient as ARTEX" is a claim to measure, not to assume. Each item lands
+"As efficient" is a claim to measure, not to assume. Each item lands
 with tests, and the whole set is judged on the same Gin & Juice scorecard as
 Prowl (wall time, cost, verified findings, false positives).
 

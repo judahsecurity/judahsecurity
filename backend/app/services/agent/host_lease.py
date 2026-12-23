@@ -12,10 +12,6 @@ it afterwards. Another worker's mutating call to a leased host waits up to
 (nothing was sent). Read-only calls never wait. The same worker may nest
 calls. A lease expires after ``TTL_SECONDS`` so a crashed call cannot hold a
 host forever.
-
-Idea from ARTEX's stateful target guard (github.com/BaaRai/ARTEX,
-intercept/stateful_guard.go, per-host mutation lease); independent
-implementation.
 """
 
 from __future__ import annotations

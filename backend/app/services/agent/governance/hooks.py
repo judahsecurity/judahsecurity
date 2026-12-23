@@ -12,8 +12,6 @@ Shared files call into this module with one line each:
 * ``action_ledger.start_run/finish_run`` and ``create_finding``: ``audit_event``.
 
 Every function here is best-effort: governance bookkeeping never breaks a run.
-Credits: risk verdicts, taint and the hash chain follow ARTEX-Ultra
-``security/policy`` and ``security/audit`` (independent implementation).
 """
 
 from __future__ import annotations

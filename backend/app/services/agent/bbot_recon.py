@@ -15,7 +15,7 @@ Safety:
 * bbot runs with a private ``HOME`` (no operator API-key config is read), a
   wall-clock timeout, and ``--no-deps`` unless ``AGENT_BBOT_ALLOW_DEPS=1``.
 
-Ingest follows ARTEX ``agent/bbot_ingest.go`` (#124): each NDJSON event is
+Ingest: each NDJSON event is
 reduced to typed, validated fields (type, scope_distance, host, url, port,
 module). Free text (``data`` of FINDING/VULNERABILITY etc.) is never parsed and
 never routes anything; it is kept only as a truncated, quoted string. An event

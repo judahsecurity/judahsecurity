@@ -1515,8 +1515,8 @@ def _specialist_finish_rule() -> str:
 
 
 # The specialist system prompt is three blocks, most shared first, so
-# parallel specialists and hunt workers share one cached prefix (ARTEX's
-# static/dynamic worker prompt split, ARTEX_CACHE_PREFIX):
+# parallel specialists and hunt workers share one cached prefix (a
+# static/dynamic worker prompt split):
 #   shared - identical for every specialist in a run
 #   role   - identical for every run of one profile with the same tools
 #   task   - this run's directive, mission, targets, notes and limits

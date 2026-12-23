@@ -3,8 +3,7 @@
 A specialist that runs out of turns or time, or stops because the environment
 could not run a tool, has usually mapped the input and tried a few payloads.
 A retry of the same task used to start from a blank transcript and repeat
-that work. ARTEX keeps a fixed transcript id per intent and resumes it with
-"Continue." (github.com/BaaRai/ARTEX, agent/worker.go). Here:
+that work. Instead, the transcript is kept and resumed:
 
 * ``save`` keeps the tail of the transcript (no system prompt, at most
   ``MAX_CHARS``), keyed by the task, on the tools manager;

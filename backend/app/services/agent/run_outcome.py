@@ -1,8 +1,6 @@
 """What a Prowl run achieved and what it cost, for the API and the export script.
 
-ARTEX serves this from ``GET /api/tasks/{id}/outcome`` and its skill gaps
-from ``/api/skill-gaps`` (server/task_outcome.go, server/skill_gaps.go).
-Prowl's figures come from the saved run snapshot (run_snapshot.py), read
+The figures come from the saved run snapshot (run_snapshot.py), read
 exactly as written so restart recovery cannot change a finished run's state.
 ``scripts/export_agent_run.py`` uses the same functions.
 """

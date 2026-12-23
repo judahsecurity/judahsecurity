@@ -28,9 +28,6 @@ returns ``None`` and the caller keeps its existing behaviour.
   ``AGENT_TRIAGE_MIN_CONFIDENCE`` stops ``create_finding`` once, with a
   message naming the existing finding. Filing the same title again in the
   same session goes through, so a wrong answer costs one retry.
-
-Idea borrowed from ARTEX's decision-model triage (github.com/BaaRai/ARTEX,
-agent/triage.go); this is an independent implementation.
 """
 
 from __future__ import annotations
@@ -70,7 +67,7 @@ _SYSTEM = (
 def triage_mode() -> str:
     """off | shadow | enforce. ``auto`` (the default) enforces when a local
     decision model is configured (AGENT_TRIAGE_BASE_URL; it returns logprobs,
-    so confident answers exist) and stays shadow otherwise, as ARTEX does:
+    so confident answers exist) and stays shadow otherwise;
     triage acts only once a decision model is set up."""
     raw = str(getattr(settings, "AGENT_DECISION_TRIAGE", "auto") or "off").strip().lower()
     if raw == "auto":

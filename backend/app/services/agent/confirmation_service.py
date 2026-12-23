@@ -64,8 +64,8 @@ def autonomous_mode_enabled() -> bool:
 
 # Asking a person to approve one DELETE (tools.request_delete_approval).
 DELETE_APPROVAL_TOOL = "request_delete_approval"
-# Adding a host to the session scope mid-run always needs a person (ARTEX
-# target_gate / network_access): never auto, never the AI reviewer.
+# Adding a host to the session scope mid-run always needs a person:
+# never auto, never the AI reviewer.
 SCOPE_APPROVAL_TOOL = "request_scope_host"
 # Exact HTTP bytes (smuggling/desync) can affect other users' requests on a
 # shared front-end connection: a person approves every call.
@@ -220,7 +220,7 @@ class ConfirmationStore:
     def __init__(self) -> None:
         self._items: dict[str, PendingConfirmation] = {}
         self._lock = threading.Lock()
-        # "Approve for this run" decisions (ARTEX always-allow), per worker.
+        # "Approve for this run" decisions, per worker.
         self._remembered: set = set()
 
     def remember(self, pc: "PendingConfirmation") -> bool:

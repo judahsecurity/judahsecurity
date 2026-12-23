@@ -78,7 +78,7 @@ async def test_tool_updates_brain_and_skill_pack_attached():
     assert "Capability chains" in skill_pack_for("api_authz")
 
 
-# --- Phase 3 (docs/PROWL_ARTEX_GAPS.md): chains from verified proof, not prose ---
+# --- Phase 3 (docs/PROWL_PLANNER_WORKER_GAPS.md): chains from verified proof, not prose ---
 
 
 @pytest.mark.parametrize("evidence", [
