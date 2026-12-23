@@ -2430,7 +2430,7 @@ function AgentPageContent() {
                 </div>
 
                 {davidApproval?.sessionId === sessionId && loading && (
-                  <div role="alertdialog" aria-label="David asks for approval" className="mb-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+                  <div role="alertdialog" aria-label="David asks for approval" className="mx-auto mb-2 w-full max-w-3xl rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
                     <p className="font-medium">David wants to send a request that may change data</p>
                     <p className="my-2 whitespace-pre-wrap break-all font-mono text-xs">{davidApproval.what}</p>
                     <div className="flex flex-wrap gap-2">

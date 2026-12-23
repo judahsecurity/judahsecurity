@@ -863,6 +863,16 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                     "host": "127.0.0.1", "endpoint": "", "request_ids": ["r1"], "reason": "x"
                 }),
             )),
+            // One value of the parameter is not a test of it. Refused.
+            reply(tool_use(
+                "w3b",
+                "record_dead_end",
+                json!({
+                    "claim": "id on /item is not injectable", "vuln_class": "sqli",
+                    "host": "127.0.0.1", "endpoint": "/item", "parameter": "id",
+                    "request_ids": ["r1"], "reason": "x"
+                }),
+            )),
             reply(tool_use(
                 "w4",
                 "record_dead_end",
@@ -895,8 +905,9 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
             .to_string()
             .contains("a claim that broad cannot close anything")
     );
+    assert!(worker_reqs[5].to_string().contains("not recorded: "));
     assert!(
-        worker_reqs[5]
+        worker_reqs[6]
             .to_string()
             .contains("recorded dead end d1 (sqli|127.0.0.1|/item|id)")
     );
