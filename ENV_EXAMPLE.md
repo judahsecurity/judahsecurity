@@ -459,7 +459,9 @@ set to one of that provider's models. `DAVID_PROVIDER_URL` overrides the
 provider's base URL (for Ollama in Docker:
 `http://host.docker.internal:11434/v1`); `DAVID_REASONING=1` sends the effort
 to reasoning models. Set `DAVID_DECISION_MODEL` to a model the provider serves,
-or the decision model is turned off.
+or the decision model is turned off. `DAVID_CONTEXT_WINDOW` (tokens, at least
+16000) fits requests to a model with a small context, such as a local one;
+for Ollama, start Ollama with the same `OLLAMA_CONTEXT_LENGTH`.
 
 For example, David on DeepSeek alone (the setup tested live; the proxy or
 .env supplies the key):

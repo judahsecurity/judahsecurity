@@ -573,6 +573,8 @@ services:
       - DAVID_PROVIDER=${DAVID_PROVIDER:-}
       - DAVID_PROVIDER_URL=${DAVID_PROVIDER_URL:-}
       - DAVID_REASONING=${DAVID_REASONING:-}
+      # A model's context window in tokens when it is small (local models).
+      - DAVID_CONTEXT_WINDOW=${DAVID_CONTEXT_WINDOW:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
       # Optional: a profiles file for rotation and failover (see david/README.md).

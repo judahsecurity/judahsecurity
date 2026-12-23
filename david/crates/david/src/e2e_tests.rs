@@ -5173,3 +5173,38 @@ async fn a_refused_reasoning_effort_is_dropped_for_the_profile() {
         assert!(b.get("reasoning_effort").is_none(), "{b}");
     }
 }
+
+// ---------- context window of a profile ----------
+
+/// A local profile with a small context window gets its requests fitted to
+/// it when they are sent; another profile of the same run keeps the defaults.
+#[tokio::test]
+async fn a_profiles_context_window_fits_its_requests() {
+    let (url, seen) = chat_server(vec![], vec![chat_text("ok"), chat_text("ok")]).await;
+    let client = || translated_client(crate::openai::Flavor::Ollama, &url, None);
+    let llm = crate::llm::Llm::new(
+        "qwen3.8:27b",
+        vec![
+            crate::llm::Profile::translated("local", client(), None)
+                .with_context_window(Some(32_000)),
+            crate::llm::Profile::translated("big", client(), None),
+        ],
+    )
+    .unwrap();
+    let params = llm.start(
+        "You are a worker.",
+        vec![],
+        "hi".into(),
+        effort_from_str("high").unwrap(),
+    );
+    let budget = Budget::new(BudgetLimits::default());
+    let mut on_local = crate::llm::Affinity(Some(0));
+    llm.send(&params, &budget, &mut on_local, 1.0)
+        .await
+        .unwrap();
+    let mut on_big = crate::llm::Affinity(Some(1));
+    llm.send(&params, &budget, &mut on_big, 1.0).await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen[0].1["max_tokens"], 8_000, "fitted to 32k");
+    assert_eq!(seen[1].1["max_tokens"], 16_000, "the default");
+}

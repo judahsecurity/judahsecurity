@@ -552,7 +552,7 @@ SDK, so tools, retries, failover, budgets and costs work the same:
   {"name": "claude", "api_key_env": "ANTHROPIC_API_KEY"},
   {"name": "gpt", "provider": "openai", "api_key_env": "OPENAI_API_KEY", "model": "gpt-5", "reasoning": true},
   {"name": "deepseek", "provider": "deepseek", "api_key_env": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
-  {"name": "local", "provider": "ollama", "base_url": "http://localhost:11434/v1", "model": "qwen3:32b"}
+  {"name": "local", "provider": "ollama", "base_url": "http://localhost:11434/v1", "model": "qwen3:32b", "context_window": 32768}
 ]}
 ```
 
@@ -577,6 +577,17 @@ Or, for one provider, `DAVID_PROVIDER=openai|deepseek|ollama` with
   provider serves.
 - Tool calling quality varies a lot between models; small local models may
   not follow David's tools well.
+- `context_window` (tokens; `DAVID_CONTEXT_WINDOW` with `DAVID_PROVIDER`)
+  tells David a profile's model has a smaller context than it assumes, as
+  local models usually do. Requests sent to that profile are fitted to it:
+  the answer may take a quarter of the window, and context clearing starts by
+  60% of the rest. Other profiles of the run keep the defaults. At least 16k
+  tokens: David's prompt and tools take a good part of that.
+- Ollama serves a small context unless told otherwise, and its
+  OpenAI-compatible endpoint cannot change it per request: start it with
+  `OLLAMA_CONTEXT_LENGTH` set to the same window (for example
+  `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`), or Ollama truncates David's
+  prompt without saying so.
 - Some OpenAI models refuse `reasoning_effort` together with tools in Chat
   Completions (reasoning across tool turns needs OpenAI's Responses API,
   which is not translated). David then warns once and sends that profile's
