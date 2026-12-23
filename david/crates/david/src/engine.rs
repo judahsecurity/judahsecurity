@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
-use david_core::{ExplorationGraph, IntentStatus, Severity, Verification};
+use david_core::{ExplorationGraph, Finding, IntentStatus, Severity, Verification};
 use tokio::io::AsyncWriteExt;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -305,11 +305,20 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .as_deref()
             .unwrap_or("The planner did not conclude the engagement."),
     );
+    // Composed attack chains are findings too, but they have their own
+    // section below, so they are left out of the plain findings list.
+    let is_chain = |f: &Finding| {
+        graph
+            .composed_chains
+            .iter()
+            .any(|c| c.finding_node == Some(f.node))
+    };
+    let plain: Vec<&Finding> = findings.iter().filter(|f| !is_chain(f)).collect();
     md.push_str("\n\n## Findings\n\n");
-    if findings.is_empty() {
+    if plain.is_empty() {
         md.push_str("None.\n");
     }
-    for f in &findings {
+    for f in &plain {
         let status = match &f.verification {
             Verification::Verified => "confirmed".to_string(),
             Verification::Unverified(why) => format!("unverified: {why}"),
