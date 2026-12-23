@@ -506,10 +506,15 @@ Juice Shop v20.5.0 built from source, so a comparison against the Docker Hub ima
 says the image differs.
 
 `david-deepseek-accounts-2026-12-23` holds the same three runs after David could log in to
-accounts and had 1,000 turns. Compare newer versions with that one. Both
+accounts and had 1,000 turns. Both
 were made before the proof check refused controls without content and XSS shown only in
 source code. Under those rules their confirmed means are 7.67 and 13 instead of 8.67 and
 14.67, so compare confirmed findings with these.
+
+`david-deepseek-endpoint-map-2026-12-23` holds three runs with the endpoint map and that
+stricter proof check, on the same image. Compare newer versions with this one. Ten tasks in
+these runs could not send their main request because another worker held the write lock
+until its task ended; that was changed afterwards.
 
 - A metric counts as changed only when the two ranges do not overlap, and only
   with at least three counted runs on each side. That is a coarse rule: small
