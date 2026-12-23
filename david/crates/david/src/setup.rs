@@ -46,6 +46,8 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    #[serde(skip)]
+    pub oob: Option<Arc<crate::oob::Oob>>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -95,6 +97,7 @@ pub fn resume_run(
     saved: Saved,
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    oob: Option<Arc<crate::oob::Oob>>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -107,6 +110,7 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
+    p.oob = oob;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.names());
@@ -164,6 +168,9 @@ pub fn resume_run(
         steering: state.steering,
     };
     let run = assemble(p, scope, checkpoint, start, llm, decider, judah, events)?;
+    if let Some(oob) = &run.oob {
+        oob.restore(&run, state.callbacks);
+    }
     for (host, status) in sent {
         run.net.governor().restore(&host, status);
     }
@@ -234,6 +241,7 @@ fn assemble(
         llm,
         decider,
         sandbox: p.sandbox,
+        oob: p.oob,
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,

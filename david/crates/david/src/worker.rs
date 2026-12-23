@@ -54,7 +54,7 @@ pub struct WorkerOutcome {
     pub summary: String,
 }
 
-enum Step {
+pub(crate) enum Step {
     Continue,
     Finish {
         status: IntentStatus,
@@ -63,7 +63,7 @@ enum Step {
 }
 
 /// `s[start..start+len]`, moved inward to character boundaries.
-fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
+pub fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     let mut a = start.min(s.len());
     while !s.is_char_boundary(a) {
         a += 1;
@@ -239,7 +239,11 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            worker_tools(
+                run.sandbox.is_some(),
+                !run.identities.is_empty(),
+                run.oob.is_some(),
+            ),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -391,7 +395,11 @@ pub async fn run_intent(
 
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
 /// for another intent to release it.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let held = {
         let leases = run.leases.lock().expect("leases poisoned");
         leases.holder(host) == Some(intent)
@@ -498,7 +506,11 @@ async fn run_tool(
     (block, step)
 }
 
-async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (String, bool, Step) {
+pub(crate) async fn dispatch(
+    run: &Arc<Run>,
+    intent: NodeId,
+    call: &BetaToolUseBlock,
+) -> (String, bool, Step) {
     macro_rules! input {
         ($t:ty) => {
             match call.parse_input::<$t>() {
@@ -528,7 +540,38 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         "race_requests" => {
             let i = input!(RaceRequestsInput);
-            let r = race_requests(run, intent, i).await;
+            let r = crate::arsenal::race_requests(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "raw_http" => {
+            let i = input!(RawHttpInput);
+            let r = crate::arsenal::raw_http(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "browser" => {
+            let i = input!(BrowserInput);
+            let r = crate::arsenal::browser(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "oob_probe" => {
+            let i = input!(OobProbeInput);
+            let r = crate::oob::probe(run, intent, &i.label).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "oob_check" => {
+            let i = input!(OobCheckInput);
+            let r = crate::oob::check(run, &i.token, i.wait_secs.unwrap_or(10)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "analyze_traffic" => {
+            let i = input!(AnalyzeTrafficInput);
+            let host = intent_host(run, intent);
+            let r = crate::arsenal::analyze_traffic(run, i, &host);
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -766,6 +809,97 @@ const COMMAND_OUTPUT_MAX: usize = 6_000;
 const COMMAND_STDERR_MAX: usize = 1_500;
 const COMMAND_REQUESTS_LISTED: usize = 25;
 
+/// The host the intent is about.
+fn intent_host(run: &Run, intent: NodeId) -> String {
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .node(intent)
+        .and_then(|n| n.asset.clone())
+        .unwrap_or_else(|| run.target.clone())
+}
+
+/// Whether a sandbox job may change data, by the write policy, with a note for
+/// the model if the operator said no. Takes the host's write lock if it may,
+/// and waits out any backoff the host asked for; the job's own requests are
+/// counted as they come back recorded.
+pub async fn sandbox_leave(
+    run: &Arc<Run>,
+    intent: NodeId,
+    what: String,
+) -> Result<(bool, String), String> {
+    let mut note = String::new();
+    let allow_writes = match run.approver.policy() {
+        WritePolicy::Deny => false,
+        WritePolicy::Allow => true,
+        WritePolicy::Ask => match run
+            .approver
+            .approve(format!("worker n{intent}: {what}"))
+            .await
+        {
+            Ok(()) => true,
+            Err(why) => {
+                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
+                false
+            }
+        },
+    };
+    let host = intent_host(run, intent);
+    if allow_writes {
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    run.net.governor().wait_until_clear(&host).await?;
+    Ok((allow_writes, note))
+}
+
+/// Records every exchange a sandbox job made, so each can be cited. Returns a
+/// line for each, starting with its id.
+pub fn record_sandbox(
+    run: &Run,
+    intent: NodeId,
+    res: &crate::sandbox::RelayResult,
+    identity: Option<&crate::identities::Identity>,
+) -> Vec<String> {
+    let gov = run.net.governor();
+    let mut recorded = Vec::new();
+    for raw in &res.exchanges {
+        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+            continue;
+        };
+        if let Some(id) = identity {
+            // The session is added anew when the request is sent again.
+            let secrets = run.identities.secrets();
+            if let Some(r) = &mut ex.replay {
+                r.headers.retain(|(k, v)| {
+                    !k.eq_ignore_ascii_case("cookie")
+                        && !secrets.iter().any(|(s, _)| v.contains(s.as_str()))
+                });
+            }
+            settle_identity(&run.identities, id, &mut ex);
+            let secrets = run.identities.secrets();
+            if ex
+                .replay
+                .as_ref()
+                .and_then(|r| r.body.as_ref())
+                .is_some_and(|b| secrets.iter().any(|(s, _)| b.contains(s.as_str())))
+            {
+                ex.replay = None;
+            }
+        }
+        gov.note_burst(&ex.host, 1);
+        gov.record(&ex.host, ex.status, None);
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&ex.host, Some(intent));
+        let status = ex.status.map_or("no response".into(), |s| s.to_string());
+        let line = format!("{} {} -> {status}", ex.method, ex.url);
+        let id = run.ledger.record(ex);
+        recorded.push(format!("{id}: {line}"));
+    }
+    recorded
+}
+
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
     let sandbox = run
         .sandbox
@@ -776,45 +910,16 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         return Err(format!("command refused: {}", violations.join("; ")));
     }
 
-    // The host the intent is about, for the write lock and backoff.
-    let host = run
-        .graph
-        .lock()
-        .expect("graph poisoned")
-        .node(intent)
-        .and_then(|n| n.asset.clone())
-        .unwrap_or_else(|| run.target.clone());
-
-    let mut note = String::new();
-    let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
-        WritePolicy::Allow => true,
-        WritePolicy::Ask => match run
-            .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
-            .await
-        {
-            Ok(()) => true,
-            Err(why) => {
-                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
-                false
-            }
-        },
-    };
-    if allow_writes {
-        acquire_mutation_lease(run, intent, &host).await?;
-    }
-    // Waits out any backoff the host asked for before the tool starts; the
-    // tool's requests are counted as they come back recorded.
-    run.net.governor().wait_until_clear(&host).await?;
+    let what = format!(
+        "run_command may send state-changing requests: {}",
+        i.command
+    );
+    let (allow_writes, note) = sandbox_leave(run, intent, what).await?;
 
     let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
-        command: &i.command,
+        work: crate::sandbox::Work::Command(&i.command),
         rules: &rules,
         allow_writes,
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
@@ -822,30 +927,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     };
     let res = sandbox.run(&job).await?;
 
-    // Every exchange the sandbox recorded becomes citable evidence.
-    let gov = run.net.governor();
-    let mut recorded = Vec::new();
-    for raw in &res.exchanges {
-        let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
-            continue;
-        };
-        gov.note_burst(&ex.host, 1);
-        gov.record(&ex.host, ex.status, None);
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&ex.host, Some(intent));
-        let line = format!(
-            "{} {} -> {}",
-            ex.method,
-            ex.url,
-            ex.status
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "no response".into())
-        );
-        let id = run.ledger.record(ex);
-        recorded.push(format!("{id}: {line}"));
-    }
+    let recorded = record_sandbox(run, intent, &res, None);
 
     let mut out = note;
     out.push_str(&format!(
@@ -1121,112 +1203,6 @@ async fn compare_identities(
     Ok(out)
 }
 
-async fn race_requests(
-    run: &Arc<Run>,
-    intent: NodeId,
-    i: RaceRequestsInput,
-) -> Result<String, String> {
-    let (url, host) = run.net.check_url(&i.url)?;
-    if !(2..=crate::race::MAX_COPIES).contains(&i.copies) {
-        return Err(format!(
-            "copies must be between 2 and {}",
-            crate::race::MAX_COPIES
-        ));
-    }
-    if !is_safe_method(&i.method) {
-        acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: race of {} x {} {}",
-                i.copies,
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
-            .await?;
-    }
-    // One ticket for the burst: it waits out any backoff on the host. The
-    // burst itself is the point of the test, so it is not spread out.
-    let _ticket = run.net.governor().acquire(&host).await?;
-    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    if let Some(id) = identity {
-        id.apply(&mut headers);
-    }
-    let secrets = run.identities.secrets();
-    let spec = crate::race::RaceSpec {
-        method: i.method,
-        url,
-        host: host.clone(),
-        headers,
-        body: i.body,
-        copies: i.copies,
-    };
-    let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
-    let gov = run.net.governor();
-    gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
-
-    // Record every copy, then group identical outcomes.
-    let mut groups: Vec<(Option<u16>, String, Vec<String>)> = Vec::new();
-    let mut previews: Vec<(String, String)> = Vec::new();
-    for mut ex in out.exchanges {
-        if !secrets.is_empty() {
-            ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
-            ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
-            ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
-        }
-        if let Some(id) = identity {
-            settle_identity(&run.identities, id, &mut ex);
-        }
-        gov.record(&host, ex.status, None);
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&host, Some(intent));
-        let key = ex.error.clone().unwrap_or_else(|| ex.response_body.clone());
-        let id = run.ledger.record(ex.clone());
-        match groups
-            .iter_mut()
-            .find(|(st, k, _)| *st == ex.status && *k == key)
-        {
-            Some(g) => g.2.push(id),
-            None => {
-                let preview = match &ex.error {
-                    Some(e) => format!("error: {e}"),
-                    None => format!(
-                        "{}\n{}",
-                        ex.response_head.lines().next().unwrap_or(""),
-                        slice_bytes(&ex.response_body, 0, 600)
-                    ),
-                };
-                previews.push((id.clone(), preview));
-                groups.push((ex.status, key, vec![id]));
-            }
-        }
-    }
-    let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
-        groups.iter().map(|g| g.2.len()).sum::<usize>(),
-        spec.method.to_ascii_uppercase(),
-        spec.url,
-        out.release_spread.as_micros(),
-        groups.len()
-    );
-    for (status, _, ids) in &groups {
-        let st = status
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "no response".into());
-        s.push_str(&format!("- {} x {st}: {}\n", ids.len(), ids.join(", ")));
-    }
-    let shown: String = previews
-        .iter()
-        .map(|(id, p)| format!("--- {id} ---\n{p}\n"))
-        .collect();
-    s.push_str(&run.boundary.wrap(spec.url.as_str(), &shown));
-    s.push_str("\nread_response reads any copy in full.");
-    Ok(s)
-}
-
 fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
     let id = i.request_id.trim();
     let ex = run
@@ -1299,6 +1275,25 @@ fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
     Ok(out)
 }
 
+/// A repeat that changes data needs the same leave as the first time.
+async fn leave_to_repeat(
+    run: &Arc<Run>,
+    intent: NodeId,
+    ex: &david_core::Exchange,
+) -> Result<(), String> {
+    if !crate::prove::changes_state(ex) {
+        return Ok(());
+    }
+    acquire_mutation_lease(run, intent, &ex.host).await?;
+    run.approver
+        .approve(format!(
+            "worker n{intent}: repeat {} {} {}",
+            ex.id, ex.method, ex.url
+        ))
+        .await
+        .map_err(|e| format!("request {} was not sent again: {e}", ex.id))
+}
+
 /// Sends a finding's proof and its control again and judges the responses.
 /// `Err` says why the finding's own citations do not allow that.
 async fn prove(
@@ -1306,6 +1301,11 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
+    if let Some(token) = i.callback_token.as_deref().filter(|t| !t.trim().is_empty()) {
+        let ex = crate::oob::plan(run, token, &i.request_ids)?;
+        leave_to_repeat(run, intent, &ex).await?;
+        return Ok(crate::oob::prove(run, intent, token, &ex).await);
+    }
     let plan = david_core::Plan::new(
         &run.ledger,
         &i.request_ids,
@@ -1313,17 +1313,8 @@ async fn prove(
         i.control_request_id.as_deref(),
         david_core::dedup::is_access_control(&i.vuln_type),
     )?;
-    // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
-        acquire_mutation_lease(run, intent, &ex.host).await?;
-        let what = format!(
-            "worker n{intent}: repeat {} {} {}",
-            ex.id, ex.method, ex.url
-        );
-        run.approver
-            .approve(what)
-            .await
-            .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
+    for ex in plan.requests() {
+        leave_to_repeat(run, intent, ex).await?;
     }
     let receipt =
         crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;

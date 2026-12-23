@@ -105,6 +105,9 @@ pub struct State {
     pub costs: CostLedger,
     pub leases: MutationLeases,
     pub steering: Vec<String>,
+    /// Callback URLs handed out, so a late callback still finds its run.
+    #[serde(default)]
+    pub callbacks: Vec<crate::oob::Probe>,
     /// Names of the run's test accounts. Their session values are not saved.
     pub identities: Vec<String>,
     /// Exchanges recorded when this was saved; the log has at least as many.
@@ -445,6 +448,7 @@ impl Checkpoint {
                 .lock()
                 .expect("steering poisoned")
                 .clone(),
+            callbacks: run.oob.as_ref().map(|o| o.saved(run)).unwrap_or_default(),
             identities: run.identities.names(),
             requests,
         };

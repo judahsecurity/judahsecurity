@@ -49,6 +49,9 @@ pub struct Exchange {
 pub struct Replayable {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The exact bytes of a raw HTTP/1.1 request; the other fields are unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<String>,
 }
 
 impl Exchange {

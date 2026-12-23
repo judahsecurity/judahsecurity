@@ -581,11 +581,18 @@ services:
       # and token the backend uses. Empty URL leaves workers with HTTP and DNS.
       - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      # Callbacks for blind bugs (SSRF, XXE); off unless both are set. Targets
+      # must be able to reach the public URL, which leads to port 8791 here.
+      - DAVID_OOB_HTTP_ADDR=${DAVID_OOB_HTTP_ADDR:-}
+      - DAVID_OOB_PUBLIC_BASE_URL=${DAVID_OOB_PUBLIC_BASE_URL:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
       - DAVID_AGENT_ID=${DAVID_AGENT_ID:-david}
       - RUST_LOG=${DAVID_LOG:-info}
+    ports:
+      # Only the callback listener. Nothing answers here while it is off.
+      - "${DAVID_OOB_PUBLISH:-127.0.0.1:8791}:8791"
     volumes:
       - ./data/david-runs:/work/david-runs
     networks:

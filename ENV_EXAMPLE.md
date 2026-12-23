@@ -452,6 +452,20 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
+
+To let David prove blind bugs such as SSRF, give it a listener that targets can
+reach. Set both, or neither:
+
+```bash
+DAVID_OOB_HTTP_ADDR=0.0.0.0:8791
+DAVID_OOB_PUBLIC_BASE_URL=https://callbacks.example.net
+```
+
+The public URL must lead to port 8791 of this machine, usually through a reverse
+proxy with its own host name. Compose publishes the port on 127.0.0.1 only; set
+`DAVID_OOB_PUBLISH=0.0.0.0:8791` if there is no proxy in front. The listener
+answers every request with `ok` and serves nothing else.
+
 See `david/README.md`.
 
 ---

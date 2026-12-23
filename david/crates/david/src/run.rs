@@ -148,6 +148,8 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
+    /// Listener for out-of-band callbacks, if configured.
+    pub oob: Option<Arc<crate::oob::Oob>>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
@@ -224,6 +226,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            oob: self.oob.is_some(),
             identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
         }
     }

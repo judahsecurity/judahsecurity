@@ -48,9 +48,10 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
-  `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
-  `finish_intent`, and runs until it finishes or hits its turn or token cap.
+  `http_request`, `raw_http`, `race_requests`, `analyze_traffic`,
+  `read_response`, `dns_lookup`, `search_graph`, `graph_detail`, `record_fact`,
+  `record_dead_end`, `record_finding` and `finish_intent`, plus the tools for
+  test accounts, the sandbox and callbacks when those are set up, and runs until it finishes or hits its turn or token cap.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead
@@ -81,9 +82,15 @@ verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
-Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
-reported as unverified with the reason, so a person can judge them.
+A blind bug has nothing to quote. If it was shown by a callback, the finding
+cites the callback's token instead: the request is sent again with a fresh
+callback URL the model has never seen, and that one must be fetched too. See
+[Callbacks](#callbacks-for-blind-bugs).
+
+Some real vulnerabilities cannot be confirmed either way: a race, a one-time
+coupon, a missing header, a script that ran in the browser, a blind bug that
+shows only in timing. They are reported as unverified with the reason, so a
+person can judge them.
 
 ## Safety controls
 
@@ -94,7 +101,9 @@ reported as unverified with the reason, so a person can judge them.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | At most 32 requests at once and 256 per call. Each is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. |
+| Raw requests | `raw_http` connects only to an in-scope host, and refuses bytes that name a public host outside the scope anywhere, smuggled requests included. Anything but a single plain read, such as a request with a body or two requests in one, counts as a write. |
+| Callbacks | Off unless configured. The listener keeps the sender, method and time, never a query or body. A token belongs to one run. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -225,6 +234,74 @@ nc. Each worker has its own workspace, so files persist between its commands.
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
 
+- nuclei, httpx and katana get larger limits (2,000 requests, 10 minutes). They
+  ignore the proxy variables, so a command without their proxy flag is refused
+  with the flag to add.
+
+### Browser
+
+With the sandbox on, workers also get `browser`: a headless Chromium for pages
+built by scripts. A call is a list of steps (`goto`, `click`, `fill`, `press`,
+`select`, `check`, `hover`, `text`, `wait`, `evaluate`, `back`) and returns the
+page's text, its elements with selectors, dialogs and console messages.
+
+- Cookies, storage and the page's address carry over to the worker's next call;
+  what the page held only in memory does not.
+- Every request goes through the relay, under the same scope, write policy and
+  recording as `run_command`. The rendered page is recorded too.
+- As a test account, the browser has its own workspace, its session cookies are
+  hidden from scripts, and session values are removed from what is shown and
+  saved.
+
+## Raw HTTP and races
+
+`raw_http` sends HTTP/1.1 byte for byte: up to four requests on one connection,
+or one of two compiled tests.
+
+- **`desync_probe`** looks for request smuggling. It hides one request in the
+  body of another in six ways (`cl_te`, `te_cl`, three disguised
+  `Transfer-Encoding` headers, two `Content-Length` headers), sends a normal
+  request after it on the same connection, and reports when that one is answered
+  differently than on a clean connection.
+- **`waf_differential`** takes a harmless request and one a filter blocks, sends
+  equivalent encodings of the second (character sets, JSON escapes, chunking,
+  multipart forms, repeated parameters), and names those that got through.
+
+`race_requests` releases copies of one request, or different ones, at the same
+moment, for up to 25 rounds with an optional request in between. By default each
+request has its own HTTP/1.1 connection and all final bytes are released together.
+`h2_single_packet` puts them on one HTTP/2 connection and releases them in a single
+write. Outcomes are grouped, the rarest first.
+
+These connections go directly to the target, not through an HTTP proxy.
+
+## Recorded traffic
+
+`analyze_traffic` reads what is already in the ledger and sends nothing. Workers
+and the planner have it. Its results are leads, not proof.
+
+| Kind | Shows |
+|---|---|
+| `signals` | Reflected parameters and where they land, database and template errors, stack traces, leaked keys (never their values), weak JWTs, CORS with credentials, cookie flags, slow answers, and routes another account has not tried. |
+| `surface` | Routes with methods, parameters and statuses. |
+| `object_flow` | Ids shown to one account and used in other requests, crossed or untested. |
+| `ai_surface` | Endpoints that look backed by a language model. |
+| `blind_diff` | Whether true and false conditions, or delays, differ consistently from the baseline, and where a canary came back. |
+
+## Callbacks for blind bugs
+
+With `--oob-http-addr` and `--oob-public-base-url` (`DAVID_OOB_HTTP_ADDR` and
+`DAVID_OOB_PUBLIC_BASE_URL`) set, David listens for callbacks itself; no public
+service is involved. The public URL must reach that address from the target's
+network.
+
+- `oob_probe` gives a worker a URL with a random token to put in a payload, and
+  `oob_check` waits up to 60 seconds for it to be fetched.
+- A callback that comes later, even after the worker ended or David restarted,
+  is recorded as a fact with the request that caused it, and wakes the planner.
+- Only HTTP callbacks are received, not DNS lookups.
+- `david retest` cannot check these findings, because it runs no listener.
+
 ## Multi-account testing
 
 Give David test accounts and it tests access control: whether one account can
@@ -338,18 +415,8 @@ the payload Judah receives.
 
 ## Not built yet
 
-`docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
-platform features. In short:
-
 - Browser capture for authenticated targets, and logging accounts in from a
   username and password (today an account is given as session material).
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
-
-## Provenance
-
-The design (planner and workers over a dual graph, evidence-bound findings,
-loop guards, an untrusted-output boundary) follows ideas described in the
-public documentation of ARTEX (github.com/BaaRai/ARTEX). No ARTEX source code
-was copied or translated: ARTEX is AGPL-3.0, and David is written from scratch.
+- DNS callbacks, for targets that resolve names but cannot connect out.

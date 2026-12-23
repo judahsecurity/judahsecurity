@@ -195,25 +195,27 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
         .collect()
 }
 
-struct Setup {
-    client: Client,
-    identities: Vec<crate::identities::IdentitySpec>,
-    sandbox: Option<crate::sandbox::SandboxClient>,
+pub(crate) struct Setup {
+    pub(crate) client: Client,
+    pub(crate) identities: Vec<crate::identities::IdentitySpec>,
+    pub(crate) sandbox: Option<crate::sandbox::SandboxClient>,
+    pub(crate) oob: Option<Arc<crate::oob::Oob>>,
     /// Further profiles, after the first.
-    more_clients: Vec<Client>,
-    decider: bool,
-    writes: WritePolicy,
-    judah_url: Option<String>,
-    max_workers: usize,
-    out_dir: PathBuf,
+    pub(crate) more_clients: Vec<Client>,
+    pub(crate) decider: bool,
+    pub(crate) writes: WritePolicy,
+    pub(crate) judah_url: Option<String>,
+    pub(crate) max_workers: usize,
+    pub(crate) out_dir: PathBuf,
 }
 
 impl Setup {
-    fn new(client: Client) -> Self {
+    pub(crate) fn new(client: Client) -> Self {
         Self {
             client,
             identities: Vec::new(),
             sandbox: None,
+            oob: None,
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
@@ -224,7 +226,7 @@ impl Setup {
     }
 }
 
-fn make_run(s: Setup) -> Arc<Run> {
+pub(crate) fn make_run(s: Setup) -> Arc<Run> {
     let scope = Arc::new(Scope::new(["127.0.0.1"], [""; 0]).unwrap());
     let boundary = Boundary::new();
     let mut graph = ExplorationGraph::new("Find SQL injection");
@@ -246,6 +248,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
+        oob: s.oob,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
@@ -371,6 +374,7 @@ async fn planner_worker_evidence_and_report() {
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
+        oob: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -505,6 +509,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
+        oob: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -573,6 +578,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         client,
         identities: Vec::new(),
         sandbox: None,
+        oob: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -636,6 +642,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         client,
         identities: Vec::new(),
         sandbox: None,
+        oob: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -1201,8 +1208,8 @@ async fn throttled_host_is_backed_off() {
 
 /// Timing and outcome seen by the coupon server.
 #[derive(Default)]
-struct CouponLog {
-    accepted: usize,
+pub(crate) struct CouponLog {
+    pub(crate) accepted: usize,
     first_bytes: Vec<std::time::Instant>,
     completed: Vec<std::time::Instant>,
     redeemed: usize,
@@ -1210,7 +1217,7 @@ struct CouponLog {
 
 /// A single-use coupon endpoint with a check-then-act race: it checks
 /// whether the coupon was used, pauses, then marks it used.
-async fn coupon_server() -> (String, Arc<Mutex<CouponLog>>) {
+pub(crate) async fn coupon_server() -> (String, Arc<Mutex<CouponLog>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let log = Arc::new(Mutex::new(CouponLog::default()));
@@ -1787,6 +1794,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        oob: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2256,7 +2264,7 @@ async fn service_refuses_bad_requests() {
 
 // ---------- sandboxed tools ----------
 
-const RELAY_TOKEN: &str = "relay-token-0123456789-abcdef";
+pub(crate) const RELAY_TOKEN: &str = "relay-token-0123456789-abcdef";
 
 /// What probe-egress returns for a sqlmap run that hit a SQL error.
 fn relay_reply(target: &str) -> String {

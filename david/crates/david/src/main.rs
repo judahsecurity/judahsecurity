@@ -5,6 +5,10 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod arsenal;
+#[cfg(test)]
+mod arsenal_tests;
+mod browser;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -12,9 +16,11 @@ mod e2e_tests;
 mod engine;
 mod events;
 mod governor;
+mod h2race;
 mod identities;
 mod llm;
 mod net;
+mod oob;
 mod planner;
 mod pricing;
 mod prompts;
@@ -27,6 +33,8 @@ mod scheduler;
 mod server;
 mod setup;
 mod tools;
+mod wire;
+mod wirelab;
 mod worker;
 
 use std::path::PathBuf;
@@ -97,6 +105,25 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    #[command(flatten)]
+    oob: OobArgs,
+}
+
+/// Out-of-band callbacks for blind bugs. Off unless both are set.
+#[derive(clap::Args)]
+struct OobArgs {
+    /// Address the callback listener binds, such as 0.0.0.0:8791.
+    #[arg(long, env = "DAVID_OOB_HTTP_ADDR")]
+    oob_http_addr: Option<String>,
+    /// URL at which targets reach that listener, such as https://cb.example.net.
+    #[arg(long, env = "DAVID_OOB_PUBLIC_BASE_URL")]
+    oob_public_base_url: Option<String>,
+}
+
+impl OobArgs {
+    async fn start(self) -> Result<Option<Arc<oob::Oob>>> {
+        oob::Oob::from_settings(self.oob_http_addr, self.oob_public_base_url).await
+    }
 }
 
 #[derive(Parser)]
@@ -199,6 +226,8 @@ struct ServiceArgs {
     no_decision_model: bool,
 
     #[command(flatten)]
+    oob: OobArgs,
+    #[command(flatten)]
     judah: JudahArgs,
 }
 
@@ -286,6 +315,7 @@ async fn main() -> Result<()> {
             if sandbox.is_none() {
                 tracing::warn!("the sandbox is not configured: workers have HTTP and DNS only");
             }
+            let oob = args.oob.start().await?;
             server::serve(
                 args.listen,
                 server::ServiceConfig {
@@ -297,6 +327,7 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    oob,
                 },
             )
             .await
@@ -316,8 +347,9 @@ async fn run(args: RunArgs) -> Result<()> {
         decider,
         judah,
         sandbox,
+        oob,
         identities,
-    } = connect(args.services, &out_dir)?;
+    } = connect(args.services, &out_dir).await?;
 
     let run = setup::build_run(
         setup::RunParams {
@@ -346,6 +378,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox,
+            oob,
             identities,
         },
         llm,
@@ -360,13 +393,14 @@ async fn run(args: RunArgs) -> Result<()> {
 /// Goes on with a run that was interrupted or stopped. Its scope, write policy
 /// and budget are the ones it was started with.
 async fn resume(args: ResumeArgs) -> Result<()> {
-    let services = connect(args.services, &args.dir)?;
+    let services = connect(args.services, &args.dir).await?;
     let (checkpoint, saved) = checkpoint::Checkpoint::open(&args.dir)?;
     let run = setup::resume_run(
         checkpoint,
         saved,
         &args.resumed_by,
         services.sandbox,
+        services.oob,
         services.identities,
         services.llm,
         services.decider,
@@ -381,10 +415,11 @@ struct Services {
     decider: Option<Decider>,
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
+    oob: Option<Arc<oob::Oob>>,
     identities: identities::Identities,
 }
 
-fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
+async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
     let judah = connect_judah(args.judah, out_dir)?;
     let llm = match non_empty(args.llm_config) {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
@@ -395,6 +430,7 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        oob: args.oob.start().await?,
         identities: load_identities(args.identities)?,
     })
 }

@@ -26,6 +26,25 @@ pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
+/// A scanner needs more of both; the relay's own caps are 5000 and 600.
+pub const MAX_SCANNER_REQUESTS: u32 = 2_000;
+pub const MAX_SCANNER_TIMEOUT_SECS: f64 = 600.0;
+
+/// Scanners that do not read HTTPS_PROXY, with the flag each one needs.
+const SCANNERS: &[(&str, &str)] = &[
+    ("nuclei", "-proxy"),
+    ("katana", "-proxy"),
+    ("httpx", "-http-proxy"),
+];
+
+/// The scanner a command starts, on its own or at the end of a pipe.
+fn scanner(command: &str) -> Option<&'static (&'static str, &'static str)> {
+    SCANNERS.iter().find(|(name, _)| {
+        command
+            .split(['|', ';', '&', '\n'])
+            .any(|c| c.split_whitespace().next() == Some(name))
+    })
+}
 
 /// Flags and tools refused outright: destructive or noisy, never needed to
 /// prove a finding. Mirrors the backend's list for Prowl.
@@ -69,6 +88,13 @@ pub fn command_violations(command: &str) -> Vec<String> {
             out.push(format!("blocked flag or tool: {}", m.as_str()));
         }
     }
+    if let Some((name, flag)) = scanner(command)
+        && !command.contains(&format!("{flag} "))
+    {
+        out.push(format!(
+            "{name} has no way out without its proxy flag; add {flag} \"$HTTPS_PROXY\""
+        ));
+    }
     for (pat, hint) in UNSUPPORTED {
         if Regex::new(pat).expect("valid pattern").is_match(command) {
             out.push((*hint).to_string());
@@ -86,8 +112,14 @@ pub struct SandboxClient {
     exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+pub enum Work<'a> {
+    Command(&'a str),
+    /// A Python script that drives the browser.
+    Browser(&'a str),
+}
+
 pub struct Job<'a> {
-    pub command: &'a str,
+    pub work: Work<'a>,
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
     pub timeout_secs: f64,
@@ -194,22 +226,37 @@ impl SandboxClient {
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         self.check_exact_scope().await?;
-        let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
+        let scan = matches!(job.work, Work::Command(c) if scanner(c).is_some());
+        let (longest, max_requests) = if scan {
+            (MAX_SCANNER_TIMEOUT_SECS, MAX_SCANNER_REQUESTS)
+        } else {
+            (MAX_TIMEOUT_SECS, MAX_REQUESTS_PER_JOB)
+        };
+        let timeout = job.timeout_secs.clamp(3.0, longest);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
         } else {
             json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
         };
-        let body = json!({
-            "command": job.command,
+        let mut body = json!({
             "allowed_hosts": job.rules.allowed_hosts(),
             "scope_rules": job.rules,
             "oob_suffixes": [],
             "method_policy": method_policy,
-            "max_requests": MAX_REQUESTS_PER_JOB,
+            "max_requests": max_requests,
             "workspace": job.workspace,
             "timeout_sec": timeout,
         });
+        match job.work {
+            Work::Command(c) => body["command"] = json!(c),
+            Work::Browser(s) => {
+                body["script"] = json!(s);
+                body["browser"] = json!(true);
+            }
+        }
+        if scan {
+            body["scanner"] = json!(true);
+        }
         let resp = self
             .http
             .post(format!("{}/run", self.url))
@@ -348,6 +395,7 @@ fn sandbox_replay(req: &Value, sent: &str, url: &url::Url) -> Option<Replayable>
     Some(Replayable {
         headers,
         body: (!body.is_empty()).then(|| body.to_string()),
+        wire: None,
     })
 }
 
@@ -381,6 +429,9 @@ mod tests {
         assert!(command_violations("sqlmap -u https://a.com/?id=1 --batch").is_empty());
         assert!(command_violations("proxychains4 nmap -sT -Pn a.com").is_empty());
         assert!(command_violations("ffuf -u https://a.com/FUZZ -w words.txt").is_empty());
+        assert!(command_violations("nuclei -u https://a.com")[0].contains("$HTTPS_PROXY"));
+        assert!(command_violations("cat u | httpx -http-proxy \"$HTTPS_PROXY\"").is_empty());
+        assert!(command_violations("grep nuclei out.txt").is_empty());
         assert!(!command_violations("sqlmap -u x --os-shell").is_empty());
         assert!(!command_violations("sqlmap -u x --RISK=3").is_empty());
         assert!(!command_violations("hydra -l admin -P p.txt a.com http-post-form").is_empty());

@@ -209,6 +209,11 @@ fn window<'a>(body: &'a str, quote: &str) -> &'a str {
 /// One request of a confirmed proof, in the form Judah needs to send it again.
 fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
     let replay = ex.replay.as_ref()?;
+    // Judah cannot send raw bytes or receive callbacks, so it gets no replay
+    // for a proof that needs either.
+    if replay.wire.is_some() || f.quotes.iter().all(|q| q.trim().is_empty()) {
+        return None;
+    }
     let secret = |k: &str| {
         CREDENTIAL_HEADERS
             .iter()
@@ -461,6 +466,7 @@ mod tests {
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
                 body: None,
+                wire: None,
             }),
             at: Utc::now(),
         };

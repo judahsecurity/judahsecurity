@@ -8,6 +8,8 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
+    /// Whether out-of-band callbacks can be received.
+    pub oob: bool,
     /// Names, notes and markers of the test accounts, if any.
     pub identities: Option<String>,
 }
@@ -36,6 +38,8 @@ goes there.
 - prove_goal ends the engagement with a summary of what was established.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
+- analyze_traffic finds leads in what was already recorded, at no cost to the target. Look at it \
+before dispatching follow-ups.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -86,7 +90,11 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
-{sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{oob}{sandbox}{accounts}Use raw_http only when the exact bytes matter; \
+its smuggling probes can disturb other users of a shared connection, so keep the smuggled request \
+harmless. analyze_traffic shows leads in what was already recorded; use it before sending more.
+
+Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
@@ -128,8 +136,18 @@ the other account is allowed to make, such as reading its own object.\n\n"
             ),
             None => String::new(),
         },
+        oob = if c.oob {
+            "For a blind vulnerability, put an oob_probe URL in the payload and look with oob_check. \
+A callback proves it: record the finding with callback_token and the id of the request that carried \
+it. The request is then sent again with a fresh URL, and the finding is confirmed if that is called \
+too. Never use a public callback service.\n\n"
+        } else {
+            ""
+        },
         sandbox = if c.sandbox {
-            "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
+            "browser opens pages that need scripts to run. A script injection is shown by a dialog or \
+console message you caused; cite the browser's own id for it.\n\n\
+run_command runs real tools (sqlmap, ffuf, nuclei, httpx, katana, nmap -sT via proxychains4, curl, python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \

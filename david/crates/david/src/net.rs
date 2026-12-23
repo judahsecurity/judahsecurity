@@ -144,6 +144,10 @@ impl Net {
         Ok((url, host))
     }
 
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
     pub fn allow_internal(&self) -> bool {
         self.allow_internal
     }

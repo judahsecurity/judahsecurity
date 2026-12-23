@@ -117,6 +117,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             }
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "analyze_traffic" => match call.parse_input::<AnalyzeTrafficInput>() {
+                            Ok(i) => match crate::arsenal::analyze_traffic(run, i, &run.target) {
+                                Ok(t) => (t, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").plan = i.notes;

@@ -18,7 +18,7 @@ use crate::checkpoint::Held;
 use crate::engine::receipt_line;
 use crate::identities::Identities;
 use crate::net::Net;
-use crate::run::{Approver, is_safe_method};
+use crate::run::Approver;
 
 /// Receipts kept per finding.
 const MAX_RETESTS: usize = 20;
@@ -137,6 +137,12 @@ async fn check(
     approver: &Approver,
     identities: &Identities,
 ) -> Receipt {
+    if f.quotes.iter().all(|q| q.trim().is_empty()) {
+        return Receipt::inconclusive(
+            "the finding was proved by a callback, which only a running assessment can receive; \
+             start a new run to check it",
+        );
+    }
     let plan = match Plan::new(
         recorded,
         &f.request_ids,
@@ -153,7 +159,7 @@ async fn check(
             return Receipt::inconclusive(format!("request {} needs its test account: {e}", ex.id));
         }
     }
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+    for ex in plan.requests().filter(|e| crate::prove::changes_state(e)) {
         let what = format!("retest of n{}: {} {}", f.node, ex.method, ex.url);
         if let Err(e) = approver.approve(what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
