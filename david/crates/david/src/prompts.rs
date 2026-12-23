@@ -52,6 +52,11 @@ parameters, methods and accounts on the same endpoint remain open.
 ones with their class and endpoint, which takes them off the list. Many are harmless, so weigh \
 them against what you know.
 
+SURFACE lists endpoints and parameters that the target's own answers name and that nobody has \
+tried. It is a floor, not a plan: a parameter leaves the list once two values were sent, which \
+does not mean that it was tested well. Group what is alike into one intent. While something is \
+listed and there is budget, prove_goal is refused once, and then needs untested_reason.
+
 Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \

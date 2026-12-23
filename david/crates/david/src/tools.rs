@@ -338,6 +338,9 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Why the listed untested surface is left as it is. Needed when some is left.
+    #[serde(default)]
+    pub untested_reason: Option<String>,
 }
 
 pub fn planner_tools() -> Vec<BetaTool> {
@@ -353,7 +356,9 @@ pub fn planner_tools() -> Vec<BetaTool> {
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
-        BetaTool::for_type::<ProveGoalInput>("prove_goal")
-            .description("End the engagement with a final summary."),
+        BetaTool::for_type::<ProveGoalInput>("prove_goal").description(
+            "End the engagement with a final summary. Refused once, with a list, while the target \
+             offers input that nobody has tried and there is budget to try it.",
+        ),
     ]
 }

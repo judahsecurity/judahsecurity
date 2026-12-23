@@ -235,6 +235,8 @@ fn assemble(
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         signals: Default::default(),
+        surface: Default::default(),
+        gate_shown: Default::default(),
         get_cache: Mutex::new(Default::default()),
         net: Net::new(
             scope.clone(),

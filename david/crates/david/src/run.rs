@@ -140,6 +140,10 @@ pub struct Run {
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     /// What the recorded traffic shows, read from the ledger as it grows.
     pub signals: Mutex<crate::signals::Signals>,
+    /// What the target offers and which of it was tried.
+    pub surface: Mutex<crate::surface::Surface>,
+    /// The planner was told what is untested when it tried to conclude.
+    pub gate_shown: std::sync::atomic::AtomicBool,
     pub net: Net,
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
@@ -227,6 +231,23 @@ impl Run {
             writes: self.approver.policy(),
             nonce: &self.sandbox_nonce,
         }
+    }
+
+    /// What the recorded traffic names and nobody has tried, hosts first.
+    pub fn untested(&self) -> crate::surface::Open {
+        let mut surface = self.surface.lock().expect("surface poisoned");
+        surface.refresh(&self.ledger, &self.scope);
+        let mut open = surface.open(self.approver.policy() != WritePolicy::Deny);
+        drop(surface);
+        let g = self.graph.lock().expect("graph poisoned");
+        let hosts: Vec<String> = g
+            .assets
+            .iter()
+            .filter(|(h, a)| a.requests == 0 && self.scope.allows(h))
+            .map(|(h, _)| format!("{h}: never contacted"))
+            .collect();
+        open.lines.splice(0..0, hosts);
+        open
     }
 
     pub fn has_browser(&self) -> bool {

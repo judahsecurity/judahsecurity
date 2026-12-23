@@ -399,6 +399,21 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         );
         md.push_str(&format!("{leads}\n"));
     }
+    let open = run.untested();
+    if !open.lines.is_empty() || open.need_writes > 0 {
+        md.push_str("## Surface not tested\n\n");
+        if let Some(why) = &graph.untested_reason {
+            md.push_str(&format!("The planner's reason: {why}\n\n"));
+        }
+        md.push_str(&open.list(200));
+        if open.need_writes > 0 {
+            md.push_str(&format!(
+                "- {} inputs need requests that change data, which this run could not send\n",
+                open.need_writes
+            ));
+        }
+        md.push('\n');
+    }
     md.push_str("## Intents\n\n");
     for n in graph.nodes.iter().filter(|n| n.status.is_some()) {
         md.push_str(&format!(

@@ -129,6 +129,12 @@ fn reply(body: Value) -> Reply {
     }
 }
 
+/// A second `prove_goal`, for a run that ends with something listed untested.
+fn conclude_untested(summary: &str) -> Reply {
+    let input = json!({ "summary": summary, "untested_reason": "not part of this test" });
+    reply(tool_use("end", "prove_goal", input))
+}
+
 /// Queues the scripts on the mock. The planner and workers run at the same
 /// time, so each request takes the next reply of its own role, whichever role
 /// asks first.
@@ -245,6 +251,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
         signals: Default::default(),
+        surface: Default::default(),
+        gate_shown: Default::default(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
@@ -553,6 +561,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
                 wait_for: Some(worker_started.clone()),
             },
             reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            conclude_untested("done"),
         ],
         vec![Reply {
             body: tool_use(
@@ -617,6 +626,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
                 signal: None,
                 wait_for: Some(worker_started.clone()),
             },
+            conclude_untested("enough"),
         ],
         vec![Reply {
             body: tool_use(
@@ -1856,6 +1866,7 @@ async fn service_run_streams_events_to_the_backend() {
                 "prove_goal",
                 json!({ "summary": "One confirmed SQL injection." }),
             )),
+            conclude_untested("One confirmed SQL injection."),
         ],
         vec![
             reply(tool_use(
@@ -2132,6 +2143,7 @@ async fn service_steer_reaches_the_planner() {
                 signal: Some(release.clone()),
                 wait_for: None,
             },
+            conclude_untested("steered and done"),
         ],
         vec![Reply {
             body: tool_use(

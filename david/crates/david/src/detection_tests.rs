@@ -222,3 +222,87 @@ async fn leads_reach_the_worker_and_then_the_planner() {
     let shown: Vec<bool> = planner.iter().map(listed).collect();
     assert_eq!(shown, [false, false, true, true, false]);
 }
+
+#[tokio::test]
+async fn a_run_does_not_end_over_input_nobody_tried() {
+    let (target, seen) = serve(|path| match path {
+        "/" => (
+            200,
+            "text/html",
+            "<a href='/item?id=1'>i</a><a href='/news'>n</a>".into(),
+        ),
+        _ => (200, "text/html", format!("page {path}")),
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let get = |id: &str, path: &str| {
+        let url = format!("{target}{path}");
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": url }),
+        ))
+    };
+    let dispatch = |id: &str, title: &str| {
+        let input =
+            json!({ "from_node": 0, "title": title, "rationale": "r", "host": "127.0.0.1" });
+        reply(tool_use(id, "dispatch_intent", input))
+    };
+    let prove = |id: &str| {
+        reply(tool_use(
+            id,
+            "prove_goal",
+            json!({ "summary": "all tested" }),
+        ))
+    };
+    script(
+        &mock,
+        vec![
+            dispatch("p1", "Map the shop"),
+            reply(end_turn("p2", "ok")),
+            prove("p3"),
+            dispatch("p4", "Vary the id of an item"),
+            reply(end_turn("p5", "ok")),
+            // One page is left: the list was shown, but no reason is given.
+            prove("p6"),
+            reply(tool_use(
+                "p7",
+                "prove_goal",
+                json!({ "summary": "all tested", "untested_reason": "news is static" }),
+            )),
+        ],
+        vec![
+            get("w1", "/"),
+            finish_worker("w2"),
+            get("w3", "/item?id=1"),
+            get("w4", "/item?id=2"),
+            finish_worker("w5"),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    let planner = requests_of(&mock, "You are the planner");
+    let refusal = |r: &Value| {
+        r["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+    };
+    let first = refusal(&planner[3]);
+    assert!(first.contains("not concluded: 2 place(s)"), "{first}");
+    assert!(first.contains("never tried with two values: id"), "{first}");
+    let second = refusal(&planner[6]);
+    assert!(second.contains("not concluded: 1 place(s)"), "{second}");
+    assert!(second.contains("/news (named in r1): never requested"));
+    let report = std::fs::read_to_string(run.cfg.out_dir.join("report.md")).unwrap();
+    assert!(
+        report.contains("The planner's reason: news is static"),
+        "{report}"
+    );
+}

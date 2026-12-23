@@ -33,6 +33,7 @@ mod server;
 mod setup;
 mod signals;
 mod specialists;
+mod surface;
 mod tools;
 mod worker;
 
