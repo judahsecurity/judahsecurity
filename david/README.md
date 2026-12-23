@@ -577,6 +577,17 @@ Or, for one provider, `DAVID_PROVIDER=openai|deepseek|ollama` with
   provider serves.
 - Tool calling quality varies a lot between models; small local models may
   not follow David's tools well.
+- Some OpenAI models refuse `reasoning_effort` together with tools in Chat
+  Completions (reasoning across tool turns needs OpenAI's Responses API,
+  which is not translated). David then warns once and sends that profile's
+  requests without it, so those models run without reasoning.
+- OpenAI may reject security-testing prompts on some models ("flagged for
+  possible cybersecurity risk") unless the organization has OpenAI's access
+  for authorized security work.
+- Tested live (December 2026) against a local test target: DeepSeek
+  (`deepseek-flash`) ran a whole engagement and confirmed a reflected XSS;
+  OpenAI `gpt-5.4-mini` ran (without reasoning, as above) but found nothing;
+  `gpt-5.5` was refused by OpenAI's filter. Ollama has not been run live.
 
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:

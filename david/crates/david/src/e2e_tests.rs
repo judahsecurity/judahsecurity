@@ -5107,3 +5107,69 @@ async fn imported_traffic_seeds_the_first_round() {
     );
     assert!(!first.contains("elsewhere.example"));
 }
+
+/// OpenAI refuses reasoning_effort with tools on some models (their message,
+/// verbatim). The request is sent again without it, and the profile keeps
+/// sending without it.
+#[tokio::test]
+async fn a_refused_reasoning_effort_is_dropped_for_the_profile() {
+    let refusal = (
+        400,
+        json!({ "error": { "type": "invalid_request_error", "message":
+            "On this model, function tools conflict with the requested 'reasoning_effort' in Chat \
+             Completions. To disable reasoning in Chat, set 'reasoning_effort' to 'none'. For \
+             reasoning across tool turns, check whether /v1/responses supports your model and settings." } }),
+    );
+    let (url, seen) = chat_server(
+        vec![
+            refusal,
+            chat_call(
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "look", "rationale": "", "host": "127.0.0.1" }),
+            ),
+            chat_text("waiting"),
+            chat_call("prove_goal", json!({ "summary": "done" })),
+        ],
+        vec![chat_call(
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        )],
+    )
+    .await;
+    let client = crate::openai::client(
+        crate::openai::ChatTransport::new(
+            crate::openai::Flavor::OpenAi,
+            Some(url),
+            Some("sk-test".into()),
+            true,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let run = make_run(Setup::new(client));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(
+        run.graph.lock().unwrap().goal_proved.as_deref(),
+        Some("done")
+    );
+
+    let bodies: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, b)| b.clone())
+        .collect();
+    assert_eq!(
+        bodies.len(),
+        5,
+        "one refused request, sent again, then three more"
+    );
+    assert!(bodies[0].get("reasoning_effort").is_some());
+    assert_eq!(
+        bodies[1]["messages"], bodies[0]["messages"],
+        "the same request again"
+    );
+    for b in &bodies[1..] {
+        assert!(b.get("reasoning_effort").is_none(), "{b}");
+    }
+}

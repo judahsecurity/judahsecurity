@@ -60,7 +60,16 @@ pub struct ChatTransport {
     api_key: Option<String>,
     /// Sends `reasoning_effort` (only reasoning models accept it).
     reasoning: bool,
+    /// Set once the provider refused `reasoning_effort` with tools (newer
+    /// OpenAI models allow reasoning with tools only in the Responses API):
+    /// from then on the profile sends requests without it.
+    reasoning_refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     http: reqwest::Client,
+}
+
+/// Whether an error says `reasoning_effort` cannot go with the request's tools.
+fn refuses_reasoning(status: u16, text: &str) -> bool {
+    status == 400 && text.contains("reasoning_effort") && text.contains("tools")
 }
 
 impl ChatTransport {
@@ -87,6 +96,7 @@ impl ChatTransport {
             base_url,
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             reasoning,
+            reasoning_refused: Default::default(),
             http: reqwest::Client::builder().build()?,
         })
     }
@@ -442,6 +452,41 @@ fn reply(status: u16, body: Value, retry_after: Option<String>) -> http::Respons
         .expect("valid response")
 }
 
+impl ChatTransport {
+    /// Posts one Chat Completions request: status, Retry-After, body.
+    async fn post(
+        &self,
+        chat: &Value,
+        options: &AttemptOptions,
+    ) -> Result<(u16, Option<String>, String), TransportError> {
+        let mut call = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url))
+            .json(chat);
+        if let Some(k) = &self.api_key {
+            call = call.bearer_auth(k);
+        }
+        call = call.timeout(options.timeout.unwrap_or(Duration::from_secs(600)));
+        let resp = call.send().await.map_err(|e| {
+            if e.is_timeout() {
+                TransportError::timeout(e)
+            } else if e.is_connect() {
+                TransportError::connect(e)
+            } else {
+                TransportError::other(e)
+            }
+        })?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let text = resp.text().await.map_err(TransportError::other)?;
+        Ok((status, retry_after, text))
+    }
+}
+
 impl HttpClient for ChatTransport {
     async fn send(
         &self,
@@ -470,35 +515,27 @@ impl HttpClient for ChatTransport {
         }
         clear_tool_uses(&mut req);
         let model = req["model"].as_str().unwrap_or("").to_string();
-        let chat = to_chat(&req, self.flavor, self.reasoning);
-        let mut call = self
-            .http
-            .post(format!("{}/chat/completions", self.base_url))
-            .json(&chat);
-        if let Some(k) = &self.api_key {
-            call = call.bearer_auth(k);
-        }
-        if let Some(t) = options.timeout {
-            call = call.timeout(t);
-        } else {
-            call = call.timeout(Duration::from_secs(600));
-        }
-        let resp = call.send().await.map_err(|e| {
-            if e.is_timeout() {
-                TransportError::timeout(e)
-            } else if e.is_connect() {
-                TransportError::connect(e)
-            } else {
-                TransportError::other(e)
+        use std::sync::atomic::Ordering;
+        let mut reasoning = self.reasoning && !self.reasoning_refused.load(Ordering::Relaxed);
+        let (status, retry_after, text) = loop {
+            let chat = to_chat(&req, self.flavor, reasoning);
+            let (status, retry_after, text) = self.post(&chat, &options).await?;
+            if reasoning
+                && chat.get("reasoning_effort").is_some()
+                && refuses_reasoning(status, &text)
+            {
+                if !self.reasoning_refused.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        model,
+                        "the provider refuses reasoning_effort with tools; this profile goes on \
+                         without reasoning"
+                    );
+                }
+                reasoning = false;
+                continue;
             }
-        })?;
-        let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let text = resp.text().await.map_err(TransportError::other)?;
+            break (status, retry_after, text);
+        };
         if !(200..300).contains(&status) {
             return Ok(reply(status, error_body(status, &text), retry_after));
         }
