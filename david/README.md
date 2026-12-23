@@ -423,6 +423,25 @@ one. A rate limit, overload, server error, timeout, connection failure or
 exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
 turn is retried on the next one.
 
+**Other providers.** When Claude does not answer at all, a run can go on with
+another model, in the middle of a conversation. The short way is
+`--fallback-models openai:MODEL,ollama:MODEL` (`DAVID_FALLBACK_MODELS`), with the
+key in `OPENAI_API_KEY` and Ollama at `OLLAMA_BASE_URL`. In the profiles file:
+
+```json
+{"name": "local", "provider": "ollama", "model": "qwen2.5:14b", "fallback": true}
+{"name": "gw", "provider": "openai_compatible", "base_url": "https://...", "model": "...", "api_key_env": "GW_KEY"}
+```
+
+`provider` is `anthropic` (default), `openai`, `ollama` or `openai_compatible`. A
+profile with `"fallback": true` answers only while all others are paused;
+without it the profile takes its share of the workers. `"reasoning": true`
+sends the effort level to models that accept `reasoning_effort`. Thinking,
+prompt caching and refusal fallbacks exist only with Claude. Token cost of
+other providers is counted, but has no dollar figure. Start Ollama with
+`OLLAMA_CONTEXT_LENGTH=65536` or more: its default context is too short for a
+worker and it cuts a long conversation without saying so.
+
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
 whether a borderline new intent repeats one already in flight, and whether a

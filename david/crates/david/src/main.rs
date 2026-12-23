@@ -18,6 +18,7 @@ mod identities;
 mod llm;
 mod login;
 mod net;
+mod openai;
 mod panels;
 mod planner;
 mod pricing;
@@ -102,6 +103,11 @@ struct ServeArgs {
     model: String,
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
+    /// Models to go on with when no other profile answers, in this order:
+    /// "openai:MODEL" (key in OPENAI_API_KEY) or "ollama:MODEL" (at
+    /// OLLAMA_BASE_URL), separated by commas.
+    #[arg(long, env = "DAVID_FALLBACK_MODELS", default_value = "")]
+    fallback_models: String,
     #[arg(long, env = "DAVID_DECISION_MODEL", default_value = DEFAULT_DECISION_MODEL)]
     decision_model: String,
     #[arg(long)]
@@ -191,6 +197,11 @@ struct ServiceArgs {
     /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
+    /// Models to go on with when no other profile answers, in this order:
+    /// "openai:MODEL" (key in OPENAI_API_KEY) or "ollama:MODEL" (at
+    /// OLLAMA_BASE_URL), separated by commas.
+    #[arg(long, env = "DAVID_FALLBACK_MODELS", default_value = "")]
+    fallback_models: String,
     #[command(flatten)]
     sandbox: SandboxArgs,
     #[command(flatten)]
@@ -330,10 +341,14 @@ async fn main() -> Result<()> {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
             let model = args.model.clone();
+            let fallbacks = args.fallback_models.clone();
             // Fail at start, not on the first run, if the model client cannot be built.
-            let factory: server::LlmFactory = Arc::new(move || match &llm_config {
-                Some(path) => Llm::from_config(model.clone(), std::path::Path::new(path)),
-                None => Llm::from_env(model.clone()),
+            let factory: server::LlmFactory = Arc::new(move || {
+                match &llm_config {
+                    Some(path) => Llm::from_config(model.clone(), std::path::Path::new(path)),
+                    None => Llm::from_env(model.clone()),
+                }?
+                .with_fallbacks(&fallbacks)
             });
             factory()?;
             let sandbox = args.sandbox.connect()?;
@@ -448,7 +463,8 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
     let llm = match non_empty(args.llm_config) {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
         None => Llm::from_env(args.model)?,
-    };
+    }
+    .with_fallbacks(&args.fallback_models)?;
     Ok(Services {
         llm,
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),

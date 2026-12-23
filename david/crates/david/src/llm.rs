@@ -14,6 +14,11 @@
 //! profile's breaker (1, then 5, then 30 minutes) and the same turn is retried
 //! on the next healthy profile. Other errors, such as an invalid request, are
 //! returned at once.
+//!
+//! **Other providers.** A profile can also be OpenAI, Ollama or a gateway
+//! with OpenAI's interface (`openai.rs` translates). One marked as a fallback
+//! takes no part in the rotation: it answers only while every other profile
+//! is paused.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +34,7 @@ use anyhow::{Context, Result, bail};
 use david_core::Budget;
 use serde::Deserialize;
 
+use crate::openai::OpenAi;
 use crate::pricing::CostLedger;
 
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
@@ -52,13 +58,28 @@ pub fn effort_from_str(s: &str) -> Option<BetaEffortLevel> {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    Anthropic,
+    Openai,
+    Ollama,
+    /// Any other server with OpenAI's chat completions, at `base_url`.
+    OpenaiCompatible,
+}
+
 /// One profile as written in the `--llm-config` file.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     pub name: String,
+    #[serde(default)]
+    pub provider: Provider,
     /// Environment variable holding the API key. Keys never go in the file.
-    pub api_key_env: String,
+    /// Only a server that asks for none may leave it out.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -66,6 +87,60 @@ pub struct ProfileConfig {
     /// Overrides the run's model for this profile.
     #[serde(default)]
     pub model: Option<String>,
+    /// Use this profile only while every other one is paused.
+    #[serde(default)]
+    pub fallback: bool,
+    /// The model takes OpenAI's `reasoning_effort`.
+    #[serde(default)]
+    pub reasoning: bool,
+}
+
+impl ProfileConfig {
+    fn build(self) -> Result<Profile> {
+        let key = match &self.api_key_env {
+            Some(env) => Some(
+                std::env::var(env)
+                    .ok()
+                    .filter(|k| !k.trim().is_empty())
+                    .with_context(|| format!("{env} is not set"))?,
+            ),
+            None => None,
+        };
+        let mut b = Client::builder().max_retries(1);
+        if self.provider == Provider::Anthropic {
+            b = b.api_key(key.context("api_key_env is missing")?);
+            if let Some(url) = &self.base_url {
+                b = b.base_url(url.clone());
+            }
+            if let Some(ws) = &self.workspace_id {
+                b = b.default_header("anthropic-workspace-id", ws.clone());
+            }
+        } else {
+            let model = self.model.as_deref().context("model is missing")?;
+            let set = |env| std::env::var(env).ok().filter(|u| !u.trim().is_empty());
+            let base = self.base_url.clone().or_else(|| match self.provider {
+                Provider::Openai => Some("https://api.openai.com/v1".into()),
+                Provider::Ollama => {
+                    set("OLLAMA_BASE_URL").or(Some("http://127.0.0.1:11434/v1".into()))
+                }
+                _ => None,
+            });
+            let base = base.context("base_url is missing")?;
+            let own = self.provider == Provider::Openai;
+            if own && key.is_none() {
+                bail!("api_key_env is missing");
+            }
+            let http = OpenAi::new(&base, key, model, own, self.reasoning);
+            // The SDK wants a key; the transport puts in the real one.
+            b = b.api_key("unused").http_client(http);
+        }
+        Ok(Profile {
+            name: self.name,
+            client: b.build().context("building the client")?,
+            model: self.model,
+            fallback: self.fallback,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -78,6 +153,7 @@ pub struct Profile {
     pub name: String,
     client: Client,
     model: Option<String>,
+    fallback: bool,
 }
 
 impl Profile {
@@ -86,6 +162,7 @@ impl Profile {
             name: name.into(),
             client,
             model,
+            fallback: false,
         }
     }
 }
@@ -157,23 +234,38 @@ impl Llm {
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let mut profiles = Vec::new();
         for p in cfg.profiles {
-            let key = std::env::var(&p.api_key_env)
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-                .with_context(|| format!("profile {}: {} is not set", p.name, p.api_key_env))?;
-            let mut b = Client::builder().api_key(key).max_retries(1);
-            if let Some(url) = &p.base_url {
-                b = b.base_url(url.clone());
-            }
-            if let Some(ws) = &p.workspace_id {
-                b = b.default_header("anthropic-workspace-id", ws.clone());
-            }
-            let client = b
-                .build()
-                .with_context(|| format!("profile {}: building the client", p.name))?;
-            profiles.push(Profile::new(p.name, client, p.model));
+            let name = p.name.clone();
+            profiles.push(p.build().with_context(|| format!("profile {name}"))?);
         }
         Self::new(model, profiles)
+    }
+
+    /// Adds fallback profiles, given as "openai:MODEL,ollama:MODEL".
+    pub fn with_fallbacks(self, list: &str) -> Result<Self> {
+        let mut profiles = self.profiles;
+        for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let (provider, key) = match item.split_once(':').map(|(p, _)| p) {
+                Some("openai") => (Provider::Openai, Some("OPENAI_API_KEY".to_string())),
+                Some("ollama") => (Provider::Ollama, None),
+                _ => bail!("fallback model {item:?}: expected openai:MODEL or ollama:MODEL"),
+            };
+            let model = item.split_once(':').map(|(_, m)| m.trim().to_string());
+            let cfg = ProfileConfig {
+                name: item.to_string(),
+                provider,
+                api_key_env: key,
+                base_url: None,
+                workspace_id: None,
+                model: model.filter(|m| !m.is_empty()),
+                fallback: true,
+                reasoning: false,
+            };
+            profiles.push(
+                cfg.build()
+                    .with_context(|| format!("fallback model {item}"))?,
+            );
+        }
+        Self::new(self.model, profiles)
     }
 
     pub fn model(&self) -> &str {
@@ -189,16 +281,18 @@ impl Llm {
         b[i].open_until.is_none_or(|t| t <= now)
     }
 
-    /// The first healthy profile at or after `start`, wrapping around; if all
-    /// are open, the one that reopens soonest.
+    /// The first healthy profile at or after `start`, wrapping around, with
+    /// fallbacks last; if all are open, the one that reopens soonest.
     fn pick(&self, start: usize) -> usize {
         let n = self.profiles.len();
         let now = Instant::now();
-        if let Some(i) = (0..n)
-            .map(|k| (start + k) % n)
-            .find(|&i| self.healthy(i, now))
-        {
-            return i;
+        for fallback in [false, true] {
+            if let Some(i) = (0..n)
+                .map(|k| (start + k) % n)
+                .find(|&i| self.profiles[i].fallback == fallback && self.healthy(i, now))
+            {
+                return i;
+            }
         }
         let b = self.breakers.lock().expect("breakers poisoned");
         (0..n)
@@ -357,5 +451,42 @@ impl Llm {
             .content
             .retain(|b| !matches!(b, BetaContentBlock::Text(t) if t.text.is_empty()));
         Ok((reply, tokens))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(cfg: serde_json::Value) -> Result<Profile> {
+        serde_json::from_value::<ProfileConfig>(cfg)?.build()
+    }
+
+    #[test]
+    fn a_fallback_is_used_only_when_the_others_are_paused() {
+        use serde_json::json;
+        let ollama = json!({ "name": "o", "provider": "ollama", "model": "m" });
+        let mut last = ollama.clone();
+        last["fallback"] = json!(true);
+        let all = vec![profile(last).unwrap(), profile(ollama).unwrap()];
+        let llm = Llm::new("claude-opus-5-5", all).unwrap();
+        for _ in 0..3 {
+            assert_eq!(llm.next_worker_affinity().0, Some(1));
+        }
+        llm.trip(1);
+        assert_eq!(llm.planner_affinity().0, Some(0));
+        llm.reset(1);
+        assert_eq!(
+            llm.planner_affinity().0,
+            Some(1),
+            "back when it answers again"
+        );
+
+        let bad = |v| profile(v).err().unwrap().to_string();
+        assert!(bad(json!({ "name": "x" })).contains("api_key_env"));
+        assert!(bad(json!({ "name": "x", "provider": "openai" })).contains("model"));
+        let v = json!({ "name": "x", "provider": "openai_compatible", "model": "m" });
+        assert!(bad(v).contains("base_url"));
+        assert!(llm.with_fallbacks("gpt-5").is_err());
     }
 }

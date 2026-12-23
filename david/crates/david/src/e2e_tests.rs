@@ -207,6 +207,8 @@ struct Setup {
     sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
+    /// Replaces all profiles.
+    llm: Option<Llm>,
     decider: bool,
     writes: WritePolicy,
     judah_url: Option<String>,
@@ -221,6 +223,7 @@ impl Setup {
             identities: Vec::new(),
             sandbox: None,
             more_clients: Vec::new(),
+            llm: None,
             decider: false,
             writes: WritePolicy::Deny,
             judah_url: None,
@@ -258,13 +261,13 @@ fn make_run(s: Setup) -> Arc<Run> {
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits(), None).unwrap(),
-        llm: {
+        llm: s.llm.unwrap_or_else(|| {
             let mut profiles = vec![Profile::new("a", s.client, None)];
             for (k, c) in s.more_clients.into_iter().enumerate() {
                 profiles.push(Profile::new(format!("p{}", k + 2), c, None));
             }
             Llm::new("claude-opus-5-5", profiles).unwrap()
-        },
+        }),
         decider: s
             .decider
             .then(|| crate::decide::Decider::new("claude-haiku-5-5")),
@@ -381,6 +384,7 @@ async fn planner_worker_evidence_and_report() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: Some(judah_url),
@@ -515,6 +519,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -584,6 +589,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -648,6 +654,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         identities: Vec::new(),
         sandbox: None,
         more_clients: Vec::new(),
+        llm: None,
         decider: false,
         writes: WritePolicy::Deny,
         judah_url: None,
@@ -1452,6 +1459,108 @@ async fn overloaded_profile_fails_over() {
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("Paused at the end: a."), "{report}");
     let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// Claude is overloaded in the middle of a run; a server with OpenAI's
+/// interface takes over the same conversation.
+#[tokio::test]
+async fn another_provider_goes_on_with_the_run() {
+    use axum::{Json, extract::State, routing::post};
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+    let seen: Seen = Default::default();
+    let app = axum::Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(async |State(s): State<Seen>, h: axum::http::HeaderMap, Json(v): Json<Value>| {
+                let key = h.get("authorization").map(|v| v.to_str().unwrap().to_string());
+                let planner = v["messages"][0]["content"].as_str().unwrap();
+                let planner = planner.contains("You are the planner");
+                // Only the planner's first turn here ends without a tool.
+                let system = v["messages"][0].clone();
+                let mut all = s.lock().unwrap();
+                let first = !all.iter().any(|(_, o)| o["messages"][0] == system);
+                all.push((key.unwrap_or_default(), v));
+                let call = |name: &str, args: Value| {
+                    json!({ "id": "c", "model": "local", "choices": [{ "finish_reason": "tool_calls",
+                        "message": { "content": "", "tool_calls": [{ "id": "call_1", "type": "function",
+                            "function": { "name": name, "arguments": args.to_string() } }] } }],
+                        "usage": { "prompt_tokens": 10, "completion_tokens": 5 } })
+                };
+                let done = json!({ "summary": "ok", "status": "done", "untested_reason": "test" });
+                Json(match (planner, first) {
+                    (false, _) => call("finish_intent", done),
+                    (true, true) => {
+                        json!({ "id": "c", "choices": [{ "finish_reason": "stop",
+                                "message": { "content": "waiting" } }] })
+                    }
+                    (true, _) => call("prove_goal", done),
+                })
+            }),
+        )
+        .with_state(seen.clone());
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let claude = MockHttpClient::new();
+    claude.push_json(
+        200,
+        tool_use(
+            "p1",
+            "dispatch_intent",
+            json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
+        ),
+    );
+    // The worker or the planner's next turn comes first.
+    for _ in 0..3 {
+        claude.push_json(
+            529,
+            json!({ "type": "error", "error": { "type": "overloaded_error", "message": "busy" } }),
+        );
+    }
+    let local = crate::openai::OpenAi::new(&base, Some("k".into()), "local", false, false);
+    let local = Client::builder()
+        .api_key("unused")
+        .http_client(local)
+        .build()
+        .unwrap();
+    let mut setup = Setup::new(claude.client());
+    setup.llm = Some(
+        Llm::new(
+            "claude-opus-5-5",
+            vec![
+                Profile::new("claude", no_retry_client(&claude), None),
+                Profile::new("local", local, Some("local".into())),
+            ],
+        )
+        .unwrap(),
+    );
+    let run = make_run(setup);
+    let done = crate::engine::execute(run.clone());
+    tokio::time::timeout(Duration::from_secs(20), done)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    let planner = |v: &Value| {
+        v["messages"][0]["content"]
+            .to_string()
+            .contains("You are the planner")
+    };
+    let (key, first) = seen.iter().find(|(_, v)| planner(v)).unwrap();
+    assert_eq!(key, "Bearer k");
+    assert_eq!(first["model"], "local");
+    let m = first["messages"].as_array().unwrap();
+    let call = m.iter().find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(call["tool_calls"][0]["function"]["name"], "dispatch_intent");
+    assert_eq!(m.last().unwrap()["role"], "tool", "{m:?}");
+    assert!(first["tools"].as_array().unwrap().len() > 3);
+    assert_eq!(
+        run.llm.costs.lock().unwrap().by_model["local"].input,
+        10 * 3
+    );
+    assert_eq!(run.llm.costs.lock().unwrap().total_usd(), None);
 }
 
 /// Two healthy profiles: successive workers go to different profiles.
