@@ -40,6 +40,13 @@ goes there.
 and their outcomes, older facts in full.
 - analyze_traffic finds leads in what was already recorded, at no cost to the target. Look at it \
 before dispatching follow-ups.
+- record_chain composes two or more capabilities you have already proved (facts and findings in \
+the graph) into one multi-step attack whose combined impact is higher than any single step: a \
+reflected id that unlocks another account's object, an SSRF that reaches an internal service that \
+leaks a credential. Build the chain as soon as one finding's output unlocks another, extend it by \
+calling record_chain again with the same title, and dispatch an intent to demonstrate the whole \
+chain end to end. Set demonstrated_by to the finding that showed it; until then the chain is \
+reported as a lead.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \

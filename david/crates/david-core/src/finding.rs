@@ -26,6 +26,18 @@ impl Severity {
             Severity::Critical => "critical",
         }
     }
+
+    /// Parses a severity word, or `None` if it is not one.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "info" | "informational" => Severity::Info,
+            "low" => Severity::Low,
+            "medium" | "moderate" => Severity::Medium,
+            "high" => Severity::High,
+            "critical" => Severity::Critical,
+            _ => return None,
+        })
+    }
 }
 
 /// Mirrors Judah's `ConfidenceLevel`.

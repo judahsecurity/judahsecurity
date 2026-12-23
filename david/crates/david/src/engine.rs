@@ -331,6 +331,38 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.reproduction,
         ));
     }
+    md.push_str("## Attack chains\n\n");
+    if graph.chains.is_empty() {
+        md.push_str("None.\n\n");
+    } else {
+        for c in &graph.chains {
+            let dem = match c.demonstrated_by {
+                Some(d) => format!("demonstrated end to end by n{d}"),
+                None => "not demonstrated end to end".to_string(),
+            };
+            md.push_str(&format!(
+                "### [{}] {} ({dem})\n\n{}\n\n",
+                sev_label(c.severity),
+                c.title,
+                c.impact
+            ));
+            for (k, s) in c.steps.iter().enumerate() {
+                let title = graph
+                    .node(s.node)
+                    .map(|n| n.title.clone())
+                    .unwrap_or_else(|| "missing".into());
+                md.push_str(&format!(
+                    "{}. {} — n{} ({title}) → yields {}\n",
+                    k + 1,
+                    s.does,
+                    s.node,
+                    s.yields
+                ));
+            }
+            md.push('\n');
+        }
+    }
+
     md.push_str("## Model usage\n\n");
     {
         let costs = run.llm.costs.lock().expect("costs poisoned");

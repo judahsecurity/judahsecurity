@@ -56,7 +56,7 @@ Status: **done**, **partial**, or **missing**.
 | Raw HTTP: exact bytes, request smuggling probes, WAF differentials | Bugs an HTTP library hides | **done**: `raw_http` (`wire.rs`, `wirelab.rs`). Stricter than ARTEX: a Host outside the scope is refused |
 | Out-of-band callbacks | Missed blind bugs | partial: `oob.rs`, HTTP only; confirmed by a fresh token; DNS callbacks missing |
 | Browser | Missed client-side bugs | partial: `browser` in the sandbox with state kept between calls; no live takeover by a person |
-| Attack chains from proven capabilities | Missed multi-step attacks | missing |
+| Attack chains from proven capabilities | Missed multi-step attacks | **partial**: the planner composes facts and findings into ordered chains with `record_chain` (`graph.rs`, `planner.rs`), each step citing a proven capability and what it hands to the next; chains show in the overview and `report.md` and go to Judah as `attack-chain` findings, confirmed only when a worker demonstrated the whole chain end to end with a verified finding, else reported as a lead. Missing: automatic discovery of which capabilities link, and verified pivots between steps |
 | Skills, MCP servers, source review, Ghidra, Android | Wider targets | missing |
 | Approval rules and target gate | Operator time | partial: `--writes ask` asks each time |
 

@@ -488,6 +488,36 @@ pub struct ProveGoalInput {
     pub summary: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChainStepInput {
+    /// The number of a fact or finding node already in the graph that shows
+    /// this step is possible.
+    pub node: usize,
+    /// What the attacker does at this step.
+    pub does: String,
+    /// What this step hands to the next: a token, an id, reachability, access.
+    pub yields: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordChainInput {
+    /// Short name for the chain, such as "Account takeover via SSRF to metadata".
+    /// Reusing a title updates that chain in place.
+    pub title: String,
+    /// The combined impact when every step is used together.
+    pub impact: String,
+    /// Overall severity: info, low, medium, high or critical.
+    pub severity: String,
+    /// The ordered steps, 2 or more. Each cites a fact or finding node, in the
+    /// order the attacker would use them.
+    pub steps: Vec<ChainStepInput>,
+    /// Once a worker has demonstrated the whole chain end to end, the number of
+    /// the finding node that did. The chain is confirmed only when that finding
+    /// is itself confirmed.
+    #[serde(default)]
+    pub demonstrated_by: Option<usize>,
+}
+
 pub fn planner_tools() -> Vec<BetaTool> {
     vec![
         BetaTool::for_type::<DispatchIntentInput>("dispatch_intent").description(
@@ -502,6 +532,13 @@ pub fn planner_tools() -> Vec<BetaTool> {
         analyze_traffic(),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
+        BetaTool::for_type::<RecordChainInput>("record_chain").description(
+            "Compose two or more capabilities you have already proved (facts and findings in the \
+             graph) into a multi-step attack chain and record its combined impact, which is \
+             usually higher than any single step. Call it again with the same title to extend or \
+             update the chain, and set demonstrated_by once a worker has shown the whole chain \
+             end to end. Each step must cite a fact or finding node.",
+        ),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")
             .description("End the engagement with a final summary."),
     ]

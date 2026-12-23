@@ -16,7 +16,7 @@ use anthropic::transport::mock::MockHttpClient;
 use anthropic::transport::{AttemptOptions, Body, TransportError, http};
 use david_core::{
     Boundary, Budget, BudgetLimits, ExplorationGraph, IntentStatus, MutationLeases, Scope,
-    TrafficLedger, Verification,
+    Severity, TrafficLedger, Verification,
 };
 use david_judah::{JudahClient, JudahConfig};
 use serde_json::{Value, json};
@@ -466,6 +466,119 @@ async fn planner_worker_evidence_and_report() {
     assert!(report.contains("[HIGH] SQL injection in /item id parameter"));
     assert!(out_dir.join("traffic.jsonl").exists());
     let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// The planner composes a confirmed finding and a fact into an attack chain,
+/// which becomes an `attack-chain` finding, reported as a lead because nothing
+/// demonstrated it end to end.
+#[tokio::test]
+async fn planner_composes_an_attack_chain() {
+    let (target_url, _seen) = serve(|path| {
+        if path.contains("%27") {
+            (
+                500,
+                "text/html",
+                "<h1>Error</h1> You have an error in your SQL syntax near ''".to_string(),
+            )
+        } else {
+            (200, "text/html", "<a href=\"/item?id=1\">item</a>".into())
+        }
+    })
+    .await;
+
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            // Round 1: dispatch the intent that finds the capabilities.
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({
+                    "from_node": 0,
+                    "title": "Test the id parameter of /item for SQL injection",
+                    "rationale": "The index links to /item?id=1",
+                    "host": "127.0.0.1"
+                }),
+            )),
+            reply(end_turn("p2", "Dispatched.")),
+            // Round 2: compose the chain from the fact (n2) and finding (n3).
+            reply(tool_use(
+                "p3",
+                "record_chain",
+                json!({
+                    "title": "Bulk order theft via SQL injection",
+                    "impact": "Read every customer's orders from the exposed id parameter",
+                    "severity": "high",
+                    "steps": [
+                        { "node": 2, "does": "Enumerate order listing", "yields": "order ids" },
+                        { "node": 3, "does": "Inject SQL in id", "yields": "arbitrary rows" }
+                    ]
+                }),
+            )),
+            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=%27") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target_url}/item?id=1") }),
+            )),
+            reply(tool_use(
+                "w3",
+                "record_fact",
+                json!({
+                    "title": "Order listing at /item exposes ids",
+                    "detail": "ids visible in links",
+                    "host": "127.0.0.1"
+                }),
+            )),
+            reply(tool_use(
+                "w4",
+                "record_finding",
+                json!({
+                    "title": "SQL injection in id", "severity": "high", "vuln_type": "sqli",
+                    "host": "127.0.0.1", "description": "d", "reproduction": "r",
+                    "request_ids": ["r1"], "quotes": ["error in your SQL syntax"],
+                    "control_request_id": "r2"
+                }),
+            )),
+            reply(tool_use(
+                "w5",
+                "finish_intent",
+                json!({ "summary": "found sqli", "status": "done" }),
+            )),
+        ],
+    );
+
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let chains = run.graph.lock().unwrap().chains.clone();
+    assert_eq!(chains.len(), 1, "one chain recorded");
+    assert_eq!(chains[0].steps.len(), 2);
+    assert!(chains[0].finding_node.is_some());
+
+    let findings = run.findings.lock().unwrap().clone();
+    let chain_f = findings
+        .iter()
+        .find(|f| f.vuln_type == "attack-chain")
+        .expect("an attack-chain finding was synthesized");
+    assert_eq!(chain_f.severity, Severity::High);
+    // Its evidence is the union of the cited capabilities' request ids.
+    assert!(chain_f.request_ids.contains(&"r1".to_string()));
+    match &chain_f.verification {
+        Verification::Unverified(why) => {
+            assert!(why.contains("not demonstrated end to end"), "{why}")
+        }
+        v => panic!("a chain nobody demonstrated must be a lead, got {v:?}"),
+    }
 }
 
 #[tokio::test]

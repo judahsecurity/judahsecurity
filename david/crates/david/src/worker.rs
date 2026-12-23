@@ -75,17 +75,6 @@ pub fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     &s[a..b]
 }
 
-fn parse_severity(s: &str) -> Option<Severity> {
-    Some(match s.trim().to_ascii_lowercase().as_str() {
-        "info" | "informational" => Severity::Info,
-        "low" => Severity::Low,
-        "medium" | "moderate" => Severity::Medium,
-        "high" => Severity::High,
-        "critical" => Severity::Critical,
-        _ => return None,
-    })
-}
-
 /// What `intent` recorded from the given points on: its requests, facts,
 /// findings and dead ends, one per line.
 fn recorded_since(
@@ -1334,7 +1323,7 @@ async fn record_finding(
     intent: NodeId,
     i: RecordFindingInput,
 ) -> (String, bool, Step) {
-    let Some(severity) = parse_severity(&i.severity) else {
+    let Some(severity) = Severity::parse(&i.severity) else {
         return (
             format!(
                 "unknown severity {:?}; use info, low, medium, high or critical",

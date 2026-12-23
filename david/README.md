@@ -39,7 +39,8 @@ API that Aegis Vanguard uses.
   in one round. Completions during a round schedule one follow-up round. Each
   round reads a fresh overview of the graph: every intent with its outcome, the
   facts, the findings, and which assets are still untested. It can dispatch
-  intents, keep plan notes across rounds, or end the engagement with
+  intents, keep plan notes across rounds, compose proven capabilities into
+  multi-step attack chains with `record_chain`, or end the engagement with
   `prove_goal`. Each round is a new, short conversation, so its context does not
   grow over a long run.
 - **Scheduling.** A free worker slot claims the next queued intent at once,
@@ -91,6 +92,23 @@ Some real vulnerabilities cannot be confirmed either way: a race, a one-time
 coupon, a missing header, a script that ran in the browser, a blind bug that
 shows only in timing. They are reported as unverified with the reason, so a
 person can judge them.
+
+### Attack chains
+
+A single finding is often a step, not the whole story: a reflected id that
+unlocks another account's object, an SSRF that reaches an internal service that
+leaks a credential. The planner joins such capabilities with `record_chain`,
+which takes an ordered list of steps, each citing a fact or finding already in
+the graph and naming what it hands to the next step, plus the chain's combined
+impact and severity. Chains are held in the exploration graph (so they survive
+a resume), shown in the planner's overview and in `report.md`, and reported to
+Judah as `attack-chain` findings. Each step must cite a capability the
+engagement already recorded; a chain of fewer than two steps is refused.
+
+A chain is reported as a lead until a worker demonstrates the whole sequence end
+to end and the planner sets `demonstrated_by` to that finding. The chain is
+confirmed only when that demonstrating finding is itself confirmed, so composing
+confirmed parts never passes for a proven end-to-end attack on its own.
 
 ## Safety controls
 

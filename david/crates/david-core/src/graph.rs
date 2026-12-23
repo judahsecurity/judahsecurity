@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::dedup::{DeadEnds, Target};
+use crate::finding::Severity;
 
 pub type NodeId = usize;
 
@@ -78,6 +79,47 @@ pub struct AssetCoverage {
     pub requests: u32,
 }
 
+/// One step of an attack chain: a capability the engagement already proved,
+/// and what using it hands to the next step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainStep {
+    /// The fact or finding node that shows this step is possible.
+    pub node: NodeId,
+    /// What the attacker does at this step.
+    pub does: String,
+    /// What this step hands to the next: a token, an id, reachability, access.
+    pub yields: String,
+}
+
+/// A multi-step attack that composes proven capabilities into higher impact
+/// than any single step. The planner builds it from facts and findings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Chain {
+    pub id: usize,
+    pub title: String,
+    /// The combined impact if every step is used together.
+    pub impact: String,
+    pub severity: Severity,
+    pub steps: Vec<ChainStep>,
+    /// A finding node that demonstrated the whole chain end to end, if any.
+    #[serde(default)]
+    pub demonstrated_by: Option<NodeId>,
+    /// The synthesized finding node that carries the chain to Judah.
+    #[serde(default)]
+    pub finding_node: Option<NodeId>,
+    pub at: DateTime<Utc>,
+}
+
+/// What `record_chain` asks for; the graph validates it before storing.
+#[derive(Debug, Clone)]
+pub struct ChainSpec {
+    pub title: String,
+    pub impact: String,
+    pub severity: Severity,
+    pub steps: Vec<ChainStep>,
+    pub demonstrated_by: Option<NodeId>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExplorationGraph {
     pub nodes: Vec<Node>,
@@ -90,6 +132,9 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// Multi-step attacks the planner composed from proven capabilities.
+    #[serde(default)]
+    pub chains: Vec<Chain>,
 }
 
 impl ExplorationGraph {
@@ -101,6 +146,7 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            chains: Vec::new(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -232,6 +278,94 @@ impl ExplorationGraph {
         let id = self.push(NodeKind::Finding, title, "", asset, None);
         self.link(intent, id, EdgeKind::Proves);
         id
+    }
+
+    /// Fewest steps that make a chain, rather than a single capability.
+    pub const MIN_CHAIN_STEPS: usize = 2;
+
+    /// Records or updates an attack chain. A chain with the same title (case
+    /// insensitive) is updated in place and keeps its id and backing finding.
+    /// Returns the chain id and whether it was newly created, or says why the
+    /// steps are not a valid chain.
+    pub fn upsert_chain(&mut self, spec: ChainSpec) -> Result<(usize, bool), String> {
+        let title = spec.title.trim();
+        if title.is_empty() {
+            return Err("a chain needs a title".into());
+        }
+        if spec.steps.len() < Self::MIN_CHAIN_STEPS {
+            return Err(format!(
+                "a chain needs at least {} steps, each citing a fact or finding you have already \
+                 proved; a single capability is not a chain",
+                Self::MIN_CHAIN_STEPS
+            ));
+        }
+        for s in &spec.steps {
+            match self.nodes.get(s.node) {
+                Some(n) if matches!(n.kind, NodeKind::Fact | NodeKind::Finding) => {}
+                Some(n) => {
+                    return Err(format!(
+                        "step n{} is a {}, not a fact or finding; a chain step must cite a \
+                         capability the engagement proved",
+                        s.node,
+                        format!("{:?}", n.kind).to_lowercase()
+                    ));
+                }
+                None => return Err(format!("step n{} does not exist", s.node)),
+            }
+        }
+        if let Some(d) = spec.demonstrated_by {
+            match self.nodes.get(d) {
+                Some(n) if n.kind == NodeKind::Finding => {}
+                _ => {
+                    return Err(format!(
+                        "demonstrated_by must be the finding node that showed the whole chain; \
+                         n{d} is not a finding"
+                    ));
+                }
+            }
+        }
+        if let Some(c) = self
+            .chains
+            .iter_mut()
+            .find(|c| c.title.eq_ignore_ascii_case(title))
+        {
+            c.impact = spec.impact.trim().to_string();
+            c.severity = spec.severity;
+            c.steps = spec.steps;
+            if spec.demonstrated_by.is_some() {
+                c.demonstrated_by = spec.demonstrated_by;
+            }
+            c.at = Utc::now();
+            return Ok((c.id, false));
+        }
+        let id = self.chains.len();
+        self.chains.push(Chain {
+            id,
+            title: title.to_string(),
+            impact: spec.impact.trim().to_string(),
+            severity: spec.severity,
+            steps: spec.steps,
+            demonstrated_by: spec.demonstrated_by,
+            finding_node: None,
+            at: Utc::now(),
+        });
+        Ok((id, true))
+    }
+
+    pub fn chain(&self, id: usize) -> Option<&Chain> {
+        self.chains.get(id)
+    }
+
+    /// Adds the finding node that carries a chain to Judah. It has no lineage
+    /// edge: the chain itself records which capabilities it composes.
+    pub fn add_chain_finding(&mut self, title: &str, asset: Option<String>) -> NodeId {
+        self.push(NodeKind::Finding, title, "attack chain", asset, None)
+    }
+
+    pub fn set_chain_finding_node(&mut self, chain: usize, node: NodeId) {
+        if let Some(c) = self.chains.get_mut(chain) {
+            c.finding_node = Some(node);
+        }
     }
 
     pub fn set_status(&mut self, intent: NodeId, status: IntentStatus) {
@@ -416,10 +550,48 @@ impl ExplorationGraph {
             .nodes
             .iter()
             .filter(|n| n.kind == NodeKind::Finding)
+            .filter(|n| !self.chains.iter().any(|c| c.finding_node == Some(n.id)))
             .collect();
         let _ = writeln!(s, "\nFINDINGS ({}):", findings.len());
         for n in &findings {
             let _ = writeln!(s, "- [n{}]{} {}", n.id, at(n), clip(&n.title, 160));
+        }
+
+        // Attack chains: always shown in full, like findings. They are the
+        // higher-impact composites the planner is building and pursuing.
+        if !self.chains.is_empty() {
+            let _ = writeln!(s, "\nATTACK CHAINS ({}):", self.chains.len());
+            for c in &self.chains {
+                let dem = match c.demonstrated_by {
+                    Some(d) => format!(" — demonstrated end to end by n{d}"),
+                    None => " — not yet demonstrated end to end".to_string(),
+                };
+                let _ = writeln!(
+                    s,
+                    "- [c{}] ({}) {}{dem}",
+                    c.id,
+                    c.severity.as_str(),
+                    clip(&c.title, 160)
+                );
+                if !c.impact.is_empty() {
+                    let _ = writeln!(s, "    impact: {}", clip(&c.impact, 300));
+                }
+                for (k, st) in c.steps.iter().enumerate() {
+                    let kind = self
+                        .nodes
+                        .get(st.node)
+                        .map(|n| format!("{:?}", n.kind).to_lowercase())
+                        .unwrap_or_else(|| "missing".into());
+                    let _ = writeln!(
+                        s,
+                        "    {}. n{} ({kind}): {} → yields {}",
+                        k + 1,
+                        st.node,
+                        clip(&st.does, 120),
+                        clip(&st.yields, 120)
+                    );
+                }
+            }
         }
 
         let dead: Vec<_> = self.dead_ends.live().collect();
@@ -683,6 +855,92 @@ mod tests {
         let o = g.overview();
         assert!(o.contains("a.example.com: UNTESTED"));
         assert!(o.contains("b.example.com: 1 requests by n0"));
+    }
+
+    fn step(node: NodeId) -> ChainStep {
+        ChainStep {
+            node,
+            does: "do".into(),
+            yields: "a token".into(),
+        }
+    }
+
+    fn spec(title: &str, steps: Vec<ChainStep>) -> ChainSpec {
+        ChainSpec {
+            title: title.into(),
+            impact: "full read access".into(),
+            severity: Severity::High,
+            steps,
+            demonstrated_by: None,
+        }
+    }
+
+    #[test]
+    fn a_chain_must_cite_proven_capabilities() {
+        let mut g = ExplorationGraph::new("goal");
+        let i = g
+            .add_intent(ExplorationGraph::GOAL, "map it", "", None)
+            .unwrap();
+        let fact = g.add_fact(i, "metadata endpoint reachable", "", None);
+        let finding = g.add_finding(i, "SSRF in webhook", None);
+
+        // One step is not a chain.
+        assert!(g.upsert_chain(spec("t", vec![step(finding)])).is_err());
+        // A step must cite a node that exists.
+        assert!(
+            g.upsert_chain(spec("t", vec![step(finding), step(9999)]))
+                .is_err()
+        );
+        // A step cannot cite an intent; only facts and findings are capabilities.
+        assert!(
+            g.upsert_chain(spec("t", vec![step(finding), step(i)]))
+                .is_err()
+        );
+        // demonstrated_by must be a finding, not a fact.
+        let mut bad = spec("t", vec![step(finding), step(fact)]);
+        bad.demonstrated_by = Some(fact);
+        assert!(g.upsert_chain(bad).is_err());
+
+        // A fact plus a finding make a valid chain.
+        let (id, created) = g
+            .upsert_chain(spec("Account takeover", vec![step(finding), step(fact)]))
+            .unwrap();
+        assert!(created);
+        assert_eq!(g.chains.len(), 1);
+
+        // The same title updates in place and keeps the id.
+        let mut again = spec("account takeover", vec![step(fact), step(finding)]);
+        again.demonstrated_by = Some(finding);
+        let (id2, created2) = g.upsert_chain(again).unwrap();
+        assert_eq!(id, id2);
+        assert!(!created2);
+        assert_eq!(g.chains.len(), 1);
+        assert_eq!(g.chain(id).unwrap().demonstrated_by, Some(finding));
+    }
+
+    #[test]
+    fn overview_shows_chains_and_hides_their_backing_finding() {
+        let mut g = ExplorationGraph::new("goal");
+        let i = g
+            .add_intent(ExplorationGraph::GOAL, "map", "", None)
+            .unwrap();
+        let f1 = g.add_finding(i, "SSRF in webhook", None);
+        let f2 = g.add_finding(i, "cloud credentials in metadata", None);
+        let (id, _) = g
+            .upsert_chain(spec("Account takeover", vec![step(f1), step(f2)]))
+            .unwrap();
+        let backing = g.add_chain_finding("Account takeover", None);
+        g.set_chain_finding_node(id, backing);
+
+        let o = g.overview();
+        assert!(o.contains("ATTACK CHAINS (1)"));
+        assert!(o.contains("[c0] (high) Account takeover"));
+        assert!(o.contains("not yet demonstrated end to end"));
+        // The component findings are still listed under FINDINGS...
+        assert!(o.contains(&format!("[n{f1}]")));
+        // ...but the synthesized chain finding is not double-listed there.
+        let findings_section = o.split("ATTACK CHAINS").next().unwrap();
+        assert!(!findings_section.contains(&format!("[n{backing}]")));
     }
 
     fn big_graph() -> ExplorationGraph {

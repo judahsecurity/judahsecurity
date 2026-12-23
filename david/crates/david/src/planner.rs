@@ -7,7 +7,11 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam,
 };
 use anyhow::{Result, bail};
-use david_core::{DeadEnds, IntentStatus, NodeKind, Target};
+use chrono::Utc;
+use david_core::{
+    ChainSpec, ChainStep, DeadEnds, Finding, IntentStatus, NodeId, NodeKind, Severity, Target,
+    Verification,
+};
 
 use crate::run::Run;
 use crate::tools::*;
@@ -129,6 +133,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                                 run.graph.lock().expect("graph poisoned").plan = i.notes;
                                 ("plan notes saved".into(), true)
                             }
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "record_chain" => match call.parse_input::<RecordChainInput>() {
+                            Ok(i) => match record_chain(run, i).await {
+                                Ok(msg) => (msg, true),
+                                Err(e) => (e, false),
+                            },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
@@ -294,4 +305,198 @@ fn evidence_exists(run: &Run, g: &david_core::ExplorationGraph, id: &str) -> boo
         .and_then(|n| n.parse::<usize>().ok())
         .and_then(|n| g.node(n))
         .is_some_and(|n| matches!(n.kind, NodeKind::Fact | NodeKind::Finding))
+}
+
+/// Records or updates an attack chain, then refreshes the finding that carries
+/// it to Judah.
+async fn record_chain(run: &Run, i: RecordChainInput) -> Result<String, String> {
+    let severity = Severity::parse(&i.severity).ok_or_else(|| {
+        format!(
+            "unknown severity {:?}; use info, low, medium, high or critical",
+            i.severity
+        )
+    })?;
+    let steps: Vec<ChainStep> = i
+        .steps
+        .into_iter()
+        .map(|s| ChainStep {
+            node: s.node,
+            does: s.does.trim().to_string(),
+            yields: s.yields.trim().to_string(),
+        })
+        .collect();
+    let (chain_id, created) = {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        g.upsert_chain(ChainSpec {
+            title: i.title.clone(),
+            impact: i.impact.clone(),
+            severity,
+            steps,
+            demonstrated_by: i.demonstrated_by,
+        })?
+    };
+    let status = sync_chain_finding(run, chain_id);
+    let verb = if created { "recorded" } else { "updated" };
+    Ok(format!("chain c{chain_id} {verb}. {status}"))
+}
+
+/// Builds or refreshes the `attack-chain` finding for a chain and queues it for
+/// Judah. The chain is confirmed only when a worker demonstrated it end to end
+/// with a finding that is itself confirmed; otherwise it is reported as a lead,
+/// with a reason naming the links that are not confirmed. Returns a short
+/// status line for the planner.
+fn sync_chain_finding(run: &Run, chain_id: usize) -> String {
+    let findings = run.findings.lock().expect("findings poisoned").clone();
+    let find = |node: NodeId| findings.iter().find(|f| f.node == node).cloned();
+
+    // Snapshot the chain and ensure it has a backing finding node, taking the
+    // host from the capabilities it cites.
+    let (chain, finding_node, steps_text) = {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        let chain = g.chain(chain_id).expect("chain exists").clone();
+        let host = chain
+            .demonstrated_by
+            .and_then(find)
+            .map(|f| f.host.clone())
+            .or_else(|| {
+                chain
+                    .steps
+                    .iter()
+                    .find_map(|s| find(s.node).map(|f| f.host.clone()))
+            })
+            .or_else(|| {
+                chain
+                    .steps
+                    .iter()
+                    .find_map(|s| g.node(s.node).and_then(|n| n.asset.clone()))
+            })
+            .unwrap_or_else(|| run.target.clone());
+        let finding_node = match chain.finding_node {
+            Some(n) => n,
+            None => {
+                let n = g.add_chain_finding(&chain.title, Some(host.clone()));
+                g.set_chain_finding_node(chain_id, n);
+                n
+            }
+        };
+        let steps_text = chain
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let what = g
+                    .node(s.node)
+                    .map(|n| format!("{} n{}", format!("{:?}", n.kind).to_lowercase(), s.node))
+                    .unwrap_or_else(|| format!("n{} (missing)", s.node));
+                format!("{}. {} ({what}) → yields {}", k + 1, s.does, s.yields)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        (chain, finding_node, steps_text)
+    };
+    let host = run
+        .graph
+        .lock()
+        .expect("graph poisoned")
+        .node(finding_node)
+        .and_then(|n| n.asset.clone())
+        .unwrap_or_else(|| run.target.clone());
+
+    let demonstrated = chain.demonstrated_by.and_then(find);
+    let demonstrated_ok = demonstrated
+        .as_ref()
+        .is_some_and(|f| f.verification == Verification::Verified);
+
+    // Count how each step's capability stands, for the reason and the summary.
+    let (mut confirmed, mut unconfirmed, mut facts) = (0usize, 0usize, 0usize);
+    for s in &chain.steps {
+        match find(s.node) {
+            Some(f) if f.verification == Verification::Verified => confirmed += 1,
+            Some(_) => unconfirmed += 1,
+            None => facts += 1,
+        }
+    }
+    let parts = format!(
+        "{} confirmed finding(s), {} unconfirmed finding(s), {} fact(s)",
+        confirmed, unconfirmed, facts
+    );
+
+    let (verification, proof, request_ids) = if let Some(f) =
+        demonstrated.filter(|_| demonstrated_ok)
+    {
+        (
+            Verification::Verified,
+            f.proof.clone(),
+            f.request_ids.clone(),
+        )
+    } else {
+        let mut ids: Vec<String> = Vec::new();
+        for s in &chain.steps {
+            if let Some(f) = find(s.node) {
+                for r in &f.request_ids {
+                    if !ids.contains(r) {
+                        ids.push(r.clone());
+                    }
+                }
+            }
+        }
+        let reason = match chain.demonstrated_by {
+            Some(d) => format!(
+                "composed from {parts}, but the end-to-end demonstration (finding n{d}) is itself \
+                 unverified"
+            ),
+            None => format!(
+                "composed from {parts}; not demonstrated end to end by a single verified finding"
+            ),
+        };
+        (Verification::Unverified(reason), None, ids)
+    };
+
+    let status = match &verification {
+        Verification::Verified => "confirmed end to end".to_string(),
+        Verification::Unverified(why) => why.clone(),
+    };
+
+    let description = if chain.impact.is_empty() {
+        format!("Attack chain.\n\nSteps:\n{steps_text}")
+    } else {
+        format!("{}\n\nSteps:\n{steps_text}", chain.impact)
+    };
+    let finding = Finding {
+        node: finding_node,
+        intent: None,
+        title: chain.title.clone(),
+        severity: chain.severity,
+        vuln_type: "attack-chain".into(),
+        cwe_id: None,
+        host,
+        url: None,
+        description,
+        reproduction: steps_text,
+        remediation: None,
+        request_ids,
+        quotes: Vec::new(),
+        control_id: None,
+        verification,
+        proof,
+        retests: Vec::new(),
+        at: Utc::now(),
+    };
+    {
+        let mut all = run.findings.lock().expect("findings poisoned");
+        if let Some(slot) = all.iter_mut().find(|f| f.node == finding_node) {
+            *slot = finding.clone();
+        } else {
+            all.push(finding.clone());
+        }
+    }
+    {
+        let mut out = run.outbox.lock().expect("outbox poisoned");
+        out.retain(|f| f.node != finding_node);
+        out.push(finding);
+    }
+    format!(
+        "{} step(s), {parts}. Status: {status}. Reported as finding n{finding_node}.",
+        chain.steps.len()
+    )
 }
