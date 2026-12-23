@@ -6,9 +6,9 @@
 use david_core::proof::Plan;
 use david_core::{Exchange, NodeId, Receipt, Replayable, TrafficLedger, dedup};
 
-use crate::browser;
 use crate::identities::{Identities, Identity, scrub};
 use crate::reach::{Bare, RENEWED, Reach};
+use crate::{blind, browser};
 
 /// Notes on an exchange who sent it, takes over cookies the response set, and
 /// removes the session from what is recorded.
@@ -48,6 +48,18 @@ pub fn plan(
 ) -> Result<Plan, String> {
     let access = dedup::is_access_control(vuln_type);
     let plan = Plan::new(ledger, request_ids, quotes, control, access)?;
+    // A comparison can also say that nothing was found.
+    if let Some(p) = plan.proofs.iter().find(|p| {
+        p.original.method == blind::METHOD
+            && !p.quotes.iter().any(|q| blind::PROOFS.contains(&q.trim()))
+    }) {
+        return Err(format!(
+            "comparison {} proves something only with the quote \"{}\" or \"{}\"",
+            p.original.id,
+            blind::PROOFS[0],
+            blind::PROOFS[1]
+        ));
+    }
     // Text on a page may only be displayed; a dialog shows that script ran.
     if dedup::normalize_class(vuln_type).as_deref() == Some("xss")
         && let Some(p) = plan.proofs.iter().find(|p| {
@@ -83,6 +95,9 @@ async fn repeat(
             Some(e) => Err(format!("the browser visit did not complete: {e}")),
             None => Ok(v.entry),
         };
+    }
+    if original.method == blind::METHOD {
+        return blind::repeat(cx, ledger, intent, original, identity).await;
     }
     let bare = Bare {
         method: original.method.clone(),

@@ -92,7 +92,7 @@ technologies with the version and where you saw it.
         name: "injection",
         about: "SQL, NoSQL, command and template injection, XXE, deserialization",
         classes: &["sqli", "nosqli", "rce", "ssti", "xxe", "deserialization"],
-        tools: &["run_command"],
+        tools: &["blind_test", "run_command"],
         read_only: false,
         guide: "Input that reaches an interpreter. Find a difference first, exploit second.
 - Take a normal baseline, then change one parameter at a time. Try values in every place the \
@@ -108,8 +108,8 @@ Never run anything that writes, deletes or opens a connection.
 - XXE: an entity you define yourself that comes back expanded; then a harmless file.
 - Deserialization: recognise the format and version, and change a plain value in it. Do not send \
 gadget chains that run commands.
-- A delay alone is a lead: networks are slow too. Repeat it with two different delays and a zero \
-delay, and report it as unverified if nothing else shows it.",
+- When nothing of the result is shown, use blind_test: with a condition first, with a delay only \
+if no condition changes the answer. One slow answer means nothing by itself.",
     },
     Specialist {
         lane: Lane::ServerSide,

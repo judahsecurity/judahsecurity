@@ -48,7 +48,11 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{accounts}LEADS, when shown, are signs that code found in the recorded traffic. Dispatch the promising \
+ones with their class and endpoint, which takes them off the list. Many are harmless, so weigh \
+them against what you know.
+
+Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -93,6 +97,9 @@ continue with read-only requests.
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
+
+A tool result may end with what David's own scan noticed in the traffic. Follow a lead that \
+belongs to your intent and record a fact for one that does not. It is never proof by itself.
 
 Record what you learn as you go:
 - record_fact for things worth knowing later (an endpoint, a technology and version, an \

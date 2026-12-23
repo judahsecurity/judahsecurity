@@ -502,13 +502,14 @@ def test_seal_is_bound_to_the_snapshot_and_strips_credentials():
     assert unseal({**blob, "c": blob["c"][:-4] + "AAAA"}, "a" * 64) is None
 
 
-def test_a_visit_in_davids_browser_is_never_sent_as_a_request():
-    records = {"p" * 32: _record("p" * 32, method="BROWSER"), "g" * 32: _record("g" * 32, method="BROWSER")}
+@pytest.mark.parametrize("method", ["BROWSER", "COMPARE"])
+def test_what_only_david_can_repeat_is_never_sent_as_a_request(method):
+    records = {"p" * 32: _record("p" * 32, method=method), "g" * 32: _record("g" * 32, method=method)}
     meta, _, _ = bind_evidence({}, records, normalize_refs(
         [{"evidence_id": "p" * 32, "role": "proof"}, {"evidence_id": "g" * 32, "role": "baseline"}])[0])
     bindings = evidence_state(meta)["bindings"]
     for plan in (*plan_replays(bindings, allow_state_change=True), *plan_controls(bindings)):
-        assert "David's browser" in plan.skip_reason
+        assert "with a David retest" in plan.skip_reason
 
 
 def test_plan_prefers_sealed_request_over_redacted_body():

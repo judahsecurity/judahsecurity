@@ -49,6 +49,18 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        let leads = {
+            let mut signals = run.signals.lock().expect("signals poisoned");
+            signals.refresh(&run.ledger);
+            signals.open(&g)
+        };
+        if !leads.is_empty() {
+            s.push_str(&format!(
+                "\nLEADS (signs David's own scan of the recorded traffic found and no intent has \
+                 taken up; not proof):\n{}",
+                run.boundary.wrap("recorded traffic", &leads)
+            ));
+        }
         s
     };
     run.control

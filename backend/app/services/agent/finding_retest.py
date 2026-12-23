@@ -42,9 +42,10 @@ from urllib.parse import parse_qsl, urlsplit
 from app.core.config import settings
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# How David records a page visit with its steps. Not an HTTP method: sent as
-# one, the target's refusal would read as "fixed".
-BROWSER_VISIT = "BROWSER"
+# How David records a page visit with its steps, and a blind comparison of
+# several requests. Not HTTP methods: sent as one, the target's refusal would
+# read as "fixed".
+DAVID_ONLY = {"BROWSER": "a visit in David's browser", "COMPARE": "a blind comparison by David"}
 REFUSED_STATUSES = frozenset({401, 403, 404, 405})
 MAX_REPLAYS = 3
 MAX_RETESTS_KEPT = 20
@@ -177,8 +178,8 @@ def plan_replays(bindings: List[Mapping[str, Any]], *, allow_state_change: bool 
         )
         if not url:
             plan.skip_reason = "proof snapshot has no URL"
-        elif method == BROWSER_VISIT:
-            plan.skip_reason = "the proof is a visit in David's browser; repeat it with a David retest"
+        elif method in DAVID_ONLY:
+            plan.skip_reason = f"the proof is {DAVID_ONLY[method]}; repeat it with a David retest"
         elif method not in SAFE_METHODS and not allow_state_change:
             plan.skip_reason = (f"{method} changes state; pass allow_state_change=true to replay it "
                                 "(only on your own test objects)")
@@ -255,8 +256,8 @@ def plan_controls(bindings: List[Mapping[str, Any]], *, unseal: Any = None) -> L
         )
         if not plan.url:
             plan.skip_reason = "baseline snapshot has no URL"
-        elif method == BROWSER_VISIT:
-            plan.skip_reason = "the baseline is a visit in David's browser; repeat it with a David retest"
+        elif method in DAVID_ONLY:
+            plan.skip_reason = f"the baseline is {DAVID_ONLY[method]}; repeat it with a David retest"
         elif method not in SAFE_METHODS:
             plan.skip_reason = f"baseline control is a {method} request; controls never change state"
         elif not original and "[redacted" in plan.body.lower():

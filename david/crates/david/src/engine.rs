@@ -385,6 +385,17 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         }
         md.push('\n');
     }
+    let leads = {
+        let mut signals = run.signals.lock().expect("signals poisoned");
+        signals.refresh(&run.ledger);
+        signals.open(&graph)
+    };
+    if !leads.is_empty() {
+        md.push_str(
+            "## Leads nobody followed\n\nSigns in the recorded traffic. Not confirmed.\n\n",
+        );
+        md.push_str(&format!("{leads}\n"));
+    }
     md.push_str("## Intents\n\n");
     for n in graph.nodes.iter().filter(|n| n.status.is_some()) {
         md.push_str(&format!(

@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod blind;
 mod browser;
 mod checkpoint;
 mod decide;
@@ -29,6 +30,7 @@ mod sandbox;
 mod scheduler;
 mod server;
 mod setup;
+mod signals;
 mod specialists;
 mod tools;
 mod worker;
