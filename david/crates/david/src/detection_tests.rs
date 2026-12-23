@@ -441,6 +441,11 @@ async fn a_race_is_proved_on_new_objects_and_its_fix_is_seen() {
     let race = races.iter().rfind(|e| e.method == "RACE").unwrap();
     let control = told(5).split(" as the control").next().unwrap().to_string();
     let control = control.rsplit(' ').next().unwrap().to_string();
+    // A race that found nothing is no proof, whatever else is quoted from it.
+    let quote = ["Result: ".to_string()];
+    let ids = [race.id.clone()];
+    let why = crate::prove::plan(&run.ledger, &ids, &quote, Some(&control), "race").err();
+    assert!(why.unwrap().contains("proves something only with"));
     let check = async || {
         let quote = [crate::race_proof::PROOFS[0].to_string()];
         let ids = [race.id.clone()];

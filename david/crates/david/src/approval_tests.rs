@@ -70,6 +70,7 @@ async fn the_page_decides_on_writes_and_starts_a_retest() {
             write("w1", &url),
             write("w2", &url),
             write("w3", &url),
+            write("w3b", &format!("https://{host}/b")),
             reply(tool_use("w4", "record_finding", finding)),
             finish("w5"),
         ],
