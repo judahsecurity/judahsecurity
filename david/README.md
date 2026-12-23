@@ -48,7 +48,7 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
+  `http_request`, `race_requests`, `read_response`, `list_endpoints`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
@@ -58,6 +58,18 @@ API that Aegis Vanguard uses.
   `search_graph` and `graph_detail` read it back. In a worker's conversation,
   the API clears old tool results once input passes 60,000 tokens, keeping the
   newest six and never the records.
+- **Endpoint map.** When a worker requests a page or a script, David reads the
+  scripts it loads and the scripts those load (ES modules, webpack, Vite and
+  Next.js chunks), up to 8 MB each instead of the 512 KB kept of a response. It
+  also reads links, forms and OpenAPI descriptions. Each script is fetched once
+  per run, in scope, paced and recorded like any other request; a session is
+  only sent to the site it was used on. Code, not the model, extracts the
+  endpoints with their methods and parameter names, and compares them with the
+  recorded traffic. The planner sees each round which were never requested, and
+  `list_endpoints` gives planner and workers the full list. The map is saved
+  with the run. It is read from text, not by running the scripts, so it can miss
+  an endpoint or name one that does not exist; "requested" does not mean
+  "tested".
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
   characters copied from those responses. If the finding passes the proof check

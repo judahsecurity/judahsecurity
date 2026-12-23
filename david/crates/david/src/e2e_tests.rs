@@ -173,6 +173,9 @@ fn script_routes(mock: &MockHttpClient, routes: Vec<(&'static str, Vec<Reply>)>)
                 }
                 if let Some(n) = &next.wait_for {
                     n.notified().await;
+                    // Mocked replies never yield; the task that signalled
+                    // gets to act on its own reply first.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 Ok::<_, TransportError>(
                     http::Response::builder()
@@ -239,6 +242,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         budget: Budget::new(BudgetLimits::default()),
         graph: Mutex::new(graph),
         ledger: TrafficLedger::new(),
+        endpoints: Default::default(),
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -1206,6 +1210,124 @@ async fn repeated_reads_are_served_from_cache() {
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("| 127.0.0.1 | 2 | 0 |"), "{report}");
     let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// A page's scripts are read in full, once, within scope; the planner and the
+/// worker are told which endpoints were never requested.
+#[tokio::test]
+async fn endpoints_in_scripts_reach_planner_and_worker() {
+    let (target_url, target_seen) = serve(|path| {
+        let js = "text/javascript";
+        match path {
+            "/" => (
+                200,
+                "text/html",
+                "<script src=main.js></script><script src=gone.js></script>\
+                 <script src=http://other.test/x.js></script>"
+                    .into(),
+            ),
+            // The endpoint is past what is stored of a response.
+            "/main.js" => (
+                200,
+                js,
+                format!(
+                    "import(`./chunk-1.js`);{}fetch('/api/late')",
+                    "x();".repeat(150_000)
+                ),
+            ),
+            "/chunk-1.js" => (
+                200,
+                js,
+                "import'./main.js';class A{host=this.server+`/api/notes`;\
+                 add(t){return this.http.post(this.host,{text:t})}}"
+                    .into(),
+            ),
+            "/api/late" => (200, "application/json", "{}".into()),
+            // A missing file answered with the start page.
+            _ => (200, "text/html", "<a href=/not-a-script>x</a>".into()),
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let get = |id: &str, path: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": format!("{target_url}{path}") }),
+        ))
+    };
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Read the start page", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            get("w1", "/"),
+            get("w2", "/api/late"),
+            get("w3", "/main.js"),
+            reply(tool_use(
+                "w4",
+                "list_endpoints",
+                json!({ "filter": "/api/" }),
+            )),
+            reply(tool_use(
+                "w5",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let paths: Vec<String> = target_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/",
+            "/main.js",
+            "/gone.js",
+            "/chunk-1.js",
+            "/api/late",
+            "/main.js"
+        ],
+        "David reads each script once; the last request is the worker's"
+    );
+    let main = run.ledger.get("r2").unwrap();
+    assert!(main.body_truncated && main.response_body.len() <= crate::net::BODY_STORE_MAX);
+
+    let worker = requests_of(&mock, "You are a worker");
+    assert!(
+        worker[1].to_string().contains("2 of them never requested"),
+        "{}",
+        worker[1]
+    );
+    let listed = worker[4].to_string();
+    assert!(
+        listed.contains("/api/late [requested] from /main.js"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("/api/notes (text) [never requested] from /chunk-1.js"),
+        "{listed}"
+    );
+    let planner = requests_of(&mock, "You are the planner");
+    let last = planner.last().unwrap().to_string();
+    assert!(last.contains("of which 1 were never requested"), "{last}");
+    assert!(last.contains("POST /api/notes (text)"), "{last}");
+    assert!(!last.contains("not-a-script"));
 }
 
 /// A 429 with Retry-After pauses the host for that long; the next request
@@ -2986,16 +3108,22 @@ async fn accounts_made_during_the_run_prove_an_idor() {
 async fn the_turn_reserve_leaves_room_for_a_conclusion() {
     let mock = MockHttpClient::new();
     let search = |id: &str| reply(tool_use(id, "search_graph", json!({ "query": id })));
+    // The worker starts once the first round is on its second and last turn.
+    let planned = Arc::new(Notify::new());
+    let mut worker: Vec<Reply> = (0..6).map(|k| search(&format!("w{k}"))).collect();
+    worker[0].wait_for = Some(planned.clone());
+    let mut second = reply(end_turn("p2", "ok"));
+    second.signal = Some(planned);
     script(
         &mock,
         vec![
             dispatch_one(),
-            reply(end_turn("p2", "ok")),
+            second,
             reply(end_turn("p3", "Nothing found; orders are untested.")),
         ],
-        (0..6).map(|k| search(&format!("w{k}"))).collect(),
+        worker,
     );
-    let mut setup = Setup::new(mock.client());
+    let mut setup = Setup::new(real_timer_client(&mock));
     setup.max_workers = 1;
     let mut run = make_run(setup);
     // Eight turns are left before the reserve: two planner, six worker.

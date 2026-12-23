@@ -97,6 +97,8 @@ pub struct State {
     pub sandbox_nonce: String,
     pub progress: Progress,
     pub graph: ExplorationGraph,
+    #[serde(default)]
+    pub endpoints: crate::endpoints::EndpointMap,
     pub findings: Vec<Finding>,
     /// Findings that Judah has not accepted yet.
     pub unsent: Vec<NodeId>,
@@ -423,6 +425,15 @@ impl Checkpoint {
         );
         unsent.sort_unstable();
         unsent.dedup();
+        // Copied here, not in the literal below, which would hold each lock
+        // until the whole state is built.
+        let endpoints = run.endpoints.lock().expect("endpoints poisoned").clone();
+        let steering = run
+            .control
+            .steering
+            .lock()
+            .expect("steering poisoned")
+            .clone();
         let requests = run.ledger.len();
         self.traffic
             .lock()
@@ -437,18 +448,14 @@ impl Checkpoint {
             sandbox_nonce: run.sandbox_nonce.clone(),
             progress: self.progress.lock().expect("progress poisoned").clone(),
             graph,
+            endpoints,
             findings,
             unsent,
             tokens_used: run.budget.tokens_used(),
             turns_used: run.budget.turns_used(),
             costs: run.llm.costs.lock().expect("costs poisoned").clone(),
             leases: run.leases.lock().expect("leases poisoned").clone(),
-            steering: run
-                .control
-                .steering
-                .lock()
-                .expect("steering poisoned")
-                .clone(),
+            steering,
             identities: run.identities.configured(),
             saved_identities: run.identities.saved(),
             requests,

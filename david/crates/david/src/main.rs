@@ -9,11 +9,13 @@ mod checkpoint;
 mod decide;
 #[cfg(test)]
 mod e2e_tests;
+mod endpoints;
 mod engine;
 mod events;
 mod governor;
 mod identities;
 mod llm;
+mod mapper;
 mod net;
 mod planner;
 mod pricing;

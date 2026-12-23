@@ -134,6 +134,20 @@ pub struct SearchGraphInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListEndpointsInput {
+    /// Only lines that contain this text, such as "/api/users" or "POST".
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// Only endpoints no request has gone to yet.
+    #[serde(default)]
+    pub never_requested: bool,
+}
+
+const LIST_ENDPOINTS: &str = "List the endpoints named in the site's pages, scripts and API \
+    description, with methods, parameters and whether they were ever requested. David reads the \
+    scripts itself, in full, when a page is requested.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DnsLookupInput {
     /// In-scope host name to resolve.
     pub host: String,
@@ -232,6 +246,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool) -> Vec<BetaTool> {
         ),
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
+        BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
         BetaTool::for_type::<RecordFactInput>("record_fact")
@@ -339,6 +354,7 @@ pub fn planner_tools() -> Vec<BetaTool> {
         ),
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
+        BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")

@@ -38,6 +38,9 @@ goes there.
 - prove_goal ends the engagement with a summary of what was established.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
+- list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
+requested: they are surface nobody has looked at. Cover the ones that matter before you conclude, \
+grouping related ones in one intent.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -100,7 +103,8 @@ tool calls in one turn, and record results in the same turn as your next step.
 
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
-graph_detail to look up what other workers learned. Older tool results in this conversation \
+graph_detail to look up what other workers learned. When you request a page, David reads its \
+scripts in full; list_endpoints then shows the endpoints, methods and parameters in them. Older tool results in this conversation \
 may be cleared to keep it short; their request ids still work with read_response.
 
 Record what you learn as you go:

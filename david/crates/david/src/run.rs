@@ -126,6 +126,8 @@ pub struct Run {
     pub budget: Budget,
     pub graph: Mutex<ExplorationGraph>,
     pub ledger: TrafficLedger,
+    /// Endpoints named by the target's pages and scripts.
+    pub endpoints: Mutex<crate::endpoints::EndpointMap>,
     pub findings: Mutex<Vec<Finding>>,
     /// Findings not yet sent to Judah.
     pub outbox: Mutex<Vec<Finding>>,

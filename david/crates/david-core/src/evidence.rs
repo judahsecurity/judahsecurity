@@ -182,6 +182,12 @@ impl TrafficLedger {
         self.inner.lock().expect("ledger poisoned").clone()
     }
 
+    /// `f` of every exchange, without copying the responses.
+    pub fn map<T>(&self, f: impl FnMut(&Exchange) -> T) -> Vec<T> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().map(f).collect()
+    }
+
     /// For an access-control finding: the cited requests must have been made
     /// as at least two different identities (anonymous counts as one), since
     /// one account's view alone cannot show that another's data is exposed.

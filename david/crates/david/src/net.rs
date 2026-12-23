@@ -155,6 +155,16 @@ impl Net {
     /// Sends the request. Out-of-scope requests return `Err` without any
     /// network traffic; network failures still produce an `Exchange`.
     pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
+        self.send_up_to(call, intent, BODY_STORE_MAX).await
+    }
+
+    /// `send`, reading up to `body_max` bytes of the response.
+    pub async fn send_up_to(
+        &self,
+        call: &HttpCall,
+        intent: Option<usize>,
+        body_max: usize,
+    ) -> Result<Exchange, String> {
         let (url, host) = self.check_url(&call.url)?;
         let method =
             reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
@@ -224,7 +234,7 @@ impl Net {
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
-                            let room = BODY_STORE_MAX.saturating_sub(body.len());
+                            let room = body_max.saturating_sub(body.len());
                             if chunk.len() > room {
                                 body.extend_from_slice(&chunk[..room]);
                                 truncated = true;

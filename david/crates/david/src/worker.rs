@@ -594,6 +594,11 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 .search(&i.query, 20);
             (out, true, Step::Continue)
         }
+        "list_endpoints" => {
+            let i = input!(ListEndpointsInput);
+            let out = crate::mapper::list(run, i.filter.as_deref(), i.never_requested);
+            (out, true, Step::Continue)
+        }
         "graph_detail" => {
             let i = input!(GraphDetailInput);
             let ids: Vec<_> = i.node_ids.into_iter().take(10).collect();
@@ -777,6 +782,9 @@ async fn http_request(
             "\n[David: this response issued a session. To act as this account, call save_identity \
              with request_id {id}, then use as_identity instead of copying the token.]"
         ));
+    }
+    if let Some(note) = crate::mapper::learn(run, intent, &ex, identity.as_deref()).await {
+        shown.push_str(&format!("\n{note}"));
     }
     Ok(shown)
 }

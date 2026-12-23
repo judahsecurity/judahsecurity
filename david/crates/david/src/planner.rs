@@ -23,6 +23,9 @@ pub struct RoundResult {
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Decided once: the round either plans or concludes.
     let concluding = run.budget.in_reserve();
+    // Read before any lock below is taken: a lock held while waiting for
+    // another can stop the run for good.
+    let endpoints = crate::mapper::for_planner(run);
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -51,6 +54,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        if let Some(endpoints) = endpoints {
+            s.push_str(&format!("\n\n{endpoints}"));
+        }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {
             s.push_str(&format!(
@@ -128,6 +134,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                                     true,
                                 )
                             }
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "list_endpoints" => match call.parse_input::<ListEndpointsInput>() {
+                            Ok(i) => (
+                                crate::mapper::list(run, i.filter.as_deref(), i.never_requested),
+                                true,
+                            ),
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {
