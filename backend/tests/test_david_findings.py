@@ -211,3 +211,24 @@ async def test_validate_needs_more_than_a_reachable_page(db, monkeypatch):
     vuln, _ = ingest(db, report(evidence=items))
     out = await revalidation.revalidate_finding(payload(vuln))
     assert out["verdict"] == "needs_more_evidence" and "manual-credentials" in out["evidence"]
+
+
+def test_an_upload_that_is_not_text_keeps_its_evidence_but_is_not_resent(db):
+    from app.services.agent.finding_retest import plan_controls, plan_replays
+    from app.services.agent.replay_vault import unseal
+
+    note = "[redacted: 812 bytes that are not kept here; retest this finding with David]"
+    items = [evidence("r1", "proof", GOOD, 201, QUOTE), evidence("r2", "baseline", GOOD, 400, "no")]
+    for item in items:
+        item["request"].update(method="POST", body=note)
+    vuln, _ = ingest(db, report(evidence=items))
+    bindings = evidence_state(vuln.metadata_)["bindings"]
+    assert [b["snapshot"]["content"]["request"]["body"] for b in bindings] == [note, note]
+    plan, = plan_replays(bindings, allow_state_change=True, unseal=unseal)
+    assert plan.faithful and "redacted" in plan.skip_reason
+    assert plan_controls(bindings, unseal=unseal)[0].skip_reason
+    # A text body that only mentions the word is still sent as it was.
+    items[0]["request"]["body"] = "a=[redacted: x"
+    vuln, _ = ingest(db, report(evidence=items))
+    plan, = plan_replays(evidence_state(vuln.metadata_)["bindings"], allow_state_change=True, unseal=unseal)
+    assert not plan.skip_reason
