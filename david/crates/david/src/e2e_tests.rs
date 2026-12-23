@@ -560,7 +560,7 @@ async fn planner_composes_an_attack_chain() {
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
 
-    let chains = run.graph.lock().unwrap().chains.clone();
+    let chains = run.graph.lock().unwrap().composed_chains.clone();
     assert_eq!(chains.len(), 1, "one chain recorded");
     assert_eq!(chains[0].steps.len(), 2);
     assert!(chains[0].finding_node.is_some());
@@ -2988,3 +2988,189 @@ mod resume;
 
 #[path = "proof_tests.rs"]
 mod proof;
+
+/// A confirmed finding opens a chain: the planner is shown the escalation, it
+/// dispatches the next step from the finding's node, and the proven second
+/// finding is linked to the first so the run reports the chain.
+#[tokio::test]
+async fn confirmed_capability_is_chained_into_a_second_finding() {
+    // /fetch proves SSRF; /internal proves the pivot. Each has a stable quote
+    // the control value does not carry.
+    let (target_url, _seen) = serve(|path| {
+        let body = if path.starts_with("/fetch") && path.contains("meta") {
+            "SERVER FETCHED metadata-token-9f3a for you"
+        } else if path.starts_with("/fetch") {
+            "nothing fetched for that value"
+        } else if path.starts_with("/internal") && path.contains("10.") {
+            "INTERNAL admin-panel-7c21 reachable"
+        } else if path.starts_with("/internal") {
+            "denied for that host"
+        } else {
+            "<a href=\"/fetch?url=1\">fetch</a>"
+        };
+        (200, "text/html", body.to_string())
+    })
+    .await;
+    let judah_url = None::<String>;
+
+    let mock = MockHttpClient::new();
+    let ssrf = |url: &str| json!({ "method": "GET", "url": url });
+    script(
+        &mock,
+        vec![
+            // Round 1: test the fetch parameter for SSRF.
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({
+                    "from_node": 0,
+                    "title": "Test the url parameter of /fetch for SSRF",
+                    "rationale": "The index links to /fetch?url=",
+                    "host": "127.0.0.1",
+                    "vuln_class": "ssrf",
+                    "endpoint": "/fetch",
+                    "parameter": "url"
+                }),
+            )),
+            reply(end_turn("p2", "dispatched")),
+            // Round 2: chain the confirmed SSRF from its finding node.
+            reply(tool_use(
+                "p3",
+                "dispatch_intent",
+                json!({
+                    "from_node": 2,
+                    "title": "Pivot the SSRF to the internal admin service",
+                    "rationale": "SSRF n2 lets the server fetch URLs we choose",
+                    "host": "127.0.0.1",
+                    "vuln_class": "ssrf",
+                    "endpoint": "/internal",
+                    "parameter": "host"
+                }),
+            )),
+            reply(end_turn("p4", "chained")),
+            reply(tool_use(
+                "p5",
+                "prove_goal",
+                json!({ "summary": "SSRF chained to internal access." }),
+            )),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                ssrf(&format!("{target_url}/fetch?url=meta")),
+            )),
+            reply(tool_use(
+                "w2",
+                "http_request",
+                ssrf(&format!("{target_url}/fetch?url=benign")),
+            )),
+            reply(tool_use(
+                "w3",
+                "record_finding",
+                json!({
+                    "title": "SSRF in /fetch url parameter",
+                    "severity": "high", "vuln_type": "ssrf", "host": "127.0.0.1",
+                    "url": format!("{target_url}/fetch"),
+                    "description": "The server fetches an attacker-chosen URL.",
+                    "reproduction": "GET /fetch?url=meta",
+                    "request_ids": ["r1"], "quotes": ["metadata-token-9f3a"],
+                    "control_request_id": "r2"
+                }),
+            )),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "SSRF confirmed", "status": "done" }),
+            )),
+            reply(tool_use(
+                "w5",
+                "http_request",
+                ssrf(&format!("{target_url}/internal?host=10.0.0.5")),
+            )),
+            reply(tool_use(
+                "w6",
+                "http_request",
+                ssrf(&format!("{target_url}/internal?host=public")),
+            )),
+            reply(tool_use(
+                "w7",
+                "record_finding",
+                json!({
+                    "title": "Internal admin service reachable via SSRF",
+                    "severity": "critical", "vuln_type": "ssrf", "host": "127.0.0.1",
+                    "url": format!("{target_url}/internal"),
+                    "description": "The SSRF reaches an internal-only admin panel.",
+                    "reproduction": "GET /internal?host=10.0.0.5 through the SSRF",
+                    "request_ids": ["r5"], "quotes": ["admin-panel-7c21"],
+                    "control_request_id": "r6"
+                }),
+            )),
+            reply(tool_use(
+                "w8",
+                "finish_intent",
+                json!({ "summary": "pivot confirmed", "status": "done" }),
+            )),
+        ],
+    );
+
+    let out_dir: PathBuf = std::env::temp_dir().join(format!("david-chain-{}", std::process::id()));
+    let mut setup = Setup::new(mock.client());
+    setup.judah_url = judah_url;
+    setup.out_dir = out_dir.clone();
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    // Both findings confirmed.
+    let findings = run.findings.lock().unwrap().clone();
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.verification == Verification::Verified)
+    );
+
+    // The planner was shown the escalation off finding n2 (in round 2, once
+    // the SSRF was confirmed), and no longer once the chain step was
+    // dispatched (round 3).
+    // The situation each round gave the planner (its first user message);
+    // the phrase also appears in the system prompt, so inspect the situation.
+    let situations: Vec<String> = requests_of(&mock, "You are the planner")
+        .iter()
+        .map(|r| {
+            r["messages"][0]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    let round = |n: &str| situations.iter().find(|s| s.contains(n)).cloned().unwrap();
+    // Round 2, with the SSRF confirmed, offers the chain step off n2.
+    let round2 = round("Planner round 2.");
+    assert!(round2.contains("ESCALATIONS AVAILABLE"), "{round2}");
+    assert!(
+        round2.contains("from n2 (ssrf on 127.0.0.1)") && round2.contains("ssrf_to_internal"),
+        "{round2}"
+    );
+    // Round 3 no longer re-offers n2: its chain was dispatched.
+    assert!(!round("Planner round 3.").contains("from n2 ("));
+
+    // The graph records the chain: finding n2 escalates into the intent that
+    // proved finding n4.
+    {
+        let g = run.graph.lock().unwrap();
+        assert!(g.escalated(2));
+        assert_eq!(g.chains(), vec![vec![2, 4]]);
+    }
+
+    let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
+    assert!(report.contains("## Attack chains"), "{report}");
+    assert!(
+        report.contains("SSRF in /fetch url parameter [HIGH] (n2)")
+            && report.contains("Internal admin service reachable via SSRF [CRITICAL] (n4)"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(out_dir);
+}

@@ -94,7 +94,11 @@ def load_run(path: Path) -> Dict[str, Any]:
         rows, source = data.get("candidates") or [], "prowl"
     else:
         rows = data.get("findings") if isinstance(data, dict) else data
-        rows, source, data = rows or [], "generic", {}
+        # Keep the wrapping dict for a generic export too, so its own `run`
+        # (wall time) and `cost` (spend, requests) show on the card. A bare
+        # list carries no such metadata.
+        export = data if isinstance(data, dict) else {}
+        rows, source, data = rows or [], "generic", export
     findings = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -301,6 +305,10 @@ def format_comparison(a: Dict[str, Any], b: Dict[str, Any]) -> str:
     lines.append(f"{'core reproduced':<26} {a['core']['reproduced']:<18} {b['core']['reproduced']:<18}")
     lines.append(f"{'false positives caught':<26} {len(a['extras']['refuted']):<18} "
                  f"{len(b['extras']['refuted']):<18}")
+    ra, rb = a.get("run") or {}, b.get("run") or {}
+    if ra.get("duration_s") is not None or rb.get("duration_s") is not None:
+        lines.append(f"{'wall time (s)':<26} {_num(ra.get('duration_s')):<18} "
+                     f"{_num(rb.get('duration_s')):<18}")
     ca, cb = a.get("cost") or {}, b.get("cost") or {}
     for key, label in (("spend_usd", "spend usd"), ("usd_per_core_proven", "usd per proven issue"),
                        ("seconds_to_first_confirmed", "s to first confirmed"),

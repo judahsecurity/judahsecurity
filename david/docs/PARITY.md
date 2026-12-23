@@ -6,7 +6,11 @@ AGPL-3.0: we take its design, never its code.
 
 "As efficient as ARTEX" is a claim to measure, not to assume. Each item lands
 with tests, and the whole set is judged on the same Gin & Juice scorecard as
-Prowl (wall time, cost, verified findings, false positives).
+Prowl (wall time, cost, verified findings, false positives). The harness scores
+David and ARTEX on that scorecard through `harness/local_harness/benchmark/`
+(`agent_import.py` → `ginandjuice_scorecard.py --compare`); how to run it is in
+`docs/DAVID_BENCHMARK.md`. Running the live comparison and recording the numbers
+is the remaining step.
 
 Status: **done**, **partial**, or **missing**.
 
@@ -56,7 +60,7 @@ Status: **done**, **partial**, or **missing**.
 | Raw HTTP: exact bytes, request smuggling probes, WAF differentials | Bugs an HTTP library hides | **done**: `raw_http` (`wire.rs`, `wirelab.rs`). Stricter than ARTEX: a Host outside the scope is refused |
 | Out-of-band callbacks | Missed blind bugs | partial: `oob.rs`, HTTP only; confirmed by a fresh token; DNS callbacks missing |
 | Browser | Missed client-side bugs | partial: `browser` in the sandbox with state kept between calls; no live takeover by a person |
-| Attack chains from proven capabilities | Missed multi-step attacks | **partial**: the planner composes facts and findings into ordered chains with `record_chain` (`graph.rs`, `planner.rs`), each step citing a proven capability and what it hands to the next; chains show in the overview and `report.md` and go to Judah as `attack-chain` findings, confirmed only when a worker demonstrated the whole chain end to end with a verified finding, else reported as a lead. Missing: automatic discovery of which capabilities link, and verified pivots between steps |
+| Attack chains from proven capabilities | Missed multi-step attacks | **done**: discovery and reporting. `capability.rs` maps a confirmed finding's class to a primitive and a table of escalation steps (sqli_to_auth, read_to_secrets, ssrf_to_internal, upload_to_exec, xss_to_account, ssti_to_exec, xxe_to_read_or_ssrf, exec_to_impact, secret_to_access, redirect_to_takeover, authz_matrix); the planner is shown unpursued escalations each round and dispatches the next step from the finding's node, and the graph links finding→intent→finding (`Escalates`), derived only from confirmed classes, never prose, each step proved on its own. Once a sequence is proved, `record_chain` (`graph.rs`, `planner.rs`) packages it into an ordered chain reported to Judah as an `attack-chain` finding with combined impact, confirmed only when a worker demonstrated the whole chain end to end, else a lead. Both the discovered lineage and the composed chains render in `report.md` |
 | Skills, MCP servers, source review, Ghidra, Android | Wider targets | missing |
 | Approval rules and target gate | Operator time | partial: `--writes ask` asks each time |
 

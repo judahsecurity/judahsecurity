@@ -47,6 +47,8 @@ pub enum EdgeKind {
     Spawns,
     Yields,
     Proves,
+    /// A confirmed finding → an intent that pursues a next step of the chain.
+    Escalates,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +136,7 @@ pub struct ExplorationGraph {
     pub dead_ends: DeadEnds,
     /// Multi-step attacks the planner composed from proven capabilities.
     #[serde(default)]
-    pub chains: Vec<Chain>,
+    pub composed_chains: Vec<Chain>,
 }
 
 impl ExplorationGraph {
@@ -146,7 +148,7 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
-            chains: Vec::new(),
+            composed_chains: Vec::new(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -185,8 +187,10 @@ impl ExplorationGraph {
         self.nodes.get(id)
     }
 
-    /// Adds a queued intent spawned by `from` (the goal or a fact).
-    /// Returns `None` if `from` is not a goal or fact.
+    /// Adds a queued intent motivated by `from`: the goal, a fact, or a
+    /// confirmed finding whose capability it chains onward. Returns `None` if
+    /// `from` is none of those. An intent off a finding is linked with
+    /// `Escalates`, so chains can be read back from the graph.
     pub fn add_intent(
         &mut self,
         from: NodeId,
@@ -195,9 +199,11 @@ impl ExplorationGraph {
         asset: Option<String>,
     ) -> Option<NodeId> {
         let parent = self.nodes.get(from)?;
-        if !matches!(parent.kind, NodeKind::Goal | NodeKind::Fact) {
-            return None;
-        }
+        let edge = match parent.kind {
+            NodeKind::Goal | NodeKind::Fact => EdgeKind::Spawns,
+            NodeKind::Finding => EdgeKind::Escalates,
+            NodeKind::Intent => return None,
+        };
         let id = self.push(
             NodeKind::Intent,
             title,
@@ -205,8 +211,51 @@ impl ExplorationGraph {
             asset,
             Some(IntentStatus::Queued),
         );
-        self.link(from, id, EdgeKind::Spawns);
+        self.link(from, id, edge);
         Some(id)
+    }
+
+    /// Whether a chain step has already been dispatched from this finding.
+    pub fn escalated(&self, finding: NodeId) -> bool {
+        self.edges
+            .iter()
+            .any(|e| e.from == finding && e.kind == EdgeKind::Escalates)
+    }
+
+    /// Attack chains: paths of findings linked finding →(escalates) intent
+    /// →(proves) finding, each run from a finding that no chain reaches, so a
+    /// chain appears once as its longest path. Only chains of two or more
+    /// findings are returned. A step that was pursued but proved nothing does
+    /// not extend a chain.
+    pub fn chains(&self) -> Vec<Vec<NodeId>> {
+        // finding -> findings it leads to, through one escalation intent.
+        let mut next: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for e in self.edges.iter().filter(|e| e.kind == EdgeKind::Escalates) {
+            for proved in self
+                .edges
+                .iter()
+                .filter(|p| p.from == e.to && p.kind == EdgeKind::Proves)
+            {
+                if self
+                    .node(proved.to)
+                    .is_some_and(|n| n.kind == NodeKind::Finding)
+                {
+                    next.entry(e.from).or_default().push(proved.to);
+                }
+            }
+        }
+        let reached: std::collections::BTreeSet<NodeId> =
+            next.values().flatten().copied().collect();
+        let roots: Vec<NodeId> = next
+            .keys()
+            .copied()
+            .filter(|f| !reached.contains(f))
+            .collect();
+        let mut chains = Vec::new();
+        for root in roots {
+            walk_chain(&next, root, &mut vec![root], &mut chains);
+        }
+        chains
     }
 
     /// Records what an intent tests.
@@ -325,7 +374,7 @@ impl ExplorationGraph {
             }
         }
         if let Some(c) = self
-            .chains
+            .composed_chains
             .iter_mut()
             .find(|c| c.title.eq_ignore_ascii_case(title))
         {
@@ -338,8 +387,8 @@ impl ExplorationGraph {
             c.at = Utc::now();
             return Ok((c.id, false));
         }
-        let id = self.chains.len();
-        self.chains.push(Chain {
+        let id = self.composed_chains.len();
+        self.composed_chains.push(Chain {
             id,
             title: title.to_string(),
             impact: spec.impact.trim().to_string(),
@@ -353,7 +402,7 @@ impl ExplorationGraph {
     }
 
     pub fn chain(&self, id: usize) -> Option<&Chain> {
-        self.chains.get(id)
+        self.composed_chains.get(id)
     }
 
     /// Adds the finding node that carries a chain to Judah. It has no lineage
@@ -363,7 +412,7 @@ impl ExplorationGraph {
     }
 
     pub fn set_chain_finding_node(&mut self, chain: usize, node: NodeId) {
-        if let Some(c) = self.chains.get_mut(chain) {
+        if let Some(c) = self.composed_chains.get_mut(chain) {
             c.finding_node = Some(node);
         }
     }
@@ -550,7 +599,12 @@ impl ExplorationGraph {
             .nodes
             .iter()
             .filter(|n| n.kind == NodeKind::Finding)
-            .filter(|n| !self.chains.iter().any(|c| c.finding_node == Some(n.id)))
+            .filter(|n| {
+                !self
+                    .composed_chains
+                    .iter()
+                    .any(|c| c.finding_node == Some(n.id))
+            })
             .collect();
         let _ = writeln!(s, "\nFINDINGS ({}):", findings.len());
         for n in &findings {
@@ -559,9 +613,9 @@ impl ExplorationGraph {
 
         // Attack chains: always shown in full, like findings. They are the
         // higher-impact composites the planner is building and pursuing.
-        if !self.chains.is_empty() {
-            let _ = writeln!(s, "\nATTACK CHAINS ({}):", self.chains.len());
-            for c in &self.chains {
+        if !self.composed_chains.is_empty() {
+            let _ = writeln!(s, "\nATTACK CHAINS ({}):", self.composed_chains.len());
+            for c in &self.composed_chains {
                 let dem = match c.demonstrated_by {
                     Some(d) => format!(" — demonstrated end to end by n{d}"),
                     None => " — not yet demonstrated end to end".to_string(),
@@ -783,6 +837,34 @@ impl Default for OverviewLimits {
     }
 }
 
+/// Extends `path` along every chain edge, recording each maximal path. A
+/// finding already on the path is not followed again, so a cycle cannot loop.
+fn walk_chain(
+    next: &BTreeMap<NodeId, Vec<NodeId>>,
+    at: NodeId,
+    path: &mut Vec<NodeId>,
+    out: &mut Vec<Vec<NodeId>>,
+) {
+    let onward: Vec<NodeId> = next
+        .get(&at)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|n| !path.contains(n))
+        .collect();
+    if onward.is_empty() {
+        if path.len() >= 2 {
+            out.push(path.clone());
+        }
+        return;
+    }
+    for n in onward {
+        path.push(n);
+        walk_chain(next, n, path, out);
+        path.pop();
+    }
+}
+
 fn status_word(n: &Node) -> String {
     n.status
         .map(|st| format!("{st:?}").to_lowercase())
@@ -906,7 +988,7 @@ mod tests {
             .upsert_chain(spec("Account takeover", vec![step(finding), step(fact)]))
             .unwrap();
         assert!(created);
-        assert_eq!(g.chains.len(), 1);
+        assert_eq!(g.composed_chains.len(), 1);
 
         // The same title updates in place and keeps the id.
         let mut again = spec("account takeover", vec![step(fact), step(finding)]);
@@ -914,7 +996,7 @@ mod tests {
         let (id2, created2) = g.upsert_chain(again).unwrap();
         assert_eq!(id, id2);
         assert!(!created2);
-        assert_eq!(g.chains.len(), 1);
+        assert_eq!(g.composed_chains.len(), 1);
         assert_eq!(g.chain(id).unwrap().demonstrated_by, Some(finding));
     }
 
@@ -1069,5 +1151,50 @@ mod tests {
             g.in_flight_borderline(&t(&host), "map the login flow cookies", 0.5)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_finding_can_parent_a_chain_intent() {
+        let mut g = ExplorationGraph::new("goal");
+        let intent = g
+            .add_intent(ExplorationGraph::GOAL, "test ssrf", "", None)
+            .unwrap();
+        let finding = g.add_finding(intent, "SSRF in /fetch", None);
+        assert!(!g.escalated(finding));
+        // A chain step hangs off the finding, with an Escalates edge.
+        let chain = g
+            .add_intent(finding, "pivot the ssrf internally", "", None)
+            .unwrap();
+        assert!(g.escalated(finding));
+        assert!(
+            g.edges
+                .iter()
+                .any(|e| e.from == finding && e.to == chain && e.kind == EdgeKind::Escalates)
+        );
+        // An intent still cannot parent an intent.
+        assert_eq!(g.add_intent(intent, "x", "", None), None);
+    }
+
+    #[test]
+    fn chains_follow_findings_through_escalation_intents() {
+        let mut g = ExplorationGraph::new("goal");
+        // n0 goal; i1 proves f2 (lfi); chain i3 off f2 proves f4 (secret);
+        // chain i5 off f4 proves f6 (access). A separate i7 proves f8, no chain.
+        let i1 = g
+            .add_intent(ExplorationGraph::GOAL, "lfi", "", None)
+            .unwrap();
+        let f2 = g.add_finding(i1, "file read", None);
+        let i3 = g.add_intent(f2, "read secrets", "", None).unwrap();
+        let f4 = g.add_finding(i3, "db creds exposed", None);
+        let i5 = g.add_intent(f4, "log in with creds", "", None).unwrap();
+        let f6 = g.add_finding(i5, "admin access", None);
+        let i7 = g
+            .add_intent(ExplorationGraph::GOAL, "xss", "", None)
+            .unwrap();
+        let _f8 = g.add_finding(i7, "reflected xss", None);
+        // A pursued step that proved nothing does not extend a chain.
+        let _dead = g.add_intent(f6, "tried rce, failed", "", None).unwrap();
+        assert_eq!(g.chains(), vec![vec![f2, f4, f6]]);
+        assert!(g.escalated(f6));
     }
 }

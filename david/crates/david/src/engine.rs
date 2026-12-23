@@ -331,36 +331,61 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.reproduction,
         ));
     }
-    md.push_str("## Attack chains\n\n");
-    if graph.chains.is_empty() {
-        md.push_str("None.\n\n");
-    } else {
-        for c in &graph.chains {
-            let dem = match c.demonstrated_by {
-                Some(d) => format!("demonstrated end to end by n{d}"),
-                None => "not demonstrated end to end".to_string(),
-            };
+    let lineage = graph.chains();
+    if !graph.composed_chains.is_empty() || !lineage.is_empty() {
+        md.push_str("## Attack chains\n\n");
+    }
+    // Chains the planner composed and reported, with their combined impact.
+    for c in &graph.composed_chains {
+        let dem = match c.demonstrated_by {
+            Some(d) => format!("demonstrated end to end by n{d}"),
+            None => "not demonstrated end to end".to_string(),
+        };
+        md.push_str(&format!(
+            "### [{}] {} ({dem})\n\n{}\n\n",
+            sev_label(c.severity),
+            c.title,
+            c.impact
+        ));
+        for (k, s) in c.steps.iter().enumerate() {
+            let title = graph
+                .node(s.node)
+                .map(|n| n.title.clone())
+                .unwrap_or_else(|| "missing".into());
             md.push_str(&format!(
-                "### [{}] {} ({dem})\n\n{}\n\n",
-                sev_label(c.severity),
-                c.title,
-                c.impact
+                "{}. {} — n{} ({title}) → yields {}\n",
+                k + 1,
+                s.does,
+                s.node,
+                s.yields
             ));
-            for (k, s) in c.steps.iter().enumerate() {
-                let title = graph
-                    .node(s.node)
-                    .map(|n| n.title.clone())
-                    .unwrap_or_else(|| "missing".into());
-                md.push_str(&format!(
-                    "{}. {} — n{} ({title}) → yields {}\n",
-                    k + 1,
-                    s.does,
-                    s.node,
-                    s.yields
-                ));
-            }
-            md.push('\n');
         }
+        md.push('\n');
+    }
+    // Chains discovered from finding→intent→finding lineage as the planner
+    // pursued escalations; each step was proved on its own.
+    if !lineage.is_empty() {
+        md.push_str(
+            "Discovered escalation paths (each step chained from the one before and proved on its \
+             own):\n\n",
+        );
+        let label = |node: david_core::NodeId| {
+            let title = graph
+                .node(node)
+                .map(|n| n.title.clone())
+                .unwrap_or_else(|| "finding".into());
+            let sev = findings
+                .iter()
+                .find(|f| f.node == node)
+                .map(|f| sev_label(f.severity))
+                .unwrap_or("");
+            format!("{title} [{sev}] (n{node})")
+        };
+        for chain in lineage {
+            let steps: Vec<String> = chain.into_iter().map(label).collect();
+            md.push_str(&format!("- {}\n", steps.join("  →  ")));
+        }
+        md.push('\n');
     }
 
     md.push_str("## Model usage\n\n");

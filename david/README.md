@@ -95,20 +95,33 @@ person can judge them.
 
 ### Attack chains
 
-A single finding is often a step, not the whole story: a reflected id that
-unlocks another account's object, an SSRF that reaches an internal service that
-leaks a credential. The planner joins such capabilities with `record_chain`,
-which takes an ordered list of steps, each citing a fact or finding already in
-the graph and naming what it hands to the next step, plus the chain's combined
-impact and severity. Chains are held in the exploration graph (so they survive
-a resume), shown in the planner's overview and in `report.md`, and reported to
-Judah as `attack-chain` findings. Each step must cite a capability the
-engagement already recorded; a chain of fewer than two steps is refused.
+A confirmed finding is a proven capability, and most capabilities open a next
+step toward higher impact: a file read leads to reading secrets, an SSRF to
+reaching an internal service, a SQL injection to the credential store, a file
+upload to execution. David derives these from the finding's class alone, never
+from prose, and only once the proof check has confirmed it. The escalation
+table lives in `david-core/src/capability.rs`.
 
-A chain is reported as a lead until a worker demonstrates the whole sequence end
-to end and the planner sets `demonstrated_by` to that finding. The chain is
-confirmed only when that demonstrating finding is itself confirmed, so composing
-confirmed parts never passes for a proven end-to-end attack on its own.
+Each round the planner is shown the escalations its confirmed findings open and
+have not yet been followed. To pursue one it dispatches the next intent from
+the finding's own node; the graph then links finding → intent → finding
+(`Escalates`), so a chain is recorded as it is built. Every step is a finding in
+its own right and is proved on its own — chaining decides what to test next, not
+what counts as proved.
+
+Once the steps of an attack are proved, the planner packages them with
+`record_chain`: an ordered list of steps, each citing a fact or finding already
+in the graph and naming what it hands to the next, plus the chain's combined
+impact and severity. Composed chains are held in the exploration graph (so they
+survive a resume), shown in the planner's overview, and reported to Judah as
+`attack-chain` findings. A chain of fewer than two steps, or one citing anything
+but a fact or finding, is refused. It is reported as a lead until a worker
+demonstrates the whole sequence end to end and the planner sets
+`demonstrated_by` to that finding; it is confirmed only when that demonstrating
+finding is itself confirmed, so composing confirmed parts never passes for a
+proven end-to-end attack on its own. The report lists both the discovered
+escalation paths and the composed chains (for example *arbitrary file read →
+database credentials exposed → admin access*).
 
 ## Safety controls
 
