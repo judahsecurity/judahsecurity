@@ -14,6 +14,7 @@ pub mod graph;
 pub mod loop_guard;
 pub mod proof;
 pub mod scope;
+mod shown;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};

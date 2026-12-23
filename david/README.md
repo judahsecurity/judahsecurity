@@ -88,7 +88,18 @@ contain the quotes. When the finding is recorded, code, not the model:
    and never from the read cache. The status and every quote must come back;
 2. sends the control again. It must answer as it did, without the quotes.
 
-Both must hold for `[CONFIRMED]`. The receipt (what was sent, what came back, the
+Before anything is sent, code refuses citations that could not prove the claim:
+
+- a control that could never hold the quotes: `HEAD` or `OPTIONS`, a partial,
+  cut-off or empty response. For something exposed to everyone, the control is a
+  path next to it that does not exist;
+- XSS without a payload that was sent and comes back unescaped in an HTML page,
+  where a browser would run it. Source code and JSON are not enough. David has
+  no browser, so DOM XSS stays unverified;
+- quotes only from the site's script files, unless the finding is about what
+  those files give away.
+
+Both steps must hold for `[CONFIRMED]`. The receipt (what was sent, what came back, the
 verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.

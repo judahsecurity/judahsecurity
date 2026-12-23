@@ -117,7 +117,10 @@ saves every later worker from repeating it.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
 control_request_id: a harmless version of the same request, such as a normal value in the same \
-parameter, whose response does not contain the quotes. When you record the finding, the cited \
+parameter, whose response does not contain the quotes. For something exposed to everyone, use a \
+GET of a path next to it that does not exist; HEAD and OPTIONS compare nothing. For XSS, quote \
+your payload as it comes back unescaped in an HTML page: source code or JSON does not show XSS, \
+and one that only runs in a browser (DOM XSS) stays unverified, so record it once and move on. When you record the finding, the cited \
 requests and the control are sent again. It is confirmed only if the quotes come back and the \
 control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
 confirmed, fix the citation, the quote or the control and record it again with the same title, \

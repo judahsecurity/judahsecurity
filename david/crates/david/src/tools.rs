@@ -189,7 +189,9 @@ pub struct RecordFindingInput {
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
-    /// whose normal response does not contain the quotes. Without it a finding stays unverified.
+    /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
+    /// the content. For something exposed to everyone, a path next to it that does not exist.
+    /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
 }

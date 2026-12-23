@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::dedup::{is_access_control, normalize_class};
 use crate::evidence::{Exchange, TrafficLedger};
 use crate::finding::Verification;
+use crate::shown::{class_is_shown, control_says_nothing};
 
 /// Requests of one finding that are sent again. Each one costs the target a
 /// request, and a proof that needs more is not a specific one.
@@ -152,7 +153,9 @@ impl Plan {
         let bypass = normalize_class(vuln_type).as_deref() == Some("auth-bypass")
             && ledger.shows_auth_bypass(request_ids, control);
         let two_identities = is_access_control(vuln_type) && !bypass;
-        Self::new(ledger, request_ids, quotes, control, two_identities)
+        let plan = Self::new(ledger, request_ids, quotes, control, two_identities)?;
+        class_is_shown(ledger, &plan.proofs, vuln_type)?;
+        Ok(plan)
     }
 
     /// Works out the check, or says why the citations do not allow one.
@@ -226,6 +229,12 @@ impl Plan {
             return Err(format!(
                 "the response to control request {id} contains the quoted text too, so the quotes \
                  do not show a vulnerability. Quote something only the vulnerable response has"
+            ));
+        }
+        if let Some(why) = control_says_nothing(&proofs, &control) {
+            return Err(format!(
+                "control request {id} shows nothing: {why}. Use the same method with a normal \
+                 value or, for something exposed to everyone, a path next to it that does not exist"
             ));
         }
         if !proofs.iter().any(|p| related(&p.original, &control)) {
@@ -306,6 +315,9 @@ impl Plan {
                     code(self.control.status)
                 ),
             );
+        }
+        if let Some(why) = control_says_nothing(&self.proofs, repeat) {
+            return (Outcome::Unclear, why);
         }
         (Outcome::Absent, "answered as before".into())
     }
