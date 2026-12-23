@@ -6,7 +6,11 @@ AGPL-3.0: we take its design, never its code.
 
 "As efficient as ARTEX" is a claim to measure, not to assume. Each item lands
 with tests, and the whole set is judged on the same Gin & Juice scorecard as
-Prowl (wall time, cost, verified findings, false positives).
+Prowl (wall time, cost, verified findings, false positives). The harness scores
+David and ARTEX on that scorecard through `harness/local_harness/benchmark/`
+(`agent_import.py` → `ginandjuice_scorecard.py --compare`); how to run it is in
+`docs/DAVID_BENCHMARK.md`. Running the live comparison and recording the numbers
+is the remaining step.
 
 Status: **done**, **partial**, or **missing**.
 

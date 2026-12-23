@@ -25,6 +25,17 @@ equal-budget output directories with `python -m local_harness.ledger_compare
 [the rollout guide](../docs/AGENT_RELIABILITY_ROLLOUT.md) for deployment,
 ledger checks, and evaluation steps.
 
+### David vs ARTEX on Gin & Juice Shop
+
+`local_harness/benchmark/agent_import.py` converts another agent's findings into
+the Gin & Juice scorecard's input, so David, ARTEX and Prowl are judged the same
+way on the same ground truth. It reshapes already-produced output — David's
+`reported.jsonl` or an ARTEX findings export — and never runs a scan, so the
+comparison is reproducible and reviewable offline. Feed the results to
+`ginandjuice_scorecard.py --compare` for a side-by-side card of verified
+findings, false positives, wall time and spend. Full steps are in
+[docs/DAVID_BENCHMARK.md](../docs/DAVID_BENCHMARK.md).
+
 ### Product-agent bug-class benchmark
 
 `local_harness/product_class_benchmark.py` scores **the in-product agent** from
