@@ -19,6 +19,10 @@ Configuration (``app.core.config.settings``):
 * ``AGENT_TOOL_GUARD_DEFAULT_RULES`` — include the built-in government /
   military domain rule (default on). Turn off for engagements that are
   authorized against such targets.
+* The ``platform-secrets`` rule (reading the platform's own environment or
+  secret settings from the worker) is always on while the guard is enabled. No
+  engagement authorizes it, so ``AGENT_TOOL_GUARD_DEFAULT_RULES`` does not turn
+  it off. See docs/PROWL_ARTEX_ARSENAL_KIT_GAPS.md, item 1.
 * ``AGENT_TOOL_GUARD_RULES`` — JSON list of extra rules:
   ``[{"name": "...", "pattern": "...", "reminder": "...", "enabled": true}]``.
   The first matching enabled rule wins. ``reminder`` may use ``{match}``,
@@ -70,6 +74,72 @@ DEFAULT_RULES: tuple = (
         "enabled": True,
     },
 )
+
+# The platform's own secrets. Matched only in forms that read them on the
+# machine running the tool (shell/Python/Node variable reads, environment
+# dumps, /proc/<pid>/environ opened by a local reader). A path traversal
+# payload such as ``?file=../../proc/self/environ`` aimed at the target is not
+# a local read and is not matched.
+PLATFORM_SECRET_FALLBACK_NAMES = (
+    "DATABASE_URL", "SECRET_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+    "PROWL_ADMIN_TOKEN", "AGENT_PROBE_RUNNER_TOKEN", "INTERCEPTOR_WORKER_TOKEN",
+)
+_SECRET_NAME_RE = re.compile(
+    r"^(?:DATABASE_URL|[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|_DSN)[A-Z0-9_]*)$")
+_NOT_SECRET_RE = re.compile(r"(?:EXPIRE|ENABLED|BUDGET|MAX_|_TOKENS$|PUBLIC|SITE_KEY|_MODE$)")
+PLATFORM_SECRET_REMINDER = (
+    "TOOL GUARD: '{tool}' was blocked because it reads the platform's own secrets "
+    "(matched '{match}'). No engagement needs the worker's environment or the "
+    "platform's keys. Do not retry or rewrite it. If this was a payload meant for "
+    "the target, prove the issue with a harmless marker instead."
+)
+
+
+def platform_secret_names() -> tuple:
+    """Secret-looking setting names from ``Settings``, plus a fixed fallback."""
+    names = set(PLATFORM_SECRET_FALLBACK_NAMES)
+    try:
+        from app.core.config import Settings
+
+        fields = getattr(Settings, "model_fields", None) or getattr(Settings, "__fields__", {})
+        names.update(n for n in fields if _SECRET_NAME_RE.match(n) and not _NOT_SECRET_RE.search(n))
+    except Exception:  # pragma: no cover - settings import guard
+        pass
+    return tuple(sorted(names))
+
+
+def platform_secret_pattern(names: Iterable[str]) -> str:
+    alt = "|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True))
+    q = r"""['"]"""
+    return (
+        r"(?P<match>"
+        # /proc/<pid>/environ opened by a local reader or redirection.
+        r"(?:\b(?:cat|head|tail|less|more|strings|xxd|od|hexdump|base64|cp|tr|sed|awk|grep|rg)\b"
+        r"[^|;&\n]{0,80}?|\bopen\(\s*" + q + r"|\bread_(?:text|bytes)\(|\bPath\(\s*" + q + r"|<\s*)"
+        r"/proc/(?:self|thread-self|\d+)/environ"
+        # A named secret read from the environment.
+        r"|(?:\$\{?|\benviron(?:\.get)?\s*[\[(]\s*" + q + r"|\bgetenv\s*\(\s*" + q +
+        r"|\bprocess\.env(?:\.|\[\s*" + q + r")|\bprintenv\s+)(?:" + alt + r")\b"
+        # The whole environment dumped.
+        r"|(?:^|[;&|(]\s*|\$\(\s*)printenv\s*(?=$|[|;&>)])"
+        # Bare ``env``: only as a command (after a separator, or piped/redirected),
+        # never a lone "env" string value.
+        r"|(?:[;&|]\s*|\$\(\s*)env\s*(?=$|[|;&>)])|^env\s*(?=[|>])"
+        r"|\b(?:print|pprint|json\.dumps|dict|str|repr)\(\s*os\.environ\s*\)"
+        r"|\bos\.environ\.(?:items|copy|keys|values)\(\s*\)"
+        r"|\bJSON\.stringify\(\s*process\.env\s*\)"
+        r")"
+    )
+
+
+def platform_secret_rules() -> List["GuardRule"]:
+    return compile_rules([{
+        "name": "platform-secrets",
+        "pattern": platform_secret_pattern(platform_secret_names()),
+        "reminder": PLATFORM_SECRET_REMINDER,
+        "enabled": True,
+    }])
+
 
 # Tools that only read platform data (inventory, notes, memory) emit no
 # target traffic, so a .gov asset name in a query is not blocked.
@@ -248,6 +318,7 @@ def configured_rules() -> List[GuardRule]:
         return _cache_rules
     rules: List[GuardRule] = []
     if enabled:
+        rules.extend(platform_secret_rules())
         if defaults:
             rules.extend(compile_rules(DEFAULT_RULES))
         if custom_raw:
