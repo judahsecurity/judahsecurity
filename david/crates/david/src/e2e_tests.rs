@@ -2390,6 +2390,7 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     let after_run = worker_reqs[1].to_string();
     assert!(after_run.contains("exit code 0"));
     assert!(after_run.contains("appears to be injectable"));
+    assert!(!after_run.contains("result is partial"));
     assert!(after_run.contains("1 HTTP request(s) recorded"));
     assert!(after_run.contains(&format!("r1: GET {target}/item?id=1%27 -> 500")));
     assert!(after_run.contains(&format!("untrusted-{}", run.boundary.nonce())));
@@ -2407,7 +2408,15 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
 async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
     let (target, _) = serve(quote_breaks_sql).await;
     let mut result: Value = serde_json::from_str(&relay_reply(&target)).unwrap();
-    result["requests_sent"] = json!(crate::sandbox::MAX_REQUESTS_PER_JOB);
+    // As the relay reports it: fewer sent than the limit, because an
+    // out-of-scope attempt used some of it.
+    result["requests_sent"] = json!(299);
+    result["egress"] = json!([
+        { "allowed": true },
+        { "allowed": false, "reason": "host not in scope" },
+        { "allowed": false, "reason": "request budget exhausted" },
+        { "allowed": false, "reason": "run request ceiling reached" }
+    ]);
     let (relay, seen) = serve_full_with(200, result.to_string()).await;
     let mock = MockHttpClient::new();
     let page = "from prowl_browser import open_page\nprint(1)";
@@ -2456,7 +2465,7 @@ async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
     let worker_reqs = requests_of(&mock, "You are a worker");
     let after_run = worker_reqs[1].to_string();
     assert!(after_run.contains("1 HTTP request(s) recorded"));
-    assert!(after_run.contains("result is partial"));
+    assert!(after_run.contains("2 later request(s) were refused, so this result is partial"));
     assert!(worker_reqs[2].to_string().contains("script refused"));
 }
 

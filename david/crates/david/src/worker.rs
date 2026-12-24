@@ -930,12 +930,13 @@ async fn run_in_sandbox(
             "The sandbox sent {sent} HTTP request(s) in all.\n"
         ));
     }
-    if res.requests_sent >= Some(crate::sandbox::MAX_REQUESTS_PER_JOB.into()) {
-        out.push_str(
-            "The limit of requests per job was reached and later ones were refused, so this \
-             result is partial: finding nothing does not rule anything out. Narrow the \
-             selection or split it over several runs.\n",
-        );
+    let refused = res.refused_over_limit();
+    if refused > 0 {
+        out.push_str(&format!(
+            "The limit of requests per job was reached and {refused} later request(s) were \
+             refused, so this result is partial: finding nothing does not rule anything out. \
+             Narrow the selection or split it over several runs.\n"
+        ));
     }
     let tcp_total = res
         .tcp

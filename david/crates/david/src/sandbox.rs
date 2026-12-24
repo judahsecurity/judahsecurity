@@ -182,6 +182,26 @@ pub struct RelayResult {
     pub tcp: Value,
     #[serde(default)]
     pub timed_out: bool,
+    /// The relay's log of every request the job tried, refused ones included.
+    #[serde(default)]
+    pub egress: Vec<Value>,
+}
+
+impl RelayResult {
+    /// Requests the relay refused because the job had used up its limit. The
+    /// number sent does not show this: out-of-scope attempts use the limit too.
+    pub fn refused_over_limit(&self) -> usize {
+        self.egress
+            .iter()
+            .filter_map(|e| e["reason"].as_str())
+            .filter(|r| {
+                matches!(
+                    *r,
+                    "request budget exhausted" | "run request ceiling reached"
+                )
+            })
+            .count()
+    }
 }
 
 impl SandboxClient {
