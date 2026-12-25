@@ -52,6 +52,8 @@ pub const WORKER_TOOLS: &[&str] = &[
     crate::backend::APK,
     crate::backend::BINARY,
     crate::backend::BBOT,
+    crate::backend::SUBDOMAINS,
+    crate::backend::APP_RISK,
 ];
 
 /// Tools every specialist keeps: reading the run's state, recording and

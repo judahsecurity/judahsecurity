@@ -16,7 +16,8 @@ TOKEN = "t" * 32
 
 @pytest.fixture
 def run(monkeypatch, tmp_path):
-    monkeypatch.setenv("AGENT_ARTIFACT_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_ARTIFACT_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path / "evidence"))
     monkeypatch.setattr(david_bridge, "_runs", {})
     r = david_bridge.DavidRun(session_id="s1", organization_id=3, user_id=7, token=TOKEN)
     david_bridge._runs["s1"] = r
@@ -82,7 +83,7 @@ def test_a_missing_engine_is_reported_as_not_installed(client, monkeypatch):
     monkeypatch.setattr(ghidra_headless, "status", lambda: {"installed": False})
     monkeypatch.setattr(bbot_recon, "bbot_binary", lambda: None)
     for tool, args in (("analyze_binary", {"upload_id": upload()}),
-                       ("bbot_recon", {"domain": "example.com", "scope": ["*.example.com"]})):
+                       ("bbot_recon", {"targets": ["example.com"], "scope": ["*.example.com"]})):
         reply = call(client, tool, args).json()
         assert (reply["ok"], reply["installed"]) == (False, False), tool
 
@@ -91,6 +92,7 @@ def test_analyze_binary_reads_one_library_of_an_apk(client, monkeypatch):
     seen = []
 
     async def analyze(path, *, timeout):
+        assert timeout == 900
         seen.append(path.read_bytes())
         return {"ok": True, "installed": True, "export": {
             "strings": [{"value": "https://api.example.com/x", "address": "1"}]}}
@@ -113,41 +115,116 @@ def test_analyze_binary_reads_one_library_of_an_apk(client, monkeypatch):
     assert len(seen) == 1
 
 
-def test_bbot_is_passive_only(client, monkeypatch):
+PARSED = {"in_scope": [{"type": "DNS_NAME", "host": "a.example.com"}],
+          "intel": [{"type": "DNS_NAME", "host": "cdn.other.net"}], "skipped": 0}
+
+
+@pytest.fixture
+def bbot_calls(monkeypatch):
     calls = []
 
     async def run_bbot(targets, **kwargs):
         calls.append((targets, kwargs))
         return {"ok": True, "installed": True, "targets": targets, "timed_out": False,
-                "parsed": {"in_scope": [{"host": "a.example.com"}, {"host": "a.example.com"}],
-                           "intel": [{"host": "cdn.other.net"}, {"host": ""}]}}
+                "parsed": PARSED}
 
     monkeypatch.setattr(bbot_recon, "run_bbot", run_bbot)
-    reply = call(client, "bbot_recon", {"domain": "example.com", "scope": ["*.example.com"],
-                                        "exclude": ["x.example.com"], "preset": "web-basic"}).json()
-    assert reply["result"]["hosts"] == ["a.example.com", "cdn.other.net"]
-    targets, kwargs = calls[0]
-    assert targets == ["example.com"] and kwargs["preset"] == "subdomain-enum"
-    assert kwargs["scope_hosts"] == ["*.example.com"] and kwargs["blacklist"] == ["x.example.com"]
+    return calls
+
+
+def test_bbot_presets(client, bbot_calls):
+    base = {"targets": ["example.com"], "scope": ["*.example.com"], "exclude": ["x.example.com"]}
+    result = call(client, "bbot_recon", base).json()["result"]
+    assert result["events"] == PARSED["in_scope"]
+    assert result["intel"]["sample_hosts"] == ["cdn.other.net"] and result["evidence_id"]
+
+    web = {**base, "preset": "web-basic", "rate_limit": 5, "timeout": 99999}
+    assert call(client, "bbot_recon", web).json()["ok"]
+    assert call(client, "bbot_recon", {**web, "allow_writes": True}).json()["ok"]
+    passive, held, free = (kwargs for _targets, kwargs in bbot_calls)
+    assert passive["preset"] == "subdomain-enum" and passive["blacklist"] == ["x.example.com"]
+    assert (passive["rate_limit"], passive["exclude_modules"], passive["timeout"]) == (0, (), 900)
+    assert held["exclude_modules"] == david_tools.WRITING_MODULES
+    assert held["rate_limit"] == 5 and held["timeout"] == 3600
+    assert free["exclude_modules"] == ()
+
+
+def test_active_bbot_needs_a_rate_and_every_exclusion(client, bbot_calls):
+    web = {"targets": ["example.com"], "scope": ["example.com"], "preset": "web-basic"}
+    assert "rate limit" in call(client, "bbot_recon", web).json()["error"]
+    many = {**web, "rate_limit": 5, "exclude": [f"h{n}.example.com" for n in range(51)]}
+    assert "excluded hosts" in call(client, "bbot_recon", many).json()["error"]
+    assert not bbot_calls
 
 
 def test_bbot_refuses_a_target_outside_the_scope(client, monkeypatch):
     monkeypatch.setattr(bbot_recon, "bbot_binary", lambda: "/bin/false")
-    reply = call(client, "bbot_recon", {"domain": "other.net", "scope": ["*.example.com"]}).json()
+    reply = call(client, "bbot_recon", {"targets": ["other.net"], "scope": ["*.example.com"]}).json()
     assert reply["ok"] is False and "outside" in reply["error"]
+
+
+def test_find_subdomains_merges_sources_and_survives_one_failing(client, monkeypatch):
+    from app.services.mcp import server
+
+    class Fake:
+        crt = {"success": False, "error": "crt.sh returned HTTP 503"}
+
+        async def _execute_subfinder(self, args):
+            assert args == "-d example.com -silent"
+            return {"success": True, "output": "API.example.com\nnotexample.com\n"}
+
+        async def _execute_crtsh(self, domain):
+            return self.crt
+
+    monkeypatch.setattr(server, "get_mcp_server", lambda: Fake())
+    args = {"domain": "example.com", "scope": ["*.example.com"]}
+    result = call(client, "find_subdomains", args).json()["result"]
+    assert result["hosts"] == ["api.example.com"]
+    assert result["failed"] == {"crt.sh": "crt.sh returned HTTP 503"}
+    for bad in ("other.net", "example.com -o /tmp/x"):
+        assert call(client, "find_subdomains", {**args, "domain": bad}).json()["ok"] is False
+
+
+def test_only_hosts_of_the_analysed_file_become_assets(client, monkeypatch):
+    from app.services.agent import tools
+
+    added = []
+
+    class Manager:
+        def add_asset(self, value, description=None):
+            added.append((tools.get_tenant_context(), value))
+            return "Asset added: id=1"
+
+    monkeypatch.setattr(tools, "ASMToolsManager", Manager)
+    args = {"upload_id": upload(), "hosts": ["api.shop.example.com"]}
+    assert "analyse" in call(client, "register_assets", args).json()["error"]
+    call(client, "analyze_apk", {"upload_id": args["upload_id"]})
+    foreign = call(client, "register_assets", {**args, "hosts": ["evil.net"]}).json()
+    assert foreign["ok"] is False and not added
+    assert call(client, "register_assets", args).json()["result"]["assets"][0]["host"] == args["hosts"][0]
+    assert added == [((7, 3), "api.shop.example.com")]
+
+
+def test_results_are_kept_as_the_sessions_evidence(client, run):
+    result = call(client, "analyze_apk", {"upload_id": upload()}).json()["result"]
+    from app.services.agent.evidence_store import evidence_store
+
+    record = evidence_store(run).records[result["evidence_id"]]
+    assert record["kind"] == "android_surface"
+    assert record["payload"]["app"]["package"] == "com.shop"
 
 
 @pytest.mark.asyncio
 async def test_one_analysis_at_a_time_and_the_lock_is_released(run, monkeypatch):
     run.engine_busy = True
-    reply = await david_tools.run_tool("s1", TOKEN, "analyze_apk", {"upload_id": "x"})
+    reply = await david_tools.run_tool("s1", TOKEN, "analyze_binary", {"upload_id": "x"})
     assert "still going" in reply["error"] and run.engine_busy
     run.engine_busy = False
 
     async def broken(_run, _args):
         raise RuntimeError("secret detail")
 
-    monkeypatch.setitem(david_tools._TOOLS, "analyze_apk", broken)
-    reply = await david_tools.run_tool("s1", TOKEN, "analyze_apk", {})
-    assert reply == {"ok": False, "error": "analyze_apk failed on the server"}
+    monkeypatch.setitem(david_tools._TOOLS, "analyze_binary", broken)
+    reply = await david_tools.run_tool("s1", TOKEN, "analyze_binary", {})
+    assert reply == {"ok": False, "error": "analyze_binary failed on the server"}
     assert not run.engine_busy

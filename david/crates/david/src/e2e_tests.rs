@@ -5222,75 +5222,119 @@ async fn a_profiles_context_window_fits_its_requests() {
 
 // ---------- uploads and engines the backend runs ----------
 
-#[tokio::test]
-async fn uploads_reach_the_planner_and_the_android_specialist() {
-    let id = "0123456789abcdef0123456789abcdef";
+fn with_backend(mock: &MockHttpClient, url: &str) -> Setup {
+    let mut setup = Setup::new(mock.client());
+    setup.backend = Some(crate::backend::Backend::new(url, "s1", "run-token-0123456789").unwrap());
+    setup
+}
+
+fn sent_args(seen: &Mutex<Vec<(String, String, String)>>, tool: &str) -> Vec<Value> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, body)| serde_json::from_str::<Value>(body).unwrap())
+        .filter(|c| c["tool"] == tool)
+        .map(|c| c["args"].clone())
+        .collect()
+}
+
+fn app_answer(id: &str) -> Value {
     let hosts: Vec<Value> = ["127.0.0.1", "tracker.example.net"]
         .iter()
         .map(|h| json!({ "host": h }))
         .chain((0..20).map(|n| json!({ "host": format!("h{n}.example.net") })))
         .collect();
-    let answer = json!({
+    json!({
         "ok": true,
         "uploads": [
             { "upload_id": id, "kind": "apk", "filename": "shop.apk", "size": 10 },
             { "upload_id": "f", "kind": "har", "filename": "x.har", "size": 5 },
         ],
-        "result": { "app": { "package": "com.shop" }, "hosts": hosts },
-    });
-    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+        "result": {
+            "file": { "filename": "shop.apk", "sha256": "ab12" },
+            "evidence_id": "ev-1",
+            "app": { "package": "com.shop", "version_name": "4.2" },
+            "hosts": hosts,
+            "urls": [
+                { "url": "https://127.0.0.1/api/v1/orders?id=1" },
+                { "url": "https://tracker.example.net/collect" },
+            ],
+            "endpoints": [{ "path": "/api/v0/legacy" }],
+            "secrets": [{ "kind": "aws_key", "preview": "AKIA…zz", "sources": ["classes.dex"] }],
+            "risks": [
+                { "kind": "debuggable", "detail": "android:debuggable=true in a shipped build", "severity_hint": "high", "requires_device": false, "ref": "application" },
+                { "kind": "cleartext_domain", "detail": "cleartext permitted for tracker.example.net", "severity_hint": "low", "requires_device": false, "ref": "res/xml/n.xml" },
+                { "kind": "exported_activity", "detail": "exported activity com.shop.Pay", "severity_hint": "medium", "requires_device": true, "ref": "x" },
+                { "kind": "embedded_secret", "detail": "aws_key AKIA…zz", "severity_hint": "high", "requires_device": false, "ref": "x" },
+            ],
+            "assets": [{ "host": "127.0.0.1", "result": "Asset added: id=1" }],
+        },
+    })
+}
+
+#[tokio::test]
+async fn uploads_reach_the_planner_and_the_android_specialist() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let (url, seen) = serve_full_with(200, app_answer(id).to_string()).await;
     let mock = MockHttpClient::new();
-    let apk = |cid: &str, section: Option<&str>| {
-        let input = json!({ "upload_id": id, "section": section });
-        reply(tool_use(cid, "analyze_apk", input))
-    };
+    let call = |cid: &str, tool: &str, input: Value| reply(tool_use(cid, tool, input));
+    let risk = |kind: &str| json!({ "upload_id": id, "kind": kind, "host": "127.0.0.1", "description": "Anyone can attach a debugger." });
     script_routes(
         &mock,
         vec![
             (
                 "You are the planner",
                 vec![
-                    reply(tool_use(
+                    call(
                         "p1",
                         "dispatch_intent",
                         json!({ "from_node": 0, "rationale": "", "title": "read the app", "specialist": "android-surface" }),
-                    )),
+                    ),
                     reply(end_turn("p2", "ok")),
-                    reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+                    call("p3", "prove_goal", json!({ "summary": "done" })),
                 ],
             ),
             (
                 "Your intent [n1]",
                 vec![
-                    reply(tool_use("a1", "list_uploads", json!({}))),
-                    apk("a2", None),
-                    apk("a3", Some("hosts")),
-                    reply(tool_use(
-                        "a4",
-                        "bbot_recon",
-                        json!({ "domain": "example.net" }),
-                    )),
-                    reply(tool_use(
-                        "a5",
+                    call("a1", "list_uploads", json!({})),
+                    call("a2", "analyze_apk", json!({ "upload_id": id })),
+                    call(
+                        "a3",
+                        "analyze_apk",
+                        json!({ "upload_id": id, "section": "hosts", "from": 20, "register_assets": true }),
+                    ),
+                    call("a4", "bbot_recon", json!({ "targets": ["example.net"] })),
+                    call("a5", "record_app_risk", risk("debuggable")),
+                    call("a6", "record_app_risk", risk("exported_activity")),
+                    call("a7", "record_app_risk", risk("embedded_secret")),
+                    call("a8", "record_app_risk", risk("cleartext_domain")),
+                    call(
+                        "a9",
                         "finish_intent",
                         json!({ "summary": "ok", "status": "done" }),
-                    )),
+                    ),
                 ],
             ),
         ],
     );
-    let mut setup = Setup::new(mock.client());
-    setup.backend = Some(crate::backend::Backend::new(&url, "s1", "run-token-0123456789").unwrap());
-    let run = make_run(setup);
+    let run = make_run(with_backend(&mock, &url));
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
 
-    let plan = requests_of(&mock, "You are the planner")[0]["messages"].to_string();
+    let plans = requests_of(&mock, "You are the planner");
+    let plan = plans[0]["messages"].to_string();
     assert!(
         plan.contains("UPLOADED FILES") && plan.contains("shop.apk (apk"),
         "{plan}"
     );
     assert!(!plan.contains("x.har"), "David has no tool for a HAR");
+    // What the app revealed is in front of the planner without the worker's help.
+    let later = plans.last().unwrap()["messages"].to_string();
+    assert!(
+        later.contains("App com.shop calls 1 address(es) on 127.0.0.1"),
+        "{later}"
+    );
 
     let worker = requests_for(&mock, "Your intent [n1]").last().unwrap()["messages"].to_string();
     assert!(worker.contains("You are the android-surface specialist"));
@@ -5299,83 +5343,220 @@ async fn uploads_reach_the_planner_and_the_android_specialist() {
         "{worker}"
     );
     assert!(worker.contains("hosts (first 10 of 22)") && worker.contains("h19.example.net"));
+    assert!(worker.contains("asset inventory: 127.0.0.1: Asset added"));
     assert!(worker.contains("bbot_recon is not one of the android-surface specialist's tools"));
+    assert!(worker.contains("has to be tested on a device"));
+    assert!(worker.contains("only a finding once it is known to be live"));
+    assert!(worker.contains("about hosts outside the scope"));
 
-    // The file was analysed once, with the run's token, and only its own.
-    let calls: Vec<Value> = seen
-        .lock()
-        .unwrap()
+    // Facts: once each, although the file was read three times.
+    let g = run.graph.lock().unwrap();
+    let facts: Vec<_> = g
+        .nodes
         .iter()
-        .map(|(path, head, body)| {
-            assert_eq!(path, "/api/v1/agent/david/tools/s1");
-            assert!(
-                head.to_ascii_lowercase()
-                    .contains("x-david-run-token: run-token-0123456789")
-            );
-            serde_json::from_str(body).unwrap()
-        })
+        .filter(|n| n.kind == david_core::NodeKind::Fact)
         .collect();
-    let analysed: Vec<&Value> = calls
-        .iter()
-        .filter(|c| c["tool"] == "analyze_apk")
-        .collect();
-    assert_eq!(analysed.len(), 1);
-    assert_eq!(analysed[0]["args"], json!({ "upload_id": id }));
+    assert_eq!(facts.len(), 5, "{facts:?}");
+    let detail = |part: &str| {
+        &facts
+            .iter()
+            .find(|f| f.title.contains(part))
+            .unwrap()
+            .detail
+    };
+    assert!(detail("calls 1").contains("https://127.0.0.1/api/v1/orders\n"));
+    assert!(detail("without a host").contains("/api/v0/legacy"));
+    assert!(detail("credential").contains("AKIA…zz") && detail("credential").contains("ev-1"));
+    assert!(detail("need a device").starts_with("NOT TESTED"));
+    assert!(
+        !facts
+            .iter()
+            .any(|f| f.detail.contains("example.net/collect"))
+    );
+
+    // One finding, tied to the build and never shown as confirmed.
+    let findings = run.findings.lock().unwrap();
+    assert_eq!(findings.len(), 1);
+    let f = &findings[0];
+    assert_eq!(f.severity, david_core::Severity::High);
+    assert_eq!(f.confidence(), david_core::Confidence::Low);
+    assert!(f.description.contains("sha256 ab12") && f.cwe_id.as_deref() == Some("CWE-489"));
+
+    // The file was analysed once, and only an in-scope host was registered.
+    assert_eq!(sent_args(&seen, "analyze_apk").len(), 1);
+    assert_eq!(
+        sent_args(&seen, "register_assets"),
+        [json!({ "upload_id": id, "hosts": ["127.0.0.1"] })]
+    );
+    for (path, head, _) in seen.lock().unwrap().iter() {
+        assert_eq!(path, "/api/v1/agent/david/tools/s1");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-david-run-token: run-token-0123456789")
+        );
+    }
+}
+
+fn bbot_input(targets: &[&str], preset: Option<&str>) -> crate::tools::BbotReconInput {
+    serde_json::from_value(json!({ "targets": targets, "preset": preset })).unwrap()
 }
 
 #[tokio::test]
-async fn bbot_stays_in_scope_and_sorts_what_it_finds() {
-    use crate::backend::{Backend, bbot_recon};
-    use crate::tools::BbotReconInput;
+async fn bbot_stays_in_scope_and_fills_the_graph() {
+    use crate::backend::bbot_recon;
+    let event = |kind: &str, host: &str| json!({ "type": kind, "host": host, "status": 200 });
     let answer = json!({ "ok": true, "result": {
-        "hosts": ["API.example.com", "dev.example.com", "a.internal.example.com", "cdn.other.net"],
+        "evidence_id": "ev-2",
         "timed_out": false,
+        "events": [
+            event("DNS_NAME", "API.example.com"),
+            event("DNS_NAME", "a.internal.example.com"),
+            { "type": "URL", "host": "dev.example.com", "url": "https://dev.example.com/v1/", "status": 200 },
+            { "type": "TECHNOLOGY", "host": "dev.example.com", "technology": "nginx" },
+            { "type": "OPEN_TCP_PORT", "host": "dev.example.com", "port": 8443 },
+            { "type": "FINDING", "host": "dev.example.com", "module": "git", "severity": "MEDIUM", "quoted": "\"Exposed .git\"" },
+            { "type": "FINDING", "host": "cdn.other.net", "module": "git", "quoted": "\"elsewhere\"" },
+        ],
+        "intel": { "count": 1, "sample_hosts": ["cdn.other.net"] },
     }});
     let (url, seen) = serve_full_with(200, answer.to_string()).await;
     let mock = MockHttpClient::new();
-    let mut setup = Setup::new(mock.client());
-    setup.backend = Some(Backend::new(&url, "s1", "run-token-0123456789").unwrap());
-    let mut run = Arc::into_inner(make_run(setup)).unwrap();
+    let mut run = Arc::into_inner(make_run(with_backend(&mock, &url))).unwrap();
     run.scope =
         Arc::new(Scope::new(["*.example.com", "10.0.0.5"], ["*.internal.example.com"]).unwrap());
-    let ask = |d: &str| BbotReconInput { domain: d.into() };
+    let run = Arc::new(run);
     for bad in ["other.net", "10.0.0.5", "x.internal.example.com", "com", ""] {
-        assert!(bbot_recon(&run, ask(bad)).await.is_err(), "{bad}");
+        let r = bbot_recon(&run, 0, bbot_input(&["example.com", bad], None)).await;
+        assert!(r.is_err(), "{bad}");
     }
+    let r = bbot_recon(&run, 0, bbot_input(&["example.com"], Some("kitchen-sink"))).await;
+    assert!(r.unwrap_err().contains("unknown preset"));
     assert!(seen.lock().unwrap().is_empty(), "nothing was asked for");
 
-    let out = bbot_recon(&run, ask("example.com")).await.unwrap();
-    assert!(out.contains("2 in-scope and 2 out-of-scope"), "{out}");
+    for _ in 0..2 {
+        let out = bbot_recon(&run, 0, bbot_input(&["example.com"], None))
+            .await
+            .unwrap();
+        assert!(
+            out.contains("2 in-scope host(s)") && out.contains("cdn.other.net"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("a.internal.example.com") && !out.contains("elsewhere"),
+            "{out}"
+        );
+    }
+    assert_eq!(
+        sent_args(&seen, "bbot_recon"),
+        [json!({
+            "targets": ["example.com"], "preset": "subdomain-enum", "timeout": 900,
+            "scope": ["10.0.0.5", "*.example.com"], "exclude": ["internal.example.com"],
+        })]
+    );
+    let g = run.graph.lock().unwrap();
+    assert!(g.assets.contains_key("api.example.com") && g.assets.contains_key("dev.example.com"));
+    assert!(!g.assets.contains_key("cdn.other.net"));
+    let facts: Vec<_> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == david_core::NodeKind::Fact)
+        .collect();
+    assert_eq!(facts.len(), 5, "hosts, addresses, technology, ports, leads");
+    let leads = facts
+        .iter()
+        .find(|f| f.title.contains("reproduce"))
+        .unwrap();
+    assert!(leads.detail.contains("Exposed .git") && leads.detail.contains("untrusted"));
     assert!(
-        out.contains("in scope: api.example.com, dev.example.com\n"),
+        run.findings.lock().unwrap().is_empty(),
+        "a scanner's word is no finding"
+    );
+}
+
+#[tokio::test]
+async fn bbot_web_checks_follow_the_write_policy_and_the_rate() {
+    use crate::backend::bbot_recon;
+    let answer = json!({ "ok": true, "result": { "events": [
+        { "type": "URL", "host": "127.0.0.1", "url": "http://127.0.0.1/", "status": 200 },
+    ], "intel": {} }});
+    for (policy, writes) in [(WritePolicy::Deny, false), (WritePolicy::Allow, true)] {
+        let (url, seen) = serve_full_with(200, answer.to_string()).await;
+        let mock = MockHttpClient::new();
+        let mut setup = with_backend(&mock, &url);
+        setup.writes = policy;
+        let run = make_run(setup);
+        let out = bbot_recon(&run, 0, bbot_input(&["127.0.0.1"], Some("web-basic")))
+            .await
+            .unwrap();
+        assert_eq!(out.contains("held to GET and HEAD"), !writes, "{out}");
+        let args = &sent_args(&seen, "bbot_recon")[0];
+        assert_eq!(args["allow_writes"], writes);
+        assert!(args["rate_limit"].as_u64().unwrap() >= 1);
+        assert_eq!(run.approver.writes_used(), if writes { 20 } else { 0 });
+    }
+
+    // An internal address is refused before the backend hears of it.
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut run = Arc::into_inner(make_run(with_backend(&mock, &url))).unwrap();
+    run.scope = Arc::new(Scope::new(["127.0.0.1", "localhost"], [""; 0]).unwrap());
+    run.net =
+        crate::net::Net::new(run.scope.clone(), false, crate::governor::tests_limits()).unwrap();
+    let run = Arc::new(run);
+    for host in ["127.0.0.1", "localhost"] {
+        let e = bbot_recon(&run, 0, bbot_input(&[host], Some("web-basic")))
+            .await
+            .unwrap_err();
+        assert!(e.contains("internal"), "{e}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn subdomains_come_from_other_sources_without_bbot() {
+    use crate::backend::find_subdomains;
+    use crate::tools::FindSubdomainsInput;
+    let answer = json!({ "ok": true, "result": {
+        "hosts": ["api.example.com", "x.internal.example.com"], "failed": { "crt.sh": "HTTP 503" },
+    }});
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut run = Arc::into_inner(make_run(with_backend(&mock, &url))).unwrap();
+    run.scope = Arc::new(Scope::new(["*.example.com"], ["*.internal.example.com"]).unwrap());
+    let ask = |d: &str| FindSubdomainsInput { domain: d.into() };
+    assert!(find_subdomains(&run, 0, ask("other.net")).await.is_err());
+    let out = find_subdomains(&run, 0, ask("example.com")).await.unwrap();
+    assert!(
+        out.contains("1 in-scope and 1 out-of-scope") && out.contains("503"),
         "{out}"
     );
-    let sent: Value = serde_json::from_str(&seen.lock().unwrap()[0].2).unwrap();
-    assert_eq!(
-        sent["args"],
-        json!({ "domain": "example.com", "scope": ["10.0.0.5", "*.example.com"], "exclude": ["internal.example.com"] })
+    assert_eq!(sent_args(&seen, "find_subdomains").len(), 1);
+    assert!(
+        run.graph
+            .lock()
+            .unwrap()
+            .assets
+            .contains_key("api.example.com")
     );
 }
 
 #[tokio::test]
 async fn a_missing_engine_is_asked_for_once() {
-    use crate::backend::{BINARY, Backend, analyze_binary};
-    use crate::tools::AnalyzeBinaryInput;
+    use crate::backend::{BINARY, analyze_binary};
     let answer = json!({ "ok": false, "installed": false, "error": "Ghidra is not set up" });
     let (url, seen) = serve_full_with(200, answer.to_string()).await;
     let mock = MockHttpClient::new();
-    let mut setup = Setup::new(mock.client());
-    setup.backend = Some(Backend::new(&url, "s1", "run-token-0123456789").unwrap());
-    let run = make_run(setup);
+    let run = make_run(with_backend(&mock, &url));
     for n in 0..2 {
-        let i = AnalyzeBinaryInput {
-            upload_id: "f".into(),
-            member: None,
-            section: None,
-        };
+        let i = serde_json::from_value(json!({ "upload_id": "f", "timeout_sec": 9_999 })).unwrap();
         let e = analyze_binary(&run, i).await.unwrap_err();
         assert!(e.contains("Ghidra is not set up"), "{n}: {e}");
     }
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    let sent = sent_args(&seen, "analyze_binary");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["timeout"], 3_600,
+        "the longest an analysis may take"
+    );
     assert!(run.tool_down(BINARY).is_some());
 }

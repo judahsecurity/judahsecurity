@@ -159,6 +159,8 @@ class DavidRun:
     identities: List[Dict[str, Any]] = field(default_factory=list, repr=False)
     # One heavy analysis (Ghidra, bbot) at a time per run; see david_tools.
     engine_busy: bool = False
+    # Hosts each analysed APK names, by upload: the ones that may become assets.
+    apk_hosts: Dict[str, set] = field(default_factory=dict, repr=False)
 
 
 _runs: Dict[str, DavidRun] = {}

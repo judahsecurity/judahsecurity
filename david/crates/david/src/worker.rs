@@ -75,7 +75,7 @@ fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     &s[a..b]
 }
 
-fn parse_severity(s: &str) -> Option<Severity> {
+pub(crate) fn parse_severity(s: &str) -> Option<Severity> {
     Some(match s.trim().to_ascii_lowercase().as_str() {
         "info" | "informational" => Severity::Info,
         "low" => Severity::Low,
@@ -442,7 +442,11 @@ pub(crate) fn settle(run: &Run, id: &crate::identities::Identity, ex: &mut david
     settle_identity(&run.identities, id, ex)
 }
 
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub(crate) async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let held = {
         let leases = run.leases.lock().expect("leases poisoned");
         leases.holder(host) == Some(intent)
@@ -672,7 +676,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         crate::backend::APK => {
             let i = input!(AnalyzeApkInput);
-            let r = crate::backend::analyze_apk(run, i).await;
+            let r = crate::backend::analyze_apk(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -684,7 +688,19 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         crate::backend::BBOT => {
             let i = input!(BbotReconInput);
-            let r = crate::backend::bbot_recon(run, i).await;
+            let r = crate::backend::bbot_recon(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::SUBDOMAINS => {
+            let i = input!(FindSubdomainsInput);
+            let r = crate::backend::find_subdomains(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::APP_RISK => {
+            let i = input!(RecordAppRiskInput);
+            let r = crate::backend::record_app_risk(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }

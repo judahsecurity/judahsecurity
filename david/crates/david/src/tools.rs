@@ -315,6 +315,15 @@ pub struct AnalyzeApkInput {
     /// overview of all of them.
     #[serde(default)]
     pub section: Option<String>,
+    /// First item of a long section to show; the answer says where to go on.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// Add in-scope hosts, API paths, credentials and settings to the graph. Default true.
+    #[serde(default)]
+    pub ingest: Option<bool>,
+    /// Also add the in-scope hosts to Judah's asset inventory. Default false.
+    #[serde(default)]
+    pub register_assets: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -327,13 +336,56 @@ pub struct AnalyzeBinaryInput {
     /// One section to show in full, such as urls or ranked_functions. Omit it for an overview.
     #[serde(default)]
     pub section: Option<String>,
+    /// First item of a long section to show; the answer says where to go on.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// Seconds the analysis may take, 60 to 3600. Default 900.
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct BbotReconInput {
-    /// An in-scope host, or the domain under a wildcard in the scope (example.com for
-    /// *.example.com).
+    /// 1 to 10 hosts. For subdomain-enum: in-scope hosts, or the domain under a wildcard in the
+    /// scope (example.com for *.example.com). For web-basic: in-scope hosts only.
+    pub targets: Vec<String>,
+    /// subdomain-enum (default; public sources, the target is not contacted) or web-basic (light
+    /// checks sent to the targets).
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Seconds the scan may take, 60 to 3600. Default 900.
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+    /// Add what is in scope to the graph. Default true.
+    #[serde(default)]
+    pub ingest: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindSubdomainsInput {
+    /// An in-scope host, or the domain under a wildcard in the scope.
     pub domain: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordAppRiskInput {
+    /// The app's upload_id, from list_uploads.
+    pub upload_id: String,
+    /// The risk's kind in the analysis, such as debuggable, cleartext, cleartext_domain or
+    /// user_ca_trust. Only kinds with requires_device false can be reported.
+    pub kind: String,
+    /// Part of the risk's detail, when several have the same kind.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// The in-scope host the app talks to that this concerns.
+    pub host: String,
+    /// info, low, medium, high or critical. Omit it to use the analysis's own estimate.
+    #[serde(default)]
+    pub severity: Option<String>,
+    /// What an attacker gains from it.
+    pub description: String,
+    #[serde(default)]
+    pub remediation: Option<String>,
 }
 
 pub fn worker_tools(sandbox: bool, identities: bool, logins: bool, backend: bool) -> Vec<BetaTool> {
@@ -450,8 +502,23 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool, backend: bool
         );
         tools.push(
             BetaTool::for_type::<BbotReconInput>(crate::backend::BBOT).description(
-                "Find subdomains of an in-scope domain in public sources (certificate logs, \
-                 passive DNS) with bbot, without contacting the target. May take minutes.",
+                "Broad discovery with bbot. subdomain-enum reads public sources (certificate \
+                 logs, passive DNS); web-basic sends light checks to in-scope hosts at this run's \
+                 rate and under its write policy. In-scope results go into the graph. May take \
+                 minutes.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<FindSubdomainsInput>(crate::backend::SUBDOMAINS).description(
+                "Find subdomains with subfinder and crt.sh, without contacting the target. For \
+                 when bbot is not installed.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<RecordAppRiskInput>(crate::backend::APP_RISK).description(
+                "Report a weakness an uploaded Android app itself shows, such as a debuggable \
+                 release or allowed cleartext traffic. It is checked against the analysis and \
+                 stays unverified. Everything a server does goes through record_finding.",
             ),
         );
     }

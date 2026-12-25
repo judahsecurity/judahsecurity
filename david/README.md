@@ -280,9 +280,9 @@ tools that family needs. Twelve are built in (`skills/*.md`):
 | api | graphql, cors | http_request, browse, compare_identities, blind_diff, race_requests |
 | logic | race, business-logic | http_request, race_requests, compare_identities, browse |
 | http | smuggling, cache-poisoning | http_request, blind_diff, run_command |
-| android-surface | (named by the planner) | list_uploads, analyze_apk, analyze_binary, http_request, dns_lookup |
+| android-surface | (named by the planner) | list_uploads, analyze_apk, analyze_binary, record_app_risk, http_request, dns_lookup |
 | ghidra | (named by the planner) | list_uploads, analyze_binary, http_request, dns_lookup |
-| bbot | (named by the planner) | bbot_recon, dns_lookup, http_request |
+| bbot | (named by the planner) | bbot_recon, find_subdomains, dns_lookup, http_request |
 
 The planner sees the list and names one in `dispatch_intent`, or leaves it
 out and the intent's vulnerability class picks one; an intent with no class,
@@ -301,12 +301,24 @@ no backend, so it does not offer them.
   to the session (`POST /api/v1/agent/sessions/{id}/artifacts`). The planner
   sees an uploaded APK or program at its next round. Files are only read,
   never run. `analyze_binary` needs Ghidra (`docker-compose.ghidra.yml`).
-- `bbot_recon`: subdomains from public sources only. bbot's active checks are
-  not offered, because they would bypass David's rate limits and request
-  record.
+- `record_app_risk`: reports a weakness the APK itself shows (debuggable,
+  cleartext, trust in user certificates). Code checks it against the analysis;
+  it stays unverified, since no request reproduces it. Embedded credentials and
+  anything that needs a device are refused.
+- `bbot_recon`: `subdomain-enum` reads public sources only. `web-basic` sends
+  light checks to in-scope hosts, paced at the run's requests per second. They
+  go from the backend, not through David's client, so what they send is not in
+  the request record, and bbot's findings are leads to reproduce. With writes
+  denied, the bbot modules that send anything but GET and HEAD are left out;
+  otherwise 20 writes per host are set aside from the write budget. A host that
+  resolves to an internal address is refused unless the run allows those.
+- `find_subdomains`: subfinder and crt.sh, for a server without bbot.
+- What an analysis finds goes into the graph by code: in-scope hosts become
+  assets the run has to cover, and API paths, credentials (redacted), settings
+  and device-only leads become facts. `register_assets` also adds the APK's
+  in-scope hosts to Judah's inventory. Full results are kept as session evidence.
 - An engine that is not installed is turned off for the run after the first
-  call. What a file says is a lead: a finding still needs requests that prove
-  it, and hosts it names are contacted only if they are in scope.
+  call. Hosts a file names are contacted only if they are in scope.
 
 **Your own packs.** `--skills-dir` (or `DAVID_SKILLS_DIR`, for `run`,
 `resume` and `serve`) adds every `*.md` in a directory; one with a built-in

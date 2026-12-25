@@ -93,16 +93,25 @@ def _scope_target(target: str, scope_hosts: Iterable[str], *, active: bool) -> s
 
 
 def build_command(binary: str, targets: List[str], preset: str, out_dir: str, name: str,
-                  *, blacklist: Iterable[str] = ()) -> List[str]:
+                  *, blacklist: Iterable[str] = (), rate_limit: int = 0,
+                  exclude_modules: Iterable[str] = ()) -> List[str]:
     if preset not in PRESETS:
         raise ValueError(f"preset must be one of {', '.join(PRESETS)}")
     if not _NAME.fullmatch(name):
         raise ValueError("invalid scan name")
     cmd = [binary, "-t", *targets, *PRESETS[preset]["args"], "-om", "json", "-o", out_dir,
            "-n", name, "-y", "--silent"]
+    config: List[str] = []
     home = (os.environ.get("AGENT_BBOT_HOME") or "").strip()
     if home and os.path.isabs(home):
-        cmd += ["-c", f"home={home}"]
+        config.append(f"home={home}")
+    if rate_limit > 0:
+        config.append(f"web.http_rate_limit={int(rate_limit)}")
+    if config:
+        cmd += ["-c", *config]
+    modules = [m for m in exclude_modules if _NAME.fullmatch(m)]
+    if modules:
+        cmd += ["-em", *modules]
     if os.environ.get("AGENT_BBOT_ALLOW_DEPS", "").strip() not in ("1", "true", "yes"):
         cmd.append("--no-deps")
     hosts = [h for h in blacklist if isinstance(h, str) and _HOST.fullmatch(h.lower())]
@@ -123,7 +132,10 @@ def _typed(raw: Dict[str, Any]) -> Dict[str, Any]:
     host = host.lower().rstrip(".") if isinstance(host, str) else ""
     event["host"] = host if _HOST.fullmatch(host or "-") and host else ""
     url = raw.get("url")
-    data = raw.get("data")
+    # bbot 3 writes structured data as "data_json"; bbot 2 used "data" for both.
+    data = raw.get("data", raw.get("data_json"))
+    if not isinstance(url, str) and isinstance(data, dict):
+        url = data.get("url")
     if not isinstance(url, str) and event["type"] in ("URL", "URL_UNVERIFIED") and isinstance(data, str):
         url = data
     if isinstance(url, str) and len(url) <= 2000:
@@ -246,7 +258,8 @@ def _intel_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 async def run_bbot(targets: List[str], *, preset: str, scope_hosts: Iterable[str],
-                   timeout: int = DEFAULT_TIMEOUT, blacklist: Iterable[str] = ()) -> Dict[str, Any]:
+                   timeout: int = DEFAULT_TIMEOUT, blacklist: Iterable[str] = (),
+                   rate_limit: int = 0, exclude_modules: Iterable[str] = ()) -> Dict[str, Any]:
     """Run bbot once and return its parsed events (no brain changes)."""
     binary = bbot_binary()
     if not binary:
@@ -269,7 +282,8 @@ async def run_bbot(targets: List[str], *, preset: str, scope_hosts: Iterable[str
     name = f"prowl_{int(time.time())}"
     with tempfile.TemporaryDirectory(prefix="prowl-bbot-") as work:
         command = build_command(binary, checked, preset, str(Path(work) / "out"), name,
-                                blacklist=blacklist)
+                                blacklist=blacklist, rate_limit=rate_limit,
+                                exclude_modules=exclude_modules)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": work,
                "LANG": "C.UTF-8", "BBOT_HOME": str(Path(work) / "home")}
         started = time.time()
