@@ -34,9 +34,11 @@ What the score does and does not say:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import secrets
 import statistics
 import subprocess
 import sys
@@ -171,6 +173,53 @@ class Target:
         subprocess.run(["docker", "network", "rm", self.name], capture_output=True)
 
 
+class Sandbox:
+    """Judah's probe sandbox for one run, so David has its browser and tools.
+
+    Only the relay joins the target's network. The runner's own network has no
+    other way out, as in docker-compose.yml.
+    """
+
+    def __init__(self, target: Target, egress_image: str, runner_image: str):
+        self.target, self.images = target, (egress_image, runner_image)
+        self.name = f"{target.name}-probe"
+        self.token = secrets.token_hex(24)
+
+    def __enter__(self) -> "Sandbox":
+        runner_token = secrets.token_hex(24)
+        egress, runner = f"{self.name}-egress", f"{self.name}-runner"
+        base = ["docker", "run", "-d", "--network", self.name, "--read-only", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--env", f"PROBE_RUNNER_TOKEN={runner_token}"]
+        try:
+            _sh("docker", "network", "create", "--internal", self.name)
+            _sh(*base, "--name", egress, "--user", "10001:10001", "--tmpfs", "/tmp:size=16m,mode=1777",
+                "--env", f"PROBE_RELAY_TOKEN={self.token}",
+                "--env", f"PROBE_RUNNER_URL=http://{runner}:8000",
+                "--env", f"PROBE_PROXY_HOST={egress}",
+                # The target is a container, so its address is a private one.
+                "--env", "PROBE_ALLOW_PRIVATE_TARGETS=true", self.images[0])
+            _sh("docker", "network", "connect", self.target.name, egress)
+            caps = [a for c in ("SETUID", "SETGID", "CHOWN", "KILL") for a in ("--cap-add", c)]
+            _sh(*base, "--name", runner, *caps, "--tmpfs", "/tmp:size=512m,mode=1777",
+                "--pids-limit", "512", "--memory", "3g", "--cpus", "1", self.images[1])
+            address = f'{{{{(index .NetworkSettings.Networks "{self.name}").IPAddress}}}}'
+            for name, port in ((runner, 8000), (egress, 9000)):
+                self.url = f"http://{_sh('docker', 'inspect', name, '-f', address)}:{port}"
+                Target._wait(f"{self.url}/healthz")
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def env(self) -> Dict[str, str]:
+        return {"DAVID_SANDBOX_URL": self.url, "DAVID_SANDBOX_TOKEN": self.token}
+
+    def __exit__(self, *_: Any) -> None:
+        subprocess.run(["docker", "rm", "-f", "-v", f"{self.name}-egress", f"{self.name}-runner"],
+                       capture_output=True)
+        subprocess.run(["docker", "network", "rm", self.name], capture_output=True)
+
+
 def run_once(args: argparse.Namespace, index: int) -> None:
     out = args.dir / f"run-{index:02d}"
     out.mkdir(parents=True)
@@ -179,7 +228,9 @@ def run_once(args: argparse.Namespace, index: int) -> None:
     _write(llm, {"profiles": [{"name": args.provider, "api_key_env": provider["key_env"],
                                "base_url": provider["base_url"]}]})
     meta: Dict[str, Any] = {"index": index}
-    with Target(args.image) as target:
+    with Target(args.image) as target, (
+            Sandbox(target, args.egress_image, args.runner_image) if args.sandbox
+            else contextlib.nullcontext()) as sandbox:
         meta["started_at"] = _now()
         _write(out / "before.json", juice_shop.fetch_challenges(target.direct))
         # The size limit keeps a runaway log from filling the disk.
@@ -191,6 +242,8 @@ def run_once(args: argparse.Namespace, index: int) -> None:
                *args.david_args]
         # A benchmark run never reports to a Judah backend.
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JUDAH_", "DAVID_"))}
+        if sandbox:
+            env.update(sandbox.env())
         begin = time.monotonic()
         with open(out / "david.log", "w", encoding="utf-8") as log:
             proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=log)
@@ -314,6 +367,7 @@ def summarize(directory: Path) -> Dict[str, Any]:
 def format_summary(s: Dict[str, Any]) -> str:
     m = s["manifest"]
     lines = [f"# David on Juice Shop: {s['label']}", "",
+             f"- Browser and sandboxed tools: {'yes' if m.get('sandbox') else 'no'}",
              f"- Model: {m.get('model')} (decisions: {m.get('decision_model')})",
              f"- David: {m.get('david_commit')}{' with uncommitted changes' if m.get('dirty') else ''}",
              f"- Target: {m.get('image')}",
@@ -390,6 +444,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         "started_at": _now(), "provider": args.provider, "model": args.model,
         "decision_model": args.decision_model, "image": args.image,
         "image_id": _sh("docker", "image", "inspect", args.image, "-f", "{{.Id}}"),
+        "sandbox": [_sh("docker", "image", "inspect", i, "-f", "{{.Id}}")
+                    for i in (args.egress_image, args.runner_image)] if args.sandbox else None,
         "david_commit": _sh("git", "rev-parse", "HEAD", cwd=REPO),
         "dirty": bool(_sh("git", "status", "--porcelain", "--", "david", cwd=REPO)),
         "david_args": args.david_args, "timeout_min": args.timeout_min, "parallel": args.parallel,
@@ -443,6 +499,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     run.add_argument("--model")
     run.add_argument("--decision-model")
     run.add_argument("--image", default=DEFAULT_IMAGE)
+    run.add_argument("--sandbox", action="store_true",
+                     help="give David the browser and tools of Judah's probe sandbox")
+    run.add_argument("--egress-image", default="asm-probe-egress:latest")
+    run.add_argument("--runner-image", default="asm-probe-runner:latest")
     run.add_argument("--david-bin", type=Path, help="use this binary instead of building it")
     run.add_argument("--timeout-min", type=float, default=90)
     run.add_argument("--out", type=Path, default=Path("runs/david"))

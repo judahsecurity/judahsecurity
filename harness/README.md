@@ -492,6 +492,11 @@ export DEEPSEEK_API_KEY=...
 python -m local_harness.benchmark.david_baseline run --label baseline --runs 3
 ```
 
+`--sandbox` gives David the browser and command-line tools of Judah's probe sandbox, in
+two containers per run. Build them first with `docker compose build probe-egress
+probe-runner`, or name others with `--egress-image` and `--runner-image`. The baselines
+below ran without it.
+
 `--provider anthropic` uses Claude instead (`ANTHROPIC_API_KEY`). Results land in
 `runs/david/<label>/summary.md` and `summary.json`. To judge a change, run it
 under another label with the same model and compare:
