@@ -84,14 +84,27 @@ pub struct SandboxClient {
     http: reqwest::Client,
     /// Set once the relay has said it matches `scope_rules` exactly.
     exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The container runs one browser at a time, so visits queue here.
+    browser: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+/// What a job runs.
+pub enum Work<'a> {
+    Command(&'a str),
+    /// David's own script, in the container's browser. `pacing` holds its
+    /// requests to the run's limits.
+    Browser {
+        script: &'a str,
+        pacing: Value,
+    },
 }
 
 pub struct Job<'a> {
-    pub command: &'a str,
+    pub work: Work<'a>,
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
     pub timeout_secs: f64,
-    /// Persistent directory for one worker's commands.
+    /// Persistent directory for one worker's commands; empty for a new one.
     pub workspace: &'a str,
 }
 
@@ -117,6 +130,9 @@ pub struct RelayResult {
     pub tcp: Value,
     #[serde(default)]
     pub timed_out: bool,
+    /// One line per request, with why it was refused.
+    #[serde(default)]
+    pub egress: Vec<Value>,
 }
 
 impl SandboxClient {
@@ -131,6 +147,7 @@ impl SandboxClient {
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
             exact_scope: Default::default(),
+            browser: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
@@ -200,8 +217,7 @@ impl SandboxClient {
         } else {
             json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
         };
-        let body = json!({
-            "command": job.command,
+        let mut body = json!({
             "allowed_hosts": job.rules.allowed_hosts(),
             "scope_rules": job.rules,
             "oob_suffixes": [],
@@ -210,6 +226,18 @@ impl SandboxClient {
             "workspace": job.workspace,
             "timeout_sec": timeout,
         });
+        let _turn = match &job.work {
+            Work::Command(command) => {
+                body["command"] = json!(command);
+                None
+            }
+            Work::Browser { script, pacing } => {
+                body["script"] = json!(script);
+                body["browser"] = json!(true);
+                body["egress_pacing"] = pacing.clone();
+                self.browser.acquire().await.ok()
+            }
+        };
         let resp = self
             .http
             .post(format!("{}/run", self.url))
@@ -307,6 +335,7 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         elapsed_ms,
         identity: None,
         replay,
+        visit: None,
         at: Utc::now(),
     })
 }

@@ -805,6 +805,7 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: None,
+            visit: None,
             at: chrono::Utc::now(),
         }
     }

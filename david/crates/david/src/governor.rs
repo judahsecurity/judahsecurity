@@ -112,6 +112,10 @@ pub struct Governor {
 }
 
 impl Governor {
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
     pub fn new(limits: Limits) -> Self {
         Self {
             limits,

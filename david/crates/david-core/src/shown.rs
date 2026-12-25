@@ -34,6 +34,18 @@ pub fn control_says_nothing(proofs: &[Proof], control: &Exchange) -> Option<Stri
             control.method.to_ascii_uppercase()
         ));
     }
+    if proofs.iter().any(|p| p.original.visit.is_some()) {
+        if control.visit.is_none() {
+            return Some(
+                "the proof is a page opened in a browser, and this is not; open a harmless \
+                 version of the page the same way"
+                    .into(),
+            );
+        }
+        if let Some(e) = &control.error {
+            return Some(format!("the visit did not work: {e}"));
+        }
+    }
     let in_body = proofs.iter().any(|p| {
         p.quotes
             .iter()
@@ -103,13 +115,17 @@ pub fn class_is_shown(
 }
 
 fn xss_is_shown(ledger: &TrafficLedger, proofs: &[Proof]) -> Result<(), String> {
+    if proofs.iter().any(|p| p.original.script_ran()) {
+        return Ok(());
+    }
     let pages: Vec<&Proof> = proofs.iter().filter(|p| is_page(&p.original)).collect();
     if pages.is_empty() {
         return Err(
             "no cited response is a page a browser would run: source code and JSON do not show \
              XSS. Cite the HTML response that holds your payload unescaped. If only the site's own \
              script puts it into the page (DOM XSS, or stored data shown by a JavaScript app), \
-             that needs a browser, so it stays unverified"
+             that needs a browser: cite a visit in which your script ran. A run without a \
+             browser cannot show it, so it stays unverified"
                 .into(),
         );
     }
@@ -248,6 +264,7 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: Some(Replayable::default()),
+            visit: None,
             at: Utc::now(),
         }
     }

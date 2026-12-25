@@ -115,8 +115,10 @@ pub struct Plan {
     pub two_identities: bool,
 }
 
-fn contains_all(ex: &Exchange, quotes: &[String]) -> bool {
-    quotes.iter().all(|q| ex.contains(q))
+/// Whether a response shows what the proof does: every quote and, if injected
+/// script ran in a browser, that it ran here too.
+fn shows(p: &Proof, ex: &Exchange) -> bool {
+    p.quotes.iter().all(|q| ex.contains(q)) && (!p.original.script_ran() || ex.script_ran())
 }
 
 fn first_segment(url: &url::Url) -> Option<String> {
@@ -135,7 +137,11 @@ fn related(proof: &Exchange, control: &Exchange) -> bool {
 }
 
 fn same_request(a: &Exchange, b: &Exchange) -> bool {
-    a.method == b.method && a.url == b.url && a.identity == b.identity && a.replay == b.replay
+    a.method == b.method
+        && a.url == b.url
+        && a.identity == b.identity
+        && a.replay == b.replay
+        && a.visit.as_ref().map(|v| &v.recipe) == b.visit.as_ref().map(|v| &v.recipe)
 }
 
 const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, or it was \
@@ -225,7 +231,7 @@ impl Plan {
                 "control request {id} is the same request as the proof"
             ));
         }
-        if proofs.iter().any(|p| contains_all(&control, &p.quotes)) {
+        if proofs.iter().any(|p| shows(p, &control)) {
             return Err(format!(
                 "the response to control request {id} contains the quoted text too, so the quotes \
                  do not show a vulnerability. Quote something only the vulnerable response has"
@@ -297,7 +303,7 @@ impl Plan {
     }
 
     fn judge_control(&self, repeat: &Exchange) -> (Outcome, String) {
-        if self.proofs.iter().any(|p| contains_all(repeat, &p.quotes)) {
+        if self.proofs.iter().any(|p| shows(p, repeat)) {
             return (
                 Outcome::Shown,
                 "the harmless request shows the quoted text too".into(),
@@ -436,7 +442,7 @@ fn unusable(repeat: &Exchange, recorded: Option<u16>) -> Option<String> {
 }
 
 fn judge_proof(p: &Proof, repeat: &Exchange) -> (Outcome, String) {
-    if contains_all(repeat, &p.quotes) {
+    if shows(p, repeat) {
         return if repeat.status == p.original.status {
             (
                 Outcome::Shown,
@@ -460,6 +466,12 @@ fn judge_proof(p: &Proof, repeat: &Exchange) -> (Outcome, String) {
         return (
             Outcome::Unclear,
             "the response is too long to be sure a quote is missing".into(),
+        );
+    }
+    if p.original.script_ran() && !repeat.script_ran() {
+        return (
+            Outcome::Absent,
+            "opened again, no injected script ran".into(),
         );
     }
     let missing = p.quotes.iter().find(|q| !repeat.contains(q));
@@ -498,6 +510,7 @@ mod tests {
             elapsed_ms: 1,
             identity: identity.map(str::to_string),
             replay: Some(Replayable::default()),
+            visit: None,
             at: Utc::now(),
         }
     }

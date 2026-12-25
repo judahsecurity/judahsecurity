@@ -148,6 +148,10 @@ impl Net {
         self.allow_internal
     }
 
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
     pub fn governor(&self) -> &Governor {
         &self.governor
     }
@@ -212,6 +216,7 @@ impl Net {
             elapsed_ms: 0,
             identity: None,
             replay: None,
+            visit: None,
             at: Utc::now(),
         };
 

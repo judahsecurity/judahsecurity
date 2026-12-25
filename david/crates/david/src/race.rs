@@ -296,6 +296,7 @@ pub async fn race(
             elapsed_ms: 0,
             identity: None,
             replay: None,
+            visit: None,
             at: sent_at,
         };
         match res {

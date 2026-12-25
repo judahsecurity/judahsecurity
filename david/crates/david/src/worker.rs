@@ -20,7 +20,7 @@ use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::prove::{replayable, settle_identity};
-use crate::run::{Run, WritePolicy, is_safe_method};
+use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -657,6 +657,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "open_in_browser" => {
+            let i = input!(OpenInBrowserInput);
+            let r = open_in_browser(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
@@ -982,6 +988,43 @@ const COMMAND_OUTPUT_MAX: usize = 6_000;
 const COMMAND_STDERR_MAX: usize = 1_500;
 const COMMAND_REQUESTS_LISTED: usize = 25;
 
+async fn open_in_browser(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: OpenInBrowserInput,
+) -> Result<String, String> {
+    let url = i.url.trim().to_string();
+    let changes = i.changes_data;
+    let identity = i.as_identity.clone();
+    let recipe = crate::browser::recipe(i, crate::browser::calculation(&run.id))?;
+    if changes {
+        let host = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .ok_or("url is not valid")?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: open {url} in a browser, with requests that change data"
+            ))
+            .await?;
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    let (id, seen) = crate::browser::open(
+        &run.sender(intent),
+        &url,
+        identity.as_deref(),
+        &recipe,
+        changes,
+    )
+    .await?;
+    let ex = run.ledger.get(&id).ok_or("the visit was not recorded")?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&ex.host, Some(intent));
+    Ok(format!("visit {id}\n{}", run.boundary.wrap(&ex.url, &seen)))
+}
+
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
     let sandbox = run
         .sandbox
@@ -1030,7 +1073,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
-        command: &i.command,
+        work: crate::sandbox::Work::Command(&i.command),
         rules: &rules,
         allow_writes,
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
@@ -1541,7 +1584,7 @@ async fn prove(
         &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+    for ex in plan.requests().filter(|e| changes_data(e)) {
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
@@ -1552,8 +1595,7 @@ async fn prove(
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
-    let receipt =
-        crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;
+    let receipt = crate::prove::check(&run.sender(intent), &plan).await;
     let mut g = run.graph.lock().expect("graph poisoned");
     for (ex, _) in plan
         .requests()

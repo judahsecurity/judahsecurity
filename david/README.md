@@ -101,8 +101,8 @@ Before anything is sent, code refuses citations that could not prove the claim:
   cut-off or empty response. For something exposed to everyone, the control is a
   path next to it that does not exist;
 - XSS without a payload that was sent and comes back unescaped in an HTML page,
-  where a browser would run it. Source code and JSON are not enough. David has
-  no browser, so DOM XSS stays unverified;
+  where a browser would run it. Source code and JSON are not enough. Script
+  that only a browser runs (DOM XSS) needs a visit with `open_in_browser`;
 - quotes only from the site's script files, unless the finding is about what
   those files give away.
 
@@ -256,6 +256,23 @@ nc. Each worker has its own workspace, so files persist between its commands.
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
 
+The same relay gives workers `open_in_browser`: Chromium in the same container,
+driven by a fixed script (`browse.py`), so a target's pages never load next to
+David's keys. The model gives a page, an account, and steps (fill, click, press,
+select, go to, wait); it cannot run script of its own from outside the page.
+
+- Whether injected script ran is decided by code. Each run has a calculation,
+  such as `57077*19183`, and a payload must show its result in an alert. A page
+  that repeats the payload shows the calculation, not the result.
+- A visit has its own id and is cited like a request. The proof check opens the
+  page and the control page again; `david retest` does too, given `--sandbox-url`.
+- Visits are read-only unless the worker asks for `changes_data`, which needs the
+  write policy and the host's write lock.
+- The container runs one browser at a time, and a visit takes a few seconds, so
+  parallel workers wait for each other here.
+- WebSockets do not pass the relay. Judah's own Validate cannot repeat a visit
+  and says so.
+
 ## Multi-account testing
 
 Give David test accounts and it tests access control: whether one account can
@@ -404,8 +421,10 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Browser capture for authenticated targets, and logging accounts in from a
-  username and password (today an account is given as session material).
+- Logging configured accounts in from a username and password (today an account
+  is given as session material).
+- A callback server, for blind vulnerabilities that only show when the target
+  contacts an outside address.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.

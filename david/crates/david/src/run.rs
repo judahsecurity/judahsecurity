@@ -44,6 +44,14 @@ impl WritePolicy {
     }
 }
 
+/// Whether repeating a recorded exchange may change data on the target.
+pub fn changes_data(ex: &david_core::Exchange) -> bool {
+    match &ex.visit {
+        Some(v) => v.changes_data,
+        None => !is_safe_method(&ex.method),
+    }
+}
+
 pub fn is_safe_method(m: &str) -> bool {
     matches!(
         m.trim().to_ascii_uppercase().as_str(),
@@ -148,7 +156,8 @@ pub struct Run {
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
     pub decider: Option<crate::decide::Decider>,
-    /// Judah's probe sandbox, if configured: enables `run_command`.
+    /// Judah's probe sandbox, if configured: enables `run_command` and
+    /// `open_in_browser`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
@@ -228,6 +237,17 @@ impl Run {
         !self.identities.is_empty() || self.approver.policy() != WritePolicy::Deny
     }
 
+    /// What a request or visit of one intent is sent with.
+    pub fn sender(&self, intent: david_core::NodeId) -> crate::prove::Sender<'_> {
+        crate::prove::Sender {
+            net: &self.net,
+            identities: &self.identities,
+            ledger: &self.ledger,
+            sandbox: self.sandbox.as_ref(),
+            intent: Some(intent),
+        }
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,
@@ -236,6 +256,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }

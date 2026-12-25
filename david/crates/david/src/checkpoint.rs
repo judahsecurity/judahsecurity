@@ -531,6 +531,7 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: None,
+            visit: None,
             at: Utc::now(),
         };
         serde_json::to_string(&ex).unwrap() + "\n"

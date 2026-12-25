@@ -195,17 +195,24 @@ async fn fetch(
     source
 }
 
-/// Every answered request except those of sweeps.
+/// Every answered request except those of sweeps and those a page made by
+/// itself in the browser: neither tests an endpoint.
 pub fn requested(run: &Run) -> Vec<Requested> {
-    let swept = run
+    let mut skip = run
         .endpoints
         .lock()
         .expect("endpoints poisoned")
         .sweep_requests();
+    for v in run
+        .ledger
+        .map(|e| e.visit.as_ref().map(|v| v.requests.clone()))
+    {
+        skip.extend(v.into_iter().flatten());
+    }
     run.ledger
         .map(|e| {
             e.status
-                .filter(|_| !swept.contains(&e.id))
+                .filter(|_| e.visit.is_none() && !skip.contains(&e.id))
                 .and_then(|_| Requested::new(&e.method, &e.url))
         })
         .into_iter()

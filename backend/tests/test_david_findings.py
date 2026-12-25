@@ -227,6 +227,15 @@ def test_an_upload_that_is_not_text_keeps_its_evidence_but_is_not_resent(db):
     plan, = plan_replays(bindings, allow_state_change=True, unseal=unseal)
     assert plan.faithful and "redacted" in plan.skip_reason
     assert plan_controls(bindings, unseal=unseal)[0].skip_reason
+    # A page David opened in a browser is reported as a GET with such a note.
+    page = "[redacted: a page opened in a browser; retest this finding with David]"
+    for item in items:
+        item["request"].update(method="GET", body=page)
+    vuln, _ = ingest(db, report(evidence=items))
+    plan, = plan_replays(evidence_state(vuln.metadata_)["bindings"], allow_state_change=False, unseal=unseal)
+    assert "redacted" in plan.skip_reason
+    for item in items:
+        item["request"].update(method="POST", body=note)
     # A text body that only mentions the word is still sent as it was.
     items[0]["request"]["body"] = "a=[redacted: x"
     vuln, _ = ingest(db, report(evidence=items))

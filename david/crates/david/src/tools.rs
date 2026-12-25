@@ -201,6 +201,45 @@ pub struct SweepEndpointsInput {
     pub filter: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct OpenInBrowserInput {
+    /// Page to open, with its #fragment if it has one.
+    pub url: String,
+    /// Test account to open it as: its cookies and headers are added.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// What to do on the page, in order, at most 12 steps.
+    #[serde(default)]
+    pub steps: Vec<BrowserStepInput>,
+    /// localStorage entries set before the page loads. {token} in a value becomes the
+    /// account's token, for apps that keep their session there.
+    #[serde(default)]
+    pub local_storage: Vec<HeaderInput>,
+    /// Text to look for in the page as the browser built it; shows the HTML around it.
+    #[serde(default)]
+    pub find: Option<String>,
+    /// Milliseconds to wait at the end, for slow scripts. Default 1500, at most 10000.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+    /// Lets the page send requests that change data, such as submitting a form. Otherwise
+    /// only GET and HEAD leave the browser.
+    #[serde(default)]
+    pub changes_data: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct BrowserStepInput {
+    /// "fill", "click", "press", "select", "goto" or "wait".
+    pub action: String,
+    /// Element for fill, click, press and select: a CSS selector or text=Label.
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// Text for fill, key for press (Enter), option for select, URL for goto, milliseconds
+    /// for wait.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DnsLookupInput {
     /// In-scope host name to resolve.
@@ -347,6 +386,15 @@ pub fn worker_tools(sandbox: bool, accounts: bool) -> Vec<BetaTool> {
              exchange it makes is recorded with its own request id, citable in findings. Returns \
              the exit code, output, and the recorded requests.",
         ));
+        tools.push(
+            BetaTool::for_type::<OpenInBrowserInput>("open_in_browser").description(
+                "Open a page in a real browser, do steps on it, and see what a visitor sees: text, \
+             fields and links, alerts, script errors, and whether script you injected ran. Use it \
+             for DOM XSS, stored XSS in a JavaScript app, and anything only the page's own script \
+             does. The visit has its own id, citable in a finding; its requests are recorded too. \
+             Slower than http_request, so do not use it to read plain responses.",
+            ),
+        );
     }
     tools
 }

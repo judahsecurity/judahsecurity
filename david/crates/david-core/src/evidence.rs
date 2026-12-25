@@ -42,7 +42,29 @@ pub struct Exchange {
     /// What to send to make this request again; `None` if that is not possible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Replayable>,
+    /// Set when this is a page opened in a browser and not one request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit: Option<Visit>,
     pub at: DateTime<Utc>,
+}
+
+/// Method of a page opened in a browser.
+pub const VISIT: &str = "BROWSER";
+
+/// A page opened in a browser: what to do to open it again, and whether
+/// injected script ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visit {
+    /// The steps and settings, as the browser is given them.
+    pub recipe: serde_json::Value,
+    /// Whether its requests were allowed to change data.
+    pub changes_data: bool,
+    /// Alerts that showed the result of the run's calculation, which only
+    /// script that ran can know.
+    pub ran: Vec<String>,
+    /// Ids of the requests the page made, as far as they were kept.
+    #[serde(default)]
+    pub requests: Vec<String>,
 }
 
 /// The parts of a request that `method`, `url` and `identity` do not hold. The
@@ -133,6 +155,11 @@ impl Exchange {
             Some(name) => Some(name),
             None => self.session_values().is_empty().then_some("anonymous"),
         }
+    }
+
+    /// Whether this is a visit in which injected script ran.
+    pub fn script_ran(&self) -> bool {
+        self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())
     }
 
     pub fn contains(&self, quote: &str) -> bool {
@@ -361,6 +388,7 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: None,
+            visit: None,
             at: Utc::now(),
         }
     }

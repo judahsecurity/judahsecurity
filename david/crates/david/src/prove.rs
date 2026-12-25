@@ -8,6 +8,7 @@ use david_core::{Exchange, NodeId, Receipt, Replayable, TrafficLedger};
 
 use crate::identities::{Identities, Identity, scrub};
 use crate::net::{HttpCall, Net};
+use crate::sandbox::SandboxClient;
 
 /// Notes on an exchange who sent it, takes over cookies the response set, and
 /// removes the session from what is recorded.
@@ -35,14 +36,36 @@ pub fn replayable(
     ok.then(|| Replayable::new(headers.to_vec(), body))
 }
 
-/// Sends one recorded request again. The repeat is recorded in `ledger`.
-async fn repeat(
-    net: &Net,
-    identities: &Identities,
-    ledger: &TrafficLedger,
-    intent: Option<NodeId>,
-    original: &Exchange,
-) -> Result<Exchange, String> {
+/// What a repeat is sent with. It is recorded in `ledger`.
+pub struct Sender<'a> {
+    pub net: &'a Net,
+    pub identities: &'a Identities,
+    pub ledger: &'a TrafficLedger,
+    /// For pages opened in a browser.
+    pub sandbox: Option<&'a SandboxClient>,
+    pub intent: Option<NodeId>,
+}
+
+/// Sends one recorded request again, or opens the page again.
+async fn repeat(s: &Sender<'_>, original: &Exchange) -> Result<Exchange, String> {
+    if let Some(v) = &original.visit {
+        let (id, _) = crate::browser::open(
+            s,
+            &original.url,
+            original.identity.as_deref(),
+            &v.recipe,
+            v.changes_data,
+        )
+        .await?;
+        return s.ledger.get(&id).ok_or("the visit was not recorded".into());
+    }
+    let Sender {
+        net,
+        identities,
+        ledger,
+        intent,
+        ..
+    } = *s;
     let recipe = original
         .replay
         .as_ref()
@@ -69,16 +92,10 @@ async fn repeat(
 }
 
 /// Carries out a plan. The caller has cleared any request that changes data.
-pub async fn check(
-    net: &Net,
-    identities: &Identities,
-    ledger: &TrafficLedger,
-    intent: Option<NodeId>,
-    plan: &Plan,
-) -> Receipt {
+pub async fn check(sender: &Sender<'_>, plan: &Plan) -> Receipt {
     let mut repeats = Vec::new();
     for original in plan.requests() {
-        repeats.push(repeat(net, identities, ledger, intent, original).await);
+        repeats.push(repeat(sender, original).await);
     }
     plan.judge(&repeats)
 }

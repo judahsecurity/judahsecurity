@@ -8,6 +8,8 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
+    /// What injected script must calculate to show that it ran.
+    pub calculation: String,
     /// Workers can act as accounts.
     pub accounts: bool,
     /// Names, notes and markers of the configured test accounts, if any.
@@ -129,7 +131,8 @@ control_request_id: a harmless version of the same request, such as a normal val
 parameter, whose response does not contain the quotes. For something exposed to everyone, use a \
 GET of a path next to it that does not exist; HEAD and OPTIONS compare nothing. For XSS, quote \
 your payload as it comes back unescaped in an HTML page: source code or JSON does not show XSS, \
-and one that only runs in a browser (DOM XSS) stays unverified, so record it once and move on. When you record the finding, the cited \
+and one that only runs in a browser (DOM XSS) needs a visit with open_in_browser; without that \
+tool it stays unverified, so record it once and move on. When you record the finding, the cited \
 requests and the control are sent again. It is confirmed only if the quotes come back and the \
 control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
@@ -170,13 +173,21 @@ request with an invalid token, which is refused.\n\n"
             String::new()
         },
         sandbox = if c.sandbox {
-            "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
+            format!("run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
-evidence like your own.\n\n"
+evidence like your own.\n\n\
+open_in_browser opens a page in a real browser. To test XSS there, make your payload show the \
+calculation {calc} in an alert, such as <img src=x onerror=alert({calc})>, without quotes around \
+it: David checks the result, so text that is only repeated does not count. The answer says \
+\"script ran: yes\" or \"script ran: no\". Prefer a payload that sits in the URL or is stored on \
+the server; one that visitors would have to type in themselves is no vulnerability without a way \
+to deliver it. To record it, cite the visit, quote \"script ran: yes\", and give as control a visit \
+to the same page with harmless text in place of the payload. Look for DOM XSS where the page's \
+script puts part of the URL, its #fragment or stored data into the page.\n\n", calc = c.calculation)
         } else {
-            ""
+            String::new()
         },
     )
 }

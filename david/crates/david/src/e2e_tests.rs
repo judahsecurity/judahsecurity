@@ -3684,3 +3684,6 @@ mod resume;
 
 #[path = "proof_tests.rs"]
 mod proof;
+
+#[path = "browser_tests.rs"]
+mod browser;

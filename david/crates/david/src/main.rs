@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod browser;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -184,8 +185,8 @@ struct ServiceArgs {
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
     /// Judah's probe sandbox relay (probe-egress), such as
-    /// http://probe-egress:9000. Enables run_command; without it workers have
-    /// HTTP and DNS only.
+    /// http://probe-egress:9000. Enables run_command and open_in_browser;
+    /// without it workers have HTTP and DNS only.
     #[arg(long, env = "DAVID_SANDBOX_URL")]
     sandbox_url: Option<String>,
     #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
@@ -244,6 +245,12 @@ struct RetestArgs {
     /// an account that is not in it are reported as inconclusive.
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
+    /// Judah's probe sandbox relay, as for `run`. Needed for findings that
+    /// were shown in a browser.
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
     #[command(flatten)]
     judah: JudahArgs,
 }
@@ -441,6 +448,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         by: args.retested_by,
         identities: load_identities(args.identities)?,
         judah: connect_judah(args.judah, &args.dir)?,
+        sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
     })
     .await?;
     for (f, r) in &done {
