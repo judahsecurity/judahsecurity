@@ -128,12 +128,16 @@ def _limits(browser: bool = False) -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
         resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
         resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
+        # Its shared memory is files in /tmp (--disable-dev-shm-usage). One past
+        # the limit kills it with SIGXFSZ, which 16 MB did on larger pages; the
+        # size of the /tmp tmpfs bounds the total.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 * 1024,) * 2)
     else:
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
         resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
