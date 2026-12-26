@@ -1,0 +1,351 @@
+//! Runs the program against a real Chromium, through a stand-in for the
+//! sandbox's proxy that demands the job's credentials. Needs DAVID_CHROMIUM;
+//! without it these tests say so and pass, except in CI, where it is required.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use david_browser::{Job, Report, Step};
+use serde_json::json;
+
+/// (method, URL, body) of every request that carried the credentials.
+type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+fn page(url: &str, body: &str) -> (&'static str, String) {
+    let path = url.strip_prefix("http://lab.test").unwrap_or(url);
+    let html = match path.split('?').next().unwrap_or_default() {
+        "/" => {
+            "<title>Home</title><h1>Welcome</h1><a id=tab href=/popup target=_blank>pop</a>
+             <a href=/dom>dom</a><form id=f method=post action=/login>
+             <input name=user><input name=pw type=password><input name=n type=number>
+             <input name=keep type=checkbox value=y><select name=role><option>user<option>admin</select>
+             <input type=hidden name=csrf value=t0k3n><button>Sign in</button></form>
+             <button id=hid style=display:none>h</button>"
+        }
+        "/login" => return ("200 OK", format!("<title>In</title><p id=got>{body}</p>")),
+        "/popup" => "<title>Popup</title><script>alert('from popup')</script>",
+        "/dom" => {
+            "<title>Dom</title><div id=x></div>
+             <script>x.innerHTML = decodeURIComponent(location.hash.slice(1))</script>"
+        }
+        "/late" => {
+            "<title>Late</title><script>setTimeout(() => {
+               document.body.innerHTML = '<p id=late>arrived</p>' }, 700)</script>"
+        }
+        "/noisy" => {
+            "<title>Noisy</title><script>console.error('bad thing'); nope()</script>
+             <script>while (!confirm('again?') && (window.n = (window.n || 0) + 1) < 3);</script>"
+        }
+        "/csp" => {
+            "<title>Csp</title><meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">
+             <img src=x onerror=alert(1)>"
+        }
+        "/auth" => return ("401 Unauthorized", "<title>Denied</title>".into()),
+        "/frame" => "<title>Frame</title><iframe src=http://other.test/popup></iframe>
+             <iframe src=/popup></iframe>",
+        _ => return ("404 Not Found", "nothing".into()),
+    };
+    ("200 OK", format!("<!doctype html>{html}"))
+}
+
+fn serve(mut sock: TcpStream, seen: &Seen) -> Option<()> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 8192];
+    let (head, body) = loop {
+        let n = sock.read(&mut buf).ok().filter(|n| *n > 0)?;
+        data.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&data).to_string();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let len = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")?
+                        .parse()
+                        .ok()
+                })
+                .unwrap_or(0usize);
+            if body.len() >= len {
+                break (head.to_string(), body.to_string());
+            }
+        }
+    };
+    let mut first = head.lines().next()?.split(' ');
+    let (method, url) = (first.next()?, first.next()?);
+    // job:secret+1
+    let known = head
+        .to_ascii_lowercase()
+        .contains(&"proxy-authorization: basic am9iOnNlY3JldCsx".to_ascii_lowercase());
+    let (status, extra, out) = if known {
+        seen.lock()
+            .unwrap()
+            .push((method.into(), url.into(), body.clone()));
+        let (status, out) = page(url, &body);
+        let extra = if status.starts_with("401") {
+            "WWW-Authenticate: Basic realm=\"x\"\r\n"
+        } else {
+            ""
+        };
+        (status, extra, out)
+    } else {
+        (
+            "407 Proxy Authentication Required",
+            "Proxy-Authenticate: Basic realm=\"probe\"\r\n",
+            String::new(),
+        )
+    };
+    write!(
+        sock,
+        "HTTP/1.1 {status}\r\n{extra}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{out}",
+        out.len()
+    )
+    .ok()
+}
+
+/// Runs the steps, or returns `None` when there is no Chromium to test with.
+fn run(steps: serde_json::Value, timeout_sec: f64) -> Option<(Report, Seen, bool)> {
+    let chromium = std::env::var("DAVID_CHROMIUM").unwrap_or_default();
+    if chromium.is_empty() {
+        assert!(std::env::var("CI").is_err(), "CI must set DAVID_CHROMIUM");
+        eprintln!("skipped: set DAVID_CHROMIUM to a Chromium binary");
+        return None;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Seen::default();
+    let seen2 = seen.clone();
+    std::thread::spawn(move || {
+        for sock in listener.incoming().flatten() {
+            let seen = seen2.clone();
+            std::thread::spawn(move || serve(sock, &seen));
+        }
+    });
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dbt-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let job = dir.join("job.json");
+    let steps: Vec<Step> = serde_json::from_value(steps).unwrap();
+    std::fs::write(
+        &job,
+        serde_json::to_string(&Job { steps, timeout_sec }).unwrap(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_david-browser"))
+        .arg(&job)
+        .env(
+            "HTTPS_PROXY",
+            format!("http://job:secret%2B1@127.0.0.1:{port}"),
+        )
+        .env("TMPDIR", &dir)
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&job).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| {
+            let n = n.to_string_lossy();
+            n.starts_with("db-") || n.contains("hromium")
+        })
+        .collect();
+    assert!(left.is_empty(), "the profile was left behind: {left:?}");
+    // Every Chromium process had this run's directory on its command line.
+    let alive = std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .filter(|c| String::from_utf8_lossy(c).contains(&*dir.to_string_lossy()))
+        .count();
+    assert_eq!(alive, 0, "Chromium processes were left running");
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let report = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{e}: {text} {}", String::from_utf8_lossy(&out.stderr)));
+    Some((report, seen, out.status.success()))
+}
+
+#[test]
+fn dom_xss_fires_and_names_its_page() {
+    let Some((r, _, ok)) = run(
+        json!([
+            { "action": "open", "url": "http://lab.test/dom" },
+            { "action": "open", "url": "http://lab.test/dom#<b>safe</b>" },
+            { "action": "open", "url": "http://lab.test/dom?1#<img src=x onerror=alert(document.domain)>" },
+            { "action": "read", "selector": "#x", "html": true }
+        ]),
+        30.0,
+    ) else {
+        return;
+    };
+    assert!(ok, "{}", r.render());
+    assert_eq!(r.dialogs.len(), 1, "{}", r.render());
+    let d = &r.dialogs[0];
+    assert_eq!(
+        (d.kind.as_str(), d.message.as_str(), d.step),
+        ("alert", "lab.test", 3)
+    );
+    assert!(d.url.starts_with("http://lab.test/dom"));
+    assert!(r.steps[3].result.contains("onerror"));
+    assert_eq!(r.title, "Dom");
+}
+
+#[test]
+fn a_form_is_found_filled_and_sent() {
+    let Some((r, seen, ok)) = run(
+        json!([
+            { "action": "open", "url": "http://lab.test/" },
+            { "action": "elements" },
+            { "action": "fill", "selector": "input[name=user]", "text": "old" },
+            { "action": "fill", "selector": "input[name=user]", "text": "ann'\"<é>" },
+            { "action": "fill", "selector": "input[name=pw]", "text": "pw" },
+            { "action": "fill", "selector": "input[name=n]", "text": "7" },
+            { "action": "fill", "selector": "input[name=keep]", "text": "true" },
+            { "action": "fill", "selector": "select", "text": "admin" },
+            { "action": "click", "selector": "#f button" },
+            { "action": "read", "selector": "#got" }
+        ]),
+        40.0,
+    ) else {
+        return;
+    };
+    assert!(ok, "{}", r.render());
+    let list = &r.steps[1].result;
+    for want in [
+        "post http://lab.test/login",
+        "#tab",
+        "type=password",
+        "value=\"t0k3n\"",
+    ] {
+        assert!(list.contains(want), "{want} not in {list}");
+    }
+    let seen = seen.lock().unwrap();
+    let post = seen
+        .iter()
+        .find(|s| s.0 == "POST")
+        .expect("the form was sent");
+    assert_eq!(
+        post.2,
+        "user=ann%27%22%3C%C3%A9%3E&pw=pw&n=7&keep=y&role=admin&csrf=t0k3n"
+    );
+    assert_eq!(r.url, "http://lab.test/login");
+    assert!(r.steps[9].result.contains("role=admin"));
+}
+
+#[test]
+fn enter_submits_and_popups_are_followed() {
+    let Some((r, seen, ok)) = run(
+        json!([
+            { "action": "open", "url": "http://lab.test/" },
+            { "action": "click", "selector": "#tab" },
+            { "action": "read" },
+            { "action": "eval", "expression": "window.close()" },
+            { "action": "click", "selector": "input[name=user]" },
+            { "action": "press", "key": "z" },
+            { "action": "press", "key": "Enter" },
+            { "action": "read", "selector": "#got" }
+        ]),
+        40.0,
+    ) else {
+        return;
+    };
+    // After the new tab closes itself, steps act on the first one again.
+    assert_eq!(r.dialogs[0].message, "from popup", "{}", r.render());
+    assert!(r.dialogs[0].url.ends_with("/popup"));
+    assert!(r.steps[1].result.contains("new tab"));
+    assert!(seen.lock().unwrap().iter().any(|s| s.1.ends_with("/popup")));
+    assert!(ok, "{}", r.render());
+    assert!(r.steps[7].result.starts_with("user=z&"), "{}", r.render());
+}
+
+#[test]
+fn waits_dialog_loops_errors_and_logins_do_not_hang() {
+    let Some((r, seen, ok)) = run(
+        json!([
+            { "action": "open", "url": "http://lab.test/late" },
+            { "action": "wait", "selector": "#late" },
+            { "action": "read", "selector": "#late" },
+            { "action": "open", "url": "http://lab.test/noisy" },
+            { "action": "open", "url": "http://lab.test/auth" },
+            { "action": "open", "url": "http://lab.test/csp" },
+            { "action": "open", "url": "http://lab.test/frame" },
+            { "action": "eval", "expression": "(() => { throw new Error('mine') })()" },
+            { "action": "read" }
+        ]),
+        40.0,
+    ) else {
+        return;
+    };
+    assert!(!ok);
+    assert_eq!(r.steps[2].result, "arrived");
+    assert_eq!(r.dialogs.iter().filter(|d| d.kind == "confirm").count(), 3);
+    let console = r.console.join("\n");
+    for want in [
+        "bad thing",
+        "nope is not defined",
+        "Content Security Policy",
+    ] {
+        assert!(console.contains(want), "{want} not in {console}");
+    }
+    // Chromium drops alerts from another site's frame, but the frame loads.
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.1 == "http://other.test/popup")
+    );
+    let framed = r.dialogs.last().unwrap();
+    assert_eq!(
+        (framed.step, framed.message.as_str()),
+        (7, "from popup"),
+        "{}",
+        r.render()
+    );
+    assert!(!r.steps[7].ok && r.steps[7].result.contains("mine"));
+    assert_eq!((r.steps.len(), r.not_run), (8, 1));
+}
+
+#[test]
+fn failures_name_the_cause_and_time_limits_hold() {
+    for (step, want) in [
+        (
+            json!({ "action": "click", "selector": "#nope" }),
+            "no element matches",
+        ),
+        (
+            json!({ "action": "click", "selector": "#hid" }),
+            "not visible",
+        ),
+        (
+            json!({ "action": "click", "selector": "a[" }),
+            "not a valid selector",
+        ),
+        (
+            json!({ "action": "eval", "expression": "while(true){}" }),
+            "in time",
+        ),
+    ] {
+        let start = std::time::Instant::now();
+        let Some((r, _, ok)) = run(
+            json!([{ "action": "open", "url": "http://lab.test/" }, step]),
+            8.0,
+        ) else {
+            return;
+        };
+        assert!(
+            !ok && r.steps[1].result.contains(want),
+            "{want}: {}",
+            r.render()
+        );
+        assert!(
+            start.elapsed().as_secs_f64() < 9.0,
+            "{want}: {:?}",
+            start.elapsed()
+        );
+    }
+}

@@ -14,19 +14,20 @@
 //! The recorded exchanges come back with the result and are added to the
 //! traffic ledger, so a finding found with sqlmap is cited like any other.
 //!
-//! A browser job is a Python script that drives headless Chromium in the same
-//! container, behind the same relay. The runner has room for one at a time.
+//! A browser job is a list of steps that the `david-browser` program runs in
+//! headless Chromium, in the same container and behind the same relay. The
+//! runner has room for one at a time.
 
 use std::time::Duration;
 
 use chrono::Utc;
+use david_browser::Step;
 use david_core::{Exchange, Replayable, SandboxRules};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub const MAX_COMMAND_BYTES: usize = 8_000;
-pub const MAX_BROWSER_SCRIPT_BYTES: usize = 60_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
@@ -91,28 +92,6 @@ fn nuclei_violations(command: &str) -> Vec<String> {
     out
 }
 
-fn denied(text: &str) -> Vec<String> {
-    DENY.iter()
-        .filter_map(|pat| {
-            Regex::new(&format!("(?i){pat}"))
-                .expect("valid pattern")
-                .find(text)
-                .map(|m| format!("blocked flag or tool: {}", m.as_str()))
-        })
-        .collect()
-}
-
-/// Why a browser script will not be sent, or nothing if it may be.
-pub fn browser_violations(script: &str) -> Vec<String> {
-    if script.trim().is_empty() {
-        return vec!["script is empty".into()];
-    }
-    if script.len() > MAX_BROWSER_SCRIPT_BYTES {
-        return vec![format!("script exceeds {MAX_BROWSER_SCRIPT_BYTES} bytes")];
-    }
-    denied(script)
-}
-
 /// Why a command will not be sent, or nothing if it may be.
 pub fn command_violations(command: &str) -> Vec<String> {
     if command.trim().is_empty() {
@@ -121,7 +100,13 @@ pub fn command_violations(command: &str) -> Vec<String> {
     if command.len() > MAX_COMMAND_BYTES {
         return vec![format!("command exceeds {MAX_COMMAND_BYTES} bytes")];
     }
-    let mut out = denied(command);
+    let mut out = Vec::new();
+    for pat in DENY {
+        let re = Regex::new(&format!("(?i){pat}")).expect("valid pattern");
+        if let Some(m) = re.find(command) {
+            out.push(format!("blocked flag or tool: {}", m.as_str()));
+        }
+    }
     out.extend(nuclei_violations(command));
     for (pat, hint) in UNSUPPORTED {
         if Regex::new(pat).expect("valid pattern").is_match(command) {
@@ -136,8 +121,8 @@ pub struct SandboxClient {
     url: String,
     token: String,
     http: reqwest::Client,
-    /// Set once the relay has said it matches `scope_rules` exactly.
-    exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What the relay says it supports, once that includes `scope_rules`.
+    features: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
     /// The runner takes one browser job at a time and fails the ones that wait
     /// too long, so this process's workers queue here.
     browser: std::sync::Arc<tokio::sync::Semaphore>,
@@ -147,8 +132,8 @@ pub struct SandboxClient {
 pub enum Work<'a> {
     /// A shell command.
     Command(&'a str),
-    /// A Python script that drives headless Chromium.
-    Browser(&'a str),
+    /// Steps for headless Chromium.
+    Browser(&'a [Step]),
 }
 
 pub struct Job<'a> {
@@ -215,7 +200,7 @@ impl SandboxClient {
             token,
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
-            exact_scope: Default::default(),
+            features: Default::default(),
             browser: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
@@ -248,10 +233,9 @@ impl SandboxClient {
     /// Confirms the relay matches `scope_rules` exactly. An older relay
     /// ignores the field and matches every allowed host's subdomains, which
     /// is wider than David's scope, so no job is sent to one.
-    async fn check_exact_scope(&self) -> Result<(), String> {
-        use std::sync::atomic::Ordering;
-        if self.exact_scope.load(Ordering::Relaxed) {
-            return Ok(());
+    async fn features(&self) -> Result<&[String], String> {
+        if let Some(f) = self.features.get() {
+            return Ok(f);
         }
         let health: Value = self
             .http
@@ -263,23 +247,32 @@ impl SandboxClient {
             .json()
             .await
             .map_err(|e| format!("sandbox health reply was not understood: {e}"))?;
-        let supported = health["features"]
+        let features: Vec<String> = health["features"]
             .as_array()
-            .is_some_and(|f| f.iter().any(|x| x == "scope_rules"));
-        if !supported {
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(str::to_string))
+            .collect();
+        if !features.iter().any(|f| f == "scope_rules") {
             return Err(
                 "the sandbox relay does not support exact scope rules, so it could reach \
-                        hosts outside this run's scope; run_command stays off until probe-egress \
-                        is rebuilt from this repository"
+                        hosts outside this run's scope; sandboxed tools stay off until \
+                        probe-egress is rebuilt from this repository"
                     .into(),
             );
         }
-        self.exact_scope.store(true, Ordering::Relaxed);
-        Ok(())
+        Ok(self.features.get_or_init(|| features))
     }
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
-        self.check_exact_scope().await?;
+        let features = self.features().await?;
+        if matches!(job.work, Work::Browser(_)) && !features.iter().any(|f| f == "browser_steps") {
+            return Err(
+                "the sandbox does not have David's browser yet; run_browser stays off \
+                        until probe-egress and probe-runner are rebuilt from this repository"
+                    .into(),
+            );
+        }
         let _browser_slot = match job.work {
             Work::Browser(_) => Some(
                 self.browser
@@ -306,10 +299,7 @@ impl SandboxClient {
         });
         match job.work {
             Work::Command(c) => body["command"] = json!(c),
-            Work::Browser(s) => {
-                body["script"] = json!(s);
-                body["browser"] = json!(true);
-            }
+            Work::Browser(steps) => body["browser_steps"] = json!(steps),
         }
         let resp = self
             .http
@@ -510,15 +500,6 @@ mod tests {
         assert!(!command_violations(&format!("{ok} -itags dos")).is_empty());
         // Looking through the templates is not a run.
         assert!(command_violations("grep -rl CVE-2025-1 /opt/nuclei-templates/http").is_empty());
-    }
-
-    #[test]
-    fn refused_browser_scripts() {
-        assert!(browser_violations("from prowl_browser import open_page").is_empty());
-        assert_eq!(browser_violations(" "), vec!["script is empty"]);
-        assert!(!browser_violations("os.system('hydra -l a')").is_empty());
-        let long = "a".repeat(MAX_BROWSER_SCRIPT_BYTES + 1);
-        assert!(browser_violations(&long)[0].contains("exceeds"));
     }
 
     #[test]

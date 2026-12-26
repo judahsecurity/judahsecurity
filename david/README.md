@@ -208,8 +208,13 @@ so files persist between its jobs.
 - `run_command` runs a shell command, with curl, wget, jq, python3, nc, sqlmap,
   ffuf, katana, httpx, nuclei (templates in `/opt/nuclei-templates`) and nmap
   (TCP connect scans through `proxychains4`).
-- `run_browser` runs a Python script that drives headless Chromium, for DOM XSS,
-  client-side routes and single-page apps. Workers queue for it, because the
+- `run_browser` runs a list of steps (open, click, fill, press, wait, read,
+  elements, eval) in headless Chromium, for DOM XSS, client-side routes and
+  single-page apps. It reports each step, the dialogs that fired and console
+  errors. The steps are run by `david-browser`, a Rust program built into the
+  `probe-runner` image, so rebuild `probe-egress` and `probe-runner` when you
+  update; David refuses `run_browser` until the relay reports support for it.
+  The image build needs Docker Compose 2.17 or later. Workers queue for it, because the
   runner has room for one browser at a time. It starts logged out. A bug that
   shows only in the rendered page stays unverified, because no recorded response
   contains the proof.
@@ -344,6 +349,7 @@ main model. The report lists calls, tokens and list-price cost per model.
 | `crates/david-core` | Scope, exploration graph, traffic ledger, evidence and proof checks, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
 | `crates/david-judah` | Client for Judah's ingest API, and the mapping to `UnifiedFinding`. |
 | `crates/david` | The binary: planner, workers, guarded HTTP client, run loop, CLI. |
+| `crates/david-browser` | Runs browser steps in Chromium. Its program goes into the `probe-runner` image. Its browser tests need `DAVID_CHROMIUM` set to a Chromium binary and are skipped without it. |
 
 `cargo test` runs the unit tests and two scripted end-to-end runs. Those runs
 use the SDK's mock transport, a local target and a stand-in Judah, and check

@@ -44,4 +44,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
+        env:
+          # The runner image's own Chrome, for david-browser's tests.
+          DAVID_CHROMIUM: /usr/bin/google-chrome
         run: cargo test --locked

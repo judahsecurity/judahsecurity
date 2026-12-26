@@ -1197,7 +1197,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             # Callers that need exact scope matching (David) check for
             # "scope_rules" before sending a job: an older relay ignores the
             # field and would match every allowed host's subdomains.
-            self._json(200, {"ok": True, "features": ["scope_rules"]})
+            # "browser_steps": jobs for the david-browser program.
+            self._json(200, {"ok": True, "features": ["scope_rules", "browser_steps"]})
         else:
             self._json(404, {"error": "not found"})
 
@@ -1217,7 +1218,11 @@ class RelayHandler(BaseHTTPRequestHandler):
         try:
             req = json.loads(self.rfile.read(length))
             command = str(req.get("command") or "")
-            script = "" if command else str(req["script"])
+            # Steps for the david-browser program, which checks them itself.
+            steps = None if command else req.get("browser_steps")
+            if steps is not None and not isinstance(steps, list):
+                raise ValueError("browser_steps must be a list")
+            script = "" if command or steps is not None else str(req["script"])
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
@@ -1235,14 +1240,15 @@ class RelayHandler(BaseHTTPRequestHandler):
                 raise ValueError("invalid workspace")
             pacer = parse_pacing(req.get("egress_pacing"))
             replay = parse_replay_cache(req.get("replay_cache"))
-            browser = bool(req.get("browser")) and not command
+            browser = (bool(req.get("browser")) or steps is not None) and not command
             ceiling = (MAX_SCANNER_TIMEOUT if scanner
                        else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
-        if not allowed or len(script.encode()) > MAX_SCRIPT_BYTES or len(command.encode()) > 8000:
+        if not allowed or len(script.encode()) > MAX_SCRIPT_BYTES or len(command.encode()) > 8000 \
+                or (steps is not None and len(json.dumps(steps)) > MAX_SCRIPT_BYTES):
             self._json(400, {"error": "scope and a bounded script are required"})
             return
         token = secrets.token_urlsafe(24)
@@ -1257,7 +1263,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
-                workspace=workspace, browser=browser, scanner=scanner,
+                workspace=workspace, browser=browser, scanner=scanner, browser_steps=steps,
             ), job)
         finally:
             with _jobs_lock:
@@ -1295,11 +1301,14 @@ def run_with_crash_retry(run, job: dict) -> dict:
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
-                   browser: bool = False, scanner: bool = False) -> dict:
+                   browser: bool = False, scanner: bool = False,
+                   browser_steps: list | None = None) -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
                           "workspace": workspace, "browser": browser,
-                          "scanner": scanner}).encode()
+                          "scanner": scanner,
+                          **({"browser_steps": browser_steps} if browser_steps is not None else {}),
+                          }).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},

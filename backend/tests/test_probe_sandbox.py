@@ -911,6 +911,49 @@ def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
     assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
 
 
+def test_browser_steps_run_davids_program(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    steps = [{"action": "open", "url": "https://a.example/"}]
+    monkeypatch.setattr(runner, "DAVID_BROWSER", str(tmp_path / "absent"))
+    result = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps)
+    assert not result["ok"] and "rebuild probe-runner" in result["error"]
+
+    # The job runs as another user when the tests run as root, and pytest's own
+    # directories are private.
+    import tempfile
+
+    folder = tempfile.TemporaryDirectory()
+    os.chmod(folder.name, 0o755)
+    program = Path(folder.name) / "david-browser"
+    program.write_text('#!/bin/sh\necho "$HTTPS_PROXY"\ncat "$1"\n')
+    program.chmod(0o755)
+    monkeypatch.setattr(runner, "DAVID_BROWSER", str(program))
+    result = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps)
+    folder.cleanup()
+    assert result["ok"], result
+    proxy, job = result["stdout"].split("\n", 1)
+    assert proxy == "http://127.0.0.1:1"
+    assert json.loads(job) == {"steps": steps, "timeout_sec": 20}
+
+
+def test_relay_passes_browser_steps_to_the_runner(monkeypatch):
+    import urllib.request as _request
+
+    sent = []
+
+    class _Opener:
+        def open(self, request, timeout=None):
+            sent.append(json.loads(request.data))
+            raise OSError("stop")
+
+    monkeypatch.setattr(_request, "build_opener", lambda *_a: _Opener())
+    steps = [{"action": "elements"}]
+    egress._run_on_runner("", 5, "http://p", "", browser=True, browser_steps=steps)
+    egress._run_on_runner("print(1)", 5, "http://p", "")
+    assert sent[0]["browser_steps"] == steps and sent[0]["browser"] is True
+    assert "browser_steps" not in sent[1]
+
+
 def test_shell_jobs_can_start_go_tools(monkeypatch, tmp_path):
     """Go reserves more than 512 MB of address space at startup, so an
     RLIMIT_AS that size killed ffuf, nuclei, httpx and katana before main()."""

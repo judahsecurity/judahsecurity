@@ -1749,7 +1749,8 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
                         let body = String::from_utf8_lossy(&buf[p + 4..]).to_string();
                         // A sandbox relay's health check: it supports exact scope rules.
                         let reply = if path == "/healthz" {
-                            json!({ "ok": true, "features": ["scope_rules"] }).to_string()
+                            json!({ "ok": true, "features": ["scope_rules", "browser_steps"] })
+                                .to_string()
                         } else {
                             reply
                         };
@@ -2401,7 +2402,7 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     );
 }
 
-/// A browser script goes to the relay as a browser job under the same scope and
+/// Browser steps go to the relay as a browser job under the same scope and
 /// policy, its traffic becomes evidence, and a job cut off by the request
 /// limit says that it is partial.
 #[tokio::test]
@@ -2417,9 +2418,24 @@ async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
         { "allowed": false, "reason": "request budget exhausted" },
         { "allowed": false, "reason": "run request ceiling reached" }
     ]);
-    let (relay, seen) = serve_full_with(200, result.to_string()).await;
     let mock = MockHttpClient::new();
-    let page = "from prowl_browser import open_page\nprint(1)";
+    let report = david_browser::Report {
+        steps: vec![david_browser::StepResult {
+            step: "open it".into(),
+            ok: true,
+            result: String::new(),
+        }],
+        dialogs: vec![david_browser::Dialog {
+            kind: "alert".into(),
+            message: "127.0.0.1".into(),
+            url: "http://127.0.0.1/s".into(),
+            step: 1,
+        }],
+        ..Default::default()
+    };
+    result["stdout"] = json!(report.to_json());
+    let (relay, seen) = serve_full_with(200, result.to_string()).await;
+    let steps = json!([{ "action": "open", "url": "http://127.0.0.1/s#<img src=x>" }]);
     script(
         &mock,
         vec![
@@ -2432,8 +2448,12 @@ async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
             reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
         ],
         vec![
-            reply(tool_use("w1", "run_browser", json!({ "script": page }))),
-            reply(tool_use("w2", "run_browser", json!({ "script": " " }))),
+            reply(tool_use("w1", "run_browser", json!({ "steps": steps }))),
+            reply(tool_use(
+                "w2",
+                "run_browser",
+                json!({ "steps": [{ "action": "open", "url": "file:///etc/passwd" }] }),
+            )),
             reply(tool_use(
                 "w3",
                 "finish_intent",
@@ -2453,10 +2473,9 @@ async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
         .filter(|(p, _, _)| p == "/run")
         .map(|(_, _, b)| serde_json::from_str(b).unwrap())
         .collect();
-    assert_eq!(jobs.len(), 1, "the empty script never reached the relay");
-    assert_eq!(jobs[0]["script"], page);
-    assert_eq!(jobs[0]["browser"], true);
-    assert!(jobs[0].get("command").is_none());
+    assert_eq!(jobs.len(), 1, "the file URL never reached the relay");
+    assert_eq!(jobs[0]["browser_steps"], steps);
+    assert!(jobs[0].get("command").is_none() && jobs[0].get("script").is_none());
     assert_eq!(jobs[0]["scope_rules"]["exact"], json!(["127.0.0.1"]));
     assert_eq!(jobs[0]["method_policy"]["allow_writes"], false);
     assert_eq!(jobs[0]["timeout_sec"], 90.0);
@@ -2465,8 +2484,9 @@ async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
     let worker_reqs = requests_of(&mock, "You are a worker");
     let after_run = worker_reqs[1].to_string();
     assert!(after_run.contains("1 HTTP request(s) recorded"));
+    assert!(after_run.contains("dialog in step 1: alert"));
     assert!(after_run.contains("2 later request(s) were refused, so this result is partial"));
-    assert!(worker_reqs[2].to_string().contains("script refused"));
+    assert!(worker_reqs[2].to_string().contains("steps refused"));
 }
 
 /// Without a sandbox, workers are not offered run_command at all.

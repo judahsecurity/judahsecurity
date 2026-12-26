@@ -401,11 +401,16 @@ services:
       context: ./backend
       dockerfile: probe_sandbox/Dockerfile
       target: runner
+      # Source of david-browser (Docker Compose 2.17 or later).
+      additional_contexts:
+        david: ./david
     image: ${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
     command: ["python", "-I", "/app/runner.py"]
     restart: unless-stopped
     depends_on:
       - probe-egress
+    # Collects the processes of jobs that are killed at their time limit.
+    init: true
     read_only: true
     tmpfs:
       # Per-task workspaces live under /tmp/ws (64 MB each, 32 max, 30 min idle TTL).

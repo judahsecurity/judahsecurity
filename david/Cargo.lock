@@ -455,6 +455,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "david-browser",
  "david-core",
  "david-judah",
  "rand",
@@ -469,6 +470,17 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "david-browser"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "serde_json",
  "url",
 ]
 

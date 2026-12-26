@@ -42,6 +42,8 @@ SHELL_DATA_BYTES = 768 * 1024 * 1024
 # Go collects garbage harder near this, so nuclei can index every template
 # (about 1.1 GB otherwise) and stay under SHELL_DATA_BYTES.
 SHELL_GOMEMLIMIT = "600MiB"
+# Runs David's browser steps; built from david/crates/david-browser.
+DAVID_BROWSER = os.environ.get("DAVID_BROWSER_PATH", "/usr/local/bin/david-browser")
 SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
@@ -74,7 +76,7 @@ IMAGE_REF = os.environ.get("PROBE_IMAGE_REF", "")
 # the inventory below changes the fingerprint, so a tool that "appeared" shows.
 _INVENTORY_TOOLS = (
     "bash", "sh", "curl", "wget", "jq", "nmap", "ffuf", "sqlmap",
-    "nc", "proxychains4", "python3", "playwright", "chromium",
+    "nc", "proxychains4", "python3", "playwright", "chromium", "david-browser",
 )
 
 
@@ -295,12 +297,16 @@ def _proxychains_conf(socks_url: str) -> str:
 
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
-               browser: bool = False) -> dict:
-    """Run a Python probe (script) or a shell command (command) unprivileged.
+               browser: bool = False, browser_steps: Optional[list] = None) -> dict:
+    """Run a Python probe (script), a shell command (command) or browser steps
+    (browser_steps, by the david-browser program) unprivileged.
 
     Without a workspace, in a fresh directory as PROBE_UID that is deleted
     afterwards. With one, in that workspace's persistent directory as its uid.
     """
+    if browser_steps is not None and not os.path.exists(DAVID_BROWSER):
+        return {"ok": False, "error": "david-browser is not in this image; rebuild probe-runner",
+                "runner_identity": RUNNER_IDENTITY}
     uid = gid = None
     if workspace:
         try:
@@ -321,6 +327,9 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(script or "")
+        steps_path = os.path.join(jobdir, "steps.json")
+        with open(steps_path, "w", encoding="utf-8") as handle:
+            json.dump({"steps": browser_steps or [], "timeout_sec": timeout}, handle)
         ca_path = os.path.join(jobdir, "proxy-ca.pem")
         with open(ca_path, "w", encoding="ascii") as handle:
             handle.write(ca_pem)
@@ -329,7 +338,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         with open(chains_path, "w", encoding="ascii") as handle:
             handle.write(chains)
         # Files first, then their directory; the workspace already belongs to the uid.
-        _give([path, ca_path, chains_path, jobdir]
+        _give([path, steps_path, ca_path, chains_path, jobdir]
               + ([workdir] if workdir != jobdir and not workspace else []), run_uid, run_gid)
         # All TLS goes through probe-egress, which re-signs with its CA, so the
         # proxy CA is the only trust root a script needs. Each toolchain reads
@@ -357,6 +366,8 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                if os.environ.get(name)},
         }
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
+        if browser_steps is not None and not command:
+            argv = [DAVID_BROWSER, steps_path]
         process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
             argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -421,9 +432,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             req = json.loads(self.rfile.read(length))
             command = str(req.get("command") or "")
-            script = "" if command else str(req["script"])
+            steps = None if command else req.get("browser_steps")
+            if steps is not None and not isinstance(steps, list):
+                raise ValueError("browser_steps must be a list")
+            script = "" if command or steps is not None else str(req["script"])
             proxy_url = str(req["proxy_url"])
-            browser = bool(req.get("browser")) and not command
+            browser = (bool(req.get("browser")) or steps is not None) and not command
             scanner = bool(req.get("scanner")) and bool(command)
             ceiling = (MAX_SCANNER_TIMEOUT if scanner
                        else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
@@ -451,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
-                                       browser=browser))
+                                       browser=browser, browser_steps=steps))
         finally:
             _slots.release()
             if browser:

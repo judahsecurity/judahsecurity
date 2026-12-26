@@ -76,10 +76,10 @@ pub struct RunCommandInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunBrowserInput {
-    /// Python script using Playwright's sync API through `prowl_browser.open_page`, printing
-    /// what you want to see. Files persist between your sandbox runs.
-    pub script: String,
-    /// Seconds before the browser is killed, 10 to 120. Default 90.
+    /// Steps to run in order, at most 40, starting with open. The run stops at the first that
+    /// fails.
+    pub steps: Vec<david_browser::Step>,
+    /// Seconds for the whole run, 10 to 120. Default 90.
     #[serde(default)]
     pub timeout_sec: Option<f64>,
 }
@@ -262,18 +262,17 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              - proxychains4 nmap -sT -Pn -p PORTS host (only when writes are allowed; common web ports are refused, use HTTP for those)",
         ));
         tools.push(BetaTool::for_type::<RunBrowserInput>("run_browser").description(
-            "Run a Python script that drives headless Chromium in the same sandbox, under the same \
-             scope, write policy and recording. Use it when the page's own JavaScript matters: \
-             DOM XSS, client-side routes, a single-page app's API calls. A script:\n\
-             from prowl_browser import open_page\n\
-             with open_page() as (page, dialogs):\n\
-             \x20   page.goto(\"https://host/search?q=test\")\n\
-             \x20   page.wait_for_timeout(500)\n\
-             \x20   print(page.title(), page.url, dialogs)\n\
-             dialogs lists the alert, confirm and prompt messages that fired. The browser starts \
-             logged out each time. What it only rendered is not in any recorded response, so a \
-             DOM-only finding stays unverified: quote the vulnerable script from its response and \
-             put the dialog that fired in the reproduction.",
+            "Drive headless Chromium in the same sandbox, under the same scope, write policy and \
+             recording. Use it when the page's own JavaScript matters: DOM XSS, client-side \
+             routes, a single-page app's API calls. Give a list of steps: open, click, fill, \
+             press, wait, read, elements (lists fields and links with their selectors) and eval. \
+             Returns each step's result, the final URL, every alert, confirm and prompt that \
+             fired with the page that opened it, console and CSP errors, and the recorded \
+             requests. Each run is a new browser, logged out, so put the steps that depend on \
+             each other in one run. For an XSS test, use alert(document.domain). What the \
+             browser only rendered is not in any recorded response, so a DOM-only finding stays \
+             unverified: quote the vulnerable script from its response and put the dialog that \
+             fired in the reproduction.",
         ));
     }
     tools

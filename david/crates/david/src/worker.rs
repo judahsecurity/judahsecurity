@@ -782,11 +782,11 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
 }
 
 async fn run_browser(run: &Arc<Run>, intent: NodeId, i: RunBrowserInput) -> Result<String, String> {
-    let violations = crate::sandbox::browser_violations(&i.script);
+    let violations = david_browser::violations(&i.steps);
     if !violations.is_empty() {
-        return Err(format!("script refused: {}", violations.join("; ")));
+        return Err(format!("steps refused: {}", violations.join("; ")));
     }
-    let work = crate::sandbox::Work::Browser(&i.script);
+    let work = crate::sandbox::Work::Browser(&i.steps);
     run_in_sandbox(run, intent, work, i.timeout_sec.unwrap_or(90.0).max(10.0)).await
 }
 
@@ -801,8 +801,11 @@ async fn run_in_sandbox(
         .as_ref()
         .ok_or("the sandbox is not configured for this run")?;
     let (tool, text) = match work {
-        crate::sandbox::Work::Command(c) => ("run_command", c),
-        crate::sandbox::Work::Browser(s) => ("run_browser", s),
+        crate::sandbox::Work::Command(c) => ("run_command", c.to_string()),
+        crate::sandbox::Work::Browser(steps) => {
+            let steps: Vec<String> = steps.iter().map(|s| s.label()).collect();
+            ("run_browser", steps.join("; "))
+        }
     };
 
     // The host the intent is about, for the write lock and backoff.
@@ -886,13 +889,25 @@ async fn run_in_sandbox(
     if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
         out.push_str(&format!("sandbox error: {e}\n"));
     }
-    let mut shown = format!(
-        "--- stdout ---\n{}",
-        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX)
-    );
-    if res.stdout.len() > COMMAND_OUTPUT_MAX {
-        shown.push_str("\n[stdout truncated]");
-    }
+    let report = match work {
+        crate::sandbox::Work::Browser(_) => {
+            serde_json::from_str::<david_browser::Report>(res.stdout.trim()).ok()
+        }
+        crate::sandbox::Work::Command(_) => None,
+    };
+    let mut shown = match report {
+        // Already bounded by the program.
+        Some(r) => r.render(),
+        None => format!(
+            "--- stdout ---\n{}{}",
+            slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX),
+            if res.stdout.len() > COMMAND_OUTPUT_MAX {
+                "\n[stdout truncated]"
+            } else {
+                ""
+            }
+        ),
+    };
     if !res.stderr.trim().is_empty() {
         shown.push_str(&format!(
             "\n--- stderr ---\n{}",
