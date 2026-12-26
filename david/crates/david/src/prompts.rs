@@ -86,6 +86,10 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
+On an app built in JavaScript, map_javascript lists the API its code uses, including parts the \
+first page never loads. Record what matters in it as facts with the request ids, then test it; \
+an endpoint in the code is a lead, not a finding.
+
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \

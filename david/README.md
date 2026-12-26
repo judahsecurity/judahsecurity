@@ -48,7 +48,7 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
+  `http_request`, `map_javascript`, `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
@@ -94,6 +94,7 @@ reported as unverified with the reason, so a person can judge them.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
+| JavaScript map | `map_javascript` reads an app's scripts, including the ones loaded only when needed (webpack, Vite, Next.js), and lists requests with methods and parameters, GraphQL operations, WebSockets, client-side routes, base URLs and exposed source maps, each with the id of the request that shows it. It only downloads scripts and their declared source maps, through the same scope check, pacing and ledger; the code is read, never run. Up to 100 files of 16 MB a call. A test account's session goes only to the hosts named in the call. |
 | Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |

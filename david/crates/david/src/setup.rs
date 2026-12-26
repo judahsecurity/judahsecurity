@@ -230,6 +230,7 @@ fn assemble(
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
+        js_files: Default::default(),
         net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
         llm,
         decider,

@@ -155,6 +155,17 @@ impl Net {
     /// Sends the request. Out-of-scope requests return `Err` without any
     /// network traffic; network failures still produce an `Exchange`.
     pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
+        Ok(self.send_full(call, intent, BODY_STORE_MAX).await?.0)
+    }
+
+    /// Like `send`, but reads up to `max` bytes and returns that body too. The
+    /// exchange keeps no more of it than any other.
+    pub async fn send_full(
+        &self,
+        call: &HttpCall,
+        intent: Option<usize>,
+        max: usize,
+    ) -> Result<(Exchange, String), String> {
         let (url, host) = self.check_url(&call.url)?;
         let method =
             reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
@@ -224,7 +235,7 @@ impl Net {
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
-                            let room = BODY_STORE_MAX.saturating_sub(body.len());
+                            let room = max.saturating_sub(body.len());
                             if chunk.len() > room {
                                 body.extend_from_slice(&chunk[..room]);
                                 truncated = true;
@@ -256,7 +267,18 @@ impl Net {
             ex.response_head = scrub(&ex.response_head);
             ex.response_body = scrub(&ex.response_body);
         }
-        Ok(ex)
+        let full = if max > BODY_STORE_MAX {
+            ex.response_body.clone()
+        } else {
+            String::new()
+        };
+        if ex.response_body.len() > BODY_STORE_MAX && max > BODY_STORE_MAX {
+            let end = ex.response_body.floor_char_boundary(BODY_STORE_MAX);
+            ex.response_body.truncate(end);
+            ex.response_body.shrink_to_fit();
+            ex.body_truncated = true;
+        }
+        Ok((ex, full))
     }
 
     /// Resolves an in-scope name. Returns every address with a note on the

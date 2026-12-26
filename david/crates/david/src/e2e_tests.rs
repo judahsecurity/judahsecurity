@@ -245,6 +245,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
+        js_files: Default::default(),
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
@@ -3082,3 +3083,151 @@ mod resume;
 
 #[path = "proof_tests.rs"]
 mod proof;
+
+/// The lazy admin chunk is found and read, with the account's session on its
+/// own host only; nothing it names is requested.
+#[tokio::test]
+async fn javascript_is_mapped_through_the_scoped_client() {
+    // Longer than the ledger keeps, so the end is read from the full body.
+    let filler = "x".repeat(crate::net::BODY_STORE_MAX);
+    let main = format!(
+        r#"r.p="/";r.u=e=>"js/"+e+"."+{{7:"aa",9:"bb"}}[e]+".js";l.u=e=>"js/lone-"+e+".js";fetch("/api/me");f("{filler}");
+           s="https://cdn.example.net/x.js";fetch("https://track.example.net/v1/hit");
+           fetch("/api/late?t=token-alice")
+           //# sourceMappingURL=main.js.map"#
+    );
+    let (url, seen) = serve_with_auth(move |path, auth| {
+        let js = "application/javascript";
+        match path {
+            "/" => (
+                200,
+                "text/html",
+                r#"<script src="/js/main.js"></script><script>fetch("/api/inline");l.e(334)</script>"#.into(),
+            ),
+            "/js/main.js" => (200, js, main.clone()),
+            "/js/main.js.map" => (
+                200,
+                "application/json",
+                r#"{"sources":["src/billing.ts"],"sourcesContent":["api.post('/api/refunds',{amount:1})"]}"#.into(),
+            ),
+            "/js/7.aa.js" if auth.contains("token-alice") => (
+                200,
+                js,
+                r#"c.delete("/api/admin/users/".concat(t.userId))"#.into(),
+            ),
+            // How a single-page app answers a path it does not know.
+            _ => (200, "text/html", "<!doctype html>".into()),
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let map = |id: &str, extra: Value| {
+        let mut input = json!({ "urls": [format!("{url}/")], "as_identity": "alice" });
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        reply(tool_use(id, "map_javascript", input))
+    };
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Map the app", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            map("w1", json!({})),
+            map("w2", json!({ "find": "ADMIN" })),
+            map("w3", json!({ "urls": ["https://cdn.example.net/x.js"] })),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.identities = vec![account("alice", "token-alice")];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let mut paths: Vec<String> = seen.lock().unwrap().iter().map(|s| s.0.clone()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "/",
+            "/js/7.aa.js",
+            "/js/9.bb.js",
+            "/js/lone-334.js",
+            "/js/main.js",
+            "/js/main.js.map"
+        ],
+        "each file once, and no endpoint"
+    );
+    assert!(run.ledger.all().iter().all(|e| {
+        e.response_body.len() <= crate::net::BODY_STORE_MAX
+            && e.identity.as_deref() == Some("alice")
+    }));
+
+    let turns = requests_of(&mock, "You are a worker");
+    let results = |n: usize| {
+        turns[n]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+    };
+    let first = results(1);
+    for want in [
+        "GET /api/me",
+        "GET /api/inline",
+        "DELETE /api/admin/users/{userId}",
+        "POST /api/refunds  params: amount",
+        "/api/late  params: t",
+        "source map with 1 source files, such as src/billing.ts",
+        "cdn.example.net (1 scripts)",
+        "track.example.net",
+        "9.bb.js (a page, not code)",
+        "<untrusted-",
+    ] {
+        assert!(first.contains(want), "{want}: {first}");
+    }
+    assert!(!turns[3].to_string().contains("token-alice"));
+    let second = results(2);
+    assert!(second.contains("/api/admin/users/{userId}") && !second.contains("/api/me"));
+    assert!(results(3).contains("is_error\":true"), "{}", results(3));
+}
+
+/// Like `serve`, with the Authorization header instead of the body.
+async fn serve_with_auth(
+    reply: impl Fn(&str, &str) -> (u16, &'static str, String) + Send + Sync + 'static,
+) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
+    use axum::extract::Request;
+    use axum::response::IntoResponse;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let reply = Arc::new(reply);
+    let app = axum::Router::new().fallback(move |req: Request| {
+        let (log, reply) = (log.clone(), reply.clone());
+        async move {
+            let auth = req.headers().get("authorization");
+            let auth = auth.and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            let path = req.uri().path().to_string();
+            let (status, kind, body) = reply(&path, &auth);
+            log.lock().unwrap().push((path, auth));
+            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            (status, [("content-type", kind)], body).into_response()
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{addr}"), seen)
+}

@@ -13,6 +13,7 @@ mod engine;
 mod events;
 mod governor;
 mod identities;
+mod jsmap;
 mod llm;
 mod net;
 mod planner;

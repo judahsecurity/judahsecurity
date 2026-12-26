@@ -11,6 +11,7 @@ pub mod dedup;
 pub mod evidence;
 pub mod finding;
 pub mod graph;
+pub mod js;
 pub mod loop_guard;
 pub mod proof;
 pub mod scope;

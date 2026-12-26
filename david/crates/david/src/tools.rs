@@ -30,6 +30,22 @@ pub struct HttpRequestInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct MapJavascriptInput {
+    /// 1 to 10 absolute URLs on in-scope hosts: pages of the app, or scripts.
+    pub urls: Vec<String>,
+    /// Fetch them as this test account. Only the hosts in `urls` get its session.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Show only entries that contain this text, such as admin or /api/. Without it a large
+    /// map is shown in part.
+    #[serde(default)]
+    pub find: Option<String>,
+    /// Files to read at most, 1 to 100. Default 40.
+    #[serde(default)]
+    pub max_files: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CompareIdentitiesInput {
     /// HTTP method; GET unless writes are allowed.
     pub method: String,
@@ -207,6 +223,15 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<MapJavascriptInput>("map_javascript").description(
+            "Read a web app's JavaScript and list what it talks to: API requests with their \
+             methods and parameters, GraphQL operations, WebSockets, client-side routes, base \
+             URLs and exposed source maps. It follows the page's scripts to the ones loaded only \
+             later (webpack, Vite and Next.js chunks), which often hold admin and account \
+             features the first page never calls. Downloads only: nothing it lists is requested. \
+             Use it early on any app built in JavaScript, and again as a test account if the \
+             signed-in app is a different page.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
