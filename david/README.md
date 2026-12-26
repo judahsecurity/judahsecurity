@@ -267,7 +267,7 @@ run.
 
 Each intent is worked by a specialist: a methodology for one family of
 vulnerabilities (what to test, how to prove it, what is not a finding) and the
-tools that family needs. Nine are built in (`skills/*.md`):
+tools that family needs. Twelve are built in (`skills/*.md`):
 
 | Specialist | Default for | Tools besides reading, recording and finishing |
 |---|---|---|
@@ -280,6 +280,9 @@ tools that family needs. Nine are built in (`skills/*.md`):
 | api | graphql, cors | http_request, browse, compare_identities, blind_diff, race_requests |
 | logic | race, business-logic | http_request, race_requests, compare_identities, browse |
 | http | smuggling, cache-poisoning | http_request, blind_diff, run_command |
+| android-surface | (named by the planner) | list_uploads, analyze_apk, analyze_binary, inspect_binary, record_app_risk, record_app_check, http_request, dns_lookup |
+| ghidra | (named by the planner) | list_uploads, analyze_binary, inspect_binary, http_request, dns_lookup |
+| bbot | (named by the planner) | bbot_recon, find_subdomains, dns_lookup, http_request |
 
 The planner sees the list and names one in `dispatch_intent`, or leaves it
 out and the intent's vulnerability class picks one; an intent with no class,
@@ -288,6 +291,55 @@ worker gets its methodology in the system prompt and only its tools (reading,
 recording, finishing and `relogin` are always kept). The specialist is part of
 the intent, shown in the overview (`(running, sqli)`) and kept across
 resumes.
+
+**Uploaded files, Ghidra and bbot.** The last three packs use tools that
+Judah's backend runs for a run started from the /agent page
+(`david_tools.py`, with the run's own callback token). A command-line run has
+no backend, so it does not offer them.
+
+- `list_uploads`, `analyze_apk`, `analyze_binary`: files the operator uploaded
+  to the session (`POST /api/v1/agent/sessions/{id}/artifacts`). The planner
+  sees an uploaded APK or program at its next round. Files are only read,
+  never run. `.xapk`, `.apks` and `.apkm` bundles are read as one app.
+  `analyze_binary` needs Ghidra (`docker-compose.ghidra.yml`).
+- `inspect_binary`: searches an analysed program's functions, strings, imports
+  and exports, ranks functions by risk, and decompiles up to five at a time.
+  The Ghidra project is kept for a day (`AGENT_GHIDRA_CACHE_HOURS`), so this
+  does not analyse the file again.
+- `record_app_check`: reading an app gives the run a list of checks: its
+  settings, credentials and code, its exported parts and deep links, and each
+  in-scope host it talks to. Code accepts "clean" or "finding" only with
+  evidence that exists, and for a server only with requests to it. Open checks
+  hold up the conclusion like untested hosts do. Checks that need a device are
+  never counted as tested; the report lists them for a person.
+- `record_app_risk`: reports a weakness the APK itself shows (debuggable,
+  cleartext, trust in user certificates). Code checks it against the analysis;
+  it stays unverified, since no request reproduces it. Embedded credentials and
+  anything that needs a device are refused.
+- `bbot_recon`: passive scans (`subdomain-enum`, `archived-urls`, `ip-info`,
+  `emails`) read public sources only and use the API keys saved in Judah.
+  Active ones (`web-basic`, `takeover`, `host-details`) contact in-scope hosts,
+  and the loud one (`parameters`) guesses names: it needs the aggressive noise
+  profile and writes allowed. Single modules can be named instead; the backend
+  works out how intrusive they are. Modules that guess passwords are not
+  offered unless the engagement allows them: `default-passwords` (legba, medusa)
+  tries only well-known default credentials, and runs only when an organization
+  admin has turned credential testing on and the operator opted in for the run.
+  Callbacks to a public server are off unless the backend sets
+  `AGENT_BBOT_INTERACTSH=1`. Active scans are paced at the run's requests per
+  second. They
+  go from the backend, not through David's client, so what they send is not in
+  the request record, and bbot's findings are leads to reproduce. With writes
+  denied, the bbot modules that send anything but GET and HEAD are left out;
+  otherwise 20 writes per host are set aside from the write budget. A host that
+  resolves to an internal address is refused unless the run allows those.
+- `find_subdomains`: subfinder and crt.sh, for a server without bbot.
+- What an analysis finds goes into the graph by code: in-scope hosts become
+  assets the run has to cover, and API paths, credentials (redacted), settings
+  and device-only leads become facts. `register_assets` also adds the APK's
+  in-scope hosts to Judah's inventory. Full results are kept as session evidence.
+- An engine that is not installed is turned off for the run after the first
+  call. Hosts a file names are contacted only if they are in scope.
 
 **Your own packs.** `--skills-dir` (or `DAVID_SKILLS_DIR`, for `run`,
 `resume` and `serve`) adds every `*.md` in a directory; one with a built-in

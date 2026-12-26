@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod backend;
 mod blind;
 mod browser;
 mod checkpoint;
@@ -181,6 +182,10 @@ struct RunArgs {
     /// Allow requests to loopback, private and link-local addresses (for lab targets).
     #[arg(long)]
     allow_internal: bool,
+    /// Allow bbot's default-password modules (legba, medusa). Off by default;
+    /// only for engagements whose rules permit credential testing.
+    #[arg(long)]
+    password_checks: bool,
 
     /// Cost-weighted token budget for the whole run.
     #[arg(long, default_value_t = BudgetLimits::default().run_tokens)]
@@ -369,8 +374,10 @@ async fn run(args: RunArgs) -> Result<()> {
             writes: args.writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
+            password_checks: args.password_checks,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
+            backend: None,
             coverage_gate: !args.no_coverage_gate,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
@@ -428,6 +435,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         services.sandbox,
         services.identities,
         services.specialists,
+        None,
         services.llm,
         services.decider,
         services.judah,

@@ -401,6 +401,12 @@ pub struct RunConfig {
     pub out_dir: PathBuf,
     /// Refuse to conclude while in-scope hosts or seen endpoints are untested.
     pub coverage_gate: bool,
+    /// Scans that guess names and parameters or send attack payloads may run
+    /// (the aggressive noise profile). The write policy applies on top.
+    pub loud_scans: bool,
+    /// bbot may run the default-password modules (legba, medusa). The
+    /// organization must allow it and the operator must opt in per run.
+    pub password_checks: bool,
 }
 
 pub struct Run {
@@ -432,6 +438,8 @@ pub struct Run {
     pub decider: Option<crate::decide::Decider>,
     /// Judah's probe sandbox, if configured: enables `run_command`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Judah's backend, for uploads and the engines it runs (service mode only).
+    pub backend: Option<crate::backend::Backend>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
@@ -559,16 +567,30 @@ impl Run {
             Ok(()) => h.failures = 0,
             Err(why) => {
                 h.failures += 1;
-                if h.failures >= TOOL_FAILURES_TO_DISABLE && h.down.is_none() {
-                    h.down = Some(why.chars().take(300).collect());
-                    tracing::warn!("{tool} is off for the rest of the run: {why}");
-                    self.control.events.thinking(
-                        "testing",
-                        &format!("{tool} is off for the rest of this run: {why}"),
-                    );
+                if h.failures >= TOOL_FAILURES_TO_DISABLE {
+                    self.set_down(h, tool, why);
                 }
             }
         }
+    }
+
+    /// Turns a tool off for the rest of the run at once: what it needs is not
+    /// installed, so trying again cannot help.
+    pub fn turn_off_tool(&self, tool: &str, why: &str) {
+        let mut all = self.tool_health.lock().expect("tool health poisoned");
+        self.set_down(all.entry(tool.to_string()).or_default(), tool, why);
+    }
+
+    fn set_down(&self, h: &mut ToolHealth, tool: &str, why: &str) {
+        if h.down.is_some() {
+            return;
+        }
+        h.down = Some(why.chars().take(300).collect());
+        tracing::warn!("{tool} is off for the rest of the run: {why}");
+        self.control.events.thinking(
+            "testing",
+            &format!("{tool} is off for the rest of this run: {why}"),
+        );
     }
 
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {

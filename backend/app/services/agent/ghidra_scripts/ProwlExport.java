@@ -9,7 +9,11 @@ import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.listing.InstructionIterator;
 import ghidra.program.model.listing.Program;
+import ghidra.program.model.symbol.FlowType;
+import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.program.model.symbol.SymbolTable;
@@ -18,13 +22,17 @@ import ghidra.program.util.DefinedDataIterator;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public class ProwlExport extends GhidraScript {
-    private static final int MAX_FUNCTIONS = 5000;
+    private static final int MAX_FUNCTIONS = 60000;
     private static final int MAX_IMPORTS = 5000;
     private static final int MAX_EXPORTS = 2000;
-    private static final int MAX_STRINGS = 5000;
+    private static final int MAX_STRINGS = 40000;
     private static final int MAX_STRING_CHARS = 300;
+    private static final int MAX_CALLED_IMPORTS = 60;
+    private static final int MAX_STRING_USERS = 5;
 
     private static String esc(String value) {
         if (value == null) {
@@ -52,6 +60,29 @@ public class ProwlExport extends GhidraScript {
 
     private static void str(StringBuilder sb, String key, String value) {
         sb.append('"').append(key).append("\":\"").append(esc(value)).append('"');
+    }
+
+    private static void names(StringBuilder sb, String key, Set<String> values) {
+        sb.append(",\"").append(key).append("\":[");
+        int n = 0;
+        for (String v : values) {
+            sb.append(n++ > 0 ? ",\"" : "\"").append(esc(v)).append('"');
+        }
+        sb.append(']');
+    }
+
+    /** Calls whose target is only known at run time. */
+    private int indirectCalls(Function f) {
+        int n = 0;
+        InstructionIterator it = currentProgram.getListing().getInstructions(f.getBody(), true);
+        while (it.hasNext()) {
+            Instruction i = it.next();
+            FlowType flow = i.getFlowType();
+            if (flow.isCall() && flow.isComputed() && i.getReferencesFrom().length == 0) {
+                n++;
+            }
+        }
+        return n;
     }
 
     @Override
@@ -90,7 +121,16 @@ public class ProwlExport extends GhidraScript {
             sb.append(",\"size\":").append(f.getBody().getNumAddresses());
             sb.append(",\"thunk\":").append(f.isThunk());
             sb.append(",\"external\":").append(f.isExternal());
-            sb.append(",\"calls\":").append(f.getCalledFunctions(monitor).size());
+            Set<Function> called = f.getCalledFunctions(monitor);
+            sb.append(",\"calls\":").append(called.size());
+            Set<String> imported = new LinkedHashSet<>();
+            for (Function c : called) {
+                if ((c.isThunk() || c.isExternal()) && imported.size() < MAX_CALLED_IMPORTS) {
+                    imported.add(c.getName());
+                }
+            }
+            names(sb, "imports_called", imported);
+            sb.append(",\"indirect_calls\":").append(f.isExternal() ? 0 : indirectCalls(f));
             sb.append('}');
         }
         sb.append("],\"function_count\":").append(total);
@@ -147,6 +187,14 @@ public class ProwlExport extends GhidraScript {
             sb.append('{');
             str(sb, "address", d.getAddress().toString()); sb.append(',');
             str(sb, "value", text);
+            Set<String> users = new LinkedHashSet<>();
+            for (Reference r : getReferencesTo(d.getAddress())) {
+                Function user = getFunctionContaining(r.getFromAddress());
+                if (user != null && users.size() < MAX_STRING_USERS) {
+                    users.add(user.getEntryPoint().toString());
+                }
+            }
+            names(sb, "used_by", users);
             sb.append('}');
         }
         sb.append("]}");

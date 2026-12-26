@@ -144,6 +144,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     dnsutils \
     nmap \
     libpcap0.8 \
+    build-essential \
+    autoconf \
+    automake \
+    libtool \
     chromium \
     chromium-driver \
     xvfb \
@@ -366,6 +370,14 @@ RUN python3 -m venv /opt/bbot-venv \
     && mkdir -p "${AGENT_BBOT_HOME}" \
     && (bbot -t example.com -p subdomain-enum web -c "home=${AGENT_BBOT_HOME}" \
           --dry-run -y --silent \
+        || echo "WARNING: some bbot module dependencies failed to install") \
+    # Install deps for the active and loud presets David offers, including the
+    # opt-in default-credential modules (legba download, medusa source build).
+    # A module whose dependency cannot be built is dropped at run time and named,
+    # so a failure here only warns.
+    && (bbot -t example.com:22 -m portscan fingerprintx legba medusa http hunt \
+          paramminer_getparams reflected_parameters baddns -c "home=${AGENT_BBOT_HOME}" \
+          --dry-run -y --silent --force \
         || echo "WARNING: some bbot module dependencies failed to install")
 
 # Create non-root user

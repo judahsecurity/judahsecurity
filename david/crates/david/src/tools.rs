@@ -304,7 +304,163 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTool> {
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListUploadsInput {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnalyzeApkInput {
+    /// The file's upload_id, from list_uploads.
+    pub upload_id: String,
+    /// One section to show in full, such as hosts, endpoints, secrets or risks. Omit it for an
+    /// overview of all of them.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// First item of a long section to show; the answer says where to go on.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// Add in-scope hosts, API paths, credentials and settings to the graph. Default true.
+    #[serde(default)]
+    pub ingest: Option<bool>,
+    /// Also add the in-scope hosts to Judah's asset inventory. Default false.
+    #[serde(default)]
+    pub register_assets: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnalyzeBinaryInput {
+    /// The file's upload_id, from list_uploads.
+    pub upload_id: String,
+    /// For a library inside an uploaded APK: its path, such as lib/arm64-v8a/libapp.so.
+    #[serde(default)]
+    pub member: Option<String>,
+    /// One section to show in full, such as urls or ranked_functions. Omit it for an overview.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// First item of a long section to show; the answer says where to go on.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// Seconds the analysis may take, 60 to 3600. Default 900.
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InspectBinaryInput {
+    /// The file's upload_id, from list_uploads. analyze_binary has to have read it.
+    pub upload_id: String,
+    /// For a library inside an uploaded APK: the same path analyze_binary was given.
+    #[serde(default)]
+    pub member: Option<String>,
+    /// attack_surface (functions by how much they deserve reading), functions, strings, imports,
+    /// exports, or decompile.
+    pub list: String,
+    /// decompile only: 1 to 5 addresses such as 0x401000. An address of data gives the functions
+    /// that use it.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Only entries with this text in the name or value, or at this address.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// attack_surface only: critical, high, medium or low.
+    #[serde(default)]
+    pub band: Option<String>,
+    /// attack_surface only: command, memory, input, network, tls_checks, crypto, loading, files,
+    /// format, parser, jni_entry, security_check or indirect_calls.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// attack_surface only: least score.
+    #[serde(default)]
+    pub min_score: Option<u32>,
+    /// strings only: shortest string.
+    #[serde(default)]
+    pub min_length: Option<u32>,
+    /// First entry to show; the answer says where to go on.
+    #[serde(default)]
+    pub from: Option<u32>,
+    /// Entries to show, up to 200. Default 50.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordAppCheckInput {
+    /// Checks this settles, such as ["c3", "c4"]: those the same evidence answers.
+    pub check_ids: Vec<String>,
+    /// clean (looked at, nothing wrong), finding (a finding was recorded), not_applicable (the app
+    /// has nothing of the kind) or follow_up (not settled; the check stays open).
+    pub result: String,
+    /// Ids that show it: requests (r12), facts or findings (n7). Needed for clean and finding.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// What was looked at and what it showed, or what is missing.
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BbotReconInput {
+    /// In-scope hosts: up to 50 for a passive scan, 10 for one that contacts them. Passive scans
+    /// also take the domain under a wildcard in the scope (example.com for *.example.com), and
+    /// ip-info takes in-scope IP addresses.
+    pub targets: Vec<String>,
+    /// Passive, public sources only: subdomain-enum (default), archived-urls, ip-info, emails.
+    /// Active, contacts the targets: web-basic, takeover, host-details. Loud: parameters (guesses
+    /// names), default-passwords (tries well-known default credentials; allowed only when the run
+    /// permits it).
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Instead of a preset, single bbot modules by name. Passive ones run on their own.
+    #[serde(default)]
+    pub modules: Vec<String>,
+    /// Needed with modules: passive, active or loud, whichever is the most intrusive of them.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Active scans only: also contact subdomains of the targets that a wildcard in the scope
+    /// covers. Sends GET and HEAD only.
+    #[serde(default)]
+    pub include_subdomains: Option<bool>,
+    /// Active scans only: follow links this many levels deep, 1 to 4. Default 0. Logout links are
+    /// never followed.
+    #[serde(default)]
+    pub spider_depth: Option<u32>,
+    /// Hosts or URLs to leave alone; a URL covers everything under it.
+    #[serde(default)]
+    pub avoid: Vec<String>,
+    /// Seconds the scan may take, 60 to 3600. Default 900.
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+    /// Add what is in scope to the graph. Default true.
+    #[serde(default)]
+    pub ingest: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindSubdomainsInput {
+    /// An in-scope host, or the domain under a wildcard in the scope.
+    pub domain: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordAppRiskInput {
+    /// The app's upload_id, from list_uploads.
+    pub upload_id: String,
+    /// The risk's kind in the analysis, such as debuggable, cleartext, cleartext_domain or
+    /// user_ca_trust. Only kinds with requires_device false can be reported.
+    pub kind: String,
+    /// Part of the risk's detail, when several have the same kind.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// The in-scope host the app talks to that this concerns.
+    pub host: String,
+    /// info, low, medium, high or critical. Omit it to use the analysis's own estimate.
+    #[serde(default)]
+    pub severity: Option<String>,
+    /// What an attacker gains from it.
+    pub description: String,
+    #[serde(default)]
+    pub remediation: Option<String>,
+}
+
+pub fn worker_tools(sandbox: bool, identities: bool, logins: bool, backend: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -394,6 +550,62 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool) -> Vec<BetaTo
              it to map single-page apps, find the API behind a UI, and reach what plain \
              requests cannot. With writes denied, clicks that submit are refused at the proxy.",
         ));
+    }
+    if backend {
+        tools.push(
+            BetaTool::for_type::<ListUploadsInput>(crate::backend::LIST).description(
+                "List the Android apps and compiled programs the operator uploaded to this \
+                 session, with the upload_id the analysis tools take.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<AnalyzeApkInput>(crate::backend::APK).description(
+                "Read an uploaded Android app without running it: manifest, exported components, \
+                 deep links, network security settings, hosts, API paths, embedded secrets \
+                 (redacted) and native libraries. Sends no traffic.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<AnalyzeBinaryInput>(crate::backend::BINARY).description(
+                "Summarise an uploaded compiled program, or a library inside an uploaded APK, \
+                 with Ghidra: imports, functions worth reading, URLs and secrets (redacted) in \
+                 its strings. Runs nothing and sends no traffic; may take minutes.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<InspectBinaryInput>(crate::backend::INSPECT).description(
+                "Look inside a program analyze_binary has read: search its functions, strings, \
+                 imports and exports, rank functions by risk, or decompile functions to C-like \
+                 code with their callers, callees and disassembly.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<RecordAppCheckInput>(crate::backend::APP_CHECK).description(
+                "Settle checks of an uploaded app (c1, c2, ...). They are listed by analyze_apk \
+                 with section checks. A check that needs a device can only be left as follow_up \
+                 or, if the app has nothing of the kind, not_applicable.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<BbotReconInput>(crate::backend::BBOT).description(
+                "Broad discovery with bbot: passive scans of public sources, active checks of \
+                 in-scope hosts at this run's rate and under its write policy, and loud ones \
+                 where this run allows them. In-scope results go into the graph. May take minutes.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<FindSubdomainsInput>(crate::backend::SUBDOMAINS).description(
+                "Find subdomains with subfinder and crt.sh, without contacting the target. For \
+                 when bbot is not installed.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<RecordAppRiskInput>(crate::backend::APP_RISK).description(
+                "Report a weakness an uploaded Android app itself shows, such as a debuggable \
+                 release or allowed cleartext traffic. It is checked against the analysis and \
+                 stays unverified. Everything a server does goes through record_finding.",
+            ),
+        );
     }
     tools
 }

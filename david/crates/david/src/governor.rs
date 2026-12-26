@@ -246,6 +246,11 @@ impl Governor {
     /// Waits until `host` is not paused by a 429/503 backoff, without using
     /// a request slot (for work whose requests are counted as they are
     /// recorded, such as a sandboxed tool run). Refuses a pause past `max_wait`.
+    /// Requests a second per host as a whole number, for a tool that paces itself.
+    pub fn whole_rate(&self) -> u32 {
+        (self.limits.rate as u32).max(1)
+    }
+
     pub async fn wait_until_clear(&self, host: &str) -> Result<(), String> {
         loop {
             let now = Instant::now();

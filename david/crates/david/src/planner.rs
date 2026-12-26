@@ -15,12 +15,34 @@ use crate::tools::*;
 const MAX_TURNS_PER_ROUND: u32 = 8;
 const MAX_DISPATCH_PER_ROUND: usize = 6;
 
+/// The files the operator uploaded, asked for each round because one may
+/// arrive during the run. Nothing when there are none or they cannot be read.
+async fn uploads_overview(run: &Run) -> String {
+    let Some(backend) = &run.backend else {
+        return String::new();
+    };
+    match backend.uploads().await {
+        Ok(up) if !up.is_empty() => format!(
+            "\nUPLOADED FILES (from the operator; specialist android-surface reads a file of kind \
+             apk, ghidra one of kind binary):\n{}\n",
+            run.boundary
+                .wrap("uploads", &crate::backend::upload_lines(&up))
+        ),
+        Ok(_) => String::new(),
+        Err(e) => {
+            tracing::debug!("listing uploads failed: {e}");
+            String::new()
+        }
+    }
+}
+
 pub struct RoundResult {
     pub dispatched: usize,
     pub proved: bool,
 }
 
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
+    let uploads = uploads_overview(run).await;
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -51,6 +73,8 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         s.push_str(&signals_overview(run));
         s.push_str(&frontier_overview(run, &g));
+        s.push_str(&app_checks_overview(run, &g));
+        s.push_str(&uploads);
         let down = run.tools_down();
         if !down.is_empty() {
             s.push_str(&format!(
@@ -299,7 +323,7 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
 
 /// Whether `id` names evidence that exists: a request with a response (`r12`)
 /// or a fact or finding node (`n7`).
-fn evidence_exists(run: &Run, g: &david_core::ExplorationGraph, id: &str) -> bool {
+pub(crate) fn evidence_exists(run: &Run, g: &david_core::ExplorationGraph, id: &str) -> bool {
     let id = id.trim();
     if id.starts_with('r') {
         return run.ledger.get(id).is_some_and(|e| e.status.is_some());
@@ -372,18 +396,52 @@ fn frontier_overview(run: &Run, g: &david_core::ExplorationGraph) -> String {
     )
 }
 
+/// Open app checks shown to the planner each round.
+pub const PLANNER_CHECKS: usize = 25;
+
+fn app_checks_overview(run: &Run, g: &david_core::ExplorationGraph) -> String {
+    let all = g.app_checks.all().len();
+    if all == 0 {
+        return String::new();
+    }
+    let open: Vec<String> = g
+        .app_checks
+        .open()
+        .map(|c| format!("- {}", c.line()))
+        .collect();
+    let mut s = format!(
+        "\nAPP CHECKS ({} of {all} open; {} more need a device, which David does not have). Give a \
+         worker the ids it should settle: specialist android-surface for the app itself, the \
+         matching one for a backend host:\n",
+        open.len(),
+        g.app_checks.need_device().count(),
+    );
+    if !open.is_empty() {
+        s.push_str(&run.boundary.wrap(
+            "app-checks",
+            &open[..open.len().min(PLANNER_CHECKS)].join("\n"),
+        ));
+        if open.len() > PLANNER_CHECKS {
+            s.push_str(&format!("\n... and {} more", open.len() - PLANNER_CHECKS));
+        }
+        s.push('\n');
+    }
+    s
+}
+
 /// The conclusion, if the engagement may end: no in-scope host left
-/// untouched and no endpoint left on the frontier, unless the planner says
+/// untouched, no app check left open and no endpoint left on the frontier, unless the planner says
 /// why they need no testing or the budget is in its reserve.
 fn conclusion(run: &Run, i: ProveGoalInput) -> Result<String, String> {
-    let (hosts, frontier) = {
+    let (hosts, frontier, checks) = {
         let g = run.graph.lock().expect("graph poisoned");
         (
             david_core::coverage::untested_hosts(&g),
             david_core::coverage::frontier(&g, &run.ledger.all()),
+            g.app_checks.open().map(|c| c.line()).collect::<Vec<_>>(),
         )
     };
-    if !run.cfg.coverage_gate || (hosts.is_empty() && frontier.is_empty()) {
+    if !run.cfg.coverage_gate || (hosts.is_empty() && frontier.is_empty() && checks.is_empty()) {
         return Ok(i.summary);
     }
     let left = || {
@@ -393,6 +451,13 @@ fn conclusion(run: &Run, i: ProveGoalInput) -> Result<String, String> {
                 "{} in-scope host(s) never tested: {}",
                 hosts.len(),
                 hosts.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !checks.is_empty() {
+            parts.push(format!(
+                "{} check(s) of the uploaded app still open: {}",
+                checks.len(),
+                checks[..checks.len().min(5)].join("; ")
             ));
         }
         if !frontier.is_empty() {

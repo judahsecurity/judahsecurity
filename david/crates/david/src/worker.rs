@@ -75,7 +75,7 @@ fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     &s[a..b]
 }
 
-fn parse_severity(s: &str) -> Option<Severity> {
+pub(crate) fn parse_severity(s: &str) -> Option<Severity> {
     Some(match s.trim().to_ascii_lowercase().as_str() {
         "info" | "informational" => Severity::Info,
         "low" => Severity::Low,
@@ -255,6 +255,7 @@ pub async fn run_intent(
         run.sandbox.is_some(),
         !run.identities.is_empty(),
         run.identities.any_login(),
+        run.backend.is_some(),
     );
     let brief = match specialist {
         Some(sp) => format!(
@@ -441,7 +442,11 @@ pub(crate) fn settle(run: &Run, id: &crate::identities::Identity, ex: &mut david
     settle_identity(&run.identities, id, ex)
 }
 
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub(crate) async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let held = {
         let leases = run.leases.lock().expect("leases poisoned");
         leases.holder(host) == Some(intent)
@@ -661,6 +666,53 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "race_requests" => {
             let i = input!(RaceRequestsInput);
             let r = race_requests(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::LIST => {
+            let r = crate::backend::list_uploads(run).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::APK => {
+            let i = input!(AnalyzeApkInput);
+            let r = crate::backend::analyze_apk(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::BINARY => {
+            let i = input!(AnalyzeBinaryInput);
+            let r = crate::backend::analyze_binary(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::INSPECT => {
+            let i = input!(InspectBinaryInput);
+            let r = crate::backend::inspect_binary(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::APP_CHECK => {
+            let i = input!(RecordAppCheckInput);
+            let r = crate::backend::record_app_check(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::BBOT => {
+            let i = input!(BbotReconInput);
+            let r = crate::backend::bbot_recon(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::SUBDOMAINS => {
+            let i = input!(FindSubdomainsInput);
+            let r = crate::backend::find_subdomains(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::APP_RISK => {
+            let i = input!(RecordAppRiskInput);
+            let r = crate::backend::record_app_risk(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }

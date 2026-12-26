@@ -18,13 +18,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl unzip pyth
     && unzip -q /tmp/ghidra.zip -d /opt \
     && mv /opt/ghidra_${GHIDRA_VERSION}_PUBLIC /opt/ghidra \
     && rm /tmp/ghidra.zip \
-    && useradd --uid 10001 --create-home --home-dir /home/ghidra ghidra
+    && useradd --uid 10001 --create-home --home-dir /home/ghidra ghidra \
+    && install -d -o 10001 -g 10001 -m 0700 /srv/projects
 
 COPY app/services/agent/ghidra_headless.py /srv/ghidra_headless.py
 COPY app/services/agent/ghidra_scripts /srv/ghidra_scripts
 COPY ghidra_sidecar/server.py /srv/server.py
 # ghidra_headless looks for scripts next to itself.
-ENV GHIDRA_HEADLESS=/opt/ghidra/support/analyzeHeadless PYTHONDONTWRITEBYTECODE=1
+ENV GHIDRA_HEADLESS=/opt/ghidra/support/analyzeHeadless PYTHONDONTWRITEBYTECODE=1 \
+    AGENT_GHIDRA_CACHE_DIR=/srv/projects
 USER 10001
 WORKDIR /srv
 EXPOSE 9090

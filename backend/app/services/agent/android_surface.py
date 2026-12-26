@@ -17,7 +17,16 @@ access, and returns a JSON-safe surface document (``prowl.android_surface.v1``):
 * ``urls``, ``hosts`` (``third_party`` tagged for well-known SDK/schema hosts,
   with the files that mention each), ``endpoints`` (relative API-looking paths),
   ``secrets`` (high-confidence patterns, redacted preview + sha256 only, never
-  the value), ``native_libs`` (path, size, sha256), and ``apk`` (sha256, size).
+  the value), ``native_libs`` (path, size, sha256), and ``apk`` (sha256, size);
+* ``signing`` (schemes and certificates, read but not verified), ``meta_data``,
+  ``backup_rules``, ``file_provider_paths`` and ``split_bundle``;
+* ``code_pointers``: which methods call the logging, storage, crypto, WebView
+  and TLS APIs (``android_dex``);
+* ``truncated``: lists that reached their limit, so a missing entry is not
+  taken for an absent one.
+
+A bundle of split APKs (.apks, .xapk, .apkm) is read as one app: every member
+of the base package is merged, with paths written ``<member>!/<path>``.
 
 Parsing is pure Python: a small Android binary XML (AXML) reader for
 ``AndroidManifest.xml`` and ``res/xml``, the DEX ``string_ids`` table for
@@ -47,6 +56,9 @@ import zipfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from app.services.agent import android_package
+from app.services.agent.android_dex import CodeScan
+
 SCHEMA = "prowl.android_surface.v1"
 
 MAX_APK_BYTES = 300 * 1024 * 1024
@@ -74,6 +86,10 @@ ANDROID_ATTRS = {
     0x0101021B: "versionCode", 0x0101021C: "versionName", 0x01010270: "targetSdkVersion",
     0x01010280: "allowBackup", 0x010104EC: "usesCleartextTraffic",
     0x01010527: "networkSecurityConfig",
+    0x0101000B: "sharedUserId", 0x01010012: "taskAffinity", 0x0101001D: "launchMode",
+    0x01010024: "value", 0x01010025: "resource", 0x0101027F: "backupAgent",
+    0x01010473: "fullBackupOnly", 0x010104EB: "fullBackupContent", 0x010104EE: "autoVerify",
+    0x0101063E: "dataExtractionRules",
 }
 
 THIRD_PARTY_SUFFIXES = (
@@ -356,6 +372,23 @@ def _qualify(package: str, name: str) -> str:
     return name
 
 
+def _is_secret(value: str) -> bool:
+    return any(p.search(value) for _kind, p in SECRET_PATTERNS)
+
+
+def _meta_data(node: XmlNode) -> List[Dict[str, Any]]:
+    rows = (android_package.metadata(m.attrs.get("name", ""),
+                                     m.attrs.get("value") or m.attrs.get("resource") or "",
+                                     _is_secret, _redacted)
+            for m in node.find_all("meta-data"))
+    return [r for r in rows if r]
+
+
+def _uri_rules(node: XmlNode, tag: str) -> List[Dict[str, str]]:
+    keep = ("path", "pathPrefix", "pathPattern", "permission", "readPermission", "writePermission")
+    return [{k: n.attrs[k][:200] for k in keep if n.attrs.get(k)} for n in node.find_all(tag)][:50]
+
+
 def _intent_filter(node: XmlNode) -> Dict[str, Any]:
     data = []
     for item in node.find_all("data"):
@@ -363,10 +396,16 @@ def _intent_filter(node: XmlNode) -> Dict[str, Any]:
                                           "pathPattern", "mimeType") if item.attrs.get(k)}
         if row:
             data.append(row)
+    actions = [a.attrs.get("name", "") for a in node.find_all("action")][:20]
+    categories = [c.attrs.get("name", "") for c in node.find_all("category")][:20]
     return {
-        "actions": [a.attrs.get("name", "") for a in node.find_all("action")][:20],
-        "categories": [c.attrs.get("name", "") for c in node.find_all("category")][:20],
+        "actions": actions,
+        "categories": categories,
         "data": data[:20],
+        # Opens from a web page. auto_verify only asks Android to check the domain.
+        "web_link": ("android.intent.action.VIEW" in actions
+                     and "android.intent.category.BROWSABLE" in categories
+                     and any(d.get("scheme") in ("http", "https") for d in data)),
         "auto_verify": _bool(node.attrs.get("autoVerify")) or False,
     }
 
@@ -390,7 +429,14 @@ def manifest_surface(root: XmlNode) -> Dict[str, Any]:
         "test_only": bool(_bool(app_node.attrs.get("testOnly"))),
         "network_security_config": app_node.attrs.get("networkSecurityConfig", ""),
         "application_class": _qualify(package, app_node.attrs.get("name", "")),
+        "shared_user_id": root.attrs.get("sharedUserId", ""),
+        "full_backup_content": app_node.attrs.get("fullBackupContent", ""),
+        "data_extraction_rules": app_node.attrs.get("dataExtractionRules", ""),
+        "full_backup_only": _bool(app_node.attrs.get("fullBackupOnly")),
+        "backup_agent": _qualify(package, app_node.attrs.get("backupAgent", "")),
     }
+    if "taskAffinity" in app_node.attrs:
+        app["task_affinity"] = app_node.attrs["taskAffinity"]
     # allowBackup defaults to true; cleartext defaults to permitted below API 28.
     if app["allow_backup"] is None:
         app["allow_backup_effective"] = True
@@ -421,7 +467,13 @@ def manifest_surface(root: XmlNode) -> Dict[str, Any]:
                 "has_intent_filter": bool(filters),
                 "permission": node.attrs.get("permission", ""),
                 "intent_filters": filters,
+                "meta_data": _meta_data(node)[:20],
             }
+            if "taskAffinity" in node.attrs:
+                row["task_affinity"] = node.attrs["taskAffinity"]
+            if node.attrs.get("launchMode"):
+                mode = node.attrs["launchMode"]
+                row["launch_mode"] = android_package.LAUNCH_MODES.get(mode.replace("0x", ""), mode)
             if kind == "activity-alias":
                 row["target_activity"] = _qualify(package, node.attrs.get("targetActivity", ""))
             if kind == "provider":
@@ -430,6 +482,8 @@ def manifest_surface(root: XmlNode) -> Dict[str, Any]:
                     "read_permission": node.attrs.get("readPermission", ""),
                     "write_permission": node.attrs.get("writePermission", ""),
                     "grant_uri_permissions": bool(_bool(node.attrs.get("grantUriPermissions"))),
+                    "uri_grant_paths": _uri_rules(node, "grant-uri-permission"),
+                    "path_permissions": _uri_rules(node, "path-permission"),
                 })
             components.append(row)
             if kind in ("activity", "activity-alias"):
@@ -455,8 +509,14 @@ def manifest_surface(root: XmlNode) -> Dict[str, Any]:
         "permissions": sorted({p.attrs.get("name", "") for p in root.find_all("uses-permission")
                                if p.attrs.get("name")})[:200],
         "custom_permissions": [
-            {"name": p.attrs.get("name", ""), "protection_level": p.attrs.get("protectionLevel", "")}
+            {"name": p.attrs.get("name", ""),
+             "protection_level": android_package.protection_level(p.attrs.get("protectionLevel", ""))}
             for p in root.find_all("permission")][:100],
+        "split": {k: root.attrs[a] for k, a in (("name", "split"), ("config_for", "configForSplit"),
+                                                ("feature", "isFeatureSplit"),
+                                                ("required", "isSplitRequired"),
+                                                ("types", "splitTypes")) if root.attrs.get(a)},
+        "meta_data": _meta_data(app_node)[:200],
         "components": components[:1000],
         "deeplinks": deeplinks[:300],
     }
@@ -513,11 +573,13 @@ class _Collector:
         self.hosts: Dict[str, List[str]] = {}
         self.endpoints: Dict[str, List[str]] = {}
         self.secrets: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self.full: set = set()
 
-    @staticmethod
-    def _add(bucket: Dict[Any, List[str]], key: Any, source: str, cap: int) -> None:
+    def _add(self, name: str, key: Any, source: str, cap: int) -> None:
+        bucket: Dict[Any, List[str]] = getattr(self, name)
         if key not in bucket:
             if len(bucket) >= cap:
+                self.full.add(name)
                 return
             bucket[key] = []
         if source not in bucket[key] and len(bucket[key]) < MAX_SOURCES_PER_ITEM:
@@ -526,7 +588,7 @@ class _Collector:
     def add_host(self, host: str, source: str) -> None:
         host = host.lower().strip().rstrip(".")
         if _valid_host(host):
-            self._add(self.hosts, host, source, MAX_HOSTS)
+            self._add("hosts", host, source, MAX_HOSTS)
 
     def scan_text(self, text: str, source: str) -> None:
         for match in _URL.finditer(text.encode("utf-8", "replace")):
@@ -538,11 +600,11 @@ class _Collector:
                 continue
             if not host or "%s" in url or "{" in host:
                 continue
-            self._add(self.urls, url[:500], source, MAX_URLS)
+            self._add("urls", url[:500], source, MAX_URLS)
             self.add_host(host, source)
         stripped = text.strip()
         if 2 < len(stripped) < 200 and _PATH.match(stripped):
-            self._add(self.endpoints, stripped, source, MAX_ENDPOINTS)
+            self._add("endpoints", stripped, source, MAX_ENDPOINTS)
         for kind, pattern in SECRET_PATTERNS:
             for found in pattern.finditer(text):
                 value = found.group(0)
@@ -550,6 +612,7 @@ class _Collector:
                 key = (kind, digest)
                 if key not in self.secrets:
                     if len(self.secrets) >= MAX_SECRETS:
+                        self.full.add("secrets")
                         continue
                     self.secrets[key] = {"kind": kind, "preview": _redacted(value),
                                          "sha256": digest, "sources": []}
@@ -578,6 +641,7 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
         apk_meta = {"sha256": digest.hexdigest(), "size": size}
     surface: Dict[str, Any] = {"schema": SCHEMA, "apk": apk_meta}
     collector = _Collector()
+    code = CodeScan(_is_secret)
     try:
         try:
             archive = zipfile.ZipFile(handle)
@@ -617,6 +681,9 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                     surface.update({"app": {}, "permissions": [], "custom_permissions": [],
                                     "components": [], "deeplinks": []})
 
+            surface["signing"] = android_package.signing(
+                handle, archive.start_dir, sorted(names), lambda n: read(by_name[n]))
+            backups: List[Dict[str, Any]] = []
             nsc: List[Dict[str, Any]] = []
             native: List[Dict[str, Any]] = []
             provider_paths: List[Dict[str, Any]] = []
@@ -637,6 +704,8 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                         continue
                     if root.tag == "paths":
                         provider_paths.extend(file_provider_paths(root, name))
+                    if root.tag in ("full-backup-content", "data-extraction-rules"):
+                        backups.append(android_package.backup_rules(root, name))
                     if root.tag == "network-security-config":
                         nsc.append(network_security_config(root, name))
                         for cfg in nsc[-1]["domain_configs"]:
@@ -649,7 +718,9 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                 elif re.fullmatch(r"classes\d*\.dex", lower):
                     data = read(info)
                     if not data:
+                        code.skip(name, "unreadable or larger than the limit")
                         continue
+                    code.scan(name, data)
                     scanned += len(data)
                     try:
                         for text in dex_strings(data):
@@ -689,6 +760,12 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                     for line in text.splitlines()[:20000]:
                         if line.strip().startswith("/"):
                             collector.scan_text(line, name)
+            limits = {"file_provider_paths": (provider_paths, 50), "native_libs": (native, 200),
+                      "network_security_config": (nsc, 20), "backup_rules": (backups, 20),
+                      "assets": ([n for n in names if n.startswith("assets/")], 200)}
+            collector.full |= {k for k, (rows, cap) in limits.items() if len(rows) > cap}
+            surface["backup_rules"] = backups[:20]
+            surface["code_pointers"] = code.result()
             surface["file_provider_paths"] = provider_paths[:50]
             surface["frameworks"] = detect_frameworks(names, lambda n: read(by_name[n])
                                                       if n in by_name else None)
@@ -702,6 +779,9 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                         for h, s in sorted(collector.hosts.items())]
     surface["endpoints"] = [{"path": p, "sources": s} for p, s in collector.endpoints.items()]
     surface["secrets"] = list(collector.secrets.values())
+    if (surface.get("code_pointers") or {}).get("truncated"):
+        collector.full.add("code_pointers")
+    surface["truncated"] = sorted(collector.full)
     surface["risks"] = static_risks(surface)
     surface["errors"] = errors[:50]
     return surface
@@ -720,7 +800,7 @@ def file_provider_paths(root: XmlNode, source: str) -> List[Dict[str, Any]]:
             continue
         path = str(node.attrs.get("path") or "")
         broad = node.tag == "root-path" or (
-            node.tag in ("external-path", "files-path") and path.strip("./") == "")
+            path.strip("./") == "")
         out.append({"type": node.tag, "name": str(node.attrs.get("name") or "")[:80],
                     "path": path[:200], "broad": broad, "source": source})
     return out
@@ -751,6 +831,10 @@ def detect_frameworks(names: Iterable[str], read: Any = None) -> List[Dict[str, 
             and any(n.endswith("cordova.js") for n in lower):
         found.append({"name": "cordova", "evidence": "assets/www/",
                       "hint": "web app in assets/www: review JS and the WebView bridge"})
+    if {"assets/capacitor.config.json", "assets/public/index.html"} <= set(lower) or any(
+            n.startswith("assets/capacitor.") for n in lower):
+        found.append({"name": "capacitor", "evidence": "assets/capacitor.config.json",
+                      "hint": "web app in assets/public: review JS, plugins and allowNavigation"})
     if any(n.endswith("libmonodroid.so") for n in lower) or any(
             n.startswith("assemblies/") for n in lower):
         found.append({"name": "xamarin", "evidence": "libmonodroid.so / assemblies/",
@@ -761,18 +845,112 @@ def detect_frameworks(names: Iterable[str], read: Any = None) -> List[Dict[str, 
     return found
 
 
+# Lists joined over the members of a split bundle, with what makes a row unique.
+_MERGED = {"permissions": None, "custom_permissions": "name", "deeplinks": None, "urls": "url",
+           "hosts": "host", "endpoints": "path", "secrets": "sha256", "native_libs": None,
+           "assets": None, "file_provider_paths": None, "network_security_config": None,
+           "backup_rules": None, "meta_data": None, "components": None, "frameworks": "name"}
+MAX_SPLIT_MEMBERS = 60
+
+
+def _prefixed(rows: List[Any], member: str) -> List[Any]:
+    """Rows of one member with every path marked as coming from it."""
+    out = []
+    for row in rows:
+        if isinstance(row, dict):
+            row = dict(row)
+            if "sources" in row:
+                row["sources"] = [f"{member}!/{s}" for s in row["sources"]]
+            if "source" in row:
+                row["source"] = f"{member}!/{row['source']}"
+            if "sha256" in row and "path" in row:
+                row["path"] = f"{member}!/{row['path']}"
+        out.append(row)
+    return out
+
+
+def _merge_code(parts: List[Tuple[str, Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    total: Dict[str, Any] = {}
+    pointers: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for member, part in parts:
+        for key, value in part.items():
+            if key == "pointers":
+                continue
+            if key == "dex_skipped":
+                value = [{**r, "file": f"{member}!/{r['file']}"} for r in value]
+            total[key] = (total[key] or value) if key == "truncated" and key in total else (
+                total[key] + value if key in total else value)
+        for row in part["pointers"]:
+            callers = [{**c, "dex": f"{member}!/{c['dex']}"} for c in row["callers"]]
+            known = pointers.get((row["area"], row["api"]))
+            if known is None:
+                pointers[(row["area"], row["api"])] = {**row, "callers": callers}
+                continue
+            for key in ("calls", "caller_count", "app_callers"):
+                known[key] += row[key]
+            counts: Dict[str, int] = {}
+            for arg in known["arguments"] + row["arguments"]:
+                counts[arg["value"]] = counts.get(arg["value"], 0) + arg["count"]
+            known["arguments"] = [{"value": v, "count": n} for v, n in
+                                  sorted(counts.items(), key=lambda kv: -kv[1])][:20]
+            both = sorted(known["callers"] + callers, key=lambda c: c["library"])
+            known["callers"] = both[:25]
+            known["callers_cut"] = known["callers_cut"] or row["callers_cut"] or len(both) > 25
+    return {**total, "pointers": [pointers[k] for k in sorted(pointers)]} if parts else None
+
+
 def _analyze_split(archive: "zipfile.ZipFile", nested: List["zipfile.ZipInfo"],
                    apk_meta: Dict[str, Any], errors: List[str]) -> Dict[str, Any]:
-    base = next((i for i in nested if "base" in i.filename.lower()), None) or max(
-        nested, key=lambda i: i.file_size)
+    base = next((i for i in nested if re.search(r"(^|[^a-z])base([^a-z]|$)", i.filename.lower())),
+                None) or max(nested, key=lambda i: i.file_size)
     if base.file_size > MAX_APK_BYTES:
         raise ValueError("base APK in the split bundle is larger than the analysis limit")
-    with archive.open(base) as member:
-        data = member.read(MAX_APK_BYTES + 1)[:MAX_APK_BYTES]
-    surface = analyze_apk(data)
-    surface["split_bundle"] = {"bundle": apk_meta, "base": base.filename,
-                               "splits": sorted(i.filename for i in nested if i is not base)[:50]}
-    surface["errors"] = (errors + list(surface.get("errors") or []))[:50]
+
+    def load(info: "zipfile.ZipInfo") -> Dict[str, Any]:
+        with archive.open(info) as member:
+            return analyze_apk(member.read(MAX_APK_BYTES + 1)[:MAX_APK_BYTES])
+
+    surface = load(base)
+    package = (surface.get("app") or {}).get("package")
+    parts, skipped, spent = [(base.filename, surface)], [], base.file_size
+    for info in sorted((i for i in nested if i is not base), key=lambda i: i.filename):
+        spent += info.file_size
+        if len(parts) >= MAX_SPLIT_MEMBERS or spent > MAX_APK_BYTES:
+            skipped.append({"file": info.filename[:200], "reason": "past the analysis limit"})
+            continue
+        try:
+            part = load(info)
+        except (ValueError, zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError) as exc:
+            skipped.append({"file": info.filename[:200], "reason": str(exc)[:120]})
+            continue
+        if (part.get("app") or {}).get("package") != package:
+            skipped.append({"file": info.filename[:200], "reason": "belongs to another package"})
+            continue
+        parts.append((info.filename, part))
+    for key, unique in _MERGED.items():
+        rows: Dict[Any, Any] = {}
+        for member, part in parts:
+            for row in _prefixed(part.get(key) or [], member):
+                ident = repr(row) if unique is None else row[unique]
+                if ident not in rows:
+                    rows[ident] = row
+                elif "sources" in row:
+                    joined = rows[ident]["sources"] + row["sources"]
+                    rows[ident]["sources"] = joined[:MAX_SOURCES_PER_ITEM]
+        surface[key] = list(rows.values())
+    surface["code_pointers"] = _merge_code(
+        [(m, p["code_pointers"]) for m, p in parts if p.get("code_pointers")])
+    surface["truncated"] = sorted({t for _m, p in parts for t in p.get("truncated") or []})
+    certificates = [{c["sha256"] for c in (p.get("signing") or {}).get("certificates") or []}
+                    for _m, p in parts]
+    surface["split_bundle"] = {
+        "bundle": apk_meta, "base": base.filename,
+        "splits": sorted(m for m, _p in parts[1:]),
+        "members": [{"file": m, "sha256": p["apk"]["sha256"], **(p.get("split") or {})}
+                    for m, p in parts],
+        "skipped": skipped, "same_signer": all(c == certificates[0] for c in certificates)}
+    surface["errors"] = (errors + [f"{m}!/{e}" for m, p in parts for e in p.get("errors") or []])[:50]
+    surface["risks"] = static_risks(surface)
     return surface
 
 
@@ -789,6 +967,30 @@ def static_risks(surface: Dict[str, Any]) -> List[Dict[str, Any]]:
         add("debuggable", "android:debuggable=true in a shipped build", "high", False, "application")
     if app.get("test_only"):
         add("test_only", "android:testOnly=true", "low", False, "application")
+    signing = surface.get("signing") or {}
+    if signing.get("debug_certificate"):
+        add("debug_certificate", "signed with an Android debug certificate, which is meant for "
+            "development builds", "low", False, "signing")
+    if signing.get("public_test_key"):
+        add("public_test_key", "signed with Android's published test key, so anyone can sign an "
+            "update for it", "high", False, "signing")
+    if signing.get("schemes") == ["v1"]:
+        add("v1_signature_only", "only the old JAR signature (v1) is present; on Android 7 and older "
+            "it does not cover the whole file", "low", False, "signing")
+    if app.get("shared_user_id"):
+        add("shared_user_id", f"shares its data and permissions with apps of {app['shared_user_id']}",
+            "info", False, "manifest")
+    weak = {p["name"]: p["protection_level"] for p in surface.get("custom_permissions") or []
+            if p["protection_level"].split("|")[0] in ("normal", "dangerous")}
+    for comp in surface.get("components") or []:
+        guards = {comp.get(k) for k in ("permission", "read_permission", "write_permission")} & set(weak)
+        for guard in sorted(guards) if comp.get("exported_effective") else ():
+            add("weak_permission_guard", f"{comp['type']} {comp['name']} is guarded by {guard}, which any "
+                f"app can get (protection level {weak[guard]})", "medium", True, comp["name"])
+        if comp["type"] == "activity" and comp.get("launch_mode") == "singleTask" and \
+                comp.get("task_affinity", app.get("task_affinity")) != "":
+            add("task_hijacking", f"activity {comp['name']} is singleTask with a task affinity another "
+                "app can claim (Android 10 and older)", "low", True, comp["name"])
     if app.get("allow_backup_effective"):
         add("allow_backup", "app data can be extracted with adb backup (allowBackup)", "low", True,
             "application")
@@ -921,6 +1123,15 @@ def ingest_surface(brain: Any, surface: Dict[str, Any], *, scope_hosts: Iterable
             "intel_hosts": intel_hosts[:50], "intel_host_count": len(intel_hosts)}
 
 
+def compact_code(code: Optional[Dict[str, Any]], callers: int = 3) -> Optional[Dict[str, Any]]:
+    """The code pointers with only the first callers of each API."""
+    if not code:
+        return None
+    return {**code, "pointers": [
+        {**p, "callers": [f"{c['class']}.{c['method']}" for c in p["callers"][:callers]],
+         "arguments": [a["value"] for a in p["arguments"][:8]]} for p in code["pointers"]]}
+
+
 def compact_summary(surface: Dict[str, Any]) -> Dict[str, Any]:
     """Bounded view for the model; the full document stays in evidence."""
     comps = surface.get("components") or []
@@ -928,6 +1139,7 @@ def compact_summary(surface: Dict[str, Any]) -> Dict[str, Any]:
         "app": surface.get("app"),
         "apk": surface.get("apk"),
         "permissions": (surface.get("permissions") or [])[:40],
+        "custom_permissions": (surface.get("custom_permissions") or [])[:40],
         "exported_components": [
             {k: c.get(k) for k in ("type", "name", "exported", "permission", "authorities")}
             for c in comps if c.get("exported_effective")][:40],
@@ -942,6 +1154,11 @@ def compact_summary(surface: Dict[str, Any]) -> Dict[str, Any]:
         "native_libs": [{k: n[k] for k in ("path", "size")} for n in surface.get("native_libs") or []][:30],
         "frameworks": surface.get("frameworks") or [],
         "file_provider_paths": (surface.get("file_provider_paths") or [])[:20],
+        "signing": surface.get("signing"),
+        "meta_data": (surface.get("meta_data") or [])[:40],
+        "backup_rules": (surface.get("backup_rules") or [])[:10],
+        "code_pointers": compact_code(surface.get("code_pointers")),
+        "truncated": surface.get("truncated") or [],
         **({"split_bundle": surface["split_bundle"]} if surface.get("split_bundle") else {}),
         "risks": (surface.get("risks") or [])[:60],
         "errors": surface.get("errors") or [],

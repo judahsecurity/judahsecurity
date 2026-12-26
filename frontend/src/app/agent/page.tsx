@@ -734,6 +734,11 @@ function AgentPageContent() {
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
   // David's write policy: deny (default), ask (each write waits for approval here) or allow.
   const [davidWrites, setDavidWrites] = useState<'deny' | 'ask' | 'allow'>('deny');
+  // David's traffic noise profile; aggressive is required for loud bbot scans.
+  const [davidNoise, setDavidNoise] = useState<'quiet' | 'balanced' | 'aggressive'>('balanced');
+  // Opt in to bbot's default-credential checks. The server still refuses unless
+  // an org admin has enabled them in Rules of Engagement.
+  const [davidPasswordChecks, setDavidPasswordChecks] = useState(false);
   // David's pending write approvals (writes = ask).
   const [davidApprovals, setDavidApprovals] = useState<{ approval_id: string; what: string; timeout_s?: number }[]>([]);
   // Session whose David run was cut off or stopped and can be resumed.
@@ -1505,6 +1510,8 @@ function AgentPageContent() {
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
           wsMsg.writes = davidWrites;
+          wsMsg.noise = davidNoise;
+          if (davidPasswordChecks) wsMsg.password_checks = true;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -2614,6 +2621,37 @@ function AgentPageContent() {
               <option value="ask">Ask me</option>
               <option value="allow">Allow</option>
             </select>
+          </label>
+        )}
+
+        {mode === 'david' && (
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="How hard David leans on each host: request rate, requests in flight and backoff. Aggressive is required for loud bbot scans (hidden-parameter and default-credential checks).">
+            Noise
+            <select
+              value={davidNoise}
+              onChange={(event) => setDavidNoise(event.target.value as 'quiet' | 'balanced' | 'aggressive')}
+              disabled={loading}
+              aria-label="How hard David leans on each host"
+              className="h-7 rounded border border-dashed bg-transparent px-1 text-xs"
+            >
+              <option value="quiet">Quiet</option>
+              <option value="balanced">Balanced</option>
+              <option value="aggressive">Aggressive</option>
+            </select>
+          </label>
+        )}
+
+        {mode === 'david' && (
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Let bbot try only well-known default and weak credentials against services it finds (never a real user's password). Needs the aggressive noise profile and writes allowed, and your organization must permit credential testing in Rules of Engagement.">
+            <input
+              type="checkbox"
+              checked={davidPasswordChecks}
+              onChange={(event) => setDavidPasswordChecks(event.target.checked)}
+              disabled={loading || davidNoise !== 'aggressive' || davidWrites === 'deny'}
+              aria-label="Allow default-credential checks"
+              className="h-3 w-3"
+            />
+            Default-password checks
           </label>
         )}
 

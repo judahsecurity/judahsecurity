@@ -187,6 +187,9 @@ pub struct StartRun {
     /// "quiet", "balanced" (default) or "aggressive".
     #[serde(default)]
     pub noise: Option<String>,
+    /// Allow bbot's default-password modules (legba, medusa) this run.
+    #[serde(default)]
+    pub password_checks: bool,
     #[serde(default)]
     pub max_workers: Option<usize>,
     #[serde(default)]
@@ -273,6 +276,7 @@ async fn start_run(
         writes,
         noise,
         allow_internal: false,
+        password_checks: req.password_checks,
         max_workers,
         max_planner_rounds: 30,
         coverage_gate: state.0.cfg.coverage_gate,
@@ -287,6 +291,7 @@ async fn start_run(
         },
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
+        backend: Some(parts.backend),
         identities,
         specialists: state.0.cfg.specialists.clone(),
         write_limits,
@@ -324,6 +329,7 @@ struct Parts {
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
+    backend: crate::backend::Backend,
     stream: events::Stream,
 }
 
@@ -342,6 +348,8 @@ fn parts(state: &AppState, id: &str, callback_token: &str) -> Result<Parts, Box<
         sink: Some(out_dir.join("reported.jsonl")),
     })
     .map_err(|e| Box::new(err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?;
+    let backend = crate::backend::Backend::new(&state.0.cfg.callback_base, id, callback_token)
+        .map_err(|e| Box::new(err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?;
     let callback = Callback {
         url: format!(
             "{}/api/v1/agent/david/callback/{id}",
@@ -355,6 +363,7 @@ fn parts(state: &AppState, id: &str, callback_token: &str) -> Result<Parts, Box<
         llm,
         decider,
         judah,
+        backend,
         stream: events::start(callback, state.0.http.clone()),
     })
 }
@@ -521,6 +530,7 @@ async fn resume_run(
         state.0.cfg.sandbox.clone(),
         identities,
         state.0.cfg.specialists.clone(),
+        Some(parts.backend),
         parts.llm,
         parts.decider,
         parts.judah,

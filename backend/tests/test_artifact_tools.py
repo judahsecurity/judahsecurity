@@ -669,7 +669,7 @@ def test_bbot_command_uses_configured_home(monkeypatch):
 
     monkeypatch.setenv("AGENT_BBOT_HOME", "relative/home")
     cmd = bbot_recon.build_command("/usr/local/bin/bbot", ["example.com"], "subdomain-enum", "/tmp/out", "scan1")
-    assert "-c" not in cmd
+    assert not [c for c in cmd if c.startswith("home=")]
 
 
 def test_bbot_web_basic_uses_bbot3_web_preset(monkeypatch):
@@ -678,3 +678,36 @@ def test_bbot_web_basic_uses_bbot3_web_preset(monkeypatch):
     monkeypatch.delenv("AGENT_BBOT_HOME", raising=False)
     cmd = bbot_recon.build_command("bbot", ["app.example.com"], "web-basic", "/tmp/out", "scan2")
     assert cmd[cmd.index("-p") + 1] == "web" and "--strict-scope" in cmd
+
+
+def test_bbot3_events_keep_their_data():
+    """bbot 3 writes structured data as data_json (shape taken from a 3.1.0 scan)."""
+    from app.services.agent import bbot_recon
+
+    common = {"host": "app.example.com", "port": 443, "scope_distance": 0}
+    events = [
+        {**common, "type": "URL", "module": "http", "tags": ["in-scope", "status-200"],
+         "data_json": {"url": "https://app.example.com/", "http_title": "t"}},
+        {**common, "type": "FINDING", "module": "git", "data_json": {
+            "host": "app.example.com", "severity": "MEDIUM", "name": "Exposed .git config",
+            "description": "Exposed .git config at https://app.example.com/.git/config",
+            "url": "https://app.example.com/.git/config"}},
+        {**common, "type": "TECHNOLOGY", "module": "http", "data_json": {"technology": "nginx"}},
+    ]
+    url, finding, tech = bbot_recon.parse_events(
+        "\n".join(json.dumps(e) for e in events))["in_scope"]
+    assert (url["url"], url["status"]) == ("https://app.example.com/", 200)
+    assert finding["severity"] == "MEDIUM" and ".git config" in finding["quoted"]
+    assert finding["url"] == "https://app.example.com/.git/config"
+    assert tech["technology"] == "nginx"
+
+
+def test_bbot_rate_limit_and_left_out_modules(monkeypatch):
+    from app.services.agent import bbot_recon
+
+    monkeypatch.setenv("AGENT_BBOT_HOME", "/opt/bbot-home")
+    cmd = bbot_recon.build_command("bbot", ["app.example.com"], "web-basic", "/tmp/out", "scan3",
+                                   rate_limit=5, exclude_modules=["oauth", "--evil x"])
+    at = cmd.index("-c")
+    assert cmd[at + 1:at + 3] == ["home=/opt/bbot-home", "web.http_rate_limit=5"]
+    assert cmd.count("-c") == 1 and cmd[cmd.index("-em") + 1] == "oauth" and "--evil x" not in cmd

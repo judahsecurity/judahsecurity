@@ -206,6 +206,7 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    backend: Option<crate::backend::Backend>,
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
     /// Further profiles, after the first.
@@ -216,12 +217,15 @@ struct Setup {
     max_workers: usize,
     out_dir: PathBuf,
     coverage_gate: bool,
+    loud_scans: bool,
+    password_checks: bool,
 }
 
 impl Setup {
     fn new(client: Client) -> Self {
         Self {
             client,
+            backend: None,
             identities: Vec::new(),
             sandbox: None,
             more_clients: Vec::new(),
@@ -231,6 +235,8 @@ impl Setup {
             max_workers: 1,
             out_dir: std::env::temp_dir(),
             coverage_gate: false,
+            loud_scans: false,
+            password_checks: false,
         }
     }
 }
@@ -257,6 +263,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
+        backend: s.backend,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         specialists: Arc::new(crate::specialists::Specialists::builtin()),
@@ -286,6 +293,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         cfg: RunConfig {
             // Scripted runs conclude early on purpose; the gate has its own tests.
             coverage_gate: s.coverage_gate,
+            loud_scans: s.loud_scans,
+            password_checks: s.password_checks,
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -384,6 +393,7 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        backend: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -394,6 +404,8 @@ async fn planner_worker_evidence_and_report() {
         max_workers: 1,
         out_dir: out_dir.clone(),
         coverage_gate: false,
+        loud_scans: false,
+        password_checks: false,
     });
 
     crate::engine::execute(run.clone()).await.unwrap();
@@ -519,6 +531,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        backend: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -529,6 +542,8 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         max_workers: 1,
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
+        loud_scans: false,
+        password_checks: false,
     });
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -588,6 +603,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        backend: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -598,6 +614,8 @@ async fn worker_starts_while_planner_round_is_still_running() {
         max_workers: 2,
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
+        loud_scans: false,
+        password_checks: false,
     });
     tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
         .await
@@ -652,6 +670,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        backend: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -662,6 +681,8 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         max_workers: 1,
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
+        loud_scans: false,
+        password_checks: false,
     });
     // Release the worker once the planner has concluded.
     {
@@ -1982,7 +2003,11 @@ async fn service_run_streams_events_to_the_backend() {
 
     // Every post went to this session's callback with the run's token.
     for (path, head, _) in seen.lock().unwrap().iter() {
-        assert_eq!(path, "/api/v1/agent/david/callback/sess-1");
+        assert!(
+            path == "/api/v1/agent/david/callback/sess-1"
+                || path == "/api/v1/agent/david/tools/sess-1",
+            "{path}"
+        );
         assert!(
             head.to_ascii_lowercase()
                 .contains("x-david-run-token: per-run-callback-token-abc")
@@ -5207,4 +5232,640 @@ async fn a_profiles_context_window_fits_its_requests() {
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen[0].1["max_tokens"], 8_000, "fitted to 32k");
     assert_eq!(seen[1].1["max_tokens"], 16_000, "the default");
+}
+
+// ---------- uploads and engines the backend runs ----------
+
+fn with_backend(mock: &MockHttpClient, url: &str) -> Setup {
+    let mut setup = Setup::new(mock.client());
+    setup.backend = Some(crate::backend::Backend::new(url, "s1", "run-token-0123456789").unwrap());
+    setup
+}
+
+fn sent_args(seen: &Mutex<Vec<(String, String, String)>>, tool: &str) -> Vec<Value> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, body)| serde_json::from_str::<Value>(body).unwrap())
+        .filter(|c| c["tool"] == tool)
+        .map(|c| c["args"].clone())
+        .collect()
+}
+
+fn app_answer(id: &str) -> Value {
+    let hosts: Vec<Value> = ["127.0.0.1", "tracker.example.net"]
+        .iter()
+        .map(|h| json!({ "host": h }))
+        .chain((0..20).map(|n| json!({ "host": format!("h{n}.example.net") })))
+        .collect();
+    json!({
+        "ok": true,
+        "uploads": [
+            { "upload_id": id, "kind": "apk", "filename": "shop.apk", "size": 10 },
+            { "upload_id": "f", "kind": "har", "filename": "x.har", "size": 5 },
+        ],
+        "result": {
+            "file": { "filename": "shop.apk", "sha256": "ab12" },
+            "evidence_id": "ev-1",
+            "app": { "package": "com.shop", "version_name": "4.2" },
+            "hosts": hosts,
+            "urls": [
+                { "url": "https://127.0.0.1/api/v1/orders?id=1" },
+                { "url": "https://tracker.example.net/collect" },
+            ],
+            "endpoints": [{ "path": "/api/v0/legacy" }],
+            "secrets": [{ "kind": "aws_key", "preview": "AKIA…zz", "sources": ["classes.dex"] }],
+            "risks": [
+                { "kind": "debuggable", "detail": "android:debuggable=true in a shipped build", "severity_hint": "high", "requires_device": false, "ref": "application" },
+                { "kind": "cleartext_domain", "detail": "cleartext permitted for tracker.example.net", "severity_hint": "low", "requires_device": false, "ref": "res/xml/n.xml" },
+                { "kind": "exported_activity", "detail": "exported activity com.shop.Pay", "severity_hint": "medium", "requires_device": true, "ref": "x" },
+                { "kind": "embedded_secret", "detail": "aws_key AKIA…zz", "severity_hint": "high", "requires_device": false, "ref": "x" },
+            ],
+            "assets": [{ "host": "127.0.0.1", "result": "Asset added: id=1" }],
+        },
+    })
+}
+
+#[tokio::test]
+async fn uploads_reach_the_planner_and_the_android_specialist() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let (url, seen) = serve_full_with(200, app_answer(id).to_string()).await;
+    let mock = MockHttpClient::new();
+    let call = |cid: &str, tool: &str, input: Value| reply(tool_use(cid, tool, input));
+    let risk = |kind: &str| json!({ "upload_id": id, "kind": kind, "host": "127.0.0.1", "description": "Anyone can attach a debugger." });
+    script_routes(
+        &mock,
+        vec![
+            (
+                "You are the planner",
+                vec![
+                    call(
+                        "p1",
+                        "dispatch_intent",
+                        json!({ "from_node": 0, "rationale": "", "title": "read the app", "specialist": "android-surface" }),
+                    ),
+                    reply(end_turn("p2", "ok")),
+                    call("p3", "prove_goal", json!({ "summary": "done" })),
+                ],
+            ),
+            (
+                "Your intent [n1]",
+                vec![
+                    call("a1", "list_uploads", json!({})),
+                    call("a2", "analyze_apk", json!({ "upload_id": id })),
+                    call(
+                        "a3",
+                        "analyze_apk",
+                        json!({ "upload_id": id, "section": "hosts", "from": 20, "register_assets": true }),
+                    ),
+                    call("a4", "bbot_recon", json!({ "targets": ["example.net"] })),
+                    call("a5", "record_app_risk", risk("debuggable")),
+                    call("a6", "record_app_risk", risk("exported_activity")),
+                    call("a7", "record_app_risk", risk("embedded_secret")),
+                    call("a8", "record_app_risk", risk("cleartext_domain")),
+                    call(
+                        "a9",
+                        "finish_intent",
+                        json!({ "summary": "ok", "status": "done" }),
+                    ),
+                ],
+            ),
+        ],
+    );
+    let run = make_run(with_backend(&mock, &url));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let plans = requests_of(&mock, "You are the planner");
+    let plan = plans[0]["messages"].to_string();
+    assert!(
+        plan.contains("UPLOADED FILES") && plan.contains("shop.apk (apk"),
+        "{plan}"
+    );
+    assert!(!plan.contains("x.har"), "David has no tool for a HAR");
+    // What the app revealed is in front of the planner without the worker's help.
+    let later = plans.last().unwrap()["messages"].to_string();
+    assert!(
+        later.contains("App com.shop calls 1 address(es) on 127.0.0.1"),
+        "{later}"
+    );
+
+    let worker = requests_for(&mock, "Your intent [n1]").last().unwrap()["messages"].to_string();
+    assert!(worker.contains("You are the android-surface specialist"));
+    assert!(
+        worker.contains("In-scope hosts in this file: 127.0.0.1. Contact no other"),
+        "{worker}"
+    );
+    assert!(worker.contains("hosts (first 10 of 22)") && worker.contains("h19.example.net"));
+    assert!(worker.contains("asset inventory: 127.0.0.1: Asset added"));
+    assert!(worker.contains("bbot_recon is not one of the android-surface specialist's tools"));
+    assert!(worker.contains("has to be tested on a device"));
+    assert!(worker.contains("only a finding once it is known to be live"));
+    assert!(worker.contains("about hosts outside the scope"));
+
+    // Facts: once each, although the file was read three times.
+    let g = run.graph.lock().unwrap();
+    let facts: Vec<_> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == david_core::NodeKind::Fact)
+        .collect();
+    assert_eq!(facts.len(), 6, "{facts:?}");
+    let detail = |part: &str| {
+        &facts
+            .iter()
+            .find(|f| f.title.contains(part))
+            .unwrap()
+            .detail
+    };
+    assert!(detail("calls 1").contains("https://127.0.0.1/api/v1/orders\n"));
+    assert!(detail("without a host").contains("/api/v0/legacy"));
+    assert!(detail("credential").contains("AKIA…zz") && detail("credential").contains("ev-1"));
+    assert!(detail("need a device").starts_with("NOT TESTED"));
+    assert!(detail("outside the scope").contains("never to be contacted"));
+    assert!(
+        !facts
+            .iter()
+            .any(|f| f.detail.contains("example.net/collect"))
+    );
+
+    // One finding, tied to the build and never shown as confirmed.
+    let findings = run.findings.lock().unwrap();
+    assert_eq!(findings.len(), 1);
+    let f = &findings[0];
+    assert_eq!(f.severity, david_core::Severity::High);
+    assert_eq!(f.confidence(), david_core::Confidence::Low);
+    assert!(f.description.contains("sha256 ab12") && f.cwe_id.as_deref() == Some("CWE-489"));
+
+    // The file was analysed once, and only an in-scope host was registered.
+    assert_eq!(sent_args(&seen, "analyze_apk").len(), 1);
+    assert_eq!(
+        sent_args(&seen, "register_assets"),
+        [json!({ "upload_id": id, "hosts": ["127.0.0.1"] })]
+    );
+    for (path, head, _) in seen.lock().unwrap().iter() {
+        assert_eq!(path, "/api/v1/agent/david/tools/s1");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-david-run-token: run-token-0123456789")
+        );
+    }
+}
+
+fn bbot_input(targets: &[&str], preset: Option<&str>) -> crate::tools::BbotReconInput {
+    serde_json::from_value(json!({ "targets": targets, "preset": preset })).unwrap()
+}
+
+#[tokio::test]
+async fn bbot_stays_in_scope_and_fills_the_graph() {
+    use crate::backend::bbot_recon;
+    let event = |kind: &str, host: &str| json!({ "type": kind, "host": host, "status": 200 });
+    let answer = json!({ "ok": true, "result": {
+        "evidence_id": "ev-2",
+        "timed_out": false,
+        "events": [
+            event("DNS_NAME", "API.example.com"),
+            event("DNS_NAME", "a.internal.example.com"),
+            { "type": "URL", "host": "dev.example.com", "url": "https://dev.example.com/v1/", "status": 200 },
+            { "type": "TECHNOLOGY", "host": "dev.example.com", "technology": "nginx" },
+            { "type": "OPEN_TCP_PORT", "host": "dev.example.com", "port": 8443 },
+            { "type": "FINDING", "host": "dev.example.com", "module": "git", "severity": "MEDIUM", "quoted": "\"Exposed .git\"" },
+            { "type": "FINDING", "host": "cdn.other.net", "module": "git", "quoted": "\"elsewhere\"" },
+        ],
+        "intel": { "count": 1, "sample_hosts": ["cdn.other.net"] },
+    }});
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut run = Arc::into_inner(make_run(with_backend(&mock, &url))).unwrap();
+    run.scope =
+        Arc::new(Scope::new(["*.example.com", "10.0.0.5"], ["*.internal.example.com"]).unwrap());
+    let run = Arc::new(run);
+    for bad in ["other.net", "10.0.0.5", "x.internal.example.com", "com", ""] {
+        let r = bbot_recon(&run, 0, bbot_input(&["example.com", bad], None)).await;
+        assert!(r.is_err(), "{bad}");
+    }
+    let r = bbot_recon(&run, 0, bbot_input(&["example.com"], Some("kitchen-sink"))).await;
+    assert!(r.unwrap_err().contains("unknown preset"));
+    assert!(seen.lock().unwrap().is_empty(), "nothing was asked for");
+
+    for _ in 0..2 {
+        let out = bbot_recon(&run, 0, bbot_input(&["example.com"], None))
+            .await
+            .unwrap();
+        assert!(
+            out.contains("2 in-scope host(s)") && out.contains("cdn.other.net"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("a.internal.example.com") && !out.contains("elsewhere"),
+            "{out}"
+        );
+    }
+    assert_eq!(
+        sent_args(&seen, "bbot_recon"),
+        [json!({
+            "targets": ["example.com"], "preset": "subdomain-enum", "timeout": 900,
+            "scope": ["10.0.0.5", "*.example.com"], "exclude": ["internal.example.com"],
+        })]
+    );
+    let g = run.graph.lock().unwrap();
+    assert!(g.assets.contains_key("api.example.com") && g.assets.contains_key("dev.example.com"));
+    assert!(!g.assets.contains_key("cdn.other.net"));
+    let facts: Vec<_> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == david_core::NodeKind::Fact)
+        .collect();
+    assert_eq!(
+        facts.len(),
+        6,
+        "hosts, addresses, technology, ports, outside, leads"
+    );
+    let leads = facts
+        .iter()
+        .find(|f| f.title.contains("reproduce"))
+        .unwrap();
+    assert!(leads.detail.contains("Exposed .git") && leads.detail.contains("untrusted"));
+    assert!(
+        run.findings.lock().unwrap().is_empty(),
+        "a scanner's word is no finding"
+    );
+}
+
+#[tokio::test]
+async fn bbot_web_checks_follow_the_write_policy_and_the_rate() {
+    use crate::backend::bbot_recon;
+    let answer = json!({ "ok": true, "result": { "events": [
+        { "type": "URL", "host": "127.0.0.1", "url": "http://127.0.0.1/", "status": 200 },
+    ], "intel": {} }});
+    for (policy, writes) in [(WritePolicy::Deny, false), (WritePolicy::Allow, true)] {
+        let (url, seen) = serve_full_with(200, answer.to_string()).await;
+        let mock = MockHttpClient::new();
+        let mut setup = with_backend(&mock, &url);
+        setup.writes = policy;
+        let run = make_run(setup);
+        let out = bbot_recon(&run, 0, bbot_input(&["127.0.0.1"], Some("web-basic")))
+            .await
+            .unwrap();
+        assert_eq!(out.contains("held to GET and HEAD"), !writes, "{out}");
+        let args = &sent_args(&seen, "bbot_recon")[0];
+        assert_eq!(args["allow_writes"], writes);
+        assert!(args["rate_limit"].as_u64().unwrap() >= 1);
+        assert_eq!(run.approver.writes_used(), if writes { 20 } else { 0 });
+    }
+
+    // An internal address is refused before the backend hears of it.
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut run = Arc::into_inner(make_run(with_backend(&mock, &url))).unwrap();
+    run.scope = Arc::new(Scope::new(["127.0.0.1", "localhost"], [""; 0]).unwrap());
+    run.net =
+        crate::net::Net::new(run.scope.clone(), false, crate::governor::tests_limits()).unwrap();
+    let run = Arc::new(run);
+    for host in ["127.0.0.1", "localhost"] {
+        let e = bbot_recon(&run, 0, bbot_input(&[host], Some("web-basic")))
+            .await
+            .unwrap_err();
+        assert!(e.contains("internal"), "{e}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn subdomains_come_from_other_sources_without_bbot() {
+    use crate::backend::find_subdomains;
+    use crate::tools::FindSubdomainsInput;
+    let answer = json!({ "ok": true, "result": {
+        "hosts": ["api.example.com", "x.internal.example.com"], "failed": { "crt.sh": "HTTP 503" },
+    }});
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let mut run = Arc::into_inner(make_run(with_backend(&mock, &url))).unwrap();
+    run.scope = Arc::new(Scope::new(["*.example.com"], ["*.internal.example.com"]).unwrap());
+    let ask = |d: &str| FindSubdomainsInput { domain: d.into() };
+    assert!(find_subdomains(&run, 0, ask("other.net")).await.is_err());
+    let out = find_subdomains(&run, 0, ask("example.com")).await.unwrap();
+    assert!(
+        out.contains("1 in-scope and 1 out-of-scope") && out.contains("503"),
+        "{out}"
+    );
+    assert_eq!(sent_args(&seen, "find_subdomains").len(), 1);
+    assert!(
+        run.graph
+            .lock()
+            .unwrap()
+            .assets
+            .contains_key("api.example.com")
+    );
+}
+
+#[tokio::test]
+async fn a_missing_engine_is_asked_for_once() {
+    use crate::backend::{BINARY, analyze_binary};
+    let answer = json!({ "ok": false, "installed": false, "error": "Ghidra is not set up" });
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let run = make_run(with_backend(&mock, &url));
+    for n in 0..2 {
+        let i = serde_json::from_value(json!({ "upload_id": "f", "timeout_sec": 9_999 })).unwrap();
+        let e = analyze_binary(&run, i).await.unwrap_err();
+        assert!(e.contains("Ghidra is not set up"), "{n}: {e}");
+    }
+    let sent = sent_args(&seen, "analyze_binary");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["timeout"], 3_600,
+        "the longest an analysis may take"
+    );
+    assert!(run.tool_down(BINARY).is_some());
+}
+
+fn check_input(v: Value) -> crate::tools::RecordAppCheckInput {
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn app_checks_need_evidence_and_hold_up_the_conclusion() {
+    use crate::backend::{analyze_apk, record_app_check};
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut answer = app_answer(id);
+    answer["result"]["exported_components"] = json!([
+        { "type": "activity", "name": "com.shop.Pay" },
+        { "type": "provider", "name": "com.shop.Files" },
+    ]);
+    answer["result"]["deeplinks"] = json!([
+        { "component": "com.shop.Pay" }, { "component": "com.shop.Pay" },
+    ]);
+    answer["result"]["code_pointers"] =
+        json!([{ "area": "weak_crypto", "api": "MessageDigest.getInstance", "app_callers": 3 }]);
+    let (url, _seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let run = make_run(with_backend(&mock, &url));
+    let apk = |section: Option<&str>| {
+        serde_json::from_value(json!({ "upload_id": id, "section": section })).unwrap()
+    };
+    let out = analyze_apk(&run, 0, apk(None)).await.unwrap();
+    assert!(out.contains("Checks to settle: "), "{out}");
+    let listed = analyze_apk(&run, 0, apk(Some("checks"))).await.unwrap();
+    assert!(
+        listed.contains("own code calls MessageDigest.getInstance x3"),
+        "{listed}"
+    );
+    assert!(listed.contains("deep_link on com.shop.Pay [needs a device] (2 link(s))"));
+
+    let (own, server, device, open) = {
+        let g = run.graph.lock().unwrap();
+        let of = |area: &str| {
+            let c = g.app_checks.all().iter().find(|c| c.area == area);
+            c.unwrap_or_else(|| panic!("no {area} check")).id.clone()
+        };
+        assert!(
+            !g.app_checks
+                .all()
+                .iter()
+                .any(|c| c.surface.contains("example.net")),
+            "a host outside the scope is nothing to test"
+        );
+        (
+            of("weak_crypto"),
+            of("object_access"),
+            of("exported_component"),
+            g.app_checks.open().count(),
+        )
+    };
+    let fact = {
+        let g = run.graph.lock().unwrap();
+        let n = g
+            .nodes
+            .iter()
+            .find(|n| n.kind == david_core::NodeKind::Fact);
+        format!("n{}", n.unwrap().id)
+    };
+    let say = |check: &str, result: &str, evidence: &[&str]| {
+        record_app_check(
+            &run,
+            check_input(json!({
+                "check_ids": [check], "result": result, "evidence": evidence, "note": "read it",
+            })),
+        )
+    };
+    assert!(say(&own, "clean", &[]).unwrap_err().contains("cite"));
+    assert!(say(&own, "clean", &["r99"]).unwrap_err().contains("r99"));
+    assert!(
+        say(&own, "finding", &[&fact])
+            .unwrap_err()
+            .contains("finding first")
+    );
+    assert!(
+        say(&server, "clean", &[&fact])
+            .unwrap_err()
+            .contains("cite requests")
+    );
+    assert!(
+        say(&device, "clean", &[&fact])
+            .unwrap_err()
+            .contains("needs a device")
+    );
+    assert!(
+        say("c999", "clean", &[&fact])
+            .unwrap_err()
+            .contains("no check")
+    );
+    let both = record_app_check(
+        &run,
+        check_input(json!({ "check_ids": [own, device], "result": "clean",
+                            "evidence": [fact], "note": "x" })),
+    );
+    assert!(both.is_err());
+    assert_eq!(
+        run.graph.lock().unwrap().app_checks.open().count(),
+        open,
+        "a refusal changes nothing"
+    );
+    say(&own, "clean", &[&fact]).unwrap();
+    say(&device, "follow_up", &[]).unwrap();
+    assert_eq!(
+        run.graph.lock().unwrap().app_checks.open().count(),
+        open - 1
+    );
+
+    // Reading the file again neither adds a check nor reopens one.
+    let total = run.graph.lock().unwrap().app_checks.all().len();
+    analyze_apk(&run, 0, apk(None)).await.unwrap();
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.app_checks.all().len(), total);
+    assert_eq!(g.app_checks.open().count(), open - 1);
+}
+
+#[tokio::test]
+async fn open_app_checks_refuse_the_conclusion_and_reach_the_report() {
+    let mock = MockHttpClient::new();
+    let conclude = |id: &str, why: Option<&str>| {
+        reply(tool_use(
+            id,
+            "prove_goal",
+            json!({ "summary": "done", "override_reason": why }),
+        ))
+    };
+    script_routes(
+        &mock,
+        vec![(
+            "You are the planner",
+            vec![
+                conclude("p1", None),
+                conclude("p2", Some("the operator asked for a quick look")),
+            ],
+        )],
+    );
+    let dir = std::env::temp_dir().join(format!("david-checks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut setup = Setup::new(mock.client());
+    setup.coverage_gate = true;
+    setup.out_dir = dir.clone();
+    let run = make_run(setup);
+    run.graph.lock().unwrap().app_checks.add(vec![
+        david_core::AppCheck::new("com.shop", "ab", "com.shop", "weak_crypto"),
+        david_core::AppCheck {
+            needs_device: true,
+            ..david_core::AppCheck::new("com.shop", "ab", "com.shop.Pay", "deep_link")
+        },
+    ]);
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    let seen = requests_of(&mock, "You are the planner");
+    let last = seen.last().unwrap()["messages"].to_string();
+    assert!(last.contains("APP CHECKS (1 of 2 open; 1 more need a device"));
+    assert!(
+        last.contains("1 check(s) of the uploaded app still open"),
+        "{last}"
+    );
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(
+        report.contains("| c1 | weak_crypto | com.shop | OPEN |"),
+        "{report}"
+    );
+    assert!(report.contains("NOT TESTED, needs a device"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_program_is_searched_and_decompiled() {
+    use crate::backend::inspect_binary;
+    let ask = |v: Value| serde_json::from_value::<crate::tools::InspectBinaryInput>(v).unwrap();
+    let rows = json!({ "ok": true, "result": { "list": "strings", "total": 120, "next": 50,
+        "items": [{ "address": "0x40", "value": "/bin/sh -c %s" }] }});
+    let (url, seen) = serve_full_with(200, rows.to_string()).await;
+    let mock = MockHttpClient::new();
+    let run = make_run(with_backend(&mock, &url));
+    let out = inspect_binary(
+        &run,
+        ask(json!({ "upload_id": "f", "list": "strings", "search": "sh", "min_length": 6 })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.contains("120 match(es)") && out.contains("from 50"),
+        "{out}"
+    );
+    assert!(out.contains("/bin/sh -c %s"));
+    assert_eq!(
+        sent_args(&seen, "inspect_binary"),
+        [
+            json!({ "upload_id": "f", "member": "", "list": "strings", "search": "sh", "timeout": 900,
+                 "min_length": 6 })
+        ]
+    );
+
+    let code = json!({ "ok": true, "result": { "evidence_id": "ev-3", "functions": [
+        { "asked": "0x401000", "signature": "int run_cmd(char *)", "c": "system(p);",
+          "callers": ["main"], "callees": ["system"], "disassembly": ["CALL system"] },
+        { "asked": "0x9", "error": "no function there" },
+    ]}});
+    let (url, _seen) = serve_full_with(200, code.to_string()).await;
+    let run = make_run(with_backend(&mock, &url));
+    let out = inspect_binary(
+        &run,
+        ask(json!({ "upload_id": "f", "list": "decompile", "addresses": ["0x401000", "0x9"] })),
+    )
+    .await
+    .unwrap();
+    for part in [
+        "ev-3",
+        "int run_cmd",
+        "system(p);",
+        "callers: main",
+        "CALL system",
+        "no function there",
+    ] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+}
+
+#[tokio::test]
+async fn bbot_modes_are_held_to_what_the_run_allows() {
+    use crate::backend::bbot_recon;
+    let ask = |v: Value| serde_json::from_value::<crate::tools::BbotReconInput>(v).unwrap();
+    let answer = json!({ "ok": true, "result": {
+        "failed_modules": ["nuclei"], "intel": { "sample_hosts": ["cdn.other.net"] },
+        "events": [
+            { "type": "WEB_PARAMETER", "host": "127.0.0.1", "url": "http://127.0.0.1/",
+              "parameter_name": "debug", "parameter_type": "GETPARAM", "module": "paramminer_getparams" },
+            { "type": "URL_UNVERIFIED", "host": "127.0.0.1", "url": "http://127.0.0.1/old" },
+        ],
+    }});
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let loud = json!({ "targets": ["127.0.0.1"], "preset": "parameters" });
+    let run_as = |loud_scans: bool, writes: WritePolicy| {
+        let mut setup = with_backend(&mock, &url);
+        setup.loud_scans = loud_scans;
+        setup.writes = writes;
+        make_run(setup)
+    };
+    let quiet = run_as(false, WritePolicy::Allow);
+    let e = bbot_recon(&quiet, 0, ask(loud.clone())).await.unwrap_err();
+    assert!(e.contains("aggressive"), "{e}");
+    let held = run_as(true, WritePolicy::Deny);
+    let e = bbot_recon(&held, 0, ask(loud.clone())).await.unwrap_err();
+    assert!(e.contains("write policy"), "{e}");
+    for bad in [
+        json!({ "targets": ["127.0.0.1"], "modules": ["wayback"] }),
+        json!({ "targets": ["127.0.0.1"], "modules": ["wayback"], "mode": "passive", "preset": "emails" }),
+        json!({ "targets": ["127.0.0.1"], "preset": "web-basic", "include_subdomains": true }),
+    ] {
+        assert!(
+            bbot_recon(&held, 0, ask(bad.clone())).await.is_err(),
+            "{bad}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing was started");
+
+    let run = run_as(true, WritePolicy::Allow);
+    let out = bbot_recon(&run, 0, ask(loud)).await.unwrap();
+    assert!(
+        out.contains("could not run here") && out.contains("nuclei"),
+        "{out}"
+    );
+    let args = &sent_args(&seen, "bbot_recon")[0];
+    assert_eq!(
+        (&args["mode"], &args["allow_writes"]),
+        (&json!("loud"), &json!(true))
+    );
+    assert_eq!(args["user_agent"], crate::net::USER_AGENT);
+    {
+        let g = run.graph.lock().unwrap();
+        let fact = |part: &str| g.nodes.iter().any(|n| n.detail.contains(part));
+        assert!(fact("GETPARAM debug at http://127.0.0.1/") && fact("http://127.0.0.1/old"));
+    }
+
+    let mods = json!({ "targets": ["127.0.0.1"], "modules": ["robots", "http"], "mode": "active",
+                       "spider_depth": 9, "avoid": ["http://127.0.0.1/admin"] });
+    bbot_recon(&held, 0, ask(mods)).await.unwrap();
+    let args = &sent_args(&seen, "bbot_recon")[1];
+    assert_eq!(args["modules"], json!(["robots", "http"]));
+    assert_eq!(
+        (&args["spider_depth"], &args["allow_writes"]),
+        (&json!(4), &json!(false))
+    );
+    assert!(args["preset"].is_null() && args["avoid"][0] == "http://127.0.0.1/admin");
 }
