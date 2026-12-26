@@ -497,6 +497,10 @@ two containers per run. Build them first with `docker compose build probe-egress
 probe-runner`, or name others with `--egress-image` and `--runner-image`. The baselines
 below ran without it.
 
+`--callbacks` turns on David's callback server on each run's own network, for
+vulnerabilities that show only when the target contacts an outside address. The baselines
+below ran without it too.
+
 `--provider anthropic` uses Claude instead (`ANTHROPIC_API_KEY`). Results land in
 `runs/david/<label>/summary.md` and `summary.json`. To judge a change, run it
 under another label with the same model and compare:

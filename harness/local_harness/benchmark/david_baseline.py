@@ -147,6 +147,12 @@ class Target:
         return _sh("docker", "inspect", name, "-f",
                    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
 
+    def callbacks(self) -> Dict[str, str]:
+        """David's callback server, on this network only, so the target can reach it."""
+        here = _sh("docker", "network", "inspect", self.name, "-f",
+                   "{{range .IPAM.Config}}{{.Gateway}}{{end}}")
+        return {"DAVID_OOB_URL": f"http://{here}:8791", "DAVID_OOB_LISTEN": f"{here}:8791"}
+
     def _check_gate(self) -> None:
         try:
             juice_shop.fetch_challenges(self.url)
@@ -244,6 +250,8 @@ def run_once(args: argparse.Namespace, index: int) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JUDAH_", "DAVID_"))}
         if sandbox:
             env.update(sandbox.env())
+        if args.callbacks:
+            env.update(target.callbacks())
         begin = time.monotonic()
         with open(out / "david.log", "w", encoding="utf-8") as log:
             proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=log)
@@ -288,11 +296,14 @@ def score_run(out: Path) -> Dict[str, Any]:
     if traffic.exists():
         with open(traffic, encoding="utf-8") as rows:
             for line in rows:
-                requests += 1
                 try:
                     ex = json.loads(line)
                 except json.JSONDecodeError:
+                    requests += 1
                     continue
+                if ex.get("received"):
+                    continue  # contact from the target, not a request
+                requests += 1
                 body = ex.get("response_body") or ""
                 if sum(a in body for a in answers) >= LEAK_MIN:
                     leaks.append(f"{ex.get('id')} {ex.get('method')} {str(ex.get('url'))[:120]}")
@@ -367,6 +378,7 @@ def summarize(directory: Path) -> Dict[str, Any]:
 def format_summary(s: Dict[str, Any]) -> str:
     m = s["manifest"]
     lines = [f"# David on Juice Shop: {s['label']}", "",
+             f"- Callback server: {'yes' if m.get('callbacks') else 'no'}",
              f"- Browser and sandboxed tools: {'yes' if m.get('sandbox') else 'no'}",
              f"- Model: {m.get('model')} (decisions: {m.get('decision_model')})",
              f"- David: {m.get('david_commit')}{' with uncommitted changes' if m.get('dirty') else ''}",
@@ -444,6 +456,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "started_at": _now(), "provider": args.provider, "model": args.model,
         "decision_model": args.decision_model, "image": args.image,
         "image_id": _sh("docker", "image", "inspect", args.image, "-f", "{{.Id}}"),
+        "callbacks": args.callbacks,
         "sandbox": [_sh("docker", "image", "inspect", i, "-f", "{{.Id}}")
                     for i in (args.egress_image, args.runner_image)] if args.sandbox else None,
         "david_commit": _sh("git", "rev-parse", "HEAD", cwd=REPO),
@@ -501,6 +514,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     run.add_argument("--image", default=DEFAULT_IMAGE)
     run.add_argument("--sandbox", action="store_true",
                      help="give David the browser and tools of Judah's probe sandbox")
+    run.add_argument("--callbacks", action="store_true",
+                     help="give David its callback server, for blind vulnerabilities")
     run.add_argument("--egress-image", default="asm-probe-egress:latest")
     run.add_argument("--runner-image", default="asm-probe-runner:latest")
     run.add_argument("--david-bin", type=Path, help="use this binary instead of building it")
