@@ -218,6 +218,7 @@ struct Setup {
     out_dir: PathBuf,
     coverage_gate: bool,
     loud_scans: bool,
+    password_checks: bool,
 }
 
 impl Setup {
@@ -235,6 +236,7 @@ impl Setup {
             out_dir: std::env::temp_dir(),
             coverage_gate: false,
             loud_scans: false,
+            password_checks: false,
         }
     }
 }
@@ -292,6 +294,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             // Scripted runs conclude early on purpose; the gate has its own tests.
             coverage_gate: s.coverage_gate,
             loud_scans: s.loud_scans,
+            password_checks: s.password_checks,
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -402,6 +405,7 @@ async fn planner_worker_evidence_and_report() {
         out_dir: out_dir.clone(),
         coverage_gate: false,
         loud_scans: false,
+        password_checks: false,
     });
 
     crate::engine::execute(run.clone()).await.unwrap();
@@ -539,6 +543,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
         loud_scans: false,
+        password_checks: false,
     });
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -610,6 +615,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
         loud_scans: false,
+        password_checks: false,
     });
     tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
         .await
@@ -676,6 +682,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
         loud_scans: false,
+        password_checks: false,
     });
     // Release the worker once the planner has concluded.
     {

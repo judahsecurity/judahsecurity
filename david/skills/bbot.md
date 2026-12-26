@@ -17,8 +17,13 @@ You widen the map: which in-scope hosts, addresses and inputs exist that nobody 
 | `takeover` | aliases that point at nothing | yes |
 | `host-details` | certificate, robots.txt, favicon, weak known secrets | yes |
 | `parameters` | hidden parameters, by guessing names | yes, loud |
+| `default-passwords` | services that still accept a well-known default credential | yes, loud |
 
-For a single question, name `modules` instead, with their `mode`. The backend knows the mode of each module and refuses a scan cleared for less. Modules that guess passwords are not offered: David does not do that.
+For a single question, name `modules` instead, with their `mode`. The backend knows the mode of each module and refuses a scan cleared for less. `default-passwords` (legba for SSH, FTP, databases and more; medusa for SNMP) tries only
+well-known default and weak credentials, never a real user's password, and never sprays an
+account to the point of locking it out. It runs only when an organization admin has allowed
+credential testing and the operator opted in for this run; otherwise the tool refuses it. Point a
+finding it reports at the service yourself before trusting it.
 
 Start passive. If the scope is only exact hosts, new subdomains will be out of scope, so skip `subdomain-enum`. Go active only when the intent asks for it and the rules of engagement allow automated tools. Loud scans run only if the operator chose the aggressive profile and allows writes; name one or two hosts, not ten.
 

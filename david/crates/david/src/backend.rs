@@ -1034,10 +1034,10 @@ impl ScanMode {
         match preset {
             "" | "subdomain-enum" | "archived-urls" | "ip-info" | "emails" => Ok(Self::Passive),
             "web-basic" | "takeover" | "host-details" => Ok(Self::Active),
-            "parameters" => Ok(Self::Loud),
+            "parameters" | "default-passwords" => Ok(Self::Loud),
             p => Err(format!(
                 "unknown preset {p:?}; use subdomain-enum, archived-urls, ip-info, emails, web-basic, \
-                 takeover, host-details or parameters"
+                 takeover, host-details, parameters or default-passwords"
             )),
         }
     }
@@ -1088,6 +1088,18 @@ pub async fn bbot_recon(
         return Err(
             "this run does not allow loud scans; the operator can start one with the aggressive \
              noise profile"
+                .into(),
+        );
+    }
+    let credential = i.preset.as_deref().map(str::trim) == Some("default-passwords")
+        || i.modules
+            .iter()
+            .any(|m| matches!(m.trim(), "legba" | "medusa"));
+    if credential && !run.cfg.password_checks {
+        return Err(
+            "default-password checks are off for this run. An organization admin turns them on in \
+             Rules of Engagement, and the operator ticks the box when starting the run; they test \
+             only well-known default and weak credentials, never a user's real password."
                 .into(),
         );
     }
@@ -1166,6 +1178,9 @@ pub async fn bbot_recon(
         }
         args["mode"] = json!(mode.name());
         args["allow_writes"] = json!(writes);
+        if credential {
+            args["allow_password_checks"] = json!(true);
+        }
         args["allow_internal"] = json!(run.net.allow_internal());
         args["rate_limit"] = json!(run.net.governor().whole_rate());
         args["user_agent"] = json!(crate::net::USER_AGENT);

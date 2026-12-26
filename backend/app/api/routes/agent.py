@@ -1993,6 +1993,23 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if writes not in ("deny", "ask", "allow"):
                         await websocket.send_json({"type": "error", "message": "writes must be 'deny', 'ask' or 'allow'"})
                         continue
+                    noise = data.get("noise") or "balanced"
+                    if noise not in ("quiet", "balanced", "aggressive"):
+                        await websocket.send_json({"type": "error", "message": "noise must be 'quiet', 'balanced' or 'aggressive'"})
+                        continue
+                    # The operator may ask for default-credential checks, but they
+                    # happen only if this organization allows them (admin setting).
+                    want_password_checks = bool(data.get("password_checks"))
+                    password_checks = False
+                    if want_password_checks:
+                        from app.services import roe_service
+                        from app.db.database import SessionLocal as _SL
+                        with _SL() as _db:
+                            password_checks = bool(
+                                roe_service.load_roe(_db, org_id).get("allow_password_checks"))
+                        if not password_checks:
+                            await websocket.send_json({"type": "error", "message": "Default-credential checks are turned off for your organization. An admin can enable them in Settings \u2192 Rules of Engagement."})
+                            continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
                     try:
@@ -2016,7 +2033,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
-                        accts=accounts,
+                        accts=accounts, ns=noise, pw=password_checks,
                     ):
                         try:
                             await david_bridge.start(
@@ -2028,6 +2045,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 goal=q,
                                 scope=hosts,
                                 writes=w,
+                                noise=ns,
+                                password_checks=pw,
                                 identities=accts,
                             )
                             await ws_manager.send_message(session_id, {

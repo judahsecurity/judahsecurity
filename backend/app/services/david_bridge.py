@@ -207,6 +207,8 @@ async def start(
     goal: str,
     scope: Optional[List[str]] = None,
     writes: str = "deny",
+    noise: str = "balanced",
+    password_checks: bool = False,
     identities: Any = None,
     client: Optional[httpx.AsyncClient] = None,
 ) -> DavidRun:
@@ -220,6 +222,8 @@ async def start(
     hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
     if writes not in ("deny", "ask", "allow"):
         raise DavidError("writes must be 'deny', 'ask' or 'allow'")
+    if noise not in ("quiet", "balanced", "aggressive"):
+        raise DavidError("noise must be 'quiet', 'balanced' or 'aggressive'")
     accounts = clean_identities(identities)
 
     run = DavidRun(
@@ -236,6 +240,8 @@ async def start(
         "goal": goal,
         "authorized_by": authorized_by,
         "writes": writes,
+        "noise": noise,
+        "password_checks": bool(password_checks),
         "callback_token": run.token,
     }
     if accounts:

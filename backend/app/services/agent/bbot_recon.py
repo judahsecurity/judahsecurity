@@ -68,11 +68,15 @@ MODULES: Dict[str, str] = {name: mode for mode, names in {
         sslcert""",
     LOUD: """bypass403 dnsbrute dnsbrute_mutations dotnetnuke generic_ssrf host_header iis_shortnames
         lightfuzz nowafpls nuclei paramminer_cookies paramminer_getparams paramminer_headers portscan
-        telerik url_manipulation virtualhost waf_bypass wafw00f webbrute webbrute_shortnames""",
+        telerik url_manipulation virtualhost waf_bypass wafw00f webbrute webbrute_shortnames
+        legba medusa""",
 }.items() for name in names.split()}
 # Active modules that send more than GET and HEAD (POST, DEBUG, TRACE...).
 WRITING_MODULES = ("ajaxpro", "graphql_introspection", "iis_shortnames", "oauth",
                    "reflected_parameters")
+# Modules that try credentials. Only well-known default/weak ones, never a real
+# user's password; still off unless the engagement allows credential testing.
+CREDENTIAL_MODULES = frozenset({"legba", "medusa"})
 CHECKS: Dict[str, Dict[str, Any]] = {
     "subdomain-enum": {**PRESETS["subdomain-enum"], "mode": PASSIVE},
     "archived-urls": {"modules": ("wayback",), "config": ("modules.wayback.urls=true",), "mode": PASSIVE},
@@ -84,6 +88,11 @@ CHECKS: Dict[str, Dict[str, Any]] = {
                                  "oauth", "graphql_introspection"), "mode": ACTIVE},
     "parameters": {"modules": ("http", "hunt", "reflected_parameters", "paramminer_getparams",
                                "paramminer_headers", "paramminer_cookies"), "mode": LOUD},
+    # fingerprintx finds the service; legba/medusa try only default credentials.
+    # portscan finds the open services, fingerprintx names them, legba/medusa try
+    # only default credentials against them.
+    "default-passwords": {"modules": ("portscan", "fingerprintx", "legba", "medusa"), "mode": LOUD,
+                          "credential": True},
 }
 # Stored API keys that a module can use: service name -> module options.
 KEY_OPTIONS: Dict[str, tuple] = {
@@ -217,6 +226,22 @@ def build_command(binary: str, targets: List[str], preset: str, out_dir: str, na
     config: List[str] = list(check.get("config", ()))
     if modules and "wayback" in modules:
         config.append("modules.wayback.urls=true")
+    # Credential checks stay slow and single-threaded: look for a stuck default,
+    # not a brute force that could lock an account out.
+    picked_names = set(check.get("modules") or modules)
+    if "legba" in picked_names:
+        config += ["modules.legba.rate_limit=2", "modules.legba.concurrency=1"]
+        # Offline runners cannot fetch legba's default (remote) wordlists; an
+        # operator points them at a local combined username:password list.
+        cred_wl = (os.environ.get("AGENT_BBOT_CRED_WORDLIST") or "").strip()
+        if cred_wl and os.path.isfile(cred_wl):
+            config += [f"modules.legba.{p}_wordlist={cred_wl}"
+                       for p in ("ssh", "ftp", "telnet", "mssql", "mysql", "postgresql")]
+    if "medusa" in picked_names:
+        config += ["modules.medusa.threads=1"]
+        snmp_wl = (os.environ.get("AGENT_BBOT_SNMP_WORDLIST") or "").strip()
+        if snmp_wl and os.path.isfile(snmp_wl):
+            config.append(f"modules.medusa.snmp_wordlist={snmp_wl}")
     home = (os.environ.get("AGENT_BBOT_HOME") or "").strip()
     if home and os.path.isabs(home):
         config.append(f"home={home}")

@@ -403,7 +403,9 @@ pub struct BbotReconInput {
     /// ip-info takes in-scope IP addresses.
     pub targets: Vec<String>,
     /// Passive, public sources only: subdomain-enum (default), archived-urls, ip-info, emails.
-    /// Active, contacts the targets: web-basic, takeover, host-details. Loud, guesses names: parameters.
+    /// Active, contacts the targets: web-basic, takeover, host-details. Loud: parameters (guesses
+    /// names), default-passwords (tries well-known default credentials; allowed only when the run
+    /// permits it).
     #[serde(default)]
     pub preset: Option<String>,
     /// Instead of a preset, single bbot modules by name. Passive ones run on their own.

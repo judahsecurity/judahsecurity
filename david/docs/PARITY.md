@@ -63,7 +63,7 @@ Status: **done**, **partial**, or **missing**.
 | Specialists with skill packs and tool allowlists | **done**: twelve built-in packs (recon, sqli, xss, access-control, auth, server-side, api, logic, http, and for runs from the page android-surface, ghidra, bbot) with tool allowlists, chosen by the planner or by vulnerability class, kept across resumes; operators add or replace packs with `--skills-dir` |
 | Android app analysis | **done**: `analyze_apk` (manifest, components, permissions, network and backup rules, signing, split bundles, frameworks, where the code calls sensitive APIs) and a checklist per build whose open items hold up the conclusion. Not done: `.aab` files, and anything on a device |
 | Binary analysis with Ghidra | **done**: `analyze_binary`, `inspect_binary` (risk ranking, search, decompilation). An analysis is one blocking call, not a job to poll |
-| bbot | **done**: passive, active and loud presets, single modules, crawling, exclusions, stored API keys. Left out on purpose: password guessing. What bbot sends is not in David's request record |
+| bbot | **done**: passive, active and loud presets, single modules, crawling, exclusions, stored API keys, and opt-in default-credential checks (legba, medusa) gated on an organization setting plus a per-run choice. What bbot sends is not in David's request record |
 | Governance: approvals, write ledger, autonomy limits | **done**: write policy deny/ask/allow with approvals on the terminal or on the /agent page (only the run's user, 5-minute timeout); write limits per run and per host, DELETE off by default; a ledger of every write decision in `writes.json` and the report; `--authorized-by` recorded |
 
 ## Platform integration (run from /agent, tied to the organization)

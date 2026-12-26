@@ -182,6 +182,10 @@ struct RunArgs {
     /// Allow requests to loopback, private and link-local addresses (for lab targets).
     #[arg(long)]
     allow_internal: bool,
+    /// Allow bbot's default-password modules (legba, medusa). Off by default;
+    /// only for engagements whose rules permit credential testing.
+    #[arg(long)]
+    password_checks: bool,
 
     /// Cost-weighted token budget for the whole run.
     #[arg(long, default_value_t = BudgetLimits::default().run_tokens)]
@@ -370,6 +374,7 @@ async fn run(args: RunArgs) -> Result<()> {
             writes: args.writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
+            password_checks: args.password_checks,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
             backend: None,

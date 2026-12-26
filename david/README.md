@@ -322,7 +322,10 @@ no backend, so it does not offer them.
   and the loud one (`parameters`) guesses names: it needs the aggressive noise
   profile and writes allowed. Single modules can be named instead; the backend
   works out how intrusive they are. Modules that guess passwords are not
-  offered, and callbacks to a public server are off unless the backend sets
+  offered unless the engagement allows them: `default-passwords` (legba, medusa)
+  tries only well-known default credentials, and runs only when an organization
+  admin has turned credential testing on and the operator opted in for the run.
+  Callbacks to a public server are off unless the backend sets
   `AGENT_BBOT_INTERACTSH=1`. Active scans are paced at the run's requests per
   second. They
   go from the backend, not through David's client, so what they send is not in

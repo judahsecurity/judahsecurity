@@ -404,6 +404,9 @@ pub struct RunConfig {
     /// Scans that guess names and parameters or send attack payloads may run
     /// (the aggressive noise profile). The write policy applies on top.
     pub loud_scans: bool,
+    /// bbot may run the default-password modules (legba, medusa). The
+    /// organization must allow it and the operator must opt in per run.
+    pub password_checks: bool,
 }
 
 pub struct Run {

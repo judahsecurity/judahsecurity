@@ -187,6 +187,9 @@ pub struct StartRun {
     /// "quiet", "balanced" (default) or "aggressive".
     #[serde(default)]
     pub noise: Option<String>,
+    /// Allow bbot's default-password modules (legba, medusa) this run.
+    #[serde(default)]
+    pub password_checks: bool,
     #[serde(default)]
     pub max_workers: Option<usize>,
     #[serde(default)]
@@ -273,6 +276,7 @@ async fn start_run(
         writes,
         noise,
         allow_internal: false,
+        password_checks: req.password_checks,
         max_workers,
         max_planner_rounds: 30,
         coverage_gate: state.0.cfg.coverage_gate,

@@ -214,6 +214,20 @@ async def _inspect_binary(run: david_bridge.DavidRun, args: Dict[str, Any]) -> D
     return {"result": {"file": file, **page}}
 
 
+def _password_checks_allowed(organization_id: int) -> bool:
+    """Whether this organization permits default-credential checks. Read from
+    the org's Rules of Engagement, so David alone cannot turn them on."""
+    from app.db.database import SessionLocal
+    from app.services import roe_service
+
+    try:
+        with SessionLocal() as db:
+            return bool(roe_service.load_roe(db, organization_id).get("allow_password_checks"))
+    except Exception:
+        logger.warning("reading password-check policy failed for run", exc_info=True)
+        return False
+
+
 def _stored_keys(organization_id: int) -> Dict[str, str]:
     """The organization's own API keys that a passive bbot module can use."""
     from app.db.database import SessionLocal
@@ -254,6 +268,14 @@ async def _bbot_recon(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict[
         raise ToolError("active checks need a rate limit")
     if mode == bbot_recon.LOUD and not writes:
         raise ToolError("loud checks need the run's write policy to allow them")
+    credential = preset == "default-passwords" or bool(
+        set(modules) & bbot_recon.CREDENTIAL_MODULES)
+    if credential:
+        if args.get("allow_password_checks") is not True:
+            raise ToolError("this scan tries credentials, which this run was not cleared for")
+        if not await asyncio.to_thread(_password_checks_allowed, run.organization_id):
+            raise ToolError("default-credential checks are turned off for this organization "
+                            "(an admin enables them in Rules of Engagement)")
     keys: Dict[str, str] = {}
     if not active:
         try:

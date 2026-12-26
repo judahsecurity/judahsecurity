@@ -259,6 +259,14 @@ agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code
   Analysed projects are kept for a day so David can search and decompile them
   (`AGENT_GHIDRA_CACHE_DIR`, `AGENT_GHIDRA_CACHE_HOURS`; the runner keeps them on its
   `ghidra-projects` volume). Update the runner together with the backend.
+* **Default-credential checks (opt-in).** bbot's `default-passwords` preset (portscan +
+  fingerprintx + legba + medusa) tries only well-known default and weak credentials against
+  services it finds, never a real user's password. It is off unless an organization admin sets
+  `allow_password_checks` in Rules of Engagement **and** the operator ticks the box when starting
+  the David run; the backend re-checks the org setting on every call, so David cannot enable it
+  alone. It needs the aggressive noise profile and writes allowed. On an offline runner, point
+  `AGENT_BBOT_CRED_WORDLIST` (combined `user:pass`) and `AGENT_BBOT_SNMP_WORDLIST` at local files;
+  otherwise legba/medusa fetch their default lists over the network.
 * **bbot.** `run_bbot(targets, preset)` runs bbot only with `subdomain-enum`
   (`-rf passive`, third-party sources only) or `web-basic` (`--strict-scope`), only on
   targets inside the run scope (the apex of a `*.domain` entry only for passive), with

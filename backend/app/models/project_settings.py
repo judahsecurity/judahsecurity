@@ -376,6 +376,9 @@ def default_rules_of_engagement_config():
         "max_rps_global": 10,
         "max_concurrency": 10,
         "requires_agent_confirmation": True,
+        # Allow the agent to run default-credential checks (bbot legba/medusa).
+        # Off by default; only an admin turns it on, per organization.
+        "allow_password_checks": False,
         "contacts": [],
         "notes": "",
         "accepted_by": "",

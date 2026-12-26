@@ -63,6 +63,10 @@ pub struct RunParams {
     /// Autonomy limits on writes (default for runs saved before they existed).
     #[serde(default)]
     pub write_limits: crate::run::WriteLimits,
+    /// Allow bbot's default-password modules this run (off unless the
+    /// organization allows it and the operator opts in).
+    #[serde(default)]
+    pub password_checks: bool,
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -267,6 +271,7 @@ fn assemble(
         cfg: RunConfig {
             coverage_gate: p.coverage_gate,
             loud_scans: p.noise == NoiseProfile::Aggressive,
+            password_checks: p.password_checks,
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,

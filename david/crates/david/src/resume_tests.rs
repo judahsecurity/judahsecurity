@@ -31,6 +31,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         specialists: crate::specialists::Specialists::builtin_arc(),
         write_limits: Default::default(),
         coverage_gate: false,
+        password_checks: false,
     }
 }
 

@@ -241,7 +241,8 @@ def test_the_mode_is_the_most_intrusive_modules():
     assert mode("archived-urls") == "passive" and mode("takeover") == "active"
     assert mode("parameters") == "loud"
     assert mode("", ["robots"]) == "active" and mode("", ["robots", "nuclei"]) == "loud"
-    for bad in (["legba"], ["medusa"], ["no_such"], ["wayback", "nuclei"]):
+    assert mode("", ["legba"]) == "loud" and mode("default-passwords") == "loud"
+    for bad in (["no_such"], ["wayback", "nuclei"]):
         with pytest.raises(ValueError):
             mode("", bad)
 
@@ -250,7 +251,7 @@ def test_a_scan_cleared_for_less_is_refused(client, bbot_calls):  # noqa: F811
     base = {"targets": ["example.com"], "scope": ["example.com"], "rate_limit": 5}
     for args in ({"modules": ["nuclei"]}, {"modules": ["nuclei"], "mode": "active"},
                  {"preset": "web-basic"}, {"preset": "parameters", "mode": "loud"},
-                 {"modules": ["legba"], "mode": "loud", "allow_writes": True}):
+                 {"modules": ["legba"], "mode": "loud", "allow_writes": True, "allow_password_checks": True}):
         assert call(client, "bbot_recon", {**base, **args}).json()["ok"] is False, args
     assert not bbot_calls
     ok = {"preset": "parameters", "mode": "loud", "allow_writes": True}
@@ -334,3 +335,27 @@ def test_new_event_kinds_are_typed():
     ]))["in_scope"]
     assert (events[0]["parameter_name"], events[0]["parameter_type"]) == ("debug", "GETPARAM")
     assert events[1]["email"] == "ops@example.com"
+
+
+def test_default_password_checks_need_the_org_setting_and_the_run_flag(client, bbot_calls, monkeypatch):  # noqa: F811
+    from app.services import david_tools
+    base = {"targets": ["example.com"], "scope": ["example.com"], "preset": "default-passwords",
+            "mode": "loud", "rate_limit": 5, "allow_writes": True}
+    allowed = {"v": False}
+    monkeypatch.setattr(david_tools, "_password_checks_allowed", lambda org: allowed["v"])
+
+    # The run must have been cleared for it (allow_password_checks) ...
+    assert "not cleared" in call(client, "bbot_recon", base).json()["error"]
+    # ... and even then, only if the organization allows it.
+    withflag = {**base, "allow_password_checks": True}
+    assert "turned off for this organization" in call(client, "bbot_recon", withflag).json()["error"]
+    assert not bbot_calls
+    allowed["v"] = True
+    assert call(client, "bbot_recon", withflag).json()["ok"]
+    (_targets, kwargs), = bbot_calls
+    assert kwargs["preset"] == "default-passwords"
+    # Naming a credential module directly is gated the same way.
+    allowed["v"] = False
+    mod = {"targets": ["example.com"], "scope": ["example.com"], "modules": ["legba"],
+           "mode": "loud", "rate_limit": 5, "allow_writes": True, "allow_password_checks": True}
+    assert "turned off" in call(client, "bbot_recon", mod).json()["error"]
