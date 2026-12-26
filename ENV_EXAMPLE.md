@@ -454,6 +454,15 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
 See `david/README.md`.
 
+To run David on DeepSeek instead of Claude, set all four:
+
+```bash
+DEEPSEEK_API_KEY=<your key>
+DAVID_LLM_CONFIG=/etc/david/deepseek.json
+DAVID_MODEL=deepseek-v4-pro
+DAVID_DECISION_MODEL=deepseek-flash
+```
+
 To find blind vulnerabilities (SSRF, XXE or command injection that show nothing
 in the response), give David an address targets can contact. nginx passes `/oob/`
 on ports 80 and 443 to it:

@@ -435,6 +435,7 @@ profile:
                "base_url": "https://api.deepseek.com/anthropic"}]}
 ```
 
+This file is `profiles/deepseek.json`, in the image at `/etc/david/deepseek.json`.
 Run with `--model deepseek-v4-pro --decision-model deepseek-flash`. DeepSeek
 ignores some of what David sends: the clearing of old tool results (worker
 conversations keep growing, up to the per-intent budget), refusal fallbacks, and
