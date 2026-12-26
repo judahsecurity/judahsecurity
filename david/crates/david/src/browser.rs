@@ -355,6 +355,8 @@ pub async fn open(
             ran: ran.iter().map(|r| scrub(r, &secrets)).collect(),
             requests: made,
         }),
+        callback: None,
+        received: None,
         at: Utc::now(),
     });
     Ok((id, shown))

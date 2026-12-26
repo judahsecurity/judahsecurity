@@ -32,6 +32,8 @@ pub struct Request {
     pub judah: JudahClient,
     /// To open pages in a browser again.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// For findings shown by a callback.
+    pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
 }
 
 fn node_id(text: &str) -> Result<NodeId> {
@@ -73,6 +75,8 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
     req.identities.restore(held.state.saved_identities.clone());
+    let callbacks =
+        crate::callbacks::Callbacks::new(req.callbacks.as_ref(), &scope, &TrafficLedger::new());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
     let approver = Approver::new(p.writes);
     let number = (1..)
@@ -93,6 +97,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
                 identities: &req.identities,
                 ledger: &sent,
                 sandbox: req.sandbox.as_ref(),
+                callbacks: callbacks.as_ref(),
                 intent: f.intent,
             };
             check(f, &recorded, &sender, &approver).await
@@ -164,7 +169,7 @@ async fn check(
         }
     }
     for ex in plan.requests().filter(|e| changes_data(e)) {
-        let what = format!("retest of n{}: {} {}", f.node, ex.method, ex.url);
+        let what = format!("retest of n{}: {} {}", f.node, ex.sent_method(), ex.url);
         if let Err(e) = approver.approve(what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
         }

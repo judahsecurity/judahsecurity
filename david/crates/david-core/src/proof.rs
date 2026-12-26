@@ -115,10 +115,12 @@ pub struct Plan {
     pub two_identities: bool,
 }
 
-/// Whether a response shows what the proof does: every quote and, if injected
-/// script ran in a browser, that it ran here too.
+/// Whether a response shows what the proof does: every quote, and injected
+/// script that ran or a callback that came, if the proof is that.
 fn shows(p: &Proof, ex: &Exchange) -> bool {
-    p.quotes.iter().all(|q| ex.contains(q)) && (!p.original.script_ran() || ex.script_ran())
+    p.quotes.iter().all(|q| ex.contains(q))
+        && (!p.original.script_ran() || ex.script_ran())
+        && p.original.received.is_some() == ex.received.is_some()
 }
 
 fn first_segment(url: &url::Url) -> Option<String> {
@@ -137,10 +139,20 @@ fn related(proof: &Exchange, control: &Exchange) -> bool {
 }
 
 fn same_request(a: &Exchange, b: &Exchange) -> bool {
-    a.method == b.method
-        && a.url == b.url
+    // Callback addresses always differ, which does not make it another request.
+    let (url, replay) = match (&a.callback, &b.callback) {
+        (Some(from), Some(to)) => (
+            from.swap(to, &a.url),
+            a.replay
+                .as_ref()
+                .and_then(|r| from.swap_request(to, r).ok()),
+        ),
+        _ => (a.url.clone(), a.replay.clone()),
+    };
+    a.sent_method() == b.sent_method()
+        && url == b.url
         && a.identity == b.identity
-        && a.replay == b.replay
+        && replay == b.replay
         && a.visit.as_ref().map(|v| &v.recipe) == b.visit.as_ref().map(|v| &v.recipe)
 }
 
@@ -231,6 +243,15 @@ impl Plan {
                 "control request {id} is the same request as the proof"
             ));
         }
+        if proofs.iter().any(|p| p.original.received.is_some()) {
+            let came = ledger.map(|e| e.received.as_ref().is_some_and(|r| r.request == *id));
+            if control.received.is_some() || came.contains(&true) {
+                return Err(format!(
+                    "control request {id} led to a callback too, so the callback does not show a \
+                     vulnerability. Use a version whose payload cannot work"
+                ));
+            }
+        }
         if proofs.iter().any(|p| shows(p, &control)) {
             return Err(format!(
                 "the response to control request {id} contains the quoted text too, so the quotes \
@@ -307,6 +328,12 @@ impl Plan {
             return (
                 Outcome::Shown,
                 "the harmless request shows the quoted text too".into(),
+            );
+        }
+        if repeat.received.is_some() {
+            return (
+                Outcome::Shown,
+                "the harmless request led to a callback too".into(),
             );
         }
         if let Some(why) = unusable(repeat, self.control.status) {
@@ -442,6 +469,30 @@ fn unusable(repeat: &Exchange, recorded: Option<u16>) -> Option<String> {
 }
 
 fn judge_proof(p: &Proof, repeat: &Exchange) -> (Outcome, String) {
+    if p.original.received.is_some() {
+        // The answer to the request does not matter, only what came back. No
+        // callback is never called a fix: the target may not reach the server.
+        return if shows(p, repeat) {
+            (
+                Outcome::Shown,
+                "sent again with a new address, and a callback came to that one".into(),
+            )
+        } else if repeat.received.is_some() {
+            (
+                Outcome::Unclear,
+                "a callback came again, but without every quote".into(),
+            )
+        } else {
+            (
+                Outcome::Unclear,
+                format!(
+                    "sent again with a new address, answered {}, and no callback came. It may be \
+                     fixed, or the target may not reach the callback server",
+                    code(repeat.status)
+                ),
+            )
+        };
+    }
     if shows(p, repeat) {
         return if repeat.status == p.original.status {
             (
@@ -511,6 +562,8 @@ mod tests {
             identity: identity.map(str::to_string),
             replay: Some(Replayable::default()),
             visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         }
     }

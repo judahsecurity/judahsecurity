@@ -46,6 +46,20 @@ pub fn control_says_nothing(proofs: &[Proof], control: &Exchange) -> Option<Stri
             return Some(format!("the visit did not work: {e}"));
         }
     }
+    if proofs.iter().any(|p| p.original.received.is_some()) {
+        if control.callback.is_none() {
+            return Some(
+                "the proof is a callback, and this request carried no callback address. Send one \
+                 that has {{callback_url}} too, but where the weakness cannot use it, such as \
+                 without the characters that make the payload run or in another parameter"
+                    .into(),
+            );
+        }
+        // Whether a callback came is all that is compared.
+        if proofs.iter().all(|p| p.original.received.is_some()) {
+            return None;
+        }
+    }
     let in_body = proofs.iter().any(|p| {
         p.quotes
             .iter()
@@ -265,6 +279,8 @@ mod tests {
             identity: None,
             replay: Some(Replayable::default()),
             visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         }
     }

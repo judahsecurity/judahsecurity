@@ -26,6 +26,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
+    let late = run.callbacks.as_ref().map(|c| {
+        c.news(&run.ledger, &run.identities, |intent| {
+            let g = run.graph.lock().expect("graph poisoned");
+            g.node(intent)
+                .is_some_and(|n| n.status == Some(IntentStatus::Running))
+        })
+    });
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -56,6 +63,15 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
+        }
+        if let Some(late) = late.filter(|l| !l.is_empty()) {
+            let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();
+            s.push_str(&format!(
+                "\n\nCallbacks that came after their worker had finished. Each shows that the \
+                 target acted on that request; dispatch an intent to work out why and prove it, \
+                 naming the request ids:\n{}",
+                run.boundary.wrap("callback server", &lines.join("\n"))
+            ));
         }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {

@@ -273,6 +273,54 @@ select, go to, wait); it cannot run script of its own from outside the page.
 - WebSockets do not pass the relay. Judah's own Validate cannot repeat a visit
   and says so.
 
+## Callback server
+
+Some vulnerabilities show nothing in the response: blind SSRF, XXE, command or
+template injection. The only sign is that the target contacts an address the
+attacker chose. With `--oob-url` (`DAVID_OOB_URL`) David listens at such an
+address, inside its own process, so nothing about the target goes to a third
+party.
+
+```bash
+david run ... --oob-url http://callbacks.example.net:8791
+```
+
+- **Planting.** A worker writes `{{callback_url}}` in the URL, a header, the body
+  or a form part of `http_request`, also inside a zip entry such as a `.docx`.
+  Every request gets a random address of its own, so a callback belongs to
+  exactly one request.
+- **Evidence.** What arrives is recorded in the ledger as a `CALLBACK` with its
+  own id, the request that caused it, its source and its delay. The address reads
+  `TOKEN` there, so a quote such as `TOKEN/www-data` stays true on a repeat.
+- **Proof.** The check sends the request again with a *new* address and needs a
+  callback to that one. The control must carry an address too, where the weakness
+  cannot use it, and must stay silent for as long as the proof may take. A server
+  that fetches any URL it sees fails that control for command injection.
+- **Late callbacks.** `check_callbacks` waits up to a minute. What comes after its
+  worker has finished is told to the planner, also after a resume.
+- **Retests.** `david retest` needs the same `--oob-url`. No callback is reported
+  as inconclusive, never as fixed: the target may just not reach the server.
+
+| Setting | Meaning |
+|---|---|
+| `DAVID_OOB_URL` | Address targets use. Off when empty. |
+| `DAVID_OOB_LISTEN` | Where it listens, default `0.0.0.0:8791`, plain HTTP. |
+| `DAVID_OOB_DOMAIN`, `DAVID_OOB_IP` | Optional DNS part: a domain delegated to David, and the public IPv4 address it answers with. |
+| `DAVID_OOB_DNS_LISTEN` | Default `0.0.0.0:5353` (UDP). Forward port 53 to it. |
+
+With compose, set `DAVID_OOB_URL=http://<your domain>/oob`: nginx passes `/oob/`
+on ports 80 and 443 to David, and nothing else has to be opened. DNS catches
+targets that can resolve names but not connect out, and adds
+`{{callback_host}}`. For it, delegate a subdomain (an `NS` record that points at
+this machine) and publish the port with a compose override
+(`ports: ["53:5353/udp"]` for `david`).
+
+Limits: the address must be reachable from the target, and a warning is logged at
+start if David cannot reach it itself. It must not be in the run's scope, or the
+run goes on without callbacks. It serves no files, so payloads that load a second
+stage from it (an external DTD) do not work. Blind XSS is not confirmed by a
+callback yet. LDAP and other protocols count only through their DNS lookup.
+
 ## Multi-account testing
 
 Give David test accounts and it tests access control: whether one account can
@@ -423,8 +471,8 @@ platform features. In short:
 
 - Logging configured accounts in from a username and password (today an account
   is given as session material).
-- A callback server, for blind vulnerabilities that only show when the target
-  contacts an outside address.
+- Blind XSS confirmed by a callback from the victim's browser, and second-stage
+  files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.

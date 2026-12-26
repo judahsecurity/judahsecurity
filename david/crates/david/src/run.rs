@@ -48,7 +48,7 @@ impl WritePolicy {
 pub fn changes_data(ex: &david_core::Exchange) -> bool {
     match &ex.visit {
         Some(v) => v.changes_data,
-        None => !is_safe_method(&ex.method),
+        None => !is_safe_method(ex.sent_method()),
     }
 }
 
@@ -159,6 +159,8 @@ pub struct Run {
     /// Judah's probe sandbox, if configured: enables `run_command` and
     /// `open_in_browser`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Addresses given out for blind vulnerabilities; `None` turns them off.
+    pub callbacks: Option<crate::callbacks::Callbacks>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
@@ -244,6 +246,7 @@ impl Run {
             identities: &self.identities,
             ledger: &self.ledger,
             sandbox: self.sandbox.as_ref(),
+            callbacks: self.callbacks.as_ref(),
             intent: Some(intent),
         }
     }
@@ -256,6 +259,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),

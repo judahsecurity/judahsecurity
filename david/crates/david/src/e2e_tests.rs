@@ -202,6 +202,7 @@ struct Setup {
     client: Client,
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
     decider: bool,
@@ -217,6 +218,7 @@ impl Setup {
             client,
             identities: Vec::new(),
             sandbox: None,
+            callbacks: None,
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
@@ -250,6 +252,11 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
+        callbacks: crate::callbacks::Callbacks::new(
+            s.callbacks.as_ref(),
+            &scope,
+            &TrafficLedger::new(),
+        ),
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
@@ -375,6 +382,7 @@ async fn planner_worker_evidence_and_report() {
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -509,6 +517,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -577,6 +586,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         client,
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -619,6 +629,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         client: real_timer_client(&mock),
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -686,6 +697,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         client,
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -2397,6 +2409,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        callbacks: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -3687,3 +3700,6 @@ mod proof;
 
 #[path = "browser_tests.rs"]
 mod browser;
+
+#[path = "callback_tests.rs"]
+mod callback;

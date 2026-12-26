@@ -201,6 +201,15 @@ pub struct SweepEndpointsInput {
     pub filter: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckCallbacksInput {
+    /// The request that carried the callback address, such as "r14".
+    pub request_id: String,
+    /// Seconds to wait for a callback that has not come yet. Default 10, at most 60.
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct OpenInBrowserInput {
     /// Page to open, with its #fragment if it has one.
@@ -318,7 +327,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, accounts: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -378,6 +387,15 @@ pub fn worker_tools(sandbox: bool, accounts: bool) -> Vec<BetaTool> {
              status, similarity, and whether the owner's markers appear in another account's \
              response. Use it on any endpoint that names an object.",
         ));
+    }
+    if callbacks {
+        tools.push(
+            BetaTool::for_type::<CheckCallbacksInput>("check_callbacks").description(
+                "Wait for, or look up, what contacted the callback address that a request of yours \
+             carried. http_request already waits 2 seconds; use this where the target may act \
+             later, such as a queue or a scheduled job, or once you did what triggers it.",
+            ),
+        );
     }
     if sandbox {
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(

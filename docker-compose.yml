@@ -576,6 +576,11 @@ services:
       # and token the backend uses. Empty URL leaves workers with HTTP and DNS.
       - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      # Optional callback server for blind vulnerabilities (see david/README.md).
+      # With nginx in front: DAVID_OOB_URL=http://<your domain>/oob
+      - DAVID_OOB_URL=${DAVID_OOB_URL:-}
+      - DAVID_OOB_DOMAIN=${DAVID_OOB_DOMAIN:-}
+      - DAVID_OOB_IP=${DAVID_OOB_IP:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}

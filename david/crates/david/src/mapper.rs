@@ -212,7 +212,7 @@ pub fn requested(run: &Run) -> Vec<Requested> {
     run.ledger
         .map(|e| {
             e.status
-                .filter(|_| e.visit.is_none() && !skip.contains(&e.id))
+                .filter(|_| e.visit.is_none() && e.received.is_none() && !skip.contains(&e.id))
                 .and_then(|_| Requested::new(&e.method, &e.url))
         })
         .into_iter()

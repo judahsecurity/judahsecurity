@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::callback::{Address, Received};
 use crate::finding::Verification;
 use crate::graph::NodeId;
 
@@ -45,6 +46,14 @@ pub struct Exchange {
     /// Set when this is a page opened in a browser and not one request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visit: Option<Visit>,
+    /// The callback address this request carried. On a recorded callback, the
+    /// address that was contacted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback: Option<Address>,
+    /// Set when this is a callback and not a response: `url`, `identity`,
+    /// `replay` and `status` are those of the request that caused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<Received>,
     pub at: DateTime<Utc>,
 }
 
@@ -160,6 +169,14 @@ impl Exchange {
     /// Whether this is a visit in which injected script ran.
     pub fn script_ran(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())
+    }
+
+    /// Method of the request that a repeat of this sends.
+    pub fn sent_method(&self) -> &str {
+        match &self.received {
+            Some(r) => &r.method,
+            None => &self.method,
+        }
     }
 
     pub fn contains(&self, quote: &str) -> bool {
@@ -337,7 +354,7 @@ impl TrafficLedger {
         let mut cited = Vec::new();
         for id in request_ids {
             match self.get(id) {
-                Some(e) if e.status.is_some() => cited.push(e),
+                Some(e) if e.status.is_some() || e.received.is_some() => cited.push(e),
                 Some(_) => {
                     return Verification::Unverified(format!("request {id} got no response"));
                 }
@@ -389,6 +406,8 @@ mod tests {
             identity: None,
             replay: None,
             visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         }
     }

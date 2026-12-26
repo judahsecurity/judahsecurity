@@ -6,6 +6,7 @@
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
 mod browser;
+mod callbacks;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -103,6 +104,8 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    #[command(flatten)]
+    callbacks: callbacks::CallbackArgs,
 }
 
 #[derive(Parser)]
@@ -205,6 +208,9 @@ struct ServiceArgs {
     no_decision_model: bool,
 
     #[command(flatten)]
+    callbacks: callbacks::CallbackArgs,
+
+    #[command(flatten)]
     judah: JudahArgs,
 }
 
@@ -251,6 +257,9 @@ struct RetestArgs {
     sandbox_url: Option<String>,
     #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
     sandbox_token: Option<String>,
+    /// As for `run`. Needed for findings that were shown by a callback.
+    #[command(flatten)]
+    callbacks: callbacks::CallbackArgs,
     #[command(flatten)]
     judah: JudahArgs,
 }
@@ -298,6 +307,7 @@ async fn main() -> Result<()> {
             if sandbox.is_none() {
                 tracing::warn!("the sandbox is not configured: workers have HTTP and DNS only");
             }
+            let callbacks = args.callbacks.start().await?;
             server::serve(
                 args.listen,
                 server::ServiceConfig {
@@ -309,6 +319,7 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    callbacks,
                 },
             )
             .await
@@ -328,8 +339,9 @@ async fn run(args: RunArgs) -> Result<()> {
         decider,
         judah,
         sandbox,
+        callbacks,
         identities,
-    } = connect(args.services, &out_dir)?;
+    } = connect(args.services, &out_dir).await?;
 
     let run = setup::build_run(
         setup::RunParams {
@@ -358,6 +370,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox,
+            callbacks,
             identities,
         },
         llm,
@@ -372,13 +385,14 @@ async fn run(args: RunArgs) -> Result<()> {
 /// Goes on with a run that was interrupted or stopped. Its scope, write policy
 /// and budget are the ones it was started with.
 async fn resume(args: ResumeArgs) -> Result<()> {
-    let services = connect(args.services, &args.dir)?;
+    let services = connect(args.services, &args.dir).await?;
     let (checkpoint, saved) = checkpoint::Checkpoint::open(&args.dir)?;
     let run = setup::resume_run(
         checkpoint,
         saved,
         &args.resumed_by,
         services.sandbox,
+        services.callbacks,
         services.identities,
         services.llm,
         services.decider,
@@ -393,10 +407,11 @@ struct Services {
     decider: Option<Decider>,
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
+    callbacks: Option<Arc<callbacks::CallbackServer>>,
     identities: identities::Identities,
 }
 
-fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
+async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
     let judah = connect_judah(args.judah, out_dir)?;
     let llm = match non_empty(args.llm_config) {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
@@ -407,6 +422,7 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        callbacks: args.callbacks.start().await?,
         identities: load_identities(args.identities)?,
     })
 }
@@ -449,6 +465,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         identities: load_identities(args.identities)?,
         judah: connect_judah(args.judah, &args.dir)?,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        callbacks: args.callbacks.start().await?,
     })
     .await?;
     for (f, r) in &done {

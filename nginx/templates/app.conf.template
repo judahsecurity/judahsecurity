@@ -56,6 +56,20 @@ server {
         default_type "text/plain";
     }
 
+    # David's callback server (DAVID_OOB_URL=http://<this domain>/oob). Targets
+    # under test contact it, over plain http or https. 502 while David is off.
+    location ^~ /oob/ {
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        set $david_oob http://david:8791;
+        proxy_pass $david_oob;
+        proxy_http_version 1.1;
+        proxy_set_header Host       $host;
+        proxy_set_header X-Real-IP  $remote_addr;
+        proxy_set_header Connection "close";
+        client_max_body_size 16k;
+        proxy_read_timeout 15s;
+    }
+
     location / {
         return 301 https://$host$request_uri;
     }
@@ -113,6 +127,20 @@ server {
         proxy_send_timeout    7d;
         proxy_connect_timeout 60s;
         proxy_buffering off;
+    }
+
+    # David's callback server (DAVID_OOB_URL=http://<this domain>/oob). Targets
+    # under test contact it, over plain http or https. 502 while David is off.
+    location ^~ /oob/ {
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        set $david_oob http://david:8791;
+        proxy_pass $david_oob;
+        proxy_http_version 1.1;
+        proxy_set_header Host       $host;
+        proxy_set_header X-Real-IP  $remote_addr;
+        proxy_set_header Connection "close";
+        client_max_body_size 16k;
+        proxy_read_timeout 15s;
     }
 
     # ----- Backend API (FastAPI) -----

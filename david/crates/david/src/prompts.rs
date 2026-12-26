@@ -8,6 +8,8 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
+    /// There is a callback server; `true` if it also sees DNS lookups.
+    pub callbacks: Option<bool>,
     /// What injected script must calculate to show that it ran.
     pub calculation: String,
     /// Workers can act as accounts.
@@ -112,7 +114,7 @@ Send every file upload with the form parameter, not a body you type.
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 
-{sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. When you request a page, David reads its \
 scripts in full; list_endpoints then shows the endpoints, methods and parameters in them. Older tool results in this conversation \
@@ -171,6 +173,29 @@ request with an invalid token, which is refused.\n\n"
             )
         } else {
             String::new()
+        },
+        callbacks = match c.callbacks {
+            Some(dns) => format!(
+                "Some vulnerabilities show nothing in the response: blind SSRF, XXE, command \
+injection, template injection, deserialization. For these, write {{{{callback_url}}}} in the URL, \
+a header, the body or a form part of http_request{host}. David replaces it with an address made \
+for that one request and reports what contacts it, as a callback with an id of its own. Text \
+after the address arrives too, so {{{{callback_url}}}}/$(id -un) shows that a command ran; send only \
+such harmless values, never the target's data or secrets. To record a finding, cite the callback \
+and quote its first words, such as \"HTTP callback\", and what only this weakness could send, such as the \
+user name after the address. As control, send the same request with {{{{callback_url}}}} where the \
+weakness cannot use it: a command without the characters that start it, an XML entity that is \
+declared but not used, a URL in a parameter that is not fetched. A callback alone does not say \
+why it came: a server that fetches any URL it is given is SSRF, not command injection, and \
+fetching URLs may be the feature's purpose. For SSRF, say what an attacker could reach.\n\n",
+                host = if dns {
+                    ", or {{callback_host}} for a host name whose DNS lookup is reported as well, \
+which works where outgoing connections are blocked"
+                } else {
+                    ""
+                }
+            ),
+            None => String::new(),
         },
         sandbox = if c.sandbox {
             format!("run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \

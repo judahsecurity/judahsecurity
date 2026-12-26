@@ -248,6 +248,9 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
     // Judah keeps and sends bodies as text. It does not repeat a request whose
     // body says it was redacted; a retest by David sends the original bytes.
     let request_body = match replay.bytes() {
+        _ if ex.received.is_some() => {
+            "[redacted: carried an address of David's callback server; retest this finding with David]".into()
+        }
         _ if ex.visit.is_some() => {
             "[redacted: a page opened in a browser; retest this finding with David]".into()
         }
@@ -269,7 +272,7 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         "captured_at": ex.at.timestamp(),
         "truncated": ex.body_truncated || body.len() < ex.response_body.len(),
         "request": {
-            "method": if ex.visit.is_some() { "GET" } else { &ex.method },
+            "method": if ex.visit.is_some() { "GET" } else { ex.sent_method() },
             "url": ex.url,
             "headers": request_headers,
             "body": request_body,
@@ -415,6 +418,8 @@ mod tests {
             identity: None,
             replay: Some(david_core::Replayable::default()),
             visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         });
         let f = Finding {
@@ -484,6 +489,8 @@ mod tests {
                 ..Default::default()
             }),
             visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         };
         let ledger = TrafficLedger::new();

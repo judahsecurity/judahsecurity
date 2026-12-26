@@ -248,7 +248,11 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some(), run.accounts()),
+            worker_tools(
+                run.sandbox.is_some(),
+                run.accounts(),
+                run.callbacks.is_some(),
+            ),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -650,10 +654,25 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             }
         };
     }
+    // Only http_request fills in an address; elsewhere the text would be sent.
+    if matches!(
+        call.name.as_str(),
+        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+    ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
+    {
+        let why = "nothing was sent: only http_request can carry a callback address";
+        return (why.into(), false, Step::Continue);
+    }
     match call.name.as_str() {
         "http_request" => {
             let i = input!(HttpRequestInput);
             let r = http_request(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_callbacks" => {
+            let i = input!(CheckCallbacksInput);
+            let r = check_callbacks(run, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -789,8 +808,9 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
 async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
-    i: HttpRequestInput,
+    mut i: HttpRequestInput,
 ) -> Result<String, String> {
+    let address = place_address(run, &mut i)?;
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
     let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
@@ -855,6 +875,7 @@ async fn http_request(
 
     let mut ex = run.net.send(&call, Some(intent)).await?;
     ex.replay = replay;
+    ex.callback = address;
     if let Some(id) = &identity {
         settle_identity(&run.identities, id, &mut ex);
     }
@@ -877,8 +898,15 @@ async fn http_request(
         (None, Some(e)) => format!("request {id}: {} {} failed: {e}", ex.method, ex.url),
         (None, None) => format!("request {id}: {} {} got no response", ex.method, ex.url),
     };
+    let came = match &ex.callback {
+        Some(_) => {
+            ex.id = id.clone();
+            format!("\n{}", after_planting(run, &ex).await)
+        }
+        None => String::new(),
+    };
     let Some(status) = ex.status else {
-        return Err(summary);
+        return Err(summary + &came);
     };
     if let Some(key) = cache_key
         && !run.cfg.get_cache_ttl.is_zero()
@@ -890,7 +918,7 @@ async fn http_request(
             .expect("cache poisoned")
             .insert(key, (id.clone(), std::time::Instant::now()));
     }
-    let mut shown = show_exchange(run, &ex, &id, summary);
+    let mut shown = show_exchange(run, &ex, &id, summary) + &came;
     if identity.is_none()
         && run.accounts()
         && !is_safe_method(&ex.method)
@@ -905,6 +933,98 @@ async fn http_request(
         shown.push_str(&format!("\n{note}"));
     }
     Ok(shown)
+}
+
+/// How long a request with a callback address waits for the callback. Most
+/// come before the response; `check_callbacks` waits for slower ones.
+const CALLBACK_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+const CALLBACK_WAIT_MAX: u64 = 60;
+
+/// Puts a callback address made for this request where the model asked for one.
+fn place_address(
+    run: &Run,
+    i: &mut HttpRequestInput,
+) -> Result<Option<david_core::callback::Address>, String> {
+    let texts = std::iter::once(&mut i.url)
+        .chain(i.headers.iter_mut().map(|h| &mut h.value))
+        .chain(&mut i.body)
+        .chain(i.form.iter_mut().flat_map(|p| {
+            p.value
+                .iter_mut()
+                .chain(&mut p.filename)
+                .chain(p.zip.iter_mut().map(|z| &mut z.value))
+        }));
+    let texts: Vec<&mut String> = texts.filter(|t| david_core::callback::wanted(t)).collect();
+    if texts.is_empty() {
+        return Ok(None);
+    }
+    let address = run.callbacks.as_ref().ok_or(NO_CALLBACKS)?.address();
+    for t in texts {
+        *t = address.fill(t)?;
+    }
+    Ok(Some(address))
+}
+
+const NO_CALLBACKS: &str = "this run has no callback server, so {{callback_url}} cannot be used";
+
+/// What came to the address of a request that was just recorded.
+async fn after_planting(run: &Run, ex: &david_core::Exchange) -> String {
+    let (Some(callbacks), Some(address)) = (&run.callbacks, &ex.callback) else {
+        return String::new();
+    };
+    callbacks.plant(ex);
+    let came = callbacks
+        .look(&address.token, CALLBACK_LOOK, &run.ledger, &run.identities)
+        .await;
+    if came.is_empty() {
+        return format!(
+            "[David: no callback to {} so far. check_callbacks with request_id {} waits longer.]",
+            address.url, ex.id
+        );
+    }
+    show_callbacks(run, &came)
+}
+
+fn show_callbacks(run: &Run, came: &[david_core::Exchange]) -> String {
+    if let Some(c) = &run.callbacks {
+        c.shown(came);
+    }
+    let mut out = String::from("CALLBACK RECEIVED:");
+    for ex in came {
+        out.push_str(&format!(
+            "\n{}\n{}",
+            crate::callbacks::line(ex),
+            run.boundary.wrap(
+                "sent to the callback server",
+                slice_bytes(&ex.response_body, 0, 1500)
+            )
+        ));
+    }
+    out
+}
+
+async fn check_callbacks(run: &Run, i: CheckCallbacksInput) -> Result<String, String> {
+    let callbacks = run.callbacks.as_ref().ok_or(NO_CALLBACKS)?;
+    let rid = i.request_id.trim();
+    let ex = run
+        .ledger
+        .get(rid)
+        .ok_or_else(|| format!("request {rid} does not exist"))?;
+    let address = ex
+        .callback
+        .ok_or_else(|| format!("request {rid} carried no callback address"))?;
+    let wait = std::time::Duration::from_secs(i.wait_seconds.unwrap_or(10).min(CALLBACK_WAIT_MAX));
+    let came = callbacks
+        .look(&address.token, wait, &run.ledger, &run.identities)
+        .await;
+    Ok(if came.is_empty() {
+        format!(
+            "no callback for {rid}, sent {} s ago",
+            (chrono::Utc::now() - ex.at).num_seconds()
+        )
+    } else {
+        show_callbacks(run, &came)
+    })
 }
 
 /// Keeps the session of a recorded login, so the account can be used by name.
@@ -1588,7 +1708,9 @@ async fn prove(
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
-            ex.id, ex.method, ex.url
+            ex.id,
+            ex.sent_method(),
+            ex.url
         );
         run.approver
             .approve(what)

@@ -454,6 +454,17 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
 See `david/README.md`.
 
+To find blind vulnerabilities (SSRF, XXE or command injection that show nothing
+in the response), give David an address targets can contact. nginx passes `/oob/`
+on ports 80 and 443 to it:
+
+```bash
+DAVID_OOB_URL=http://<your domain>/oob
+```
+
+The targets under test must be able to reach that domain, and it must not be in
+a run's scope. DNS callbacks: see "Callback server" in `david/README.md`.
+
 ---
 
 ## Quick Setup

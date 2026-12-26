@@ -212,6 +212,7 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
         })
         .unwrap(),
         sandbox: None,
+        callbacks: None,
     }
 }
 
