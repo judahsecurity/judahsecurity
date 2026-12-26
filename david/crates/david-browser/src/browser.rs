@@ -1,5 +1,7 @@
 //! Launches Chromium behind the job's proxy and runs the steps.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -7,7 +9,10 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::cdp::Cdp;
-use crate::{Dialog, Job, MAX_RESULT_BYTES, MAX_WAIT_MS, Report, Step, StepResult, clip};
+use crate::{
+    Dialog, Job, MAX_RESULT_BYTES, MAX_WAIT_MS, Report, Session, SessionChanges, Step, StepResult,
+    clip,
+};
 
 /// How long one step waits for a page or element.
 const STEP_WAIT: Duration = Duration::from_secs(15);
@@ -95,7 +100,11 @@ impl Profile {
         let dir = std::env::temp_dir().join(format!("db-{}-{nanos:x}", std::process::id()));
         // Short, because Chromium puts a socket in here and those paths are
         // limited to 108 bytes. Fails if it exists, so another user's directory is never used.
-        std::fs::create_dir(&dir).map_err(|e| format!("no profile directory: {e}"))?;
+        // Private, because it holds the session.
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("no profile directory: {e}"))?;
         Ok(Self(dir))
     }
 }
@@ -126,7 +135,14 @@ struct Browser {
     /// Open tabs, the current one last.
     pages: Vec<Page>,
     /// Requests whose proxy login was already answered once.
-    answered: std::collections::HashSet<String>,
+    answered: HashSet<String>,
+    session: Option<Session>,
+    /// (host, cookie name) of session cookies already given to the browser.
+    seeded: HashSet<(String, String)>,
+    /// Cookies being set: command id to (host, cookie name).
+    setting: HashMap<u64, (String, String)>,
+    /// Requests held until their host's cookies are set: (host, session, event).
+    held: Vec<(String, String, Value)>,
     dialogs: Vec<Dialog>,
     console: Vec<String>,
     step: usize,
@@ -144,7 +160,7 @@ pub fn run(job: &Job) -> Report {
     }
     let budget = Duration::try_from_secs_f64(job.timeout_sec).unwrap_or(Duration::from_secs(60));
     let deadline = Instant::now() + budget.saturating_sub(RESERVE).max(Duration::from_secs(2));
-    let mut b = match Browser::launch(deadline) {
+    let mut b = match Browser::launch(deadline, job.session.clone()) {
         Ok(b) => b,
         Err(e) => {
             report.error = Some(e);
@@ -177,13 +193,14 @@ pub fn run(job: &Job) -> Report {
         .unwrap_or_default();
     report.url = place[0].as_str().unwrap_or_default().into();
     report.title = place[1].as_str().unwrap_or_default().into();
+    report.session = b.session_changes();
     report.dialogs = std::mem::take(&mut b.dialogs);
     report.console = std::mem::take(&mut b.console);
     report
 }
 
 impl Browser {
-    fn launch(deadline: Instant) -> Result<Self, String> {
+    fn launch(deadline: Instant, session: Option<Session>) -> Result<Self, String> {
         let proxy = proxy_from(
             &std::env::var("HTTPS_PROXY")
                 .or_else(|_| std::env::var("https_proxy"))
@@ -207,6 +224,10 @@ impl Browser {
             proxy,
             pages: Vec::new(),
             answered: Default::default(),
+            session,
+            seeded: Default::default(),
+            setting: Default::default(),
+            held: Vec::new(),
             dialogs: Vec::new(),
             console: Vec::new(),
             step: 0,
@@ -276,6 +297,9 @@ impl Browser {
     }
 
     fn event(&mut self, msg: &Value) -> Result<(), String> {
+        if let Some(id) = msg["id"].as_u64() {
+            return self.cookie_set(id, msg);
+        }
         let session = msg["sessionId"].as_str().unwrap_or_default().to_string();
         let p = &msg["params"];
         match msg["method"].as_str().unwrap_or_default() {
@@ -311,11 +335,7 @@ impl Browser {
                 )?;
             }
             "Fetch.requestPaused" => {
-                self.cdp.send(
-                    &session,
-                    "Fetch.continueRequest",
-                    json!({ "requestId": p["requestId"] }),
-                )?;
+                self.request_paused(&session, p)?;
             }
             "Fetch.authRequired" => {
                 let id = p["requestId"].as_str().unwrap_or_default();
@@ -336,6 +356,7 @@ impl Browser {
                     json!({ "requestId": id, "authChallengeResponse": answer }),
                 )?;
             }
+            "Network.responseReceivedExtraInfo" => self.cookies_received(&p["headers"])?,
             "Runtime.exceptionThrown" => {
                 let d = &p["exceptionDetails"];
                 let text = d["exception"]["description"]
@@ -363,6 +384,191 @@ impl Browser {
         Ok(())
     }
 
+    /// Lets a request go on, with the account's session on it.
+    fn request_paused(&mut self, session: &str, p: &Value) -> Result<(), String> {
+        let request = &p["request"];
+        let url = Url::parse(request["url"].as_str().unwrap_or_default()).ok();
+        let host = url.as_ref().and_then(|u| u.host_str().map(str::to_string));
+        if let (Some(url), Some(host)) = (&url, &host) {
+            self.seed_cookies(host, url.scheme() == "https")?;
+            if self.setting.values().any(|(h, _)| h == host) {
+                self.held.push((host.clone(), session.into(), p.clone()));
+                return Ok(());
+            }
+        }
+        let mut go = json!({ "requestId": p["requestId"] });
+        // A preflight carries no credentials.
+        if let Some(s) = &self.session
+            && !s.headers.is_empty()
+            && request["method"] != "OPTIONS"
+        {
+            let mut headers: Vec<(String, String)> = request["headers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                .collect();
+            for (k, v) in &s.headers {
+                let own = headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(k));
+                if own && !s.local_storage.is_empty() {
+                    continue;
+                }
+                headers.retain(|(h, _)| !h.eq_ignore_ascii_case(k));
+                headers.push((k.clone(), v.clone()));
+            }
+            go["headers"] = headers
+                .into_iter()
+                .map(|(name, value)| json!({ "name": name, "value": value }))
+                .collect();
+        }
+        self.cdp.send(session, "Fetch.continueRequest", go)?;
+        Ok(())
+    }
+
+    /// Gives the browser the account's cookies for a host it is about to contact.
+    fn seed_cookies(&mut self, host: &str, https: bool) -> Result<(), String> {
+        let Some(s) = &self.session else {
+            return Ok(());
+        };
+        for (name, value) in &s.cookies {
+            let key = (host.to_string(), name.clone());
+            // Browsers take these names over HTTPS only.
+            let https_only = name.starts_with("__Host-") || name.starts_with("__Secure-");
+            if (https_only && !https) || !self.seeded.insert(key.clone()) {
+                continue;
+            }
+            let mut cookie = json!({
+                "name": name, "value": value, "path": "/", "secure": https,
+                "url": format!("{}://{host}/", if https { "https" } else { "http" }),
+                // Scripts have no need to read a session, but they copy
+                // anti-forgery cookies into their requests.
+                "httpOnly": !is_csrf(name),
+            });
+            if https {
+                // Also sent to the app's API on another host.
+                cookie["sameSite"] = json!("None");
+            }
+            // To the browser rather than a tab, which may close meanwhile.
+            let id = self
+                .cdp
+                .send("", "Storage.setCookies", json!({ "cookies": [cookie] }))?;
+            self.setting.insert(id, key);
+        }
+        Ok(())
+    }
+
+    /// A reply nobody waits for. If it was a host's last cookie, that host's
+    /// requests go on.
+    fn cookie_set(&mut self, id: u64, msg: &Value) -> Result<(), String> {
+        let Some((host, name)) = self.setting.remove(&id) else {
+            return Ok(());
+        };
+        if msg.get("error").is_some() {
+            self.seeded.remove(&(host.clone(), name.clone()));
+            self.note(&format!("the account's cookie {name} could not be set"));
+            // Not tried again: it would fail for every request.
+            if let Some(s) = &mut self.session {
+                s.cookies.remove(&name);
+            }
+        }
+        if !self.setting.values().any(|(h, _)| *h == host) {
+            let (ready, held) = std::mem::take(&mut self.held)
+                .into_iter()
+                .partition(|(h, _, _)| *h == host);
+            self.held = held;
+            let ready: Vec<_> = ready;
+            for (_, session, p) in ready {
+                self.request_paused(&session, &p)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// When a site renews a session cookie for its whole domain, the one set
+    /// for the host alone would still be sent beside it, so that one goes.
+    fn cookies_received(&mut self, headers: &Value) -> Result<(), String> {
+        let lines = headers
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .filter_map(|(_, v)| v.as_str())
+            .flat_map(str::lines);
+        for line in lines {
+            let mut parts = line.split(';');
+            let name = parts
+                .next()
+                .and_then(|p| p.split_once('='))
+                .map(|p| p.0.trim());
+            let domain = parts.filter_map(|p| p.split_once('=')).find_map(|(k, v)| {
+                k.trim()
+                    .eq_ignore_ascii_case("domain")
+                    .then(|| v.trim().trim_start_matches('.').to_ascii_lowercase())
+            });
+            let (Some(name), Some(domain)) = (name, domain) else {
+                continue;
+            };
+            let hosts: Vec<String> = self
+                .seeded
+                .iter()
+                .filter(|(h, n)| n == name && (*h == domain || h.ends_with(&format!(".{domain}"))))
+                .map(|(h, _)| h.clone())
+                .collect();
+            let Some(session) = self.pages.last().map(|p| p.session.clone()) else {
+                return Ok(());
+            };
+            for host in hosts {
+                self.cdp.send(
+                    &session,
+                    "Network.deleteCookies",
+                    json!({ "name": name, "domain": host, "path": "/" }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the run did to the account's session, if it had one.
+    fn session_changes(&mut self) -> Option<SessionChanges> {
+        let session = self.session.clone()?;
+        let mut out = SessionChanges::default();
+        let reply = self.call("", "Storage.getCookies", json!({})).ok()?;
+        let mut now: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for c in reply["cookies"].as_array().into_iter().flatten() {
+            let name = c["name"].as_str().unwrap_or_default();
+            // Analytics cookies and the like are not part of a session.
+            if session.cookies.contains_key(name) || c["httpOnly"] == true || is_csrf(name) {
+                now.entry(name)
+                    .or_default()
+                    .push(c["value"].as_str().unwrap_or_default());
+            }
+        }
+        for (name, values) in &now {
+            let old = session.cookies.get(*name).map(String::as_str);
+            if let Some(new) = values.iter().find(|v| Some(**v) != old && !v.is_empty()) {
+                out.cookies.insert(name.to_string(), new.to_string());
+            }
+        }
+        for name in session.cookies.keys() {
+            if self.seeded.iter().any(|(_, n)| n == name) && !now.contains_key(name.as_str()) {
+                out.removed.push(name.clone());
+            }
+        }
+        if !session.local_storage.is_empty() {
+            let keys = json!(session.local_storage.keys().collect::<Vec<_>>());
+            // Fails on a page without storage, which changed nothing.
+            let v = self
+                .eval_json(&format!("{keys}.map(k => localStorage.getItem(k))"))
+                .unwrap_or_default();
+            for (n, (key, old)) in session.local_storage.iter().enumerate() {
+                if let Some(new) = v[n].as_str().filter(|new| new != old && !new.is_empty()) {
+                    out.local_storage.insert(key.clone(), new.into());
+                }
+            }
+        }
+        Some(out)
+    }
+
     fn note(&mut self, text: &str) {
         let text = clip(text, 400);
         if !text.is_empty() && self.console.len() < MAX_CONSOLE && !self.console.contains(&text) {
@@ -384,10 +590,16 @@ impl Browser {
                 // Service workers fetch outside the page's session.
                 ("Network.setBypassServiceWorker", json!({ "bypass": true })),
             ];
-            if self.proxy.is_some() {
+            if self.proxy.is_some() || self.session.is_some() {
                 setup.push((
                     "Fetch.enable",
                     json!({ "handleAuthRequests": true, "patterns": [{ "urlPattern": "*" }] }),
+                ));
+            }
+            if let Some(script) = self.session.as_ref().and_then(storage_script) {
+                setup.push((
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    json!({ "source": script }),
                 ));
             }
             for (method, params) in setup {
@@ -649,6 +861,25 @@ impl Browser {
             format!("\n{s}")
         })
     }
+}
+
+fn is_csrf(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("csrf") || n.contains("xsrf")
+}
+
+/// Fills localStorage once per tab, so that a token the app renews or drops
+/// during the run is not put back.
+fn storage_script(s: &Session) -> Option<String> {
+    (!s.local_storage.is_empty()).then(|| {
+        format!(
+            "try {{ if (!sessionStorage.getItem('david-session')) {{ \
+               sessionStorage.setItem('david-session', '1'); \
+               for (const [k, v] of Object.entries({})) \
+                 if (localStorage.getItem(k) === null) localStorage.setItem(k, v); }} }} catch (e) {{}}",
+            json!(s.local_storage)
+        )
+    })
 }
 
 /// One line per interactive element, starting with a selector that finds it.

@@ -215,7 +215,8 @@ so files persist between its jobs.
   `probe-runner` image, so rebuild `probe-egress` and `probe-runner` when you
   update; David refuses `run_browser` until the relay reports support for it.
   The image build needs Docker Compose 2.17 or later. Workers queue for it, because the
-  runner has room for one browser at a time. It starts logged out. A bug that
+  runner has room for one browser at a time. It starts signed out, or signed in as a
+  test account (`as_identity`, see [Multi-account testing](#multi-account-testing)). A bug that
   shows only in the rendered page stays unverified, because no recorded response
   contains the proof.
 
@@ -263,6 +264,15 @@ read or change what belongs to another.
   with the query only; they are never saved with the conversation.
 - **Cookie jars.** Each account's cookies follow `Set-Cookie`, so a login
   made as an account keeps its session.
+- **In the browser.** `run_browser` with `as_identity` starts signed in: the
+  account's cookies are set for each host the browser contacts and its headers
+  are added to every request. Give `local_storage` as well if the app keeps its
+  token there, as many single-page apps do; otherwise such an app shows its
+  sign-in page. An app with `local_storage` keeps the `Authorization` header it
+  sets itself. Page scripts can read the account's anti-forgery cookies but not
+  its other cookies. Cookies and stored values the site renews are used from
+  then on by plain requests too, except a header such as `Authorization`, which
+  stays as given. This needs `probe-egress` and `probe-runner` rebuilt.
 - **`compare_identities`** sends one request as 2 to 6 accounts (and
   anonymous), records each response, and reports deterministic signals:
   EXPOSED when another account's response contains the owner's marker, SAME
@@ -361,12 +371,11 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Browser capture for authenticated targets, and logging accounts in from a
-  username and password (today an account is given as session material).
+- Logging accounts in from a username and password (today an account is given as session material).
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - Confirming a finding that only the browser can show (DOM XSS).
-- The browser and shell tools acting as a test account.
+- Shell tools acting as a test account.
 
 ## Provenance
 

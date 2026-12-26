@@ -10,6 +10,8 @@ mod cdp;
 
 pub use browser::run;
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +22,10 @@ pub const MAX_STEP_BYTES: usize = 60_000;
 pub const MAX_RESULT_BYTES: usize = 4_000;
 /// Bytes of a whole report, below what the sandbox returns of a job's output.
 pub const MAX_REPORT_BYTES: usize = 16_000;
+/// Bytes of session changes a report may carry.
+const MAX_SESSION_BYTES: usize = 9_000;
+/// The sandbox cuts a job's output at 20,000 characters.
+const MAX_OUTPUT_BYTES: usize = 19_500;
 pub const MAX_WAIT_MS: u64 = 15_000;
 
 /// One browser action. Selectors are CSS selectors and act on the first match.
@@ -119,10 +125,40 @@ pub fn violations(steps: &[Step]) -> Vec<String> {
     out
 }
 
+/// The session of a test account, which the browser starts with. The model
+/// never sees the values; David removes them from everything it is shown.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    /// Added to every request. A header the page set itself is kept when the
+    /// account has `local_storage`, because then the app looks after its token.
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    /// Set for every host the browser contacts.
+    #[serde(default)]
+    pub cookies: BTreeMap<String, String>,
+    /// Put in each site's localStorage before its scripts run.
+    #[serde(default)]
+    pub local_storage: BTreeMap<String, String>,
+}
+
+/// What a run did to its [`Session`], so that the account stays signed in.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionChanges {
+    #[serde(default)]
+    pub cookies: BTreeMap<String, String>,
+    /// Cookies the site deleted, as when signing out.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    #[serde(default)]
+    pub local_storage: BTreeMap<String, String>,
+}
+
 /// What the sandbox hands the program.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Job {
     pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
     /// Seconds before the sandbox kills the program.
     pub timeout_sec: f64,
 }
@@ -145,7 +181,7 @@ pub struct Dialog {
     pub step: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub steps: Vec<StepResult>,
     /// Steps not run because an earlier one failed or time ran out.
@@ -158,6 +194,9 @@ pub struct Report {
     /// Set when the browser itself failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// For David only: holds secrets, and [`Report::render`] leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionChanges>,
 }
 
 impl Report {
@@ -165,6 +204,13 @@ impl Report {
     /// results first so that it always parses.
     pub fn to_json(&self) -> String {
         let mut r = self.clone();
+        let len = |r: &Self| serde_json::to_string(&r.session).map_or(0, |s| s.len());
+        if len(&r) > MAX_SESSION_BYTES {
+            r.session = None;
+            r.console
+                .insert(0, "session changes too large to keep".into());
+        }
+        let max = MAX_REPORT_BYTES.min(MAX_OUTPUT_BYTES - len(&r));
         for limit in [MAX_RESULT_BYTES, 2_000, 1_000, 400, 150, 40] {
             for s in &mut r.steps {
                 s.result = clip(&s.result, limit);
@@ -180,7 +226,7 @@ impl Report {
             r.url = clip(&r.url, limit);
             r.title = clip(&r.title, limit);
             let json = serde_json::to_string(&r).expect("a report serializes");
-            if json.len() <= MAX_REPORT_BYTES {
+            if json.len() <= max {
                 return json;
             }
         }
@@ -311,5 +357,21 @@ mod tests {
         assert!(json.len() <= MAX_REPORT_BYTES, "{}", json.len());
         let back: Report = serde_json::from_str(&json).unwrap();
         assert_eq!(back.steps.len(), MAX_STEPS);
+
+        // Session changes are kept whole, or dropped with a note.
+        let with = |n: usize| {
+            let mut r = r.clone();
+            r.session = Some(SessionChanges {
+                cookies: [("sid".to_string(), "x".repeat(n))].into(),
+                ..Default::default()
+            });
+            assert!(!r.render().contains(&"x".repeat(20)));
+            let json = r.to_json();
+            assert!(json.len() <= MAX_OUTPUT_BYTES, "{}", json.len());
+            serde_json::from_str::<Report>(&json).unwrap()
+        };
+        assert_eq!(with(8_000).session.unwrap().cookies["sid"].len(), 8_000);
+        let dropped = with(12_000);
+        assert!(dropped.session.is_none() && dropped.console[0].contains("too large"));
     }
 }

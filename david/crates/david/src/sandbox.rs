@@ -21,7 +21,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use david_browser::Step;
+use david_browser::{Session, Step};
 use david_core::{Exchange, Replayable, SandboxRules};
 use regex::Regex;
 use serde::Deserialize;
@@ -128,12 +128,16 @@ pub struct SandboxClient {
     browser: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum Work<'a> {
     /// A shell command.
     Command(&'a str),
     /// Steps for headless Chromium.
-    Browser(&'a [Step]),
+    Browser {
+        steps: &'a [Step],
+        /// The test account to browse as.
+        session: Option<&'a Session>,
+    },
 }
 
 pub struct Job<'a> {
@@ -266,15 +270,28 @@ impl SandboxClient {
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         let features = self.features().await?;
-        if matches!(job.work, Work::Browser(_)) && !features.iter().any(|f| f == "browser_steps") {
+        if matches!(job.work, Work::Browser { .. })
+            && !features.iter().any(|f| f == "browser_steps")
+        {
             return Err(
                 "the sandbox does not have David's browser yet; run_browser stays off \
                         until probe-egress and probe-runner are rebuilt from this repository"
                     .into(),
             );
         }
+        if let Work::Browser {
+            session: Some(_), ..
+        } = job.work
+            && !features.iter().any(|f| f == "browser_session")
+        {
+            return Err(
+                "the sandbox cannot browse as a test account yet; leave out as_identity \
+                        until probe-egress and probe-runner are rebuilt from this repository"
+                    .into(),
+            );
+        }
         let _browser_slot = match job.work {
-            Work::Browser(_) => Some(
+            Work::Browser { .. } => Some(
                 self.browser
                     .acquire()
                     .await
@@ -299,7 +316,12 @@ impl SandboxClient {
         });
         match job.work {
             Work::Command(c) => body["command"] = json!(c),
-            Work::Browser(steps) => body["browser_steps"] = json!(steps),
+            Work::Browser { steps, session } => {
+                body["browser_steps"] = json!(steps);
+                if let Some(s) = session {
+                    body["browser_session"] = json!(s);
+                }
+            }
         }
         let resp = self
             .http

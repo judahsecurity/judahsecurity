@@ -351,6 +351,8 @@ def test_identities_are_validated():
     ])
     assert ok == [{"name": "bob", "headers": {}, "cookies": {"sid": "bob-session"},
                    "notes": "normal user", "markers": ["bob@x.com"]}]
+    spa = {"name": "a", "headers": {"Authorization": "x"}, "local_storage": {"token": "t=1"}}
+    assert david_bridge.clean_identities([spa])[0]["local_storage"] == {"token": "t=1"}
     assert david_bridge.clean_identities(None) == []
     for bad in (
         "alice",
@@ -358,6 +360,7 @@ def test_identities_are_validated():
         [{"name": "a"}],
         [{"name": "a", "headers": {"Authorization": "env:HOME"}}],
         [{"name": "a", "headers": {"Authorization": 5}}],
+        [{"name": "a", "headers": {"A": "b"}, "local_storage": {"t": "env:HOME"}}],
         [{"name": f"u{i}", "headers": {"A": "b"}} for i in range(11)],
     ):
         with pytest.raises(david_bridge.DavidError):

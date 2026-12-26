@@ -1197,8 +1197,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             # Callers that need exact scope matching (David) check for
             # "scope_rules" before sending a job: an older relay ignores the
             # field and would match every allowed host's subdomains.
-            # "browser_steps": jobs for the david-browser program.
-            self._json(200, {"ok": True, "features": ["scope_rules", "browser_steps"]})
+            # "browser_steps": jobs for the david-browser program;
+            # "browser_session": those jobs can start signed in.
+            self._json(200, {"ok": True, "features": ["scope_rules", "browser_steps", "browser_session"]})
         else:
             self._json(404, {"error": "not found"})
 
@@ -1222,6 +1223,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             steps = None if command else req.get("browser_steps")
             if steps is not None and not isinstance(steps, list):
                 raise ValueError("browser_steps must be a list")
+            session = req.get("browser_session") if steps is not None else None
+            if session is not None and not isinstance(session, dict):
+                raise ValueError("browser_session must be an object")
             script = "" if command or steps is not None else str(req["script"])
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
@@ -1248,7 +1252,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid job"})
             return
         if not allowed or len(script.encode()) > MAX_SCRIPT_BYTES or len(command.encode()) > 8000 \
-                or (steps is not None and len(json.dumps(steps)) > MAX_SCRIPT_BYTES):
+                or (steps is not None and len(json.dumps([steps, session])) > MAX_SCRIPT_BYTES):
             self._json(400, {"error": "scope and a bounded script are required"})
             return
         token = secrets.token_urlsafe(24)
@@ -1264,6 +1268,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
                 workspace=workspace, browser=browser, scanner=scanner, browser_steps=steps,
+                browser_session=session,
             ), job)
         finally:
             with _jobs_lock:
@@ -1302,12 +1307,14 @@ def run_with_crash_retry(run, job: dict) -> dict:
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
                    browser: bool = False, scanner: bool = False,
-                   browser_steps: list | None = None) -> dict:
+                   browser_steps: list | None = None,
+                   browser_session: dict | None = None) -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
                           "workspace": workspace, "browser": browser,
                           "scanner": scanner,
                           **({"browser_steps": browser_steps} if browser_steps is not None else {}),
+                          **({"browser_session": browser_session} if browser_session is not None else {}),
                           }).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",

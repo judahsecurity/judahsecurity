@@ -1749,7 +1749,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
                         let body = String::from_utf8_lossy(&buf[p + 4..]).to_string();
                         // A sandbox relay's health check: it supports exact scope rules.
                         let reply = if path == "/healthz" {
-                            json!({ "ok": true, "features": ["scope_rules", "browser_steps"] })
+                            json!({ "ok": true, "features": ["scope_rules", "browser_steps", "browser_session"] })
                                 .to_string()
                         } else {
                             reply
@@ -2489,6 +2489,129 @@ async fn browser_jobs_are_sandboxed_and_partial_results_say_so() {
     assert!(worker_reqs[2].to_string().contains("steps refused"));
 }
 
+/// Browsing as a test account: the sandbox gets its session, the model never
+/// sees any of it, and a session the site renews is used from then on.
+#[tokio::test]
+async fn browser_acts_as_a_test_account_without_showing_its_session() {
+    let (target, _) = serve(quote_breaks_sql).await;
+    let mut result: Value = serde_json::from_str(&relay_reply(&target)).unwrap();
+    let ex = &mut result["exchanges"][0];
+    ex["request"]["headers"] = json!({
+        "Cookie": "sid=mid-run-session", "Authorization": "Bearer alice-token-1", "Accept": "x/y"
+    });
+    ex["response"]["headers"] = json!({ "Set-Cookie": "sid=renewed-session-2; HttpOnly" });
+    ex["response"]["body"] = json!("alice@example.com alice-session-1 renewed-session-2");
+    let report = david_browser::Report {
+        steps: vec![david_browser::StepResult {
+            step: "read the page".into(),
+            ok: true,
+            result: "old alice-session-1 new renewed-session-2 kept stored-token-123456789".into(),
+        }],
+        session: Some(david_browser::SessionChanges {
+            cookies: [("sid".to_string(), "renewed-session-2".to_string())].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    result["stdout"] = json!(report.to_json());
+    let (relay, seen) = serve_full_with(200, result.to_string()).await;
+    let mock = MockHttpClient::new();
+    let steps = json!([{ "action": "open", "url": "http://127.0.0.1/me" }]);
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Browse as alice", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "run_browser",
+                json!({ "steps": steps, "as_identity": "alice" }),
+            )),
+            reply(tool_use(
+                "w2",
+                "run_browser",
+                json!({ "steps": steps, "as_identity": "mallory" }),
+            )),
+            reply(tool_use(
+                "w3",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/me"), "as_identity": "alice" }),
+            )),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    setup.identities = vec![crate::identities::IdentitySpec {
+        name: "alice".into(),
+        headers: [(
+            "Authorization".to_string(),
+            "Bearer alice-token-1".to_string(),
+        )]
+        .into(),
+        cookies: [("sid".to_string(), "alice-session-1".to_string())].into(),
+        local_storage: [("jwt".to_string(), "stored-token-123456789".to_string())].into(),
+        notes: String::new(),
+        markers: vec!["alice@example.com".into()],
+    }];
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let jobs: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _, _)| p == "/run")
+        .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(jobs.len(), 1, "an unknown account starts no browser");
+    let session = &jobs[0]["browser_session"];
+    assert_eq!(session["cookies"]["sid"], "alice-session-1");
+    assert_eq!(session["local_storage"]["jwt"], "stored-token-123456789");
+    // Not the workspace, and so not the user, that commands get.
+    assert!(jobs[0]["workspace"].as_str().unwrap().ends_with("-browser"));
+
+    let all = requests_of(&mock, "You are a worker");
+    let shown = all.last().unwrap().to_string();
+    for secret in [
+        "alice-session-1",
+        "renewed-session-2",
+        "mid-run-session",
+        "alice-token-1",
+        "stored-token",
+    ] {
+        assert!(!shown.contains(secret), "{secret} was shown to the model");
+    }
+    assert!(shown.contains("signed in as alice"));
+    assert!(shown.contains("new [alice: cookie sid]"));
+
+    let recorded = run.ledger.get("r1").unwrap();
+    assert_eq!(recorded.identity.as_deref(), Some("alice"));
+    let text = format!("{recorded:?}");
+    assert!(
+        !text.contains("session-") && !text.contains("alice-token"),
+        "{text}"
+    );
+    assert!(text.contains("alice@example.com"));
+    let replay = recorded.replay.unwrap();
+    assert_eq!(replay.headers, [("Accept".to_string(), "x/y".to_string())]);
+
+    // Later requests use the renewed session.
+    let alice = run.identities.get("alice").unwrap().browser_session();
+    assert_eq!(alice.cookies["sid"], "renewed-session-2");
+}
+
 /// Without a sandbox, workers are not offered run_command at all.
 #[tokio::test]
 async fn no_sandbox_no_run_command() {
@@ -2725,6 +2848,7 @@ fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
         name: name.into(),
         headers: [("Authorization".to_string(), format!("Bearer {token}"))].into(),
         cookies: Default::default(),
+        local_storage: Default::default(),
         notes: format!("{name}, a normal customer"),
         markers: vec![format!("{name}@example.com")],
     }
@@ -2924,6 +3048,7 @@ async fn unknown_identity_and_bad_specs_are_refused() {
                 )]
                 .into(),
                 cookies: Default::default(),
+                local_storage: Default::default(),
                 notes: String::new(),
                 markers: vec![],
             }],

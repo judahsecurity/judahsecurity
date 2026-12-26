@@ -7,11 +7,11 @@ use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use david_browser::{Job, Report, Step};
+use david_browser::{Job, Report, Session, Step};
 use serde_json::json;
 
-/// (method, URL, body) of every request that carried the credentials.
-type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+/// (method, URL, body, head) of every request that carried the credentials.
+type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
 
 fn page(url: &str, body: &str) -> (&'static str, String) {
     let path = url.strip_prefix("http://lab.test").unwrap_or(url);
@@ -42,6 +42,18 @@ fn page(url: &str, body: &str) -> (&'static str, String) {
             "<title>Csp</title><meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">
              <img src=x onerror=alert(1)>"
         }
+        "/spa" => {
+            "<title>Spa</title><p id=who>signed out</p><script>
+             if (localStorage.token) {
+               const h = { 'x-csrf-token': (document.cookie.match(/csrf=([^;]*)/) || [])[1] };
+               if (localStorage.own) h.authorization = 'Bearer ' + localStorage.token;
+               fetch('http://api.test/me', { headers: h, credentials: 'include' })
+                 .then(r => r.text()).then(t => { who.textContent = 'signed in';
+                   localStorage.token = 'token-2'; });
+             }</script>"
+        }
+        "/renew" | "/renew-domain" | "/logout" => "<title>Ok</title>",
+        "http://api.test/me" => "alice",
         "/auth" => return ("401 Unauthorized", "<title>Denied</title>".into()),
         "/frame" => "<title>Frame</title><iframe src=http://other.test/popup></iframe>
              <iframe src=/popup></iframe>",
@@ -81,10 +93,20 @@ fn serve(mut sock: TcpStream, seen: &Seen) -> Option<()> {
     let (status, extra, out) = if known {
         seen.lock()
             .unwrap()
-            .push((method.into(), url.into(), body.clone()));
+            .push((method.into(), url.into(), body.clone(), head.clone()));
         let (status, out) = page(url, &body);
         let extra = if status.starts_with("401") {
             "WWW-Authenticate: Basic realm=\"x\"\r\n"
+        } else if url.ends_with("/renew") {
+            "Set-Cookie: sid=renewed-1; Path=/; HttpOnly\r\nSet-Cookie: _ga=x\r\n"
+        } else if url.ends_with("/renew-domain") {
+            "Set-Cookie: sid=renewed-2; Domain=lab.test; Path=/; HttpOnly\r\n"
+        } else if url.ends_with("/logout") {
+            "Set-Cookie: sid=; Path=/; Max-Age=0\r\n"
+        } else if url.starts_with("http://api.test/") {
+            "Access-Control-Allow-Origin: http://lab.test\r\n\
+             Access-Control-Allow-Headers: x-csrf-token, authorization\r\n\
+             Access-Control-Allow-Credentials: true\r\n"
         } else {
             ""
         };
@@ -107,6 +129,14 @@ fn serve(mut sock: TcpStream, seen: &Seen) -> Option<()> {
 
 /// Runs the steps, or returns `None` when there is no Chromium to test with.
 fn run(steps: serde_json::Value, timeout_sec: f64) -> Option<(Report, Seen, bool)> {
+    run_as(steps, timeout_sec, None)
+}
+
+fn run_as(
+    steps: serde_json::Value,
+    timeout_sec: f64,
+    session: Option<Session>,
+) -> Option<(Report, Seen, bool)> {
     let chromium = std::env::var("DAVID_CHROMIUM").unwrap_or_default();
     if chromium.is_empty() {
         assert!(std::env::var("CI").is_err(), "CI must set DAVID_CHROMIUM");
@@ -131,7 +161,12 @@ fn run(steps: serde_json::Value, timeout_sec: f64) -> Option<(Report, Seen, bool
     let steps: Vec<Step> = serde_json::from_value(steps).unwrap();
     std::fs::write(
         &job,
-        serde_json::to_string(&Job { steps, timeout_sec }).unwrap(),
+        serde_json::to_string(&Job {
+            steps,
+            session,
+            timeout_sec,
+        })
+        .unwrap(),
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_david-browser"))
@@ -348,4 +383,107 @@ fn failures_name_the_cause_and_time_limits_hold() {
             start.elapsed()
         );
     }
+}
+
+fn session(local_storage: &[(&str, &str)]) -> Session {
+    let pairs = |p: &[(&str, &str)]| {
+        p.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    Session {
+        headers: vec![("Authorization".into(), "Bearer account".into())],
+        cookies: pairs(&[
+            ("sid", "first"),
+            ("csrf", "c5rf"),
+            ("__Host-x", "https-only"),
+        ]),
+        local_storage: pairs(local_storage),
+    }
+}
+
+/// The value of a header in the last request for a URL.
+fn sent(seen: &Seen, url: &str, header: &str) -> Vec<String> {
+    let seen = seen.lock().unwrap();
+    let head = &seen
+        .iter()
+        .rfind(|s| s.1 == url && s.0 != "OPTIONS")
+        .unwrap_or_else(|| panic!("{url} was not requested"))
+        .3;
+    head.lines()
+        .filter_map(|l| l.split_once(": "))
+        .filter(|(k, _)| k.eq_ignore_ascii_case(header))
+        .map(|(_, v)| v.to_string())
+        .collect()
+}
+
+#[test]
+fn an_account_is_signed_in_from_the_first_request() {
+    let steps = json!([
+        { "action": "open", "url": "http://lab.test/spa" },
+        { "action": "wait", "ms": 500 },
+        { "action": "read", "selector": "#who" },
+        { "action": "eval", "expression": "document.cookie" },
+        { "action": "open", "url": "http://lab.test/popup" }
+    ]);
+    let Some((r, seen, ok)) = run_as(steps.clone(), 30.0, Some(session(&[("token", "token-1")])))
+    else {
+        return;
+    };
+    assert!(ok, "{}", r.render());
+    assert_eq!(r.steps[2].result, "signed in");
+    // Scripts see the anti-forgery cookie and not the session.
+    assert_eq!(r.steps[3].result, "csrf=c5rf");
+    let page = "http://lab.test/spa";
+    assert_eq!(sent(&seen, page, "cookie"), ["csrf=c5rf; sid=first"]);
+    assert_eq!(sent(&seen, page, "authorization"), ["Bearer account"]);
+    let api = "http://api.test/me";
+    assert_eq!(sent(&seen, api, "authorization"), ["Bearer account"]);
+    assert_eq!(sent(&seen, api, "x-csrf-token"), ["c5rf"]);
+    let changes = r.session.unwrap();
+    assert!(changes.cookies.is_empty() && changes.removed.is_empty());
+    assert_eq!(changes.local_storage["token"], "token-2");
+
+    // An app that sends the token it keeps goes on doing so.
+    let own = session(&[("token", "token-1"), ("own", "1")]);
+    let (_, seen, _) = run_as(steps.clone(), 30.0, Some(own)).unwrap();
+    assert_eq!(sent(&seen, api, "authorization"), ["Bearer token-1"]);
+
+    // Without an account, nothing is added.
+    let (r, seen, _) = run(steps, 30.0).unwrap();
+    assert_eq!(r.steps[2].result, "signed out");
+    assert!(
+        sent(&seen, page, "cookie").is_empty() && sent(&seen, page, "authorization").is_empty()
+    );
+    assert!(r.session.is_none());
+}
+
+#[test]
+fn renewed_and_ended_sessions_are_reported() {
+    let go = |paths: &[&str]| {
+        let steps: Vec<_> = paths
+            .iter()
+            .map(|p| json!({ "action": "open", "url": format!("http://lab.test{p}") }))
+            .collect();
+        run_as(json!(steps), 20.0, Some(session(&[])))
+    };
+    let Some((r, seen, _)) = go(&["/renew", "/dom"]) else {
+        return;
+    };
+    let changes = r.session.unwrap();
+    assert_eq!(changes.cookies, [("sid".into(), "renewed-1".into())].into());
+    let page = "http://lab.test/dom";
+    assert_eq!(
+        sent(&seen, page, "cookie"),
+        ["csrf=c5rf; sid=renewed-1; _ga=x"]
+    );
+
+    // Renewed for the whole domain: the old value is not sent beside it.
+    let (r, seen, _) = go(&["/renew-domain", "/dom"]).unwrap();
+    assert_eq!(sent(&seen, page, "cookie"), ["csrf=c5rf; sid=renewed-2"]);
+    assert_eq!(r.session.unwrap().cookies["sid"], "renewed-2");
+
+    let (r, seen, _) = go(&["/logout", "/dom"]).unwrap();
+    assert_eq!(sent(&seen, page, "cookie"), ["csrf=c5rf"]);
+    assert_eq!(r.session.unwrap().removed, ["sid"]);
 }

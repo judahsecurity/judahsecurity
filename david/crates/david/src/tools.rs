@@ -79,6 +79,9 @@ pub struct RunBrowserInput {
     /// Steps to run in order, at most 40, starting with open. The run stops at the first that
     /// fails.
     pub steps: Vec<david_browser::Step>,
+    /// Browse signed in as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
     /// Seconds for the whole run, 10 to 120. Default 90.
     #[serde(default)]
     pub timeout_sec: Option<f64>,
@@ -268,7 +271,8 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              press, wait, read, elements (lists fields and links with their selectors) and eval. \
              Returns each step's result, the final URL, every alert, confirm and prompt that \
              fired with the page that opened it, console and CSP errors, and the recorded \
-             requests. Each run is a new browser, logged out, so put the steps that depend on \
+             requests. Each run is a new browser: signed out, or signed in as the test account \
+             named in as_identity. Put the steps that depend on \
              each other in one run. For an XSS test, use alert(document.domain). What the \
              browser only rendered is not in any recorded response, so a DOM-only finding stays \
              unverified: quote the vulnerable script from its response and put the dialog that \

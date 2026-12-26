@@ -79,7 +79,7 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
         if not name or len(name) > 32 or name == "anonymous":
             raise DavidError("each identity needs a name (not 'anonymous')")
         clean = {"name": name}
-        for key in ("headers", "cookies"):
+        for key in ("headers", "cookies", "local_storage"):
             values = item.get(key) or {}
             if not isinstance(values, dict) or len(values) > 20:
                 raise DavidError(f"identity {name}: {key} must be a small object")
@@ -88,7 +88,9 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
                     raise DavidError(f"identity {name}: {key} values must be text")
                 if v.strip().startswith("env:"):
                     raise DavidError(f"identity {name}: env: references are not allowed here")
-            clean[key] = {k: v for k, v in values.items()}
+            # An older David does not know local_storage: named only when given.
+            if values or key != "local_storage":
+                clean[key] = {k: v for k, v in values.items()}
         if not clean["headers"] and not clean["cookies"]:
             raise DavidError(f"identity {name} has no headers or cookies")
         notes = item.get("notes") or ""

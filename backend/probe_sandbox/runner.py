@@ -297,7 +297,8 @@ def _proxychains_conf(socks_url: str) -> str:
 
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
-               browser: bool = False, browser_steps: Optional[list] = None) -> dict:
+               browser: bool = False, browser_steps: Optional[list] = None,
+               browser_session: Optional[dict] = None) -> dict:
     """Run a Python probe (script), a shell command (command) or browser steps
     (browser_steps, by the david-browser program) unprivileged.
 
@@ -329,7 +330,8 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             handle.write(script or "")
         steps_path = os.path.join(jobdir, "steps.json")
         with open(steps_path, "w", encoding="utf-8") as handle:
-            json.dump({"steps": browser_steps or [], "timeout_sec": timeout}, handle)
+            json.dump({"steps": browser_steps or [], "timeout_sec": timeout,
+                       **({"session": browser_session} if browser_session is not None else {})}, handle)
         ca_path = os.path.join(jobdir, "proxy-ca.pem")
         with open(ca_path, "w", encoding="ascii") as handle:
             handle.write(ca_pem)
@@ -435,6 +437,9 @@ class Handler(BaseHTTPRequestHandler):
             steps = None if command else req.get("browser_steps")
             if steps is not None and not isinstance(steps, list):
                 raise ValueError("browser_steps must be a list")
+            session = req.get("browser_session")
+            if session is not None and not isinstance(session, dict):
+                raise ValueError("browser_session must be an object")
             script = "" if command or steps is not None else str(req["script"])
             proxy_url = str(req["proxy_url"])
             browser = (bool(req.get("browser")) or steps is not None) and not command
@@ -465,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
-                                       browser=browser, browser_steps=steps))
+                                       browser=browser, browser_steps=steps, browser_session=session))
         finally:
             _slots.release()
             if browser:

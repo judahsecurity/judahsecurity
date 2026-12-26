@@ -929,7 +929,10 @@ def test_browser_steps_run_davids_program(monkeypatch, tmp_path):
     program.chmod(0o755)
     monkeypatch.setattr(runner, "DAVID_BROWSER", str(program))
     result = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps)
+    signed_in = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps,
+                                  browser_session={"cookies": {"sid": "x"}})
     folder.cleanup()
+    assert json.loads(signed_in["stdout"].split("\n", 1)[1])["session"] == {"cookies": {"sid": "x"}}
     assert result["ok"], result
     proxy, job = result["stdout"].split("\n", 1)
     assert proxy == "http://127.0.0.1:1"
@@ -951,7 +954,11 @@ def test_relay_passes_browser_steps_to_the_runner(monkeypatch):
     egress._run_on_runner("", 5, "http://p", "", browser=True, browser_steps=steps)
     egress._run_on_runner("print(1)", 5, "http://p", "")
     assert sent[0]["browser_steps"] == steps and sent[0]["browser"] is True
-    assert "browser_steps" not in sent[1]
+    assert "browser_steps" not in sent[1] and "browser_session" not in sent[0]
+    session = {"cookies": {"sid": "x"}}
+    egress._run_on_runner("", 5, "http://p", "", browser=True, browser_steps=steps,
+                          browser_session=session)
+    assert sent[2]["browser_session"] == session
 
 
 def test_shell_jobs_can_start_go_tools(monkeypatch, tmp_path):

@@ -1980,15 +1980,15 @@ function AgentPageContent() {
   };
 
   // Parses David's test accounts: one per line,
-  // "name; Header: value; cookie: name=value; marker: text; notes: text".
+  // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text".
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string }[] = [];
     for (const [index, raw] of text.split('\n').entries()) {
       const line = raw.trim();
       if (!line) continue;
       const [name, ...parts] = line.split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
-      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, local_storage: {} as Record<string, string>, markers: [] as string[], notes: '' };
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
@@ -1997,10 +1997,10 @@ function AgentPageContent() {
         const lower = key.toLowerCase();
         if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
-        else if (lower === 'cookie') {
+        else if (lower === 'cookie' || lower === 'storage') {
           const eq = value.indexOf('=');
-          if (eq < 1) throw new Error(`Line ${index + 1}: cookie must be name=value`);
-          account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
+          if (eq < 1) throw new Error(`Line ${index + 1}: ${lower} must be name=value`);
+          (lower === 'cookie' ? account.cookies : account.local_storage)[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
       if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
@@ -2542,7 +2542,7 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
                 placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}

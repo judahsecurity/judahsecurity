@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
+use crate::identities::scrub;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::prove::{replayable, settle_identity};
@@ -646,7 +647,7 @@ async fn http_request(
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    let replay = replayable(&run.identities, &headers, i.body.as_deref());
+    let replay = replayable(&run.identities.secrets(), &headers, i.body.as_deref());
     if let Some(id) = identity {
         id.apply(&mut headers);
     }
@@ -778,7 +779,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         return Err(format!("command refused: {}", violations.join("; ")));
     }
     let work = crate::sandbox::Work::Command(&i.command);
-    run_in_sandbox(run, intent, work, i.timeout_sec.unwrap_or(60.0)).await
+    run_in_sandbox(run, intent, work, None, i.timeout_sec.unwrap_or(60.0)).await
 }
 
 async fn run_browser(run: &Arc<Run>, intent: NodeId, i: RunBrowserInput) -> Result<String, String> {
@@ -786,14 +787,27 @@ async fn run_browser(run: &Arc<Run>, intent: NodeId, i: RunBrowserInput) -> Resu
     if !violations.is_empty() {
         return Err(format!("steps refused: {}", violations.join("; ")));
     }
-    let work = crate::sandbox::Work::Browser(&i.steps);
-    run_in_sandbox(run, intent, work, i.timeout_sec.unwrap_or(90.0).max(10.0)).await
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let session = identity.map(|id| id.browser_session());
+    let work = crate::sandbox::Work::Browser {
+        steps: &i.steps,
+        session: session.as_ref(),
+    };
+    run_in_sandbox(
+        run,
+        intent,
+        work,
+        identity,
+        i.timeout_sec.unwrap_or(90.0).max(10.0),
+    )
+    .await
 }
 
 async fn run_in_sandbox(
     run: &Arc<Run>,
     intent: NodeId,
     work: crate::sandbox::Work<'_>,
+    identity: Option<&crate::identities::Identity>,
     timeout_secs: f64,
 ) -> Result<String, String> {
     let sandbox = run
@@ -802,11 +816,15 @@ async fn run_in_sandbox(
         .ok_or("the sandbox is not configured for this run")?;
     let (tool, text) = match work {
         crate::sandbox::Work::Command(c) => ("run_command", c.to_string()),
-        crate::sandbox::Work::Browser(steps) => {
+        crate::sandbox::Work::Browser { steps, .. } => {
             let steps: Vec<String> = steps.iter().map(|s| s.label()).collect();
             ("run_browser", steps.join("; "))
         }
     };
+
+    let as_who = identity
+        .map(|i| format!(" as {}", i.name))
+        .unwrap_or_default();
 
     // The host the intent is about, for the write lock and backoff.
     let host = run
@@ -824,7 +842,7 @@ async fn run_in_sandbox(
         WritePolicy::Ask => match run
             .approver
             .approve(format!(
-                "worker n{intent}: {tool} may send state-changing requests: {text}"
+                "worker n{intent}: {tool}{as_who} may send state-changing requests: {text}"
             ))
             .await
         {
@@ -842,7 +860,14 @@ async fn run_in_sandbox(
     // tool's requests are counted as they come back recorded.
     run.net.governor().wait_until_clear(&host).await?;
 
-    let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
+    // The browser gets a workspace, and so a user, of its own: a command of the
+    // same worker cannot read an account's session from it.
+    let suffix = if matches!(work, crate::sandbox::Work::Browser { .. }) {
+        "-browser"
+    } else {
+        ""
+    };
+    let workspace = format!("dv-{}-{intent}{suffix}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
         work,
@@ -851,15 +876,52 @@ async fn run_in_sandbox(
         timeout_secs,
         workspace: &workspace,
     };
-    let res = sandbox.run(&job).await?;
+    // Values from before and after the run: it may have renewed the session.
+    let mut secrets = run.identities.secrets();
+    let mut res = sandbox.run(&job).await?;
+    let mut report = None;
+    if let crate::sandbox::Work::Browser { session, .. } = work {
+        report = serde_json::from_str::<david_browser::Report>(res.stdout.trim()).ok();
+        let changes = report.as_mut().and_then(|r| r.session.take());
+        if let (Some(id), Some(sent), Some(changes)) = (identity, session, changes) {
+            id.absorb_browser(sent, changes);
+        }
+        if report.is_none() && identity.is_some() && !res.stdout.is_empty() {
+            // It may hold a renewed session that is not known as a secret.
+            res.stdout = "[the browser's report could not be read]".into();
+        }
+    }
+    secrets.extend(run.identities.secrets());
+    secrets.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
 
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
     let mut recorded = Vec::new();
-    for raw in &res.exchanges {
-        let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+    for raw in &mut res.exchanges {
+        if let Some(id) = identity {
+            id.label_recorded(raw);
+        }
+        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
             continue;
         };
+        if let Some(id) = identity {
+            ex.identity = Some(id.name.clone());
+            // A repeat adds the account's session itself.
+            if let Some(r) = &mut ex.replay {
+                r.headers.retain(|(k, _)| !id.carries(k));
+            }
+        }
+        ex.replay = ex
+            .replay
+            .and_then(|r| replayable(&secrets, &r.headers, r.body.as_deref()));
+        for part in [
+            &mut ex.url,
+            &mut ex.request_raw,
+            &mut ex.response_head,
+            &mut ex.response_body,
+        ] {
+            *part = scrub(part, &secrets);
+        }
         gov.note_burst(&ex.host, 1);
         gov.record(&ex.host, ex.status, None);
         run.graph
@@ -880,7 +942,10 @@ async fn run_in_sandbox(
 
     let mut out = note;
     out.push_str(&format!(
-        "exit code {}{}\n",
+        "{}exit code {}{}\n",
+        identity
+            .map(|i| format!("signed in as {}; ", i.name))
+            .unwrap_or_default(),
         res.exit_code
             .map(|c| c.to_string())
             .unwrap_or_else(|| "none".into()),
@@ -889,12 +954,6 @@ async fn run_in_sandbox(
     if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
         out.push_str(&format!("sandbox error: {e}\n"));
     }
-    let report = match work {
-        crate::sandbox::Work::Browser(_) => {
-            serde_json::from_str::<david_browser::Report>(res.stdout.trim()).ok()
-        }
-        crate::sandbox::Work::Command(_) => None,
-    };
     let mut shown = match report {
         // Already bounded by the program.
         Some(r) => r.render(),
@@ -914,6 +973,7 @@ async fn run_in_sandbox(
             slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
         ));
     }
+    let shown = scrub(&shown, &secrets);
     out.push_str(&run.boundary.wrap("sandbox", &shown));
     out.push_str(&format!(
         "\n{} HTTP request(s) recorded{}:\n",
@@ -1061,7 +1121,7 @@ async fn compare_identities(
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(&run.identities, &headers, i.body.as_deref());
+        let replay = replayable(&run.identities.secrets(), &headers, i.body.as_deref());
         if let Some(id) = identity {
             id.apply(&mut headers);
         }

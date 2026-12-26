@@ -120,7 +120,7 @@ A missing header or a version banner is info or low unless you show how it is ex
         accounts = match &c.identities {
             Some(list) => format!(
                 "Test accounts (you never see their passwords or tokens; name one in as_identity and \
-its session is added for you):\n{list}\nUse compare_identities on endpoints that name an object \
+its session is added for you, in http_request and in run_browser):\n{list}\nUse compare_identities on endpoints that name an object \
 to see whether one account can read or change another's. An access-control finding is confirmed \
 only when it cites requests made as two different identities (anonymous counts as one) and quotes \
 exposed data that is in both responses, ideally the owner's marker. As its control, use a request \

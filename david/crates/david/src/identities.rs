@@ -22,6 +22,8 @@ use serde::Deserialize;
 
 pub const ANONYMOUS: &str = "anonymous";
 pub const MAX_IDENTITIES: usize = 10;
+/// Bytes of cookies and local storage one identity may have.
+const MAX_SESSION_BYTES: usize = 64 * 1024;
 /// Secrets shorter than this are not scrubbed: they would match too much.
 const MIN_SECRET_LEN: usize = 6;
 
@@ -34,6 +36,10 @@ pub struct IdentitySpec {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub cookies: BTreeMap<String, String>,
+    /// For the browser: localStorage entries, where many single-page apps keep
+    /// their token.
+    #[serde(default)]
+    pub local_storage: BTreeMap<String, String>,
     /// What the account is, such as "owner of order 1001, normal user".
     #[serde(default)]
     pub notes: String,
@@ -47,6 +53,7 @@ pub struct Identity {
     pub name: String,
     headers: Vec<(String, String)>,
     cookies: Mutex<BTreeMap<String, String>>,
+    local_storage: Mutex<BTreeMap<String, String>>,
     pub notes: String,
     pub markers: Vec<String>,
 }
@@ -130,6 +137,21 @@ impl Identities {
                     resolve(v, allow_env, &format!("identity {name} cookie {k}"))?,
                 );
             }
+            let mut local_storage = BTreeMap::new();
+            for (k, v) in &s.local_storage {
+                local_storage.insert(
+                    k.clone(),
+                    resolve(v, allow_env, &format!("identity {name} local storage {k}"))?,
+                );
+            }
+            let size = |m: &BTreeMap<String, String>| -> usize {
+                m.iter().map(|(k, v)| k.len() + v.len()).sum()
+            };
+            if size(&cookies) + size(&local_storage) > MAX_SESSION_BYTES {
+                bail!(
+                    "identity {name}: its cookies and local storage exceed {MAX_SESSION_BYTES} bytes"
+                );
+            }
             if s.notes.len() > 500
                 || s.markers.len() > 10
                 || s.markers.iter().any(|m| m.len() > 200)
@@ -140,6 +162,7 @@ impl Identities {
                 name,
                 headers,
                 cookies: Mutex::new(cookies),
+                local_storage: Mutex::new(local_storage),
                 notes: s.notes.trim().to_string(),
                 markers: s
                     .markers
@@ -223,6 +246,14 @@ impl Identities {
             for (k, v) in i.cookies.lock().expect("jar poisoned").iter() {
                 out.push((v.clone(), format!("[{}: cookie {k}]", i.name)));
             }
+            for (k, v) in i.local_storage.lock().expect("storage poisoned").iter() {
+                let label = format!("[{}: storage {k}]", i.name);
+                // Often JSON around a token, which is used on its own elsewhere.
+                if let Ok(json) = serde_json::from_str(v) {
+                    tokens_in(&json, &mut |t| out.push((t.to_string(), label.clone())));
+                }
+                out.push((v.clone(), label));
+            }
         }
         out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
         out.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
@@ -250,6 +281,72 @@ impl Identity {
                 .collect::<Vec<_>>()
                 .join("; ");
             headers.push(("Cookie".into(), cookie));
+        }
+    }
+
+    /// Whether a header holds this identity's session.
+    pub fn carries(&self, header: &str) -> bool {
+        ["cookie", "authorization"]
+            .iter()
+            .any(|h| header.eq_ignore_ascii_case(h))
+            || self
+                .headers
+                .iter()
+                .any(|(h, _)| h.eq_ignore_ascii_case(header))
+    }
+
+    /// The session for the sandbox's browser.
+    pub fn browser_session(&self) -> david_browser::Session {
+        david_browser::Session {
+            headers: self.headers.clone(),
+            cookies: self.cookies.lock().expect("jar poisoned").clone(),
+            local_storage: self.local_storage.lock().expect("storage poisoned").clone(),
+        }
+    }
+
+    /// Takes over what a browser run that began with `sent` did to the session.
+    pub fn absorb_browser(
+        &self,
+        sent: &david_browser::Session,
+        changes: david_browser::SessionChanges,
+    ) {
+        let usable = |v: &String| !v.contains(['\r', '\n', ';']);
+        let mut jar = self.cookies.lock().expect("jar poisoned");
+        for name in &changes.removed {
+            // Unless another request has renewed it meanwhile.
+            if jar.get(name) == sent.cookies.get(name) {
+                jar.remove(name);
+            }
+        }
+        jar.extend(changes.cookies.into_iter().filter(|(_, v)| usable(v)));
+        let mut storage = self.local_storage.lock().expect("storage poisoned");
+        for (k, v) in changes.local_storage {
+            if storage.contains_key(&k) {
+                storage.insert(k, v);
+            }
+        }
+    }
+
+    /// Replaces the session in an exchange the sandbox recorded, by header, so
+    /// that values issued and replaced within one browser run are covered too.
+    pub fn label_recorded(&self, raw: &mut serde_json::Value) {
+        if let Some(headers) = raw["request"]["headers"].as_object_mut() {
+            for (k, v) in headers.iter_mut() {
+                if self.carries(k) {
+                    *v = format!("[{}: {k}]", self.name).into();
+                }
+            }
+        }
+        if let Some(headers) = raw["response"]["headers"].as_object_mut() {
+            for (k, v) in headers.iter_mut() {
+                if k.eq_ignore_ascii_case("set-cookie")
+                    && let Some(line) = v.as_str()
+                    && let Some((name, rest)) = line.split_once('=')
+                {
+                    let flags = rest.find(';').map_or("", |at| &rest[at..]);
+                    *v = format!("{name}=[{}: cookie {name}]{flags}", self.name).into();
+                }
+            }
         }
     }
 
@@ -281,6 +378,22 @@ impl Identity {
                 jar.insert(k.to_string(), v.to_string());
             }
         }
+    }
+}
+
+/// The strings in a JSON value that look like tokens: long and without spaces.
+fn tokens_in(v: &serde_json::Value, found: &mut impl FnMut(&str)) {
+    use serde_json::Value;
+    match v {
+        // JSON within JSON is common in stored state.
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(inner @ (Value::Array(_) | Value::Object(_))) => tokens_in(&inner, found),
+            _ if s.len() >= 20 && !s.contains(char::is_whitespace) => found(s),
+            _ => {}
+        },
+        Value::Array(a) => a.iter().for_each(|v| tokens_in(v, found)),
+        Value::Object(o) => o.values().for_each(|v| tokens_in(v, found)),
+        _ => {}
     }
 }
 
@@ -323,6 +436,7 @@ mod tests {
             cookies: cookie
                 .map(|(k, v)| [(k.to_string(), v.to_string())].into())
                 .unwrap_or_default(),
+            local_storage: Default::default(),
             notes: format!("{name}'s account"),
             markers: vec![format!("{name}@example.com")],
         }
@@ -347,6 +461,7 @@ mod tests {
             name: "e".into(),
             headers: Default::default(),
             cookies: Default::default(),
+            local_storage: Default::default(),
             notes: String::new(),
             markers: vec![],
         };
@@ -450,6 +565,68 @@ mod tests {
         assert!(s.contains("your token is [alice: Authorization]"));
         assert!(!ids.describe().contains("alice-token-1"));
         assert!(ids.describe().contains("alice@example.com"));
+    }
+
+    #[test]
+    fn browser_changes_reach_the_jar_and_stay_secret() {
+        let mut s = spec(
+            "alice",
+            "Bearer alice-token-1",
+            Some(("sid", "alice-session-1")),
+        );
+        s.cookies.insert("gone".into(), "gone-value-1".into());
+        s.local_storage.insert(
+            "auth".into(),
+            r#"{"user":"alice","state":"{\"access\":\"eyJhbGciOi.payload.signature\"}"}"#.into(),
+        );
+        let ids = Identities::from_specs(vec![s], false).unwrap();
+        let alice = ids.get("alice").unwrap();
+        assert_eq!(
+            scrub(
+                "Bearer eyJhbGciOi.payload.signature for alice",
+                &ids.secrets()
+            ),
+            "Bearer [alice: storage auth] for alice"
+        );
+        let sent = alice.browser_session();
+        alice.absorb_browser(
+            &sent,
+            david_browser::SessionChanges {
+                cookies: [("sid".to_string(), "alice-session-2".to_string())].into(),
+                removed: vec!["gone".into()],
+                local_storage: [("auth".into(), "renewed".into()), ("x".into(), "y".into())].into(),
+            },
+        );
+        let now = alice.browser_session();
+        assert_eq!(
+            now.cookies,
+            [("sid".into(), "alice-session-2".into())].into()
+        );
+        assert_eq!(
+            now.local_storage,
+            [("auth".into(), "renewed".into())].into()
+        );
+        // A second run that began earlier does not undo a newer session.
+        alice.absorb_browser(
+            &sent,
+            david_browser::SessionChanges {
+                removed: vec!["sid".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(alice.browser_session().cookies.len(), 1);
+
+        let mut raw = serde_json::json!({
+            "request": { "headers": { "cookie": "sid=mid-run-value", "Accept": "*/*" } },
+            "response": { "headers": { "Set-Cookie": "sid=mid-run-value; Path=/; HttpOnly" } }
+        });
+        alice.label_recorded(&mut raw);
+        assert!(!raw.to_string().contains("mid-run-value"), "{raw}");
+        assert_eq!(raw["request"]["headers"]["Accept"], "*/*");
+        assert_eq!(
+            raw["response"]["headers"]["Set-Cookie"],
+            "sid=[alice: cookie sid]; Path=/; HttpOnly"
+        );
     }
 
     #[test]
