@@ -14,7 +14,10 @@ use serde_json::json;
 type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
 
 fn page(url: &str, body: &str) -> (&'static str, String) {
-    let path = url.strip_prefix("http://lab.test").unwrap_or(url);
+    let path = url
+        .splitn(4, '/')
+        .nth(3)
+        .map_or(url.to_string(), |p| format!("/{p}"));
     let html = match path.split('?').next().unwrap_or_default() {
         "/" => {
             "<title>Home</title><h1>Welcome</h1><a id=tab href=/popup target=_blank>pop</a>
@@ -53,7 +56,7 @@ fn page(url: &str, body: &str) -> (&'static str, String) {
              }</script>"
         }
         "/renew" | "/renew-domain" | "/logout" => "<title>Ok</title>",
-        "http://api.test/me" => "alice",
+        "/me" => "alice",
         "/auth" => return ("401 Unauthorized", "<title>Denied</title>".into()),
         "/frame" => "<title>Frame</title><iframe src=http://other.test/popup></iframe>
              <iframe src=/popup></iframe>",
@@ -421,7 +424,8 @@ fn sent(seen: &Seen, url: &str, header: &str) -> Vec<String> {
 fn an_account_is_signed_in_from_the_first_request() {
     let steps = json!([
         { "action": "open", "url": "http://lab.test/spa" },
-        { "action": "wait", "ms": 500 },
+        { "action": "eval", "expression":
+            "new Promise(r => { const t = setInterval(() => { if (!localStorage.token || localStorage.token === 'token-2') { clearInterval(t); r() } }, 20) })" },
         { "action": "read", "selector": "#who" },
         { "action": "eval", "expression": "document.cookie" },
         { "action": "open", "url": "http://lab.test/popup" }
@@ -486,4 +490,33 @@ fn renewed_and_ended_sessions_are_reported() {
     let (r, seen, _) = go(&["/logout", "/dom"]).unwrap();
     assert_eq!(sent(&seen, page, "cookie"), ["csrf=c5rf"]);
     assert_eq!(r.session.unwrap().removed, ["sid"]);
+}
+
+/// However a tab opens, it has the account's session before its first script.
+#[test]
+fn popups_are_signed_in_too() {
+    for (host, features) in [
+        ("lab.test", ""),
+        ("other.test", ""),
+        ("lab.test", "noopener"),
+        ("other.test", "noopener"),
+    ] {
+        let open = format!("void window.open('http://{host}/spa', '_blank', '{features}')");
+        let steps = json!([
+            { "action": "open", "url": "http://lab.test/dom" },
+            { "action": "eval", "expression": open },
+            { "action": "wait", "selector": "#who" },
+            { "action": "eval", "expression":
+                "location.host + ' ' + sessionStorage.getItem('david-session') + ' ' + !!localStorage.token" }
+        ]);
+        let Some((r, seen, ok)) = run_as(steps, 30.0, Some(session(&[("token", "token-1")])))
+        else {
+            return;
+        };
+        assert!(ok, "{host} {features}: {}", r.render());
+        assert_eq!(r.steps[3].result, format!("{host} 1 true"), "{features}");
+        let page = format!("http://{host}/spa");
+        assert_eq!(sent(&seen, &page, "cookie"), ["csrf=c5rf; sid=first"]);
+        assert_eq!(sent(&seen, &page, "authorization"), ["Bearer account"]);
+    }
 }

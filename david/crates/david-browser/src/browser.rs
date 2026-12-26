@@ -125,6 +125,13 @@ struct Page {
     session: String,
     target: String,
     loading: bool,
+    /// Setup commands Chromium has not confirmed yet. A page loaded sooner can
+    /// be in a new process that lacks them, so the first tab goes nowhere until
+    /// then, and requests of a popup that shares its opener's process are held.
+    setup: HashSet<u64>,
+    /// Whether this is such a popup. Any other has no process until its page
+    /// has loaded: Chromium keeps its setup back, and applies it first.
+    shares_opener: bool,
 }
 
 struct Browser {
@@ -141,8 +148,9 @@ struct Browser {
     seeded: HashSet<(String, String)>,
     /// Cookies being set: command id to (host, cookie name).
     setting: HashMap<u64, (String, String)>,
-    /// Requests held until their host's cookies are set: (host, session, event).
-    held: Vec<(String, String, Value)>,
+    /// Requests that wait for their tab's setup or their host's cookies:
+    /// (session, event).
+    held: Vec<(String, Value)>,
     dialogs: Vec<Dialog>,
     console: Vec<String>,
     step: usize,
@@ -241,7 +249,7 @@ impl Browser {
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
         )?;
         let until = b.until(STEP_WAIT);
-        while b.pages.is_empty() {
+        while b.pages.last().is_none_or(|p| !p.setup.is_empty()) {
             if !b.pump(until)? {
                 return Err("Chromium did not open a page in time".into());
             }
@@ -298,6 +306,13 @@ impl Browser {
 
     fn event(&mut self, msg: &Value) -> Result<(), String> {
         if let Some(id) = msg["id"].as_u64() {
+            if let Some(page) = self.pages.iter_mut().find(|p| p.setup.contains(&id)) {
+                page.setup.remove(&id);
+                if let Some(e) = msg["error"]["message"].as_str() {
+                    return Err(format!("a tab could not be set up: {e}"));
+                }
+                return self.release_held();
+            }
             return self.cookie_set(id, msg);
         }
         let session = msg["sessionId"].as_str().unwrap_or_default().to_string();
@@ -386,13 +401,18 @@ impl Browser {
 
     /// Lets a request go on, with the account's session on it.
     fn request_paused(&mut self, session: &str, p: &Value) -> Result<(), String> {
+        let setting_up = |t: &Page| t.session == session && t.shares_opener && !t.setup.is_empty();
+        if self.pages.iter().any(setting_up) {
+            self.held.push((session.into(), p.clone()));
+            return Ok(());
+        }
         let request = &p["request"];
         let url = Url::parse(request["url"].as_str().unwrap_or_default()).ok();
         let host = url.as_ref().and_then(|u| u.host_str().map(str::to_string));
         if let (Some(url), Some(host)) = (&url, &host) {
             self.seed_cookies(host, url.scheme() == "https")?;
             if self.setting.values().any(|(h, _)| h == host) {
-                self.held.push((host.clone(), session.into(), p.clone()));
+                self.held.push((session.into(), p.clone()));
                 return Ok(());
             }
         }
@@ -457,8 +477,7 @@ impl Browser {
         Ok(())
     }
 
-    /// A reply nobody waits for. If it was a host's last cookie, that host's
-    /// requests go on.
+    /// A reply nobody waits for, which may be to a cookie being set.
     fn cookie_set(&mut self, id: u64, msg: &Value) -> Result<(), String> {
         let Some((host, name)) = self.setting.remove(&id) else {
             return Ok(());
@@ -471,15 +490,13 @@ impl Browser {
                 s.cookies.remove(&name);
             }
         }
-        if !self.setting.values().any(|(h, _)| *h == host) {
-            let (ready, held) = std::mem::take(&mut self.held)
-                .into_iter()
-                .partition(|(h, _, _)| *h == host);
-            self.held = held;
-            let ready: Vec<_> = ready;
-            for (_, session, p) in ready {
-                self.request_paused(&session, &p)?;
-            }
+        self.release_held()
+    }
+
+    /// Lets held requests go on; those that still have to wait are held again.
+    fn release_held(&mut self) -> Result<(), String> {
+        for (session, p) in std::mem::take(&mut self.held) {
+            self.request_paused(&session, &p)?;
         }
         Ok(())
     }
@@ -602,13 +619,16 @@ impl Browser {
                     json!({ "source": script }),
                 ));
             }
+            let mut ids = HashSet::new();
             for (method, params) in setup {
-                self.cdp.send(&session, method, params)?;
+                ids.insert(self.cdp.send(&session, method, params)?);
             }
             self.pages.push(Page {
                 session: session.clone(),
                 target: info["targetId"].as_str().unwrap_or_default().into(),
                 loading: false,
+                setup: ids,
+                shares_opener: info["canAccessOpener"] == true,
             });
         }
         self.cdp
