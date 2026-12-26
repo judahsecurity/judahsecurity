@@ -1,9 +1,11 @@
-"""Ghidra runner sidecar: POST /analyze (raw binary body) -> ProwlExport JSON.
+"""Ghidra runner sidecar: POST /analyze (raw binary body) -> ProwlExport JSON,
+POST /decompile ({"sha256", "addresses"}) -> functions of a file analysed before.
 
 Optional service (docker-compose.ghidra.yml). It runs on an internal-only
 network with no egress; the backend reaches it with AGENT_GHIDRA_URL and a
 shared bearer token (GHIDRA_RUNNER_TOKEN / AGENT_GHIDRA_TOKEN). One analysis
-runs at a time; uploads above GHIDRA_RUNNER_MAX_BYTES are refused.
+runs at a time, and its project is kept for a day for /decompile; uploads above
+GHIDRA_RUNNER_MAX_BYTES are refused.
 
 Reuses backend/app/services/agent/ghidra_headless.run_local unchanged.
 Modelled on ARTEX's ghidra-headless-rest sidecar overlay (independent code).
@@ -52,6 +54,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
+        if self.path == "/decompile":
+            return self._decompile()
         if self.path != "/analyze":
             return self._send(404, {"error": "not found"})
         if not self._authorized():
@@ -80,6 +84,28 @@ class Handler(BaseHTTPRequestHandler):
                         remaining -= len(chunk)
                 result = ghidra_headless.run_local(path, headless=HEADLESS, timeout=timeout,
                                                    max_cpu=MAX_CPU)
+        finally:
+            _LOCK.release()
+        self._send(200, result)
+
+    def _decompile(self) -> None:
+        if not self._authorized():
+            return self._send(401, {"error": "unauthorized"})
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= 4096:
+            return self._send(413, {"error": "missing or oversized body"})
+        try:
+            asked = json.loads(self.rfile.read(length))
+            sha256, addresses = str(asked["sha256"]), list(asked["addresses"])
+        except (ValueError, KeyError, TypeError):
+            return self._send(422, {"error": "sha256 and addresses are needed"})
+        if not _LOCK.acquire(timeout=60):
+            return self._send(429, {"error": "an analysis is already running"})
+        try:
+            result = ghidra_headless.decompile_local(sha256, addresses, headless=HEADLESS,
+                                                     max_cpu=MAX_CPU)
+        except ValueError as exc:
+            result = {"ok": False, "error": str(exc)}
         finally:
             _LOCK.release()
         self._send(200, result)

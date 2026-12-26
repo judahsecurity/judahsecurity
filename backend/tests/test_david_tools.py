@@ -138,19 +138,21 @@ def test_bbot_presets(client, bbot_calls):
     assert result["events"] == PARSED["in_scope"]
     assert result["intel"]["sample_hosts"] == ["cdn.other.net"] and result["evidence_id"]
 
-    web = {**base, "preset": "web-basic", "rate_limit": 5, "timeout": 99999}
+    web = {**base, "preset": "web-basic", "mode": "active", "rate_limit": 5,
+           "timeout": 99999}
     assert call(client, "bbot_recon", web).json()["ok"]
     assert call(client, "bbot_recon", {**web, "allow_writes": True}).json()["ok"]
     passive, held, free = (kwargs for _targets, kwargs in bbot_calls)
     assert passive["preset"] == "subdomain-enum" and passive["blacklist"] == ["x.example.com"]
     assert (passive["rate_limit"], passive["exclude_modules"], passive["timeout"]) == (0, (), 900)
-    assert held["exclude_modules"] == david_tools.WRITING_MODULES
+    assert held["exclude_modules"] == bbot_recon.WRITING_MODULES
     assert held["rate_limit"] == 5 and held["timeout"] == 3600
     assert free["exclude_modules"] == ()
 
 
 def test_active_bbot_needs_a_rate_and_every_exclusion(client, bbot_calls):
-    web = {"targets": ["example.com"], "scope": ["example.com"], "preset": "web-basic"}
+    web = {"targets": ["example.com"], "scope": ["example.com"], "preset": "web-basic",
+           "mode": "active"}
     assert "rate limit" in call(client, "bbot_recon", web).json()["error"]
     many = {**web, "rate_limit": 5, "exclude": [f"h{n}.example.com" for n in range(51)]}
     assert "excluded hosts" in call(client, "bbot_recon", many).json()["error"]

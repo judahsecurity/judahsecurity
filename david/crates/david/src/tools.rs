@@ -345,14 +345,84 @@ pub struct AnalyzeBinaryInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct InspectBinaryInput {
+    /// The file's upload_id, from list_uploads. analyze_binary has to have read it.
+    pub upload_id: String,
+    /// For a library inside an uploaded APK: the same path analyze_binary was given.
+    #[serde(default)]
+    pub member: Option<String>,
+    /// attack_surface (functions by how much they deserve reading), functions, strings, imports,
+    /// exports, or decompile.
+    pub list: String,
+    /// decompile only: 1 to 5 addresses such as 0x401000. An address of data gives the functions
+    /// that use it.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Only entries with this text in the name or value, or at this address.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// attack_surface only: critical, high, medium or low.
+    #[serde(default)]
+    pub band: Option<String>,
+    /// attack_surface only: command, memory, input, network, tls_checks, crypto, loading, files,
+    /// format, parser, jni_entry, security_check or indirect_calls.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// attack_surface only: least score.
+    #[serde(default)]
+    pub min_score: Option<u32>,
+    /// strings only: shortest string.
+    #[serde(default)]
+    pub min_length: Option<u32>,
+    /// First entry to show; the answer says where to go on.
+    #[serde(default)]
+    pub from: Option<u32>,
+    /// Entries to show, up to 200. Default 50.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordAppCheckInput {
+    /// Checks this settles, such as ["c3", "c4"]: those the same evidence answers.
+    pub check_ids: Vec<String>,
+    /// clean (looked at, nothing wrong), finding (a finding was recorded), not_applicable (the app
+    /// has nothing of the kind) or follow_up (not settled; the check stays open).
+    pub result: String,
+    /// Ids that show it: requests (r12), facts or findings (n7). Needed for clean and finding.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// What was looked at and what it showed, or what is missing.
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct BbotReconInput {
-    /// 1 to 10 hosts. For subdomain-enum: in-scope hosts, or the domain under a wildcard in the
-    /// scope (example.com for *.example.com). For web-basic: in-scope hosts only.
+    /// In-scope hosts: up to 50 for a passive scan, 10 for one that contacts them. Passive scans
+    /// also take the domain under a wildcard in the scope (example.com for *.example.com), and
+    /// ip-info takes in-scope IP addresses.
     pub targets: Vec<String>,
-    /// subdomain-enum (default; public sources, the target is not contacted) or web-basic (light
-    /// checks sent to the targets).
+    /// Passive, public sources only: subdomain-enum (default), archived-urls, ip-info, emails.
+    /// Active, contacts the targets: web-basic, takeover, host-details. Loud, guesses names: parameters.
     #[serde(default)]
     pub preset: Option<String>,
+    /// Instead of a preset, single bbot modules by name. Passive ones run on their own.
+    #[serde(default)]
+    pub modules: Vec<String>,
+    /// Needed with modules: passive, active or loud, whichever is the most intrusive of them.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Active scans only: also contact subdomains of the targets that a wildcard in the scope
+    /// covers. Sends GET and HEAD only.
+    #[serde(default)]
+    pub include_subdomains: Option<bool>,
+    /// Active scans only: follow links this many levels deep, 1 to 4. Default 0. Logout links are
+    /// never followed.
+    #[serde(default)]
+    pub spider_depth: Option<u32>,
+    /// Hosts or URLs to leave alone; a URL covers everything under it.
+    #[serde(default)]
+    pub avoid: Vec<String>,
     /// Seconds the scan may take, 60 to 3600. Default 900.
     #[serde(default)]
     pub timeout_sec: Option<u64>,
@@ -501,11 +571,24 @@ pub fn worker_tools(sandbox: bool, identities: bool, logins: bool, backend: bool
             ),
         );
         tools.push(
+            BetaTool::for_type::<InspectBinaryInput>(crate::backend::INSPECT).description(
+                "Look inside a program analyze_binary has read: search its functions, strings, \
+                 imports and exports, rank functions by risk, or decompile functions to C-like \
+                 code with their callers, callees and disassembly.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<RecordAppCheckInput>(crate::backend::APP_CHECK).description(
+                "Settle checks of an uploaded app (c1, c2, ...). They are listed by analyze_apk \
+                 with section checks. A check that needs a device can only be left as follow_up \
+                 or, if the app has nothing of the kind, not_applicable.",
+            ),
+        );
+        tools.push(
             BetaTool::for_type::<BbotReconInput>(crate::backend::BBOT).description(
-                "Broad discovery with bbot. subdomain-enum reads public sources (certificate \
-                 logs, passive DNS); web-basic sends light checks to in-scope hosts at this run's \
-                 rate and under its write policy. In-scope results go into the graph. May take \
-                 minutes.",
+                "Broad discovery with bbot: passive scans of public sources, active checks of \
+                 in-scope hosts at this run's rate and under its write policy, and loud ones \
+                 where this run allows them. In-scope results go into the graph. May take minutes.",
             ),
         );
         tools.push(

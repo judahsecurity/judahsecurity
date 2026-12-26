@@ -40,6 +40,9 @@ def test_frameworks_are_detected():
                               "assets/index.android.bundle": b"var api='/v1/orders';"}))
     assert [f["name"] for f in plain["frameworks"]] == ["react_native"]
     assert "frameworks" in compact_summary(plain)
+    web = analyze_apk(_apk({"AndroidManifest.xml": MANIFEST, "assets/capacitor.config.json": b"{}",
+                            "assets/public/index.html": b"<html>"}))
+    assert [f["name"] for f in web["frameworks"]] == ["capacitor"]
 
 
 def test_split_bundle_analyses_the_base_apk():

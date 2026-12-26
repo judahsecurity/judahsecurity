@@ -92,6 +92,13 @@ pub struct Net {
     governor: Governor,
 }
 
+/// How David, and the scanners it starts, name themselves to a server.
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (compatible; JudahDavid/",
+    env!("CARGO_PKG_VERSION"),
+    "; authorized security test)"
+);
+
 impl Net {
     pub fn new(scope: Arc<Scope>, allow_internal: bool, limits: Limits) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
@@ -99,11 +106,7 @@ impl Net {
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .dns_resolver(Arc::new(GuardedResolver { allow_internal }))
-            .user_agent(concat!(
-                "Mozilla/5.0 (compatible; JudahDavid/",
-                env!("CARGO_PKG_VERSION"),
-                "; authorized security test)"
-            ))
+            .user_agent(USER_AGENT)
             .build()?;
         Ok(Self {
             client,

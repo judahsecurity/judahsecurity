@@ -401,6 +401,9 @@ pub struct RunConfig {
     pub out_dir: PathBuf,
     /// Refuse to conclude while in-scope hosts or seen endpoints are untested.
     pub coverage_gate: bool,
+    /// Scans that guess names and parameters or send attack payloads may run
+    /// (the aggressive noise profile). The write policy applies on top.
+    pub loud_scans: bool,
 }
 
 pub struct Run {

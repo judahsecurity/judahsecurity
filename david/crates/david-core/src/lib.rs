@@ -5,6 +5,7 @@
 //! (the exploration graph and the traffic ledger), and the checks that decide
 //! whether a finding is backed by evidence.
 
+pub mod app_checks;
 pub mod audit;
 pub mod boundary;
 pub mod budget;
@@ -18,6 +19,7 @@ pub mod proof;
 pub mod scope;
 pub mod signals;
 
+pub use app_checks::{AppCheck, AppChecks, CheckResult};
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
 pub use dedup::{DeadEnd, DeadEnds, MutationLeases, Target};

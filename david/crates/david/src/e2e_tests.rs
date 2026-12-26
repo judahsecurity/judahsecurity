@@ -217,6 +217,7 @@ struct Setup {
     max_workers: usize,
     out_dir: PathBuf,
     coverage_gate: bool,
+    loud_scans: bool,
 }
 
 impl Setup {
@@ -233,6 +234,7 @@ impl Setup {
             max_workers: 1,
             out_dir: std::env::temp_dir(),
             coverage_gate: false,
+            loud_scans: false,
         }
     }
 }
@@ -289,6 +291,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         cfg: RunConfig {
             // Scripted runs conclude early on purpose; the gate has its own tests.
             coverage_gate: s.coverage_gate,
+            loud_scans: s.loud_scans,
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -398,6 +401,7 @@ async fn planner_worker_evidence_and_report() {
         max_workers: 1,
         out_dir: out_dir.clone(),
         coverage_gate: false,
+        loud_scans: false,
     });
 
     crate::engine::execute(run.clone()).await.unwrap();
@@ -534,6 +538,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         max_workers: 1,
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
+        loud_scans: false,
     });
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -604,6 +609,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         max_workers: 2,
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
+        loud_scans: false,
     });
     tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
         .await
@@ -669,6 +675,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         max_workers: 1,
         out_dir: std::env::temp_dir(),
         coverage_gate: false,
+        loud_scans: false,
     });
     // Release the worker once the planner has concluded.
     {
@@ -5356,7 +5363,7 @@ async fn uploads_reach_the_planner_and_the_android_specialist() {
         .iter()
         .filter(|n| n.kind == david_core::NodeKind::Fact)
         .collect();
-    assert_eq!(facts.len(), 5, "{facts:?}");
+    assert_eq!(facts.len(), 6, "{facts:?}");
     let detail = |part: &str| {
         &facts
             .iter()
@@ -5368,6 +5375,7 @@ async fn uploads_reach_the_planner_and_the_android_specialist() {
     assert!(detail("without a host").contains("/api/v0/legacy"));
     assert!(detail("credential").contains("AKIA…zz") && detail("credential").contains("ev-1"));
     assert!(detail("need a device").starts_with("NOT TESTED"));
+    assert!(detail("outside the scope").contains("never to be contacted"));
     assert!(
         !facts
             .iter()
@@ -5461,7 +5469,11 @@ async fn bbot_stays_in_scope_and_fills_the_graph() {
         .iter()
         .filter(|n| n.kind == david_core::NodeKind::Fact)
         .collect();
-    assert_eq!(facts.len(), 5, "hosts, addresses, technology, ports, leads");
+    assert_eq!(
+        facts.len(),
+        6,
+        "hosts, addresses, technology, ports, outside, leads"
+    );
     let leads = facts
         .iter()
         .find(|f| f.title.contains("reproduce"))
@@ -5559,4 +5571,294 @@ async fn a_missing_engine_is_asked_for_once() {
         "the longest an analysis may take"
     );
     assert!(run.tool_down(BINARY).is_some());
+}
+
+fn check_input(v: Value) -> crate::tools::RecordAppCheckInput {
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn app_checks_need_evidence_and_hold_up_the_conclusion() {
+    use crate::backend::{analyze_apk, record_app_check};
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut answer = app_answer(id);
+    answer["result"]["exported_components"] = json!([
+        { "type": "activity", "name": "com.shop.Pay" },
+        { "type": "provider", "name": "com.shop.Files" },
+    ]);
+    answer["result"]["deeplinks"] = json!([
+        { "component": "com.shop.Pay" }, { "component": "com.shop.Pay" },
+    ]);
+    answer["result"]["code_pointers"] =
+        json!([{ "area": "weak_crypto", "api": "MessageDigest.getInstance", "app_callers": 3 }]);
+    let (url, _seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let run = make_run(with_backend(&mock, &url));
+    let apk = |section: Option<&str>| {
+        serde_json::from_value(json!({ "upload_id": id, "section": section })).unwrap()
+    };
+    let out = analyze_apk(&run, 0, apk(None)).await.unwrap();
+    assert!(out.contains("Checks to settle: "), "{out}");
+    let listed = analyze_apk(&run, 0, apk(Some("checks"))).await.unwrap();
+    assert!(
+        listed.contains("own code calls MessageDigest.getInstance x3"),
+        "{listed}"
+    );
+    assert!(listed.contains("deep_link on com.shop.Pay [needs a device] (2 link(s))"));
+
+    let (own, server, device, open) = {
+        let g = run.graph.lock().unwrap();
+        let of = |area: &str| {
+            let c = g.app_checks.all().iter().find(|c| c.area == area);
+            c.unwrap_or_else(|| panic!("no {area} check")).id.clone()
+        };
+        assert!(
+            !g.app_checks
+                .all()
+                .iter()
+                .any(|c| c.surface.contains("example.net")),
+            "a host outside the scope is nothing to test"
+        );
+        (
+            of("weak_crypto"),
+            of("object_access"),
+            of("exported_component"),
+            g.app_checks.open().count(),
+        )
+    };
+    let fact = {
+        let g = run.graph.lock().unwrap();
+        let n = g
+            .nodes
+            .iter()
+            .find(|n| n.kind == david_core::NodeKind::Fact);
+        format!("n{}", n.unwrap().id)
+    };
+    let say = |check: &str, result: &str, evidence: &[&str]| {
+        record_app_check(
+            &run,
+            check_input(json!({
+                "check_ids": [check], "result": result, "evidence": evidence, "note": "read it",
+            })),
+        )
+    };
+    assert!(say(&own, "clean", &[]).unwrap_err().contains("cite"));
+    assert!(say(&own, "clean", &["r99"]).unwrap_err().contains("r99"));
+    assert!(
+        say(&own, "finding", &[&fact])
+            .unwrap_err()
+            .contains("finding first")
+    );
+    assert!(
+        say(&server, "clean", &[&fact])
+            .unwrap_err()
+            .contains("cite requests")
+    );
+    assert!(
+        say(&device, "clean", &[&fact])
+            .unwrap_err()
+            .contains("needs a device")
+    );
+    assert!(
+        say("c999", "clean", &[&fact])
+            .unwrap_err()
+            .contains("no check")
+    );
+    let both = record_app_check(
+        &run,
+        check_input(json!({ "check_ids": [own, device], "result": "clean",
+                            "evidence": [fact], "note": "x" })),
+    );
+    assert!(both.is_err());
+    assert_eq!(
+        run.graph.lock().unwrap().app_checks.open().count(),
+        open,
+        "a refusal changes nothing"
+    );
+    say(&own, "clean", &[&fact]).unwrap();
+    say(&device, "follow_up", &[]).unwrap();
+    assert_eq!(
+        run.graph.lock().unwrap().app_checks.open().count(),
+        open - 1
+    );
+
+    // Reading the file again neither adds a check nor reopens one.
+    let total = run.graph.lock().unwrap().app_checks.all().len();
+    analyze_apk(&run, 0, apk(None)).await.unwrap();
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.app_checks.all().len(), total);
+    assert_eq!(g.app_checks.open().count(), open - 1);
+}
+
+#[tokio::test]
+async fn open_app_checks_refuse_the_conclusion_and_reach_the_report() {
+    let mock = MockHttpClient::new();
+    let conclude = |id: &str, why: Option<&str>| {
+        reply(tool_use(
+            id,
+            "prove_goal",
+            json!({ "summary": "done", "override_reason": why }),
+        ))
+    };
+    script_routes(
+        &mock,
+        vec![(
+            "You are the planner",
+            vec![
+                conclude("p1", None),
+                conclude("p2", Some("the operator asked for a quick look")),
+            ],
+        )],
+    );
+    let dir = std::env::temp_dir().join(format!("david-checks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut setup = Setup::new(mock.client());
+    setup.coverage_gate = true;
+    setup.out_dir = dir.clone();
+    let run = make_run(setup);
+    run.graph.lock().unwrap().app_checks.add(vec![
+        david_core::AppCheck::new("com.shop", "ab", "com.shop", "weak_crypto"),
+        david_core::AppCheck {
+            needs_device: true,
+            ..david_core::AppCheck::new("com.shop", "ab", "com.shop.Pay", "deep_link")
+        },
+    ]);
+    crate::engine::execute(run.clone()).await.unwrap();
+    crate::engine::write_artifacts(&run).await.unwrap();
+    let seen = requests_of(&mock, "You are the planner");
+    let last = seen.last().unwrap()["messages"].to_string();
+    assert!(last.contains("APP CHECKS (1 of 2 open; 1 more need a device"));
+    assert!(
+        last.contains("1 check(s) of the uploaded app still open"),
+        "{last}"
+    );
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(
+        report.contains("| c1 | weak_crypto | com.shop | OPEN |"),
+        "{report}"
+    );
+    assert!(report.contains("NOT TESTED, needs a device"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_program_is_searched_and_decompiled() {
+    use crate::backend::inspect_binary;
+    let ask = |v: Value| serde_json::from_value::<crate::tools::InspectBinaryInput>(v).unwrap();
+    let rows = json!({ "ok": true, "result": { "list": "strings", "total": 120, "next": 50,
+        "items": [{ "address": "0x40", "value": "/bin/sh -c %s" }] }});
+    let (url, seen) = serve_full_with(200, rows.to_string()).await;
+    let mock = MockHttpClient::new();
+    let run = make_run(with_backend(&mock, &url));
+    let out = inspect_binary(
+        &run,
+        ask(json!({ "upload_id": "f", "list": "strings", "search": "sh", "min_length": 6 })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.contains("120 match(es)") && out.contains("from 50"),
+        "{out}"
+    );
+    assert!(out.contains("/bin/sh -c %s"));
+    assert_eq!(
+        sent_args(&seen, "inspect_binary"),
+        [
+            json!({ "upload_id": "f", "member": "", "list": "strings", "search": "sh", "timeout": 900,
+                 "min_length": 6 })
+        ]
+    );
+
+    let code = json!({ "ok": true, "result": { "evidence_id": "ev-3", "functions": [
+        { "asked": "0x401000", "signature": "int run_cmd(char *)", "c": "system(p);",
+          "callers": ["main"], "callees": ["system"], "disassembly": ["CALL system"] },
+        { "asked": "0x9", "error": "no function there" },
+    ]}});
+    let (url, _seen) = serve_full_with(200, code.to_string()).await;
+    let run = make_run(with_backend(&mock, &url));
+    let out = inspect_binary(
+        &run,
+        ask(json!({ "upload_id": "f", "list": "decompile", "addresses": ["0x401000", "0x9"] })),
+    )
+    .await
+    .unwrap();
+    for part in [
+        "ev-3",
+        "int run_cmd",
+        "system(p);",
+        "callers: main",
+        "CALL system",
+        "no function there",
+    ] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+}
+
+#[tokio::test]
+async fn bbot_modes_are_held_to_what_the_run_allows() {
+    use crate::backend::bbot_recon;
+    let ask = |v: Value| serde_json::from_value::<crate::tools::BbotReconInput>(v).unwrap();
+    let answer = json!({ "ok": true, "result": {
+        "failed_modules": ["nuclei"], "intel": { "sample_hosts": ["cdn.other.net"] },
+        "events": [
+            { "type": "WEB_PARAMETER", "host": "127.0.0.1", "url": "http://127.0.0.1/",
+              "parameter_name": "debug", "parameter_type": "GETPARAM", "module": "paramminer_getparams" },
+            { "type": "URL_UNVERIFIED", "host": "127.0.0.1", "url": "http://127.0.0.1/old" },
+        ],
+    }});
+    let (url, seen) = serve_full_with(200, answer.to_string()).await;
+    let mock = MockHttpClient::new();
+    let loud = json!({ "targets": ["127.0.0.1"], "preset": "parameters" });
+    let run_as = |loud_scans: bool, writes: WritePolicy| {
+        let mut setup = with_backend(&mock, &url);
+        setup.loud_scans = loud_scans;
+        setup.writes = writes;
+        make_run(setup)
+    };
+    let quiet = run_as(false, WritePolicy::Allow);
+    let e = bbot_recon(&quiet, 0, ask(loud.clone())).await.unwrap_err();
+    assert!(e.contains("aggressive"), "{e}");
+    let held = run_as(true, WritePolicy::Deny);
+    let e = bbot_recon(&held, 0, ask(loud.clone())).await.unwrap_err();
+    assert!(e.contains("write policy"), "{e}");
+    for bad in [
+        json!({ "targets": ["127.0.0.1"], "modules": ["wayback"] }),
+        json!({ "targets": ["127.0.0.1"], "modules": ["wayback"], "mode": "passive", "preset": "emails" }),
+        json!({ "targets": ["127.0.0.1"], "preset": "web-basic", "include_subdomains": true }),
+    ] {
+        assert!(
+            bbot_recon(&held, 0, ask(bad.clone())).await.is_err(),
+            "{bad}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing was started");
+
+    let run = run_as(true, WritePolicy::Allow);
+    let out = bbot_recon(&run, 0, ask(loud)).await.unwrap();
+    assert!(
+        out.contains("could not run here") && out.contains("nuclei"),
+        "{out}"
+    );
+    let args = &sent_args(&seen, "bbot_recon")[0];
+    assert_eq!(
+        (&args["mode"], &args["allow_writes"]),
+        (&json!("loud"), &json!(true))
+    );
+    assert_eq!(args["user_agent"], crate::net::USER_AGENT);
+    {
+        let g = run.graph.lock().unwrap();
+        let fact = |part: &str| g.nodes.iter().any(|n| n.detail.contains(part));
+        assert!(fact("GETPARAM debug at http://127.0.0.1/") && fact("http://127.0.0.1/old"));
+    }
+
+    let mods = json!({ "targets": ["127.0.0.1"], "modules": ["robots", "http"], "mode": "active",
+                       "spider_depth": 9, "avoid": ["http://127.0.0.1/admin"] });
+    bbot_recon(&held, 0, ask(mods)).await.unwrap();
+    let args = &sent_args(&seen, "bbot_recon")[1];
+    assert_eq!(args["modules"], json!(["robots", "http"]));
+    assert_eq!(
+        (&args["spider_depth"], &args["allow_writes"]),
+        (&json!(4), &json!(false))
+    );
+    assert!(args["preset"].is_null() && args["avoid"][0] == "http://127.0.0.1/admin");
 }

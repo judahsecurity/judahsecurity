@@ -54,6 +54,8 @@ pub const WORKER_TOOLS: &[&str] = &[
     crate::backend::BBOT,
     crate::backend::SUBDOMAINS,
     crate::backend::APP_RISK,
+    crate::backend::INSPECT,
+    crate::backend::APP_CHECK,
 ];
 
 /// Tools every specialist keeps: reading the run's state, recording and

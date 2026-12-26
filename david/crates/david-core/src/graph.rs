@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::app_checks::AppChecks;
 use crate::dedup::{DeadEnds, Target};
 
 pub type NodeId = usize;
@@ -93,6 +94,9 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// What has to be looked at in uploaded apps.
+    #[serde(default)]
+    pub app_checks: AppChecks,
 }
 
 impl ExplorationGraph {
@@ -104,6 +108,7 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            app_checks: AppChecks::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g

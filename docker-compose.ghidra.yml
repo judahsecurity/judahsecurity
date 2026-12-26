@@ -42,6 +42,9 @@ services:
       - GHIDRA_RUNNER_MAX_CPU=2
       - AGENT_GHIDRA_JAVA_OPTIONS=-Xmx3g
     read_only: true
+    # Analysed projects, kept for a day so functions can be decompiled later.
+    volumes:
+      - ghidra-projects:/srv/projects
     tmpfs:
       - /tmp:rw,nosuid,size=2g
       - /home/ghidra:rw,nosuid,size=256m,uid=10001,gid=10001,mode=0700
@@ -53,6 +56,9 @@ services:
     mem_limit: 4g
     cpus: 2.0
     restart: unless-stopped
+
+volumes:
+  ghidra-projects:
 
 networks:
   ghidra-internal:

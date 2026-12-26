@@ -256,6 +256,9 @@ agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code
   overlay automatically and builds `ghidra-runner`. Or set
   `AGENT_GHIDRA_HEADLESS` to a local `analyzeHeadless` (JDK 21). Unconfigured, the
   tool returns `installed: false` with these steps. Skill pack: `ghidra`.
+  Analysed projects are kept for a day so David can search and decompile them
+  (`AGENT_GHIDRA_CACHE_DIR`, `AGENT_GHIDRA_CACHE_HOURS`; the runner keeps them on its
+  `ghidra-projects` volume). Update the runner together with the backend.
 * **bbot.** `run_bbot(targets, preset)` runs bbot only with `subdomain-enum`
   (`-rf passive`, third-party sources only) or `web-basic` (`--strict-scope`), only on
   targets inside the run scope (the apex of a `*.domain` entry only for passive), with

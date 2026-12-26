@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import tempfile
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, AsyncIterator, Dict, List, Tuple
 
 from app.services import david_bridge
 from app.services.agent import session_artifacts
@@ -31,9 +33,6 @@ ENGINE_TIMEOUT_S = 900
 MAX_EVENTS = 2000
 MAX_HOSTS = 2000
 MAX_NEW_ASSETS = 25
-# bbot modules of the web preset that send more than GET and HEAD (POST, DEBUG,
-# TRACE...). Left out unless the run may send such requests.
-WRITING_MODULES = ("iis_shortnames", "graphql_introspection", "oauth")
 # How many excluded hosts bbot can be told about.
 MAX_BLACKLIST = 50
 MAX_SCOPE_ENTRIES = 200
@@ -81,7 +80,11 @@ async def _keep(run: david_bridge.DavidRun, kind: str, payload: Any, target: str
 async def _list_uploads(run: david_bridge.DavidRun, _args: Dict[str, Any]) -> Dict[str, Any]:
     rows = await asyncio.to_thread(
         session_artifacts.list_artifacts, run.organization_id, run.session_id)
-    return {"uploads": [
+    from app.services.agent import bbot_recon, ghidra_headless
+
+    return {"engines": {"ghidra": await ghidra_headless.health(),
+                        "bbot": {"ready": bbot_recon.bbot_binary() is not None}},
+            "uploads": [
         {"upload_id": r.get("artifact_id"), "kind": r.get("kind"),
          "filename": r.get("filename"), "size": r.get("size"), "sha256": r.get("sha256")}
         for r in rows]}
@@ -98,8 +101,11 @@ async def _analyze_apk(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict
                               (surface.get("app") or {}).get("package") or "")
     # David shows long lists in parts, so it gets them whole.
     whole = {k: surface.get(k) or [] for k in
-             ("permissions", "deeplinks", "hosts", "urls", "endpoints", "secrets", "native_libs",
+             ("permissions", "custom_permissions", "meta_data", "backup_rules", "deeplinks", "hosts", "urls", "endpoints", "secrets", "native_libs",
               "assets", "file_provider_paths", "risks")}
+    if surface.get("code_pointers"):
+        whole["code_pointers"] = surface["code_pointers"]["pointers"]
+        whole["code_scan"] = {k: v for k, v in surface["code_pointers"].items() if k != "pointers"}
     exported = [c for c in surface.get("components") or [] if c.get("exported_effective")]
     return {"result": {"file": _file(meta), "evidence_id": evidence_id,
                        **compact_summary(surface), **whole, "exported_components": exported}}
@@ -131,7 +137,7 @@ def _file(meta: Dict[str, Any]) -> Dict[str, Any]:
 def _extract(archive_path: Path, member: str, work: Path, limit: int) -> Path:
     """Copies one member of an uploaded archive out, whatever its name says
     about where it belongs and whatever size the archive claims."""
-    out = work / "member.bin"
+    out = work / re.sub(r"[^A-Za-z0-9._-]", "_", Path(member).name or "member")[:80]
     try:
         with zipfile.ZipFile(archive_path) as archive, archive.open(member) as src:
             data = src.read(limit + 1)
@@ -143,7 +149,10 @@ def _extract(archive_path: Path, member: str, work: Path, limit: int) -> Path:
     return out
 
 
-async def _analyze_binary(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict[str, Any]:
+@asynccontextmanager
+async def _program(run: david_bridge.DavidRun, args: Dict[str, Any]
+                   ) -> AsyncIterator[Tuple[Path, Dict[str, Any]]]:
+    """The compiled program the arguments name, a library inside an APK included."""
     from app.services.agent import ghidra_headless
 
     if not ghidra_headless.status()["installed"]:
@@ -157,36 +166,110 @@ async def _analyze_binary(run: david_bridge.DavidRun, args: Dict[str, Any]) -> D
     if meta.get("kind") == "apk" and not member:
         raise ToolError("give member: the path of a library inside the APK (see native_libs)")
     with tempfile.TemporaryDirectory(prefix="david-bin-") as work:
-        if member:
+        # A library in a split bundle is named <apk>!/<path>.
+        for part in member.split("!/") if member else ():
             path = await asyncio.to_thread(
-                _extract, path, member, Path(work), ghidra_headless.MAX_BINARY_BYTES)
+                _extract, path, part, Path(work), ghidra_headless.MAX_BINARY_BYTES)
+        yield path, {**_file(meta), "member": member}
+
+
+async def _analyze_binary(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.agent import ghidra_headless
+
+    async with _program(run, args) as (path, file):
         result = await ghidra_headless.analyze(path, timeout=_timeout(args))
     if not result.get("ok"):
         raise ToolError(str(result.get("error") or "the analysis failed")[:300],
                         installed=result.get("installed") is not False)
     summary = ghidra_headless.summarize(result.get("export") or {})
-    file = {**_file(meta), "member": member}
     evidence_id = await _keep(run, "ghidra_analysis", {"file": file, "summary": summary})
     return {"result": {"file": file, "evidence_id": evidence_id, "mode": result.get("mode"),
                        "elapsed_sec": result.get("elapsed_sec"), **summary}}
 
 
+async def _inspect_binary(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict[str, Any]:
+    """Searches the full lists of an analysed program, or decompiles functions of it."""
+    from app.services.agent import ghidra_headless
+
+    what = _text(args, "list")
+    async with _program(run, args) as (path, file):
+        if what == "decompile":
+            result = await ghidra_headless.decompile(path, _texts(args, "addresses"))
+            if not result.get("ok"):
+                raise ToolError(str(result.get("error") or "nothing was decompiled")[:300])
+            functions = result["functions"]
+            evidence_id = await _keep(run, "ghidra_decompile", {"file": file, "functions": functions})
+            return {"result": {"file": file, "evidence_id": evidence_id, "functions": functions}}
+        sha256 = await asyncio.to_thread(ghidra_headless._digest, path)
+    export = await asyncio.to_thread(ghidra_headless.cached_export, sha256)
+    if export is None:
+        raise ToolError("run analyze_binary on this file first (its results are kept for a day)")
+    numbers = {k: args.get(k) or 0 for k in ("min_score", "min_length", "offset", "limit")}
+    if not all(isinstance(v, int) for v in numbers.values()):
+        raise ToolError(f"{', '.join(numbers)} must be whole numbers")
+    page = await asyncio.to_thread(
+        lambda: ghidra_headless.query_export(
+            export, what, search=_text(args, "search"), band=_text(args, "band"),
+            category=_text(args, "category"), **{**numbers, "limit": numbers["limit"] or 50}))
+    return {"result": {"file": file, **page}}
+
+
+def _stored_keys(organization_id: int) -> Dict[str, str]:
+    """The organization's own API keys that a passive bbot module can use."""
+    from app.db.database import SessionLocal
+    from app.models.api_config import APIConfig
+    from app.services.agent.bbot_recon import KEY_OPTIONS
+
+    keys: Dict[str, str] = {}
+    with SessionLocal() as db:
+        rows = db.query(APIConfig).filter(
+            APIConfig.organization_id == organization_id, APIConfig.is_active.is_(True),
+            APIConfig.is_valid.is_(True), APIConfig.service_name.in_(list(KEY_OPTIONS))).all()
+        for row in rows:
+            key = row.get_api_key()
+            if key and row.service_name == "censys" and row.api_user and ":" not in key:
+                key = f"{row.api_user}:{key}"
+            if key:
+                keys.setdefault(row.service_name, key)
+    return keys
+
+
 async def _bbot_recon(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict[str, Any]:
+    """One bbot scan. David has settled with the run's policy that a scan of
+    this mode may run; the mode is worked out here again and has to match."""
     from app.services.agent import bbot_recon
 
+    modules = _texts(args, "modules")
     preset = _text(args, "preset") or "subdomain-enum"
     exclude = _texts(args, "exclude")
-    active = preset != "subdomain-enum"
+    mode = bbot_recon.scan_mode(preset, modules)
+    if mode != (_text(args, "mode") or bbot_recon.PASSIVE):
+        raise ToolError(f"that is a {mode} scan, which this request was not cleared for")
+    active, writes = mode != bbot_recon.PASSIVE, args.get("allow_writes") is True
     if active and len(exclude) > MAX_BLACKLIST:
         raise ToolError(f"bbot can be told about {MAX_BLACKLIST} excluded hosts, and this scope has "
                         "more; use the other tools for active checks")
     rate = args.get("rate_limit")
     if active and not (isinstance(rate, int) and rate > 0):
         raise ToolError("active checks need a rate limit")
+    if mode == bbot_recon.LOUD and not writes:
+        raise ToolError("loud checks need the run's write policy to allow them")
+    keys: Dict[str, str] = {}
+    if not active:
+        try:
+            keys = await asyncio.to_thread(_stored_keys, run.organization_id)
+        except Exception:
+            logger.warning("no stored API keys for bbot in run %s", run.session_id, exc_info=True)
+    depth = args.get("spider_depth") or 0
     result = await bbot_recon.run_bbot(
         _texts(args, "targets"), preset=preset, scope_hosts=_texts(args, "scope"),
         blacklist=exclude, timeout=_timeout(args), rate_limit=rate if active else 0,
-        exclude_modules=() if args.get("allow_writes") is True or not active else WRITING_MODULES)
+        exclude_modules=() if writes or not active else bbot_recon.WRITING_MODULES,
+        checks=bbot_recon.CHECKS, modules=modules, max_targets=10 if active else 50, api_keys=keys,
+        include_subdomains=active and args.get("include_subdomains") is True,
+        spider_depth=depth if active and isinstance(depth, int) else 0,
+        avoid=_texts(args, "avoid"), user_agent=_text(args, "user_agent"),
+        block_internal=args.get("allow_internal") is not True)
     if not result.get("installed"):
         raise ToolError(bbot_recon.INSTALL_HINT, installed=False)
     if not result.get("ok"):
@@ -194,13 +277,18 @@ async def _bbot_recon(run: david_bridge.DavidRun, args: Dict[str, Any]) -> Dict[
                                          f"{str(result.get('stderr_tail') or '')[-300:]}")
         raise ToolError(str(detail)[:600])
     parsed = result["parsed"]
+    label = "+".join(modules)[:120] or preset
     evidence_id = await _keep(run, "bbot_events", {
-        "preset": preset, "targets": result["targets"], "in_scope": parsed["in_scope"][:MAX_EVENTS],
-        "intel": parsed["intel"][:MAX_EVENTS], "skipped_lines": parsed["skipped"]})
-    return {"result": {"targets": result["targets"], "preset": preset, "evidence_id": evidence_id,
-                       "timed_out": bool(result.get("timed_out")),
+        "preset": label, "targets": result["targets"], "in_scope": parsed["in_scope"][:MAX_EVENTS],
+        "intel": parsed["intel"][:MAX_EVENTS], "skipped_lines": parsed["skipped"],
+        "command": result.get("command"), "failed_modules": result.get("failed_modules") or []})
+    return {"result": {"targets": result["targets"], "preset": label, "mode": mode,
+                       "evidence_id": evidence_id, "timed_out": bool(result.get("timed_out")),
                        "elapsed_sec": result.get("elapsed_sec"),
+                       "failed_modules": result.get("failed_modules") or [],
+                       "keys_used": sorted(keys),
                        "events": parsed["in_scope"][:MAX_EVENTS],
+                       "events_cut": len(parsed["in_scope"]) > MAX_EVENTS,
                        "intel": bbot_recon._intel_summary(parsed["intel"])}}
 
 
@@ -242,11 +330,12 @@ _TOOLS = {
     "analyze_apk": _analyze_apk,
     "register_assets": _register_assets,
     "analyze_binary": _analyze_binary,
+    "inspect_binary": _inspect_binary,
     "bbot_recon": _bbot_recon,
     "find_subdomains": _find_subdomains,
 }
 # Minutes long and heavy: one at a time per run.
-_ENGINES = frozenset({"analyze_binary", "bbot_recon"})
+_ENGINES = frozenset({"analyze_binary", "inspect_binary", "bbot_recon"})
 
 
 async def run_tool(session_id: str, token: str, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:

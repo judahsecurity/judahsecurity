@@ -669,7 +669,7 @@ def test_bbot_command_uses_configured_home(monkeypatch):
 
     monkeypatch.setenv("AGENT_BBOT_HOME", "relative/home")
     cmd = bbot_recon.build_command("/usr/local/bin/bbot", ["example.com"], "subdomain-enum", "/tmp/out", "scan1")
-    assert "-c" not in cmd
+    assert not [c for c in cmd if c.startswith("home=")]
 
 
 def test_bbot_web_basic_uses_bbot3_web_preset(monkeypatch):

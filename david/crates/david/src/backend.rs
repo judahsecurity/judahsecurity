@@ -20,11 +20,12 @@ use std::time::Duration;
 use david_core::scope::normalize_host;
 use serde_json::{Value, json};
 
-use david_core::{Finding, NodeId, NodeKind, Verification};
+use david_core::{AppCheck, CheckResult, Finding, NodeId, NodeKind, Verification};
 
 use crate::run::{Run, WritePolicy, WriteRequest};
 use crate::tools::{
-    AnalyzeApkInput, AnalyzeBinaryInput, BbotReconInput, FindSubdomainsInput, RecordAppRiskInput,
+    AnalyzeApkInput, AnalyzeBinaryInput, BbotReconInput, FindSubdomainsInput, InspectBinaryInput,
+    RecordAppCheckInput, RecordAppRiskInput,
 };
 
 pub const LIST: &str = "list_uploads";
@@ -33,8 +34,12 @@ pub const BINARY: &str = "analyze_binary";
 pub const BBOT: &str = "bbot_recon";
 pub const SUBDOMAINS: &str = "find_subdomains";
 pub const APP_RISK: &str = "record_app_risk";
+pub const INSPECT: &str = "inspect_binary";
+pub const APP_CHECK: &str = "record_app_check";
 /// Worker tools that only exist with a backend.
-pub const TOOLS: &[&str] = &[LIST, APK, BINARY, BBOT, SUBDOMAINS, APP_RISK];
+pub const TOOLS: &[&str] = &[
+    LIST, APK, BINARY, INSPECT, BBOT, SUBDOMAINS, APP_RISK, APP_CHECK,
+];
 
 /// How long an engine may run unless the worker says otherwise, and the most.
 const ENGINE_SECS: u64 = 900;
@@ -105,8 +110,14 @@ impl Backend {
 
     /// The session's uploads that David has a tool for.
     pub async fn uploads(&self) -> Result<Vec<Value>, String> {
-        let v = self.call(LIST, json!({}), LIST_TIMEOUT).await?;
-        Ok(v["uploads"]
+        Ok(self.uploads_and_engines().await?.0)
+    }
+
+    /// The uploads, and which engines are ready.
+    async fn uploads_and_engines(&self) -> Result<(Vec<Value>, Value), String> {
+        let mut v = self.call(LIST, json!({}), LIST_TIMEOUT).await?;
+        let engines = v["engines"].take();
+        let uploads = v["uploads"]
             .as_array()
             .map(|a| {
                 a.iter()
@@ -114,7 +125,8 @@ impl Backend {
                     .cloned()
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        Ok((uploads, engines))
     }
 }
 
@@ -326,13 +338,29 @@ pub async fn list_uploads(run: &Run) -> Result<String, String> {
         .backend
         .as_ref()
         .ok_or("this run has no Judah backend, so there are no uploads")?;
-    let up = backend.uploads().await?;
+    let (up, engines) = backend.uploads_and_engines().await?;
+    let ready: Vec<String> = [("ghidra", "Ghidra"), ("bbot", "bbot")]
+        .iter()
+        .filter_map(|(key, name)| {
+            let e = &engines[key];
+            let state = match (e["ready"].as_bool()?, e["busy"].as_bool() == Some(true)) {
+                (true, true) => "ready, busy with another analysis",
+                (true, false) => "ready",
+                (false, _) => "not available on this server",
+            };
+            Some(format!("{name}: {state}."))
+        })
+        .collect();
+    let ready = ready.join(" ");
     if up.is_empty() {
-        return Ok(
-            "The operator has uploaded no Android app or compiled program to this session.".into(),
-        );
+        return Ok(format!(
+            "The operator has uploaded no Android app or compiled program to this session. {ready}"
+        ));
     }
-    Ok(run.boundary.wrap("uploads", &upload_lines(&up)))
+    Ok(format!(
+        "{ready}\n{}",
+        run.boundary.wrap("uploads", &upload_lines(&up))
+    ))
 }
 
 async fn apk(run: &Run, upload_id: &str) -> Result<Value, String> {
@@ -403,6 +431,23 @@ fn apk_facts(run: &Run, v: &Value, mine: &[String]) -> Vec<(String, String, Opti
             Some(target_host(run)),
         ));
     }
+    let elsewhere: Vec<String> = list(v, "hosts")
+        .filter_map(|h| h["host"].as_str().map(normalize_host))
+        .filter(|h| !run.scope.allows(h))
+        .collect();
+    if !elsewhere.is_empty() {
+        facts.push((
+            format!(
+                "App {app} names {} host(s) outside the scope",
+                elsewhere.len()
+            ),
+            format!(
+                "Background only, never to be contacted: {}\n{source}",
+                joined(&elsewhere, ", ")
+            ),
+            None,
+        ));
+    }
     let secrets: Vec<String> = list(v, "secrets")
         .map(|s| {
             format!(
@@ -457,6 +502,187 @@ fn apk_facts(run: &Run, v: &Value, mine: &[String]) -> Vec<(String, String, Opti
     facts
 }
 
+/// What has to be looked at in this app: its own settings, code and exported
+/// parts, and the in-scope hosts it talks to.
+fn checks_of(v: &Value, mine: &[String]) -> Vec<AppCheck> {
+    let app = line(&v["app"]["package"], 120);
+    let build = line(&v["file"]["sha256"], 64);
+    let new = |surface: &str, area: &str, needs_device: bool, hint: String| AppCheck {
+        needs_device,
+        hint,
+        ..AppCheck::new(&app, &build, surface, area)
+    };
+    // Where the code calls the APIs that matter to an area.
+    let calls = |area: &str| -> String {
+        let apis: Vec<String> = list(v, "code_pointers")
+            .filter(|p| p["area"] == area && p["app_callers"].as_u64().unwrap_or(0) > 0)
+            .map(|p| format!("{} x{}", line(&p["api"], 80), p["app_callers"]))
+            .take(4)
+            .collect();
+        match apis.is_empty() {
+            true => "no call seen in the app's own classes, which proves nothing".into(),
+            false => format!("own code calls {}", apis.join(", ")),
+        }
+    };
+    let mut out = Vec::new();
+    let settings: Vec<String> = list(v, "risks")
+        .filter(|r| r["requires_device"].as_bool() == Some(false) && r["kind"] != "embedded_secret")
+        .map(|r| line(&r["kind"], 60))
+        .collect();
+    if !settings.is_empty() {
+        out.push(new(&app, "weak_settings", false, settings.join(", ")));
+    }
+    for s in list(v, "secrets") {
+        let sha: String = line(&s["sha256"], 64).chars().take(8).collect();
+        let surface = format!("{} {sha}", line(&s["kind"], 60));
+        out.push(new(
+            surface.trim(),
+            "embedded_credential",
+            false,
+            format!("in {}", line(&s["sources"][0], 120)),
+        ));
+    }
+    out.push(new(
+        &app,
+        "secrets_in_code",
+        false,
+        "patterns find only well-known kinds; read strings and code too".into(),
+    ));
+    for area in ["weak_crypto", "tls_checks"] {
+        out.push(new(&app, area, false, calls(area)));
+    }
+    if list(v, "native_libs").next().is_some() {
+        out.push(new(
+            &app,
+            "native_code",
+            false,
+            format!("{} libraries", list(v, "native_libs").count()),
+        ));
+    }
+    for area in ["insecure_logging", "insecure_storage", "webview"] {
+        out.push(new(&app, area, true, calls(area)));
+    }
+    for host in mine {
+        for area in [
+            "route_discovery",
+            "authentication",
+            "object_access",
+            "injection",
+            "ssrf",
+            "business_logic",
+            "misconfiguration",
+        ] {
+            out.push(AppCheck {
+                host: Some(host.clone()),
+                ..new(host, area, false, "the app's backend".into())
+            });
+        }
+    }
+    for c in list(v, "exported_components") {
+        let name = line(&c["name"], 200);
+        let kind = line(&c["type"], 30);
+        let provider = kind == "provider";
+        out.push(new(
+            &name,
+            if provider {
+                "exported_provider"
+            } else {
+                "exported_component"
+            },
+            true,
+            match line(&c["permission"], 120).as_str() {
+                "" => format!("{kind} without a permission"),
+                p => format!("{kind} guarded by {p}"),
+            },
+        ));
+    }
+    let mut linked: Vec<(String, usize)> = Vec::new();
+    for l in list(v, "deeplinks") {
+        let name = line(&l["component"], 200);
+        match linked.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, n)) => *n += 1,
+            None => linked.push((name, 1)),
+        }
+    }
+    for (name, n) in linked {
+        out.push(new(&name, "deep_link", true, format!("{n} link(s)")));
+    }
+    out
+}
+
+/// Settles checks of an uploaded app. Code sees to it that a result rests on
+/// evidence that exists, and that nothing needing a device is called tested.
+pub fn record_app_check(run: &Run, i: RecordAppCheckInput) -> Result<String, String> {
+    let result = CheckResult::parse(&i.result)
+        .ok_or("unknown result; use clean, finding, not_applicable or follow_up")?;
+    if i.check_ids.is_empty() || i.check_ids.len() > 20 {
+        return Err("give 1 to 20 check ids".into());
+    }
+    let note = line(&json!(i.note.trim()), 600);
+    if note.is_empty() {
+        return Err("say in note what was looked at".into());
+    }
+    let mut g = run.graph.lock().expect("graph poisoned");
+    let evidence: Vec<String> = i.evidence.iter().map(|e| e.trim().to_string()).collect();
+    if let Some(e) = evidence
+        .iter()
+        .find(|e| !crate::planner::evidence_exists(run, &g, e))
+    {
+        return Err(format!(
+            "{e} is no answered request, fact or finding of this run"
+        ));
+    }
+    let settled = matches!(result, CheckResult::Clean | CheckResult::Finding);
+    if settled && evidence.is_empty() {
+        return Err("cite the requests, facts or findings that show it".into());
+    }
+    let has_finding = evidence.iter().any(|e| {
+        let id = e.strip_prefix('n').and_then(|n| n.parse().ok());
+        id.and_then(|n| g.node(n))
+            .is_some_and(|n| n.kind == NodeKind::Finding)
+    });
+    if result == CheckResult::Finding && !has_finding {
+        return Err("record the finding first and cite its id (n...)".into());
+    }
+    // All or none, so a refusal leaves nothing half done.
+    for id in &i.check_ids {
+        let Some(c) = g.app_checks.all().iter().find(|c| c.id == id.trim()) else {
+            return Err(format!(
+                "no check {id:?}; analyze_apk with section checks lists them"
+            ));
+        };
+        if settled && c.needs_device {
+            return Err(format!(
+                "{} needs a device, which David does not have; leave it as follow_up",
+                c.line()
+            ));
+        }
+        let requested = |e: &String| {
+            run.ledger
+                .get(e)
+                .is_some_and(|x| Some(&x.host) == c.host.as_ref())
+        };
+        if result == CheckResult::Clean && c.host.is_some() && !evidence.iter().any(requested) {
+            return Err(format!(
+                "{} is about a server: cite requests to it (r...)",
+                c.line()
+            ));
+        }
+    }
+    for id in &i.check_ids {
+        let c = g.app_checks.get_mut(id.trim()).expect("looked up above");
+        c.result = Some(result);
+        c.note = note.clone();
+        c.evidence = evidence.clone();
+    }
+    Ok(format!(
+        "{} recorded as {}. {} check(s) still open.",
+        i.check_ids.join(", "),
+        result.label(),
+        g.app_checks.open().count()
+    ))
+}
+
 pub async fn analyze_apk(run: &Run, intent: NodeId, i: AnalyzeApkInput) -> Result<String, String> {
     let upload_id = i.upload_id.trim();
     let v = apk(run, upload_id).await?;
@@ -464,11 +690,45 @@ pub async fn analyze_apk(run: &Run, intent: NodeId, i: AnalyzeApkInput) -> Resul
         run,
         list(&v, "hosts").filter_map(|h| h["host"].as_str().map(str::to_string)),
     );
-    let shown = show(&v, i.section.as_deref(), i.from.unwrap_or(0))?;
     let mut note = scope_line(&mine);
     note.push('\n');
     if i.ingest.unwrap_or(true) {
         note.push_str(&add_to_graph(run, intent, &mine, apk_facts(run, &v, &mine)));
+        let mut g = run.graph.lock().expect("graph poisoned");
+        let (_, left_out) = g.app_checks.add(checks_of(&v, &mine));
+        if left_out > 0 {
+            note.push_str(&format!(
+                "{left_out} part(s) of this app got no check of their own: it has too many. Say so \
+                 in your summary.\n"
+            ));
+        }
+    }
+    let shown = if i.section.as_deref().map(str::trim) == Some("checks") {
+        let build = line(&v["file"]["sha256"], 64);
+        let g = run.graph.lock().expect("graph poisoned");
+        let lines: Vec<String> = g
+            .app_checks
+            .all()
+            .iter()
+            .filter(|c| c.build == build)
+            .map(AppCheck::line)
+            .collect();
+        show(
+            &json!({ "checks": lines }),
+            Some("checks"),
+            i.from.unwrap_or(0),
+        )?
+    } else {
+        show(&v, i.section.as_deref(), i.from.unwrap_or(0))?
+    };
+    if i.section.is_none() {
+        let g = run.graph.lock().expect("graph poisoned");
+        note.push_str(&format!(
+            "Checks to settle: {} open, {} more need a device (section checks lists them, {APP_CHECK} \
+             settles them).\n",
+            g.app_checks.open().count(),
+            g.app_checks.need_device().count()
+        ));
     }
     if i.register_assets.unwrap_or(false) && !mine.is_empty() {
         let hosts = &mine[..mine.len().min(25)];
@@ -509,6 +769,86 @@ pub async fn analyze_binary(run: &Run, i: AnalyzeBinaryInput) -> Result<String, 
         "{}\n{}",
         scope_line(&mine),
         run.boundary.wrap("binary", &shown)
+    ))
+}
+
+/// Searches an analysed program, or decompiles functions of it.
+pub async fn inspect_binary(run: &Run, i: InspectBinaryInput) -> Result<String, String> {
+    let mut args = json!({
+        "upload_id": i.upload_id.trim(),
+        "member": i.member.as_deref().map(str::trim).unwrap_or(""),
+        "list": i.list.trim(),
+    });
+    if i.list.trim() == "decompile" {
+        args["addresses"] = json!(i.addresses);
+    } else {
+        for (key, value) in [
+            ("search", json!(i.search)),
+            ("band", json!(i.band)),
+            ("category", json!(i.category)),
+            ("min_score", json!(i.min_score)),
+            ("min_length", json!(i.min_length)),
+            ("offset", json!(i.from)),
+            ("limit", json!(i.limit)),
+        ] {
+            if !value.is_null() {
+                args[key] = value;
+            }
+        }
+    }
+    let v = engine(run, INSPECT, args, ENGINE_SECS).await?;
+    if let Some(functions) = v["functions"].as_array() {
+        let each = 2 * SHOWN_MAX / functions.len().max(1);
+        let text = |f: &Value, key: &str| f[key].as_str().unwrap_or("").to_string();
+        let names = |f: &Value, key: &str| {
+            let v: Vec<String> = list(f, key).map(|n| line(n, 160)).collect();
+            joined(&v, ", ")
+        };
+        let shown: Vec<String> = functions
+            .iter()
+            .map(|f| {
+                let mut s = format!("== {} {}", text(f, "asked"), text(f, "signature"));
+                for key in ["error", "callers", "callees", "used_by"] {
+                    let value = match f[key].is_array() {
+                        true => names(f, key),
+                        false => line(&f[key], 300),
+                    };
+                    if !value.is_empty() {
+                        s.push_str(&format!("\n{key}: {value}"));
+                    }
+                }
+                let code = clip(text(f, "c").trim().to_string(), each * 3 / 4);
+                let asm: Vec<&str> = list(f, "disassembly").filter_map(Value::as_str).collect();
+                let room = each.saturating_sub(s.len() + code.len());
+                format!("{s}\n{code}\ndisassembly:\n{}", clip(asm.join("\n"), room))
+            })
+            .collect();
+        return Ok(format!(
+            "Evidence {}. Decompiled code is a reconstruction: a check that seems to be missing may \
+             be there in the disassembly.\n{}",
+            line(&v["evidence_id"], 80),
+            run.boundary.wrap("binary", &shown.join("\n"))
+        ));
+    }
+    let more = match v["next"].as_u64() {
+        Some(n) => format!("; for the rest ask again with from {n}"),
+        None => String::new(),
+    };
+    let (mut rows, mut cut) = (String::new(), "");
+    for item in list(&v, "items") {
+        let row = clip(item.to_string(), 1_500);
+        if rows.len() + row.len() > 2 * SHOWN_MAX {
+            cut = " Too long to show whole: ask with a smaller limit or a search.";
+            break;
+        }
+        rows.push_str(&row);
+        rows.push('\n');
+    }
+    Ok(format!(
+        "{} match(es) in {}{more}.{cut}\n{}",
+        v["total"],
+        line(&v["list"], 40),
+        run.boundary.wrap("binary", &rows)
     ))
 }
 
@@ -666,27 +1006,112 @@ fn scope_args(run: &Run) -> (Vec<String>, Vec<String>) {
     (scope, exclude)
 }
 
+/// How much a bbot scan does to the target. The backend works the mode out
+/// from the modules again and refuses a scan that was cleared for less.
+#[derive(Clone, Copy, PartialEq)]
+enum ScanMode {
+    Passive,
+    Active,
+    Loud,
+}
+
+impl ScanMode {
+    fn of(i: &BbotReconInput) -> Result<Self, String> {
+        let preset = i.preset.as_deref().map(str::trim).unwrap_or("");
+        if !i.modules.is_empty() {
+            if !preset.is_empty() {
+                return Err("give a preset or modules, not both".into());
+            }
+            return match i.mode.as_deref().map(str::trim) {
+                Some("passive") => Ok(Self::Passive),
+                Some("active") => Ok(Self::Active),
+                Some("loud") => Ok(Self::Loud),
+                _ => {
+                    Err("with modules, say in mode whether they are passive, active or loud".into())
+                }
+            };
+        }
+        match preset {
+            "" | "subdomain-enum" | "archived-urls" | "ip-info" | "emails" => Ok(Self::Passive),
+            "web-basic" | "takeover" | "host-details" => Ok(Self::Active),
+            "parameters" => Ok(Self::Loud),
+            p => Err(format!(
+                "unknown preset {p:?}; use subdomain-enum, archived-urls, ip-info, emails, web-basic, \
+                 takeover, host-details or parameters"
+            )),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Passive => "passive",
+            Self::Active => "active",
+            Self::Loud => "loud",
+        }
+    }
+}
+
+/// Clears the state-changing requests of a scan with the write policy, host by
+/// host; the first refusal settles it for all.
+async fn writes_cleared(run: &Run, intent: NodeId, what: &str, targets: &[String]) -> bool {
+    if run.approver.policy() == WritePolicy::Deny {
+        return false;
+    }
+    for host in targets {
+        let asked = WriteRequest {
+            intent,
+            tool: BBOT,
+            method: "POST",
+            url: &format!("bbot {what} on {host}"),
+            host,
+            requests: BBOT_WRITES,
+        };
+        if run.approver.approve(asked).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 pub async fn bbot_recon(
     run: &Arc<Run>,
     intent: NodeId,
     i: BbotReconInput,
 ) -> Result<String, String> {
-    let active = match i.preset.as_deref().map(str::trim).unwrap_or("") {
-        "" | "subdomain-enum" => false,
-        "web-basic" => true,
-        p => {
-            return Err(format!(
-                "unknown preset {p:?}; use subdomain-enum or web-basic"
-            ));
-        }
-    };
-    if i.targets.is_empty() || i.targets.len() > 10 {
-        return Err("give 1 to 10 targets".into());
+    let mode = ScanMode::of(&i)?;
+    let active = mode != ScanMode::Passive;
+    let most = if active { 10 } else { 50 };
+    if i.targets.is_empty() || i.targets.len() > most {
+        return Err(format!("give 1 to {most} targets"));
     }
+    if mode == ScanMode::Loud && !run.cfg.loud_scans {
+        return Err(
+            "this run does not allow loud scans; the operator can start one with the aggressive \
+             noise profile"
+                .into(),
+        );
+    }
+    let label = match i.modules.is_empty() {
+        true => i
+            .preset
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("subdomain-enum")
+            .to_string(),
+        false => line(&json!(i.modules.join("+")), 120),
+    };
+    let preset = label.as_str();
+    let takes_addresses = preset == "ip-info" || !i.modules.is_empty();
     let mut targets = Vec::new();
     for t in &i.targets {
         let t = if active {
             active_host(run, t).await?
+        } else if takes_addresses && normalize_host(t).parse::<IpAddr>().is_ok() {
+            run.scope
+                .check(&normalize_host(t))
+                .map_err(|e| e.to_string())?;
+            normalize_host(t)
         } else {
             passive_domain(run, t)?
         };
@@ -695,50 +1120,65 @@ pub async fn bbot_recon(
         }
     }
     let (scope, exclude) = scope_args(run);
-    let preset = if active {
-        "web-basic"
+    let mut args = json!({ "targets": targets, "scope": scope, "exclude": exclude });
+    if i.modules.is_empty() {
+        args["preset"] = json!(preset);
     } else {
-        "subdomain-enum"
-    };
-    let mut args =
-        json!({ "targets": targets, "preset": preset, "scope": scope, "exclude": exclude });
+        args["modules"] = json!(i.modules);
+    }
+    if !i.avoid.is_empty() {
+        args["avoid"] = json!(i.avoid);
+    }
     let mut note = String::new();
     if active {
-        let mut writes = run.approver.policy() != WritePolicy::Deny;
-        for host in &targets {
-            // Every host has to be cleared; the first refusal settles it.
-            writes = writes
-                && run
-                    .approver
-                    .approve(WriteRequest {
-                        intent,
-                        tool: BBOT,
-                        method: "POST",
-                        url: &format!("bbot web checks on {host}"),
-                        host,
-                        requests: BBOT_WRITES,
-                    })
-                    .await
-                    .is_ok();
+        let widen = i.include_subdomains.unwrap_or(false);
+        if widen {
+            let wild = run.scope.sandbox_rules().subdomains;
+            let covered = |t: &String| wild.iter().any(|w| t == w || t.ends_with(&format!(".{w}")));
+            if let Some(t) = targets.iter().find(|t| !covered(t)) {
+                return Err(format!(
+                    "no wildcard in the scope covers the subdomains of {t}"
+                ));
+            }
+            if mode == ScanMode::Loud {
+                return Err("a loud scan takes its hosts one by one, not their subdomains".into());
+            }
+            args["include_subdomains"] = json!(true);
         }
+        // Subdomains found on the way cannot be cleared for writes beforehand.
+        let writes =
+            !widen && writes_cleared(run, intent, &format!("{preset} checks"), &targets).await;
         if writes {
             for host in &targets {
                 crate::worker::acquire_mutation_lease(run, intent, host).await?;
             }
+        } else if mode == ScanMode::Loud {
+            return Err(
+                "a loud scan sends state-changing requests, and the write policy refused \
+                        them"
+                    .into(),
+            );
         } else {
             note.push_str(
-                "bbot was held to GET and HEAD, so its GraphQL, OAuth and IIS short-name checks \
-                 did not run.\n",
+                "bbot was held to GET and HEAD, so modules that send anything else (GraphQL, OAuth, \
+                 IIS short names and others) did not run.\n",
             );
         }
+        args["mode"] = json!(mode.name());
         args["allow_writes"] = json!(writes);
+        args["allow_internal"] = json!(run.net.allow_internal());
         args["rate_limit"] = json!(run.net.governor().whole_rate());
+        args["user_agent"] = json!(crate::net::USER_AGENT);
+        if let Some(depth) = i.spider_depth.filter(|d| *d > 0) {
+            args["spider_depth"] = json!(depth.min(4));
+        }
     }
     let v = engine(run, BBOT, args, engine_secs(i.timeout_sec)).await?;
     let events: Vec<&Value> = list(&v, "events")
         .filter(|e| {
-            run.scope
-                .allows(&normalize_host(e["host"].as_str().unwrap_or("")))
+            let host = normalize_host(e["host"].as_str().unwrap_or(""));
+            // The mail domain itself may be only the apex of a wildcard.
+            run.scope.allows(&host) || (e["type"] == "EMAIL_ADDRESS" && targets.contains(&host))
         })
         .collect();
     let of = |kinds: &[&str]| -> Vec<&Value> {
@@ -774,6 +1214,48 @@ pub async fn bbot_recon(
             .map(|e| format!("{}:{}", at(e), e["port"]))
             .collect(),
     );
+    let known: Vec<String> = of(&["URL"])
+        .into_iter()
+        .map(|e| line(&e["url"], 300))
+        .collect();
+    let old_urls = unique(
+        of(&["URL_UNVERIFIED"])
+            .into_iter()
+            .map(|e| line(&e["url"], 300))
+            .filter(|u| !u.is_empty() && !known.contains(u))
+            .collect(),
+    );
+    let emails = unique(
+        of(&["EMAIL_ADDRESS"])
+            .into_iter()
+            .map(|e| line(&e["email"], 254))
+            .filter(|e| !e.is_empty())
+            .collect(),
+    );
+    let parameters = unique(
+        of(&["WEB_PARAMETER"])
+            .into_iter()
+            .filter(|e| e["parameter_name"].is_string())
+            .map(|e| {
+                format!(
+                    "{} {} at {} (from {})",
+                    line(&e["parameter_type"], 40),
+                    line(&e["parameter_name"], 128),
+                    line(&e["url"], 300),
+                    line(&e["module"], 60)
+                )
+            })
+            .collect(),
+    );
+    let edges = unique(
+        events
+            .iter()
+            .flat_map(|e| list(e, "edge").map(|t| format!("{} behind {}", at(e), line(t, 50))))
+            .collect(),
+    );
+    let outside: Vec<String> = list(&v["intel"], "sample_hosts")
+        .map(|h| line(h, 253))
+        .collect();
     let leads: Vec<String> = of(&["FINDING", "VULNERABILITY"])
         .into_iter()
         .take(30)
@@ -808,6 +1290,27 @@ pub async fn bbot_recon(
     fact("technology note(s)", &tech, "");
     fact("open port(s)", &ports, "");
     fact(
+        "parameter(s)",
+        &parameters,
+        "Tried or seen by bbot; confirm one before relying on it.\n",
+    );
+    fact("CDN or firewall note(s)", &edges, "");
+    fact(
+        "address(es) not checked",
+        &old_urls,
+        "Seen in an archive or a link; may be gone.\n",
+    );
+    fact(
+        "mail address(es)",
+        &emails,
+        "Public sources; not to be written to.\n",
+    );
+    fact(
+        "host(s) outside the scope",
+        &outside,
+        "Background only, never to be contacted.\n",
+    );
+    fact(
         "lead(s) to reproduce",
         &leads,
         "Text from a scanner about what the target sent: untrusted, and not a finding until \
@@ -822,11 +1325,25 @@ pub async fn bbot_recon(
             g.touch_asset(host, Some(intent));
         }
     }
+    let failed: Vec<String> = list(&v, "failed_modules").map(|m| line(m, 40)).collect();
+    if !failed.is_empty() {
+        note.push_str(&format!(
+            "These modules could not run here, so nothing follows from their silence: {}.\n",
+            failed.join(", ")
+        ));
+    }
+    if v["events_cut"].as_bool() == Some(true) {
+        note.push_str("There were too many results; the rest is in the session evidence.\n");
+    }
     let shown = [
         ("in-scope hosts", &hosts),
         ("live addresses", &urls),
         ("technologies", &tech),
         ("open ports", &ports),
+        ("parameters", &parameters),
+        ("CDN and firewall notes", &edges),
+        ("addresses not checked", &old_urls),
+        ("mail addresses", &emails),
         ("leads to reproduce", &leads),
     ]
     .iter()

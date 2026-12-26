@@ -388,6 +388,28 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             md.push('\n');
         }
     }
+    if !graph.app_checks.all().is_empty() {
+        md.push_str(
+            "## Uploaded app\n\nA check marked as needing a device was not tested.\n\n\
+             | Check | About | Where | Result | Evidence | Note |\n|---|---|---|---|---|---|\n",
+        );
+        for c in graph.app_checks.all() {
+            let result = match c.result {
+                Some(r) => r.label(),
+                None if c.needs_device => "NOT TESTED, needs a device",
+                None => "OPEN",
+            };
+            md.push_str(&format!(
+                "| {} | {} | {} | {result} | {} | {} |\n",
+                c.id,
+                c.area,
+                c.surface.replace('|', "\\|"),
+                c.evidence.join(", "),
+                c.note.replace('|', "\\|").replace('\n', " "),
+            ));
+        }
+        md.push('\n');
+    }
     md.push_str("## Passive signals\n\n");
     if signals.is_empty() {
         md.push_str("None.\n\n");

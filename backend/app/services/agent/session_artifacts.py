@@ -80,7 +80,7 @@ def guess_kind(filename: str, head: bytes) -> str:
         return "scan"
     if name.endswith(".har") or head.lstrip()[:1] == b"{":
         return "har"
-    if name.endswith((".apk", ".aab")):
+    if name.endswith((".apk", ".aab", ".apks", ".xapk", ".apkm")):
         return "apk"
     return "binary"
 

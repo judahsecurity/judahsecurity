@@ -280,8 +280,8 @@ tools that family needs. Twelve are built in (`skills/*.md`):
 | api | graphql, cors | http_request, browse, compare_identities, blind_diff, race_requests |
 | logic | race, business-logic | http_request, race_requests, compare_identities, browse |
 | http | smuggling, cache-poisoning | http_request, blind_diff, run_command |
-| android-surface | (named by the planner) | list_uploads, analyze_apk, analyze_binary, record_app_risk, http_request, dns_lookup |
-| ghidra | (named by the planner) | list_uploads, analyze_binary, http_request, dns_lookup |
+| android-surface | (named by the planner) | list_uploads, analyze_apk, analyze_binary, inspect_binary, record_app_risk, record_app_check, http_request, dns_lookup |
+| ghidra | (named by the planner) | list_uploads, analyze_binary, inspect_binary, http_request, dns_lookup |
 | bbot | (named by the planner) | bbot_recon, find_subdomains, dns_lookup, http_request |
 
 The planner sees the list and names one in `dispatch_intent`, or leaves it
@@ -300,13 +300,31 @@ no backend, so it does not offer them.
 - `list_uploads`, `analyze_apk`, `analyze_binary`: files the operator uploaded
   to the session (`POST /api/v1/agent/sessions/{id}/artifacts`). The planner
   sees an uploaded APK or program at its next round. Files are only read,
-  never run. `analyze_binary` needs Ghidra (`docker-compose.ghidra.yml`).
+  never run. `.xapk`, `.apks` and `.apkm` bundles are read as one app.
+  `analyze_binary` needs Ghidra (`docker-compose.ghidra.yml`).
+- `inspect_binary`: searches an analysed program's functions, strings, imports
+  and exports, ranks functions by risk, and decompiles up to five at a time.
+  The Ghidra project is kept for a day (`AGENT_GHIDRA_CACHE_HOURS`), so this
+  does not analyse the file again.
+- `record_app_check`: reading an app gives the run a list of checks: its
+  settings, credentials and code, its exported parts and deep links, and each
+  in-scope host it talks to. Code accepts "clean" or "finding" only with
+  evidence that exists, and for a server only with requests to it. Open checks
+  hold up the conclusion like untested hosts do. Checks that need a device are
+  never counted as tested; the report lists them for a person.
 - `record_app_risk`: reports a weakness the APK itself shows (debuggable,
   cleartext, trust in user certificates). Code checks it against the analysis;
   it stays unverified, since no request reproduces it. Embedded credentials and
   anything that needs a device are refused.
-- `bbot_recon`: `subdomain-enum` reads public sources only. `web-basic` sends
-  light checks to in-scope hosts, paced at the run's requests per second. They
+- `bbot_recon`: passive scans (`subdomain-enum`, `archived-urls`, `ip-info`,
+  `emails`) read public sources only and use the API keys saved in Judah.
+  Active ones (`web-basic`, `takeover`, `host-details`) contact in-scope hosts,
+  and the loud one (`parameters`) guesses names: it needs the aggressive noise
+  profile and writes allowed. Single modules can be named instead; the backend
+  works out how intrusive they are. Modules that guess passwords are not
+  offered, and callbacks to a public server are off unless the backend sets
+  `AGENT_BBOT_INTERACTSH=1`. Active scans are paced at the run's requests per
+  second. They
   go from the backend, not through David's client, so what they send is not in
   the request record, and bbot's findings are leads to reproduce. With writes
   denied, the bbot modules that send anything but GET and HEAD are left out;

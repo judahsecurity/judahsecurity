@@ -686,6 +686,18 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        crate::backend::INSPECT => {
+            let i = input!(InspectBinaryInput);
+            let r = crate::backend::inspect_binary(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        crate::backend::APP_CHECK => {
+            let i = input!(RecordAppCheckInput);
+            let r = crate::backend::record_app_check(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         crate::backend::BBOT => {
             let i = input!(BbotReconInput);
             let r = crate::backend::bbot_recon(run, intent, i).await;

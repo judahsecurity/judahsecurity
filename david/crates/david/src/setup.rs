@@ -266,6 +266,7 @@ fn assemble(
         },
         cfg: RunConfig {
             coverage_gate: p.coverage_gate,
+            loud_scans: p.noise == NoiseProfile::Aggressive,
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
