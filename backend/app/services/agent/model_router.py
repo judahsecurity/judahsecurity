@@ -268,6 +268,112 @@ def clear_ollama_reachability_cache() -> None:
     _OLLAMA_REACHABLE_CACHE.clear()
 
 
+# A provider content/safety refusal (OpenAI cyber_policy and friends): another
+# model may well accept the same request, so fail over to it, but the key is
+# fine, so the breaker is not tripped (ARTEX llmpool isContentPolicyRefusal).
+_REFUSAL_MARKERS = ("cyber_policy", "content_policy_violation", "invalid_prompt",
+                    "content_filter", "content management policy", "responsibleaipolicyviolation")
+# Ordinary rate limits that some providers word as "quota exceeded"
+# (Google quota metrics, RPM/TPM). They recover with time: fail over softly and
+# never count them as exhausted credit (ARTEX llmpolicy transientQuotaLimit).
+_TRANSIENT_QUOTA = re.compile(
+    r"(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|"
+    r"(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|"
+    r"tokens?[_\s-]*per[_\s-]*(?:minute|second)|"
+    r"generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second))", re.I)
+_TRANSIENT_NAMES = ("apiconnectionerror", "apitimeouterror", "connecterror", "readtimeout",
+                    "connecttimeout", "remoteprotocolerror", "internalservererror",
+                    "overloadederror", "serviceunavailableerror", "ratelimiterror")
+
+
+def _error_text(exc: BaseException) -> str:
+    parts = [str(exc), type(exc).__name__]
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None:
+        parts.extend([str(cause), type(cause).__name__])
+    for attr in ("message", "body", "response"):
+        val = getattr(exc, attr, None)
+        if val is not None:
+            parts.append(str(val))
+    for arg in getattr(exc, "args", ()) or ():
+        parts.append(str(arg))
+    return " ".join(parts).lower()
+
+
+def _status_of(exc: BaseException) -> Optional[int]:
+    for obj in (exc, getattr(exc, "response", None), getattr(exc, "__cause__", None)):
+        if obj is None:
+            continue
+        status = getattr(obj, "status_code", None) or getattr(obj, "status", None)
+        if isinstance(status, int):
+            return status
+    return None
+
+
+def is_content_policy_refusal(exc: BaseException) -> bool:
+    text = _error_text(exc)
+    return any(marker in text for marker in _REFUSAL_MARKERS)
+
+
+def is_transient_llm_error(exc: BaseException) -> bool:
+    """Rate limit, overload, 5xx or a transport failure: worth another
+    provider now, but not a reason to bench this one."""
+    status = _status_of(exc)
+    if status in (408, 409, 429) or (isinstance(status, int) and status >= 500):
+        return True
+    name = type(exc).__name__.lower()
+    cause = getattr(exc, "__cause__", None)
+    names = name + " " + (type(cause).__name__.lower() if cause is not None else "")
+    if any(n in names for n in _TRANSIENT_NAMES):
+        return True
+    text = _error_text(exc)
+    return bool(_TRANSIENT_QUOTA.search(text)) or "overloaded" in text
+
+
+def classify_llm_failure(exc: BaseException) -> str:
+    """"hard": credit/quota/auth, fail over and trip the breaker; "soft":
+    refusal or transient, fail over without tripping it; "raise": anything
+    else (a malformed request fails the same way everywhere)."""
+    if is_content_policy_refusal(exc):
+        return "soft"
+    # Before the transient check: real out-of-quota often arrives as HTTP 429.
+    if is_llm_credit_or_quota_error(exc):
+        return "hard"
+    if is_transient_llm_error(exc):
+        return "soft"
+    return "raise"
+
+
+# Context windows by provider (tokens), for skipping a fallback too small for
+# the request (ARTEX llmpool WindowTokens). Unknown providers are never skipped.
+_CONTEXT_WINDOWS = {
+    "anthropic": 200_000, "openai": 128_000, "google": 1_000_000, "gemini": 1_000_000,
+    "deepseek": 64_000, "mistral": 128_000,
+}
+
+
+def _context_window(label: str) -> Optional[int]:
+    provider, _, model = str(label or "").lower().partition(":")
+    if provider == "ollama":
+        try:
+            return int(getattr(settings, "AGENT_OLLAMA_CONTEXT_TOKENS", 8192) or 8192)
+        except (TypeError, ValueError):
+            return 8192
+    if provider == "openai" and ("gpt-4.1" in model or "gpt-5" in model):
+        return 400_000
+    return _CONTEXT_WINDOWS.get(provider)
+
+
+def _request_tokens(messages: List[BaseMessage]) -> int:
+    from app.services.agent.context_telemetry import estimate_tokens
+
+    try:
+        out = int(getattr(settings, "AGENT_MAX_OUTPUT_TOKENS", 4096) or 4096)
+    except (TypeError, ValueError):
+        out = 4096
+    return estimate_tokens(messages) + out
+
+
 def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     """True when a provider rejected the call for billing / quota / bad API key.
 
@@ -287,7 +393,13 @@ def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     for arg in getattr(exc, "args", ()) or ():
         parts.append(str(arg))
     haystack = " ".join(parts).lower()
-    if any(marker in haystack for marker in _CREDIT_QUOTA_MARKERS):
+    # "Quota exceeded" for requests per minute is a rate limit, not credit.
+    rate_limited = bool(_TRANSIENT_QUOTA.search(haystack))
+    if any(marker in haystack for marker in _CREDIT_QUOTA_MARKERS) and not (
+            rate_limited and not any(m in haystack for m in (
+                "credit balance", "insufficient_quota", "billing", "payment required",
+                "out of credits", "no credits", "invalid api key", "invalid_api_key",
+                "authentication_error", "invalid x-api-key", "incorrect api key"))):
         return True
     # HTTP 402 Payment Required, 401 Unauthorized (invalid key)
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
@@ -692,12 +804,45 @@ def forced_tool_choice_rejected(llm) -> bool:
     return bool(_NO_FORCED_TOOL_CHOICE.search(model))
 
 
+CACHE_KEY_KWARG = "prowl_prompt_cache_key"
+
+
+def is_official_openai(llm: Any) -> bool:
+    """ChatOpenAI talking to api.openai.com (not a compatible gateway)."""
+    if type(llm).__name__ != "ChatOpenAI":
+        return False
+    base = str(getattr(llm, "openai_api_base", None) or "")
+    return not base or "api.openai.com" in base
+
+
+def prompt_cache_kwargs(llm: Any, key: str) -> dict:
+    """Call kwargs that route repeated prompts to the same OpenAI cache shard
+    (``prompt_cache_key``; ARTEX llmpolicy session affinity). Anthropic caches
+    by explicit breakpoints instead (prompt_cache.py); other providers get
+    nothing, so a strict gateway never sees an unknown field."""
+    if not key:
+        return {}
+    if isinstance(llm, ResilientFallbackChatModel):
+        return {CACHE_KEY_KWARG: key}
+    if is_official_openai(llm):
+        extra = dict(getattr(llm, "extra_body", None) or {})
+        extra["prompt_cache_key"] = key[:64]
+        return {"extra_body": extra}
+    return {}
+
+
 def per_model_kwargs(llm, kwargs: dict) -> dict:
-    """Expand a ``decision_tool`` request into this model's tool-call kwargs.
+    """Expand a ``decision_tool`` request into this model's tool-call kwargs,
+    and a prompt-cache key into what this member accepts.
 
     A model that cannot bind tools gets none and answers in text, which the
     planner still parses.
     """
+    if CACHE_KEY_KWARG in kwargs:
+        kwargs = dict(kwargs)
+        key = kwargs.pop(CACHE_KEY_KWARG)
+        kwargs.update(prompt_cache_kwargs(llm, key) if not isinstance(
+            llm, ResilientFallbackChatModel) else {})
     if DECISION_TOOL_KWARG not in kwargs:
         return kwargs
     out = dict(kwargs)
@@ -877,14 +1022,26 @@ class ResilientFallbackChatModel(BaseChatModel):
             keys.append("")
         return keys
 
-    def _eligible(self) -> List[int]:
-        """Chain positions to try, skipping members whose breaker is open.
+    def _eligible(self, messages: Optional[List[BaseMessage]] = None) -> List[int]:
+        """Chain positions to try, skipping members whose breaker is open and
+        members whose context window cannot hold the request.
 
         If every member is cooling off, try them all rather than fail without
-        a call: the provider may have recovered early.
+        a call: the provider may have recovered early. The window check only
+        drops a member while another one remains.
         """
         keys = self._breaker_keys()
         eligible = [i for i, key in enumerate(keys) if not _PROVIDER_BREAKERS.is_open(key)]
+        if not eligible:
+            eligible = list(range(len(keys)))
+        if messages:
+            need = _request_tokens(messages)
+            labels = self._labels()
+            fits = [i for i in eligible
+                    if (_context_window(labels[i] if i < len(labels) else "") or need) >= need]
+            if fits and len(fits) < len(eligible):
+                logger.info("skipping fallback models too small for a ~%d-token request", need)
+                eligible = fits
         if not eligible:
             return list(range(len(keys)))
         if eligible[0] != 0:
@@ -907,7 +1064,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
@@ -919,9 +1076,11 @@ class ResilientFallbackChatModel(BaseChatModel):
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    kind = classify_llm_failure(exc)
+                    if kind == "raise":
                         raise
-                    _PROVIDER_BREAKERS.trip(keys[i])
+                    if kind == "hard":
+                        _PROVIDER_BREAKERS.trip(keys[i])
                     # Last pre-built option failed — try lazy Ollama once.
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
@@ -961,7 +1120,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
@@ -973,9 +1132,11 @@ class ResilientFallbackChatModel(BaseChatModel):
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    kind = classify_llm_failure(exc)
+                    if kind == "raise":
                         raise
-                    _PROVIDER_BREAKERS.trip(keys[i])
+                    if kind == "hard":
+                        _PROVIDER_BREAKERS.trip(keys[i])
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
                             attempted_lazy = True
@@ -1050,9 +1211,11 @@ class ResilientFallbackChatModel(BaseChatModel):
         Returns "next" (try the next member), "restart" (Ollama was attached
         lazily; rebuild the order) or "raise".
         """
-        if not is_llm_credit_or_quota_error(exc):
+        kind = classify_llm_failure(exc)
+        if kind == "raise":
             return "raise"
-        _PROVIDER_BREAKERS.trip(keys[index])
+        if kind == "hard":
+            _PROVIDER_BREAKERS.trip(keys[index])
         if pos >= len(order) - 1:
             if not attempted_lazy:
                 self._ensure_lazy_ollama()
@@ -1093,7 +1256,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             restart = False
             for pos, i in enumerate(order):
                 llm = chain[i]
@@ -1147,7 +1310,7 @@ class ResilientFallbackChatModel(BaseChatModel):
             chain = self._chain()
             labels = self._labels()
             keys = self._breaker_keys()
-            order = self._eligible()
+            order = self._eligible(messages)
             restart = False
             for pos, i in enumerate(order):
                 llm = chain[i]
@@ -1237,6 +1400,7 @@ def _build_runtime_fallback_models(
     max_tokens: Optional[int],
     timeout: Optional[float],
     max_retries: int,
+    thinking: Optional[bool] = None,
 ) -> tuple[List[BaseChatModel], List[str], List[str]]:
     """Build ordered alternate models: other cloud keys, then Ollama.
 
@@ -1262,7 +1426,7 @@ def _build_runtime_fallback_models(
                 build_chat_model(
                     provider, model_name, api_key,
                     temperature=temperature, max_tokens=max_tokens,
-                    timeout=timeout, max_retries=max_retries,
+                    timeout=timeout, max_retries=max_retries, thinking=thinking,
                 )
             )
             labels.append(f"{provider}:{model_name}")
@@ -1298,6 +1462,7 @@ def _attach_credit_fallback(
     organization_id: Optional[int] = None,
     model: Optional[str] = None,
     api_key: Optional[str] = None,
+    thinking: Optional[bool] = None,
 ) -> BaseChatModel:
     """Wrap ``primary`` so credit/auth failures cascade to other providers / Ollama.
 
@@ -1317,6 +1482,7 @@ def _attach_credit_fallback(
         max_tokens=max_tokens,
         timeout=timeout,
         max_retries=max_retries,
+        thinking=thinking,
     )
 
     primary_label = f"{provider}:{model}" if model else provider
@@ -1398,14 +1564,18 @@ def get_llm_for_task(
         task, organization_id, provider, model, " (rotation)" if rotated else "",
     )
 
+    from app.services.agent.llm_factory import thinking_for_task
+
+    thinking = thinking_for_task(task)
     primary = build_chat_model(
         provider, model, api_key,
         temperature=temperature, max_tokens=max_tokens,
-        timeout=timeout, max_retries=max_retries,
+        timeout=timeout, max_retries=max_retries, thinking=thinking,
     )
     return _attach_credit_fallback(
         primary,
         provider,
+        thinking=thinking,
         temperature=temperature,
         max_tokens=max_tokens,
         timeout=timeout,

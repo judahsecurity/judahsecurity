@@ -56,6 +56,7 @@ const navigationGroups = [
       { name: 'Attacks', href: '/attacks', icon: GitFork },
       { name: 'Vulnerability Intel', href: '/vulnerability-intel', icon: Radio },
       { name: 'Detection Coverage', href: '/nuclei-templates', icon: FileCode },
+      { name: 'Emerging Checks', href: '/emerging-checks', icon: Crosshair },
       { name: 'Detection Patterns', href: '/detection-patterns', icon: ShieldOff },
       { name: 'Exceptions', href: '/exceptions', icon: FileText },
       { name: 'Remediation', href: '/remediation', icon: Wrench },

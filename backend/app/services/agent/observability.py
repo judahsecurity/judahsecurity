@@ -29,6 +29,10 @@ MODEL_PRICING: Dict[str, Dict[str, float]] = {
     "gpt-4o": {"input": 2.5, "output": 10.0},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "deepseek-chat": {"input": 0.28, "output": 0.42},
+    # DeepSeek V4, peak rates (off-peak is half). "cache_read" is the cache-hit
+    # input price, far below the 50% assumed for other providers.
+    "deepseek-v4-pro": {"input": 1.32, "output": 3.96, "cache_read": 0.044},
+    "deepseek-flash": {"input": 0.30, "output": 1.20, "cache_read": 0.006},
     "qwen2.5:14b": {"input": 0.0, "output": 0.0},
 }
 
@@ -153,6 +157,8 @@ def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
     cache_read = max(0, min(int(cache_read_tokens or 0), input_tokens))
     cache_write = max(0, min(int(cache_write_tokens or 0), input_tokens - cache_read))
     plain = input_tokens - cache_read - cache_write
+    if "cache_read" in pricing and pricing["input"]:
+        read_rate = pricing["cache_read"] / pricing["input"]
     effective_input = plain + cache_read * read_rate + cache_write * write_rate
     return round(
         (effective_input / 1_000_000) * pricing["input"]

@@ -32,6 +32,7 @@ from app.models.netbrain_integration import NetBrainIntegration  # noqa: F401 �
 from app.models.akamai_integration import AkamaiWafIntegration  # noqa: F401 — ensure table is created
 from app.models.cloudflare_integration import CloudflareWafIntegration  # noqa: F401 — ensure table is created
 from app.models.custom_nuclei_template import CustomNucleiTemplate  # noqa: F401 — ensure table is created
+from app.models.emerging_check_run import EmergingCheckRun  # noqa: F401 — ensure table is created
 from app.api.routes import auth, users, organizations, assets, vulnerabilities, scans, discovery, nuclei, ports, screenshots, external_discovery, waybackurls, netblocks, labels, scan_schedules, scan_profiles, tools, sni_discovery, scan_config, acquisitions, oracle, agent
 from app.api.routes import integrations
 from app.api.routes import business_apps as business_apps_router
@@ -39,6 +40,7 @@ from app.api.routes import scoring as scoring_router
 from app.api.routes import posture as posture_router
 from app.api.routes import threat_intel as threat_intel_router
 from app.api.routes import custom_templates as custom_templates_router
+from app.api.routes import emerging_checks as emerging_checks_router
 from app.api.routes import remediation as remediation_router
 from app.api.routes import exceptions as exceptions_router
 from app.api.routes import github_secrets as github_secrets_router
@@ -51,6 +53,7 @@ from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
 from app.api.routes import ingestion as ingestion_router
 from app.api.routes import runtime as runtime_router
+from app.api.routes import code_reachability as code_reachability_router
 from app.api.routes import graph as graph_router
 from app.api.routes import reports as reports_router
 from app.api.routes import pentest as pentest_router
@@ -67,7 +70,7 @@ from app.api.routes import attacks as attacks_router
 from app.models.agent_palace import AgentPalaceDrawer  # noqa: F401 — palace memory table
 from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 — interceptor workers
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
-from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
+from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage, AgentRunGoalSpec  # noqa: F401 — durable agent work receipts
 from app.models.agent_autonomy_work import AgentAutonomyWork, AgentRunSnapshot  # noqa: F401 — scheduled continuation queue
 from app.models.scoped_assessment_run import ScopedAssessmentRun  # noqa: F401 — private service capabilities
 from app.models.prowl_publication import ProwlPublication  # noqa: F401 — finding idempotency
@@ -216,6 +219,7 @@ app.include_router(scoring_router.router, prefix=settings.API_PREFIX)
 app.include_router(posture_router.router, prefix=settings.API_PREFIX)
 app.include_router(threat_intel_router.router, prefix=settings.API_PREFIX)
 app.include_router(custom_templates_router.router, prefix=settings.API_PREFIX)
+app.include_router(emerging_checks_router.router, prefix=settings.API_PREFIX)
 app.include_router(remediation_router.router, prefix=settings.API_PREFIX)
 app.include_router(exceptions_router.router, prefix=settings.API_PREFIX)
 app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
@@ -228,6 +232,7 @@ app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
 app.include_router(ingestion_router.router, prefix=settings.API_PREFIX)
 app.include_router(runtime_router.router, prefix=settings.API_PREFIX)
+app.include_router(code_reachability_router.router, prefix=settings.API_PREFIX)
 app.include_router(recon_router.router, prefix=settings.API_PREFIX)
 app.include_router(graph_router.router, prefix=settings.API_PREFIX)
 app.include_router(reports_router.router, prefix=settings.API_PREFIX)

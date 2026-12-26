@@ -662,6 +662,16 @@
                         <div class="info-value">{{ finding.detected_by }}</div>
                     </div>
                     {% endif %}
+                    <div class="info-item">
+                        <div class="info-label">Verification</div>
+                        <div class="info-value">{{ finding.verification_label }}{% if finding.evidence_bound %} &middot; {{ finding.evidence_bound }} recorded exchange{% if finding.evidence_bound != 1 %}s{% endif %}{% endif %}</div>
+                    </div>
+                    {% if finding.retest_status %}
+                    <div class="info-item">
+                        <div class="info-label">Last Retest</div>
+                        <div class="info-value">{{ finding.retest_status }}{% if finding.retested_at %} ({{ finding.retested_at }}){% endif %}</div>
+                    </div>
+                    {% endif %}
                 </div>
             </div>
             

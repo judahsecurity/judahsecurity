@@ -129,7 +129,7 @@ def enrich_vulnerability(db: Session, vuln: Vulnerability, *, force: bool = Fals
     `force=False` and the existing enrichment is within `ENRICH_TTL_HOURS`,
     returns the cached payload without an HTTP call.
     """
-    oracle_asset = _build_oracle_asset(vuln.asset) if vuln.asset is not None else None
+    oracle_asset = _oracle_asset_for(vuln)
     context_hash = _context_hash(vuln, oracle_asset)
     if not force:
         cached = _existing_fresh_payload(vuln, context_hash=context_hash)
@@ -289,10 +289,7 @@ def _existing_fresh_payload(
     payload = get_oracle_payload(vuln)
     if not payload:
         return None
-    expected_context_hash = context_hash or _context_hash(
-        vuln,
-        _build_oracle_asset(vuln.asset) if vuln.asset is not None else None,
-    )
+    expected_context_hash = context_hash or _context_hash(vuln, _oracle_asset_for(vuln))
     if not payload.get("context_hash") or payload.get("context_hash") != expected_context_hash:
         return None
     stamp = payload.get("enriched_at")
@@ -365,6 +362,27 @@ def _evidence(
         "valid_until": _utc_iso(valid_until),
         "freshness": freshness,
     }
+
+
+def _oracle_asset_for(vuln: Vulnerability) -> Optional[Dict[str, Any]]:
+    """The asset payload for one finding: the asset's signals, plus this
+    finding's code reachability verdict (it is per CVE, not per asset)."""
+    payload = _build_oracle_asset(vuln.asset) if vuln.asset is not None else None
+    meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
+    code = meta.get("code_reachability")
+    if payload is not None and isinstance(code, dict) and code.get("verdict") and code.get("cve_id"):
+        from app.services.code_reachability import summary
+
+        payload.setdefault("signals", {})["code_reachability"] = {
+            "cve_id": code["cve_id"],
+            "verdict": code["verdict"],
+            "package": code.get("package"),
+            "symbols": code.get("symbols") or [],
+            "evidence": summary(code)[:500],
+            "source": "judah_code_reachability",
+            "observed_at": code.get("analyzed_at"),
+        }
+    return payload
 
 
 def _build_oracle_asset(asset: Asset) -> Optional[Dict[str, Any]]:

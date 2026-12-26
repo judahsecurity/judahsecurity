@@ -1689,6 +1689,32 @@ class MCPServer:
         """
         ok_codes = success_exit_codes or {0}
         process = None
+        # AGENT_SCANNER_SANDBOX: during an agent run, target-facing scanners run
+        # in probe-runner, whose only way out is probe-egress (no-op when off).
+        try:
+            from app.services.agent import scanner_sandbox
+
+            decision = scanner_sandbox.decide(command)
+        except Exception:
+            logger.warning("scanner sandbox routing failed; running %s locally",
+                           command[:1], exc_info=True)
+            decision = {"route": "local", "reason": ""}
+        if decision["route"] == "refuse":
+            return scanner_sandbox.refusal(command, decision["reason"])
+        if decision["route"] == "sandbox":
+            result = await scanner_sandbox.run(command, timeout=timeout,
+                                               max_output_chars=max_output_chars,
+                                               success_exit_codes=ok_codes)
+            if capture_discovery_urls:
+                found = re.findall(r"https?://[^\s\"'<>]{1,2048}", result.get("output") or "")
+                result["observations"] = [
+                    {"type": "HTTP_ENDPOINT", "target": url, "source": command[0]}
+                    for url in list(dict.fromkeys(u.rstrip("),.;]}") for u in found))[:1000]
+                ]
+            return result
+        if decision.get("reason"):
+            logger.info("scanner sandbox: %s runs in the backend (%s)",
+                        command[:1], decision["reason"])
         # Under AGENT_EGRESS_PROFILE != passthrough, target-HTTP scanners in an
         # agent run go through the run's governed forward proxy (no-op otherwise).
         try:

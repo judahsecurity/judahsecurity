@@ -599,6 +599,11 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                     return None
 
             by_name = {i.filename: i for i in infos}
+            nested = [i for i in infos if i.filename.lower().endswith(".apk")
+                      and "/" not in i.filename.strip("/")]
+            if "AndroidManifest.xml" not in by_name and nested:
+                # Split bundle (.apks / .xapk / .apkm): analyse the base APK.
+                return _analyze_split(archive, nested, apk_meta, errors)
             manifest_info = by_name.get("AndroidManifest.xml")
             if manifest_info is None:
                 errors.append("AndroidManifest.xml missing")
@@ -614,6 +619,7 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
 
             nsc: List[Dict[str, Any]] = []
             native: List[Dict[str, Any]] = []
+            provider_paths: List[Dict[str, Any]] = []
             scanned = 0
             for info in infos:
                 name = info.filename
@@ -629,6 +635,8 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                         root = parse_axml(data)
                     except (AxmlError, struct.error, IndexError):
                         continue
+                    if root.tag == "paths":
+                        provider_paths.extend(file_provider_paths(root, name))
                     if root.tag == "network-security-config":
                         nsc.append(network_security_config(root, name))
                         for cfg in nsc[-1]["domain_configs"]:
@@ -681,6 +689,9 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
                     for line in text.splitlines()[:20000]:
                         if line.strip().startswith("/"):
                             collector.scan_text(line, name)
+            surface["file_provider_paths"] = provider_paths[:50]
+            surface["frameworks"] = detect_frameworks(names, lambda n: read(by_name[n])
+                                                      if n in by_name else None)
             surface["network_security_config"] = nsc[:20]
             surface["native_libs"] = native[:200]
             surface["assets"] = sorted(n for n in names if n.startswith("assets/"))[:200]
@@ -693,6 +704,75 @@ def analyze_apk(path_or_bytes: Any) -> Dict[str, Any]:
     surface["secrets"] = list(collector.secrets.values())
     surface["risks"] = static_risks(surface)
     surface["errors"] = errors[:50]
+    return surface
+
+
+_PROVIDER_TAGS = ("root-path", "files-path", "cache-path", "external-path", "external-files-path",
+                  "external-cache-path", "external-media-path")
+HERMES_MAGIC = bytes.fromhex("c61fbc03c103191f")
+
+
+def file_provider_paths(root: XmlNode, source: str) -> List[Dict[str, Any]]:
+    """FileProvider <paths>: which directories the app can hand to other apps."""
+    out = []
+    for node in root.iter():
+        if node.tag not in _PROVIDER_TAGS:
+            continue
+        path = str(node.attrs.get("path") or "")
+        broad = node.tag == "root-path" or (
+            node.tag in ("external-path", "files-path") and path.strip("./") == "")
+        out.append({"type": node.tag, "name": str(node.attrs.get("name") or "")[:80],
+                    "path": path[:200], "broad": broad, "source": source})
+    return out
+
+
+def detect_frameworks(names: Iterable[str], read: Any = None) -> List[Dict[str, str]]:
+    """Cross-platform frameworks: where the app's real logic lives."""
+    found: List[Dict[str, str]] = []
+    names = set(names)
+    lower = {n.lower(): n for n in names}
+    if any(n.endswith("libflutter.so") for n in lower):
+        found.append({"name": "flutter", "evidence": "lib/*/libflutter.so",
+                      "hint": "logic is in libapp.so (Dart AOT); strings and Ghidra, not DEX"})
+    bundle = lower.get("assets/index.android.bundle")
+    if bundle:
+        head = b""
+        if read is not None:
+            try:
+                head = (read(bundle) or b"")[:8]
+            except Exception:
+                head = b""
+        hermes = head == HERMES_MAGIC
+        found.append({"name": "react_native_hermes" if hermes else "react_native",
+                      "evidence": "assets/index.android.bundle",
+                      "hint": ("Hermes bytecode: decompile with hbc tools" if hermes else
+                               "plain JS bundle: read it for API routes and keys")})
+    if "assets/www/cordova.js" in lower or any(n.startswith("assets/www/") for n in lower) \
+            and any(n.endswith("cordova.js") for n in lower):
+        found.append({"name": "cordova", "evidence": "assets/www/",
+                      "hint": "web app in assets/www: review JS and the WebView bridge"})
+    if any(n.endswith("libmonodroid.so") for n in lower) or any(
+            n.startswith("assemblies/") for n in lower):
+        found.append({"name": "xamarin", "evidence": "libmonodroid.so / assemblies/",
+                      "hint": ".NET assemblies: decompile the DLLs"})
+    if any(n.endswith("libunity.so") for n in lower):
+        found.append({"name": "unity", "evidence": "libunity.so",
+                      "hint": "game logic in libil2cpp.so / Managed assemblies"})
+    return found
+
+
+def _analyze_split(archive: "zipfile.ZipFile", nested: List["zipfile.ZipInfo"],
+                   apk_meta: Dict[str, Any], errors: List[str]) -> Dict[str, Any]:
+    base = next((i for i in nested if "base" in i.filename.lower()), None) or max(
+        nested, key=lambda i: i.file_size)
+    if base.file_size > MAX_APK_BYTES:
+        raise ValueError("base APK in the split bundle is larger than the analysis limit")
+    with archive.open(base) as member:
+        data = member.read(MAX_APK_BYTES + 1)[:MAX_APK_BYTES]
+    surface = analyze_apk(data)
+    surface["split_bundle"] = {"bundle": apk_meta, "base": base.filename,
+                               "splits": sorted(i.filename for i in nested if i is not base)[:50]}
+    surface["errors"] = (errors + list(surface.get("errors") or []))[:50]
     return surface
 
 
@@ -725,6 +805,11 @@ def static_risks(surface: Dict[str, Any]) -> List[Dict[str, Any]]:
         if cfg.get("trusts_user_ca"):
             add("user_ca_trust", "user-installed CAs are trusted (MITM-able)", "medium", False,
                 cfg["source"])
+    for entry in surface.get("file_provider_paths") or []:
+        if entry.get("broad"):
+            add("file_provider_broad", f"FileProvider shares {entry['type']} "
+                f"path '{entry.get('path') or '/'}' (any file under it can be granted)",
+                "medium", True, entry.get("source", ""))
     for comp in surface.get("components") or []:
         if comp["exported_effective"] and not comp.get("permission") and not comp["name"].startswith(
                 ("androidx.", "com.google.")):
@@ -855,6 +940,9 @@ def compact_summary(surface: Dict[str, Any]) -> Dict[str, Any]:
         "endpoints": (surface.get("endpoints") or [])[:40],
         "secrets": surface.get("secrets") or [],
         "native_libs": [{k: n[k] for k in ("path", "size")} for n in surface.get("native_libs") or []][:30],
+        "frameworks": surface.get("frameworks") or [],
+        "file_provider_paths": (surface.get("file_provider_paths") or [])[:20],
+        **({"split_bundle": surface["split_bundle"]} if surface.get("split_bundle") else {}),
         "risks": (surface.get("risks") or [])[:60],
         "errors": surface.get("errors") or [],
     }

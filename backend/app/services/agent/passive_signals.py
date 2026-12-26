@@ -77,6 +77,10 @@ _ROUTES = {
     "boolean_differential": ("SQL injection", "sqli", "medium"),
     "timing_differential": ("blind injection", "sqli", "medium"),
     "quote_error_differential": ("SQL injection", "sqli", "low"),
+    # Cross-record leads from traffic_intel.traffic_leads.
+    "access_gap": ("access control", "api_authz", "medium"),
+    "cross_identity_object": ("BOLA", "api_authz", "high"),
+    "ai_surface": ("AI surface", "agent_tools", "medium"),
 }
 
 
@@ -232,6 +236,9 @@ def _lead_hypothesis(lead: Mapping[str, Any], target: str):
         "boolean_differential": f"Boolean differential on {param} at {where} suggests injection",
         "timing_differential": f"Delay payload on {param} at {where} slowed the response",
         "quote_error_differential": f"A quote in {param} at {where} causes a server error",
+        "access_gap": f"Access gap on {where}: {lead['detail']}"[:200],
+        "cross_identity_object": f"Cross-identity object use on {where}: {lead['detail']}"[:200],
+        "ai_surface": f"AI surface on {where}: {lead['detail']}"[:200],
     }
     return Hypothesis(
         id=hid,
@@ -294,14 +301,20 @@ def queue_differential_leads(brain: Any, records: Iterable[Mapping[str, Any]]) -
     """
     from app.services.agent.blind_diff import differential_leads
     from app.services.agent.engagement_brain import add_hypothesis, count_gate_event
+    from app.services.agent.traffic_intel import traffic_leads
 
     existing = {h.id for h in brain.hypotheses}
     added: List[Any] = []
+    records = list(records)
     try:
         leads = differential_leads(records)
     except Exception:
         logger.debug("blind differential pass failed", exc_info=True)
-        return added
+        leads = []
+    try:
+        leads += traffic_leads(records)
+    except Exception:
+        logger.debug("traffic intelligence pass failed", exc_info=True)
     for lead in leads:
         hyp = _lead_hypothesis(lead, brain.target)
         if hyp.id in existing:

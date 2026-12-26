@@ -128,3 +128,24 @@ func TestStoreWithoutAffectedSupportIsLeftAlone(t *testing.T) {
 		t.Fatalf("hits=%v err=%v", hits, err)
 	}
 }
+
+func TestAffectedSymbolsFromGoRustAndPlainLists(t *testing.T) {
+	cases := map[string][]schema.AffectedSymbol{
+		`{"imports":[{"path":"golang.org/x/text/language","symbols":["MatchStrings","ParseAcceptLanguage"]},{"path":"golang.org/x/text/x","symbols":[]}]}`: {
+			{Path: "golang.org/x/text/language", Symbols: []string{"MatchStrings", "ParseAcceptLanguage"}}},
+		`{"affects":{"functions":["hyper::proto::h1::decode"]}}`: {{Symbols: []string{"hyper::proto::h1::decode"}}},
+		`{"affected_functions":["yaml.load"]}`:                   {{Symbols: []string{"yaml.load"}}},
+		`{"severity":"HIGH"}`:                                    nil,
+	}
+	for raw, want := range cases {
+		got := affectedSymbols([]byte(raw))
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %+v", raw, got)
+		}
+		for i := range want {
+			if got[i].Path != want[i].Path || strings.Join(got[i].Symbols, ",") != strings.Join(want[i].Symbols, ",") {
+				t.Fatalf("%s: got %+v", raw, got)
+			}
+		}
+	}
+}

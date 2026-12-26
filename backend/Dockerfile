@@ -2,7 +2,7 @@
 # Judah Security ASM - Backend Dockerfile (Optimized)
 # Uses pre-built binaries instead of compiling for faster builds
 
-FROM python:3.11-slim AS base
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -22,6 +22,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /tools
 
+# Every archive is checked against tool-checksums.sha256 before it is unpacked
+# (scripts/fetch_verified.sh); an archive without a matching line is skipped.
+COPY tool-checksums.sha256 /tools-checksums.sha256
+COPY scripts/fetch_verified.sh /usr/local/bin/fetch-verified
+RUN chmod +x /usr/local/bin/fetch-verified
+
 # Detect architecture and download appropriate binaries
 ARG TARGETARCH=amd64
 
@@ -29,31 +35,31 @@ ARG TARGETARCH=amd64
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; fi && \
     # Each tool is downloaded independently so a single failure doesn't abort the build
-    (wget -q "https://github.com/projectdiscovery/nuclei/releases/download/v3.3.7/nuclei_3.3.7_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.3.7/nuclei_3.3.7_linux_${PD_ARCH}.zip" "nuclei_3.3.7_linux_${PD_ARCH}.zip" && \
      unzip -o -q "nuclei_3.3.7_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "nuclei_3.3.7_linux_${PD_ARCH}.zip") || echo "nuclei download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/subfinder/releases/download/v2.6.7/subfinder_2.6.7_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/subfinder/releases/download/v2.6.7/subfinder_2.6.7_linux_${PD_ARCH}.zip" "subfinder_2.6.7_linux_${PD_ARCH}.zip" && \
      unzip -o -q "subfinder_2.6.7_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "subfinder_2.6.7_linux_${PD_ARCH}.zip") || echo "subfinder download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/httpx/releases/download/v1.6.10/httpx_1.6.10_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/httpx/releases/download/v1.6.10/httpx_1.6.10_linux_${PD_ARCH}.zip" "httpx_1.6.10_linux_${PD_ARCH}.zip" && \
      unzip -o -q "httpx_1.6.10_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "httpx_1.6.10_linux_${PD_ARCH}.zip") || echo "httpx download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/dnsx/releases/download/v1.2.1/dnsx_1.2.1_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/dnsx/releases/download/v1.2.1/dnsx_1.2.1_linux_${PD_ARCH}.zip" "dnsx_1.2.1_linux_${PD_ARCH}.zip" && \
      unzip -o -q "dnsx_1.2.1_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "dnsx_1.2.1_linux_${PD_ARCH}.zip") || echo "dnsx download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/naabu/releases/download/v2.3.3/naabu_2.3.3_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/naabu/releases/download/v2.3.3/naabu_2.3.3_linux_${PD_ARCH}.zip" "naabu_2.3.3_linux_${PD_ARCH}.zip" && \
      unzip -o -q "naabu_2.3.3_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "naabu_2.3.3_linux_${PD_ARCH}.zip") || echo "naabu download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/katana/releases/download/v1.1.0/katana_1.1.0_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/katana/releases/download/v1.1.0/katana_1.1.0_linux_${PD_ARCH}.zip" "katana_1.1.0_linux_${PD_ARCH}.zip" && \
      unzip -o -q "katana_1.1.0_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "katana_1.1.0_linux_${PD_ARCH}.zip") || echo "katana download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/chaos-client/releases/download/v0.5.2/chaos-client_0.5.2_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/chaos-client/releases/download/v0.5.2/chaos-client_0.5.2_linux_${PD_ARCH}.zip" "chaos-client_0.5.2_linux_${PD_ARCH}.zip" && \
      unzip -o -q "chaos-client_0.5.2_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "chaos-client_0.5.2_linux_${PD_ARCH}.zip") || echo "chaos download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/tlsx/releases/download/v1.1.7/tlsx_1.1.7_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/tlsx/releases/download/v1.1.7/tlsx_1.1.7_linux_${PD_ARCH}.zip" "tlsx_1.1.7_linux_${PD_ARCH}.zip" && \
      unzip -o -q "tlsx_1.1.7_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "tlsx_1.1.7_linux_${PD_ARCH}.zip") || echo "tlsx download skipped" && \
-    (wget -q "https://github.com/projectdiscovery/vulnx/releases/download/v2.0.1/vulnx_2.0.1_linux_${PD_ARCH}.zip" && \
+    (fetch-verified "https://github.com/projectdiscovery/vulnx/releases/download/v2.0.1/vulnx_2.0.1_linux_${PD_ARCH}.zip" "vulnx_2.0.1_linux_${PD_ARCH}.zip" && \
      unzip -o -q "vulnx_2.0.1_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "vulnx_2.0.1_linux_${PD_ARCH}.zip") || echo "vulnx download skipped"
 
@@ -61,11 +67,11 @@ RUN ARCH=$(dpkg --print-architecture) && \
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then ARCH_SUFFIX="arm64"; else ARCH_SUFFIX="amd64"; fi && \
     # ffuf
-    wget -q "https://github.com/ffuf/ffuf/releases/download/v2.1.0/ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" && \
+    fetch-verified "https://github.com/ffuf/ffuf/releases/download/v2.1.0/ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" "ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" && \
     tar -xzf "ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" -C /tools && \
     rm "ffuf_2.1.0_linux_${ARCH_SUFFIX}.tar.gz" && \
     # Amass
-    wget -q "https://github.com/owasp-amass/amass/releases/download/v4.2.0/amass_Linux_${ARCH_SUFFIX}.zip" && \
+    fetch-verified "https://github.com/owasp-amass/amass/releases/download/v4.2.0/amass_Linux_${ARCH_SUFFIX}.zip" "amass_Linux_${ARCH_SUFFIX}.zip" && \
     unzip -o -q "amass_Linux_${ARCH_SUFFIX}.zip" -d /tmp/amass && \
     cp /tmp/amass/amass_Linux_${ARCH_SUFFIX}/amass /tools/ && \
     rm -rf /tmp/amass "amass_Linux_${ARCH_SUFFIX}.zip"
@@ -75,12 +81,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libpcap-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git clone --depth 1 https://github.com/robertdavidgraham/masscan.git /tmp/masscan \
+RUN git init -q /tmp/masscan && git -C /tmp/masscan fetch -q --depth 1 https://github.com/robertdavidgraham/masscan.git 8e6b3b0c07a81e8ea61d557c06134a21a6881614 && git -C /tmp/masscan checkout -q FETCH_HEAD \
     && cd /tmp/masscan && make -j$(nproc) \
     && cp bin/masscan /tools/ \
     && rm -rf /tmp/masscan
 
-RUN git clone --depth 1 https://github.com/blechschmidt/massdns.git /tmp/massdns \
+RUN git init -q /tmp/massdns && git -C /tmp/massdns fetch -q --depth 1 https://github.com/blechschmidt/massdns.git 30c380908b4f9afd0931d3d83f85884844831846 && git -C /tmp/massdns checkout -q FETCH_HEAD \
     && cd /tmp/massdns && make -j$(nproc) \
     && cp bin/massdns /tools/ \
     && rm -rf /tmp/massdns
@@ -99,7 +105,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends golang \
 # Feroxbuster (Rust — download release binary)
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then FX_ARCH="aarch64"; else FX_ARCH="x86_64"; fi && \
-    (wget -q "https://github.com/epi052/feroxbuster/releases/download/v2.11.0/${FX_ARCH}-linux-feroxbuster.zip" -O /tmp/ferox.zip && \
+    (fetch-verified "https://github.com/epi052/feroxbuster/releases/download/v2.11.0/${FX_ARCH}-linux-feroxbuster.zip" /tmp/ferox.zip && \
      unzip -o -q /tmp/ferox.zip -d /tmp/ferox && \
      find /tmp/ferox -type f -name feroxbuster -exec cp {} /tools/ \; && \
      rm -rf /tmp/ferox /tmp/ferox.zip) || echo "feroxbuster download skipped"
@@ -107,14 +113,14 @@ RUN ARCH=$(dpkg --print-architecture) && \
 # Download Gitleaks (secret scanner - Go binary)
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then GL_ARCH="arm64"; else GL_ARCH="x64"; fi && \
-    wget -q "https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_${GL_ARCH}.tar.gz" -O gitleaks.tar.gz && \
+    fetch-verified "https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_${GL_ARCH}.tar.gz" gitleaks.tar.gz && \
     tar -xzf gitleaks.tar.gz -C /tools && \
     rm gitleaks.tar.gz || echo "Gitleaks download skipped"
 
 # Download Kiterunner (API endpoint brute-forcer)
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then KR_ARCH="arm64"; else KR_ARCH="amd64"; fi && \
-    wget -q "https://github.com/assetnote/kiterunner/releases/download/v1.0.2/kiterunner_1.0.2_linux_${KR_ARCH}.tar.gz" -O kiterunner.tar.gz && \
+    fetch-verified "https://github.com/assetnote/kiterunner/releases/download/v1.0.2/kiterunner_1.0.2_linux_${KR_ARCH}.tar.gz" kiterunner.tar.gz && \
     tar -xzf kiterunner.tar.gz -C /tools && \
     rm kiterunner.tar.gz || echo "Kiterunner download skipped (release may not exist for ${KR_ARCH})"
 
@@ -124,6 +130,10 @@ RUN chmod +x /tools/*
 # Stage 2: Final image with all dependencies
 # ============================================
 FROM base AS final
+
+COPY tool-checksums.sha256 /tools-checksums.sha256
+COPY scripts/fetch_verified.sh /usr/local/bin/fetch-verified
+RUN chmod +x /usr/local/bin/fetch-verified
 
 # Install system dependencies
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -179,7 +189,7 @@ RUN mkdir -p /opt/projectdiscovery && \
 COPY wordlists/ /opt/wordlists/
 
 # Install EyeWitness
-RUN git clone --depth 1 https://github.com/RedSiege/EyeWitness.git /opt/EyeWitness \
+RUN git init -q /opt/EyeWitness && git -C /opt/EyeWitness fetch -q --depth 1 https://github.com/RedSiege/EyeWitness.git e0988606e784f522fa4312bb70e2067a8fcf9cbe && git -C /opt/EyeWitness checkout -q FETCH_HEAD \
     && cd /opt/EyeWitness \
     && python3 -m venv eyewitness-venv \
     && ./eyewitness-venv/bin/pip install --upgrade pip \
@@ -228,7 +238,7 @@ ENV PIP_NO_CACHE_DIR=1
 # The initial recon worker runs inside the backend image. Install the upstream
 # CLI from its maintained repository and fail the build if its entrypoint is
 # absent; a best-effort PyPI install silently shipped images without it.
-RUN pip install --no-cache-dir 'git+https://github.com/devanshbatham/ParamSpider.git' \
+RUN pip install --no-cache-dir 'git+https://github.com/devanshbatham/ParamSpider.git@c44bdaae54789b237028e309b603d1aa5ad52e5e' \
     && command -v paramspider >/dev/null
 
 # Install Knockpy (subdomain brute-forcer)
@@ -262,7 +272,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm \
 
 # jwt_tool (JWT testing & exploitation - ticarpi/jwt_tool). Wrapper on PATH so
 # `jwt_tool <token> <flags>` works from the MCP handler.
-RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool.git /opt/jwt_tool \
+RUN git init -q /opt/jwt_tool && git -C /opt/jwt_tool fetch -q --depth 1 https://github.com/ticarpi/jwt_tool.git 3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b && git -C /opt/jwt_tool checkout -q FETCH_HEAD \
     && pip install --no-cache-dir pycryptodomex termcolor cprint requests \
     && printf '#!/bin/sh\nexec python3 /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool \
     && chmod +x /usr/local/bin/jwt_tool \
@@ -273,10 +283,10 @@ RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool.git /opt/jwt_tool \
 # Prefer v2.0.1; fall back to v1.0.0. Wrapper: `astf …` on PATH.
 RUN apt-get update && apt-get install -y --no-install-recommends openjdk-21-jre-headless \
     && mkdir -p /opt/astf \
-    && (curl -fsSL -o /opt/astf/astf.jar \
-          "https://github.com/OWASP/www-project-api-security-testing-framework/releases/download/v2.0.1/astf-v2.0.1.jar" \
-        || curl -fsSL -o /opt/astf/astf.jar \
-          "https://github.com/OWASP/www-project-api-security-testing-framework/releases/download/v1.0.0/astf-v1.0.0.jar") \
+    && (fetch-verified \
+          "https://github.com/OWASP/www-project-api-security-testing-framework/releases/download/v2.0.1/astf-v2.0.1.jar" /opt/astf/astf.jar \
+        || fetch-verified \
+          "https://github.com/OWASP/www-project-api-security-testing-framework/releases/download/v1.0.0/astf-v1.0.0.jar" /opt/astf/astf.jar) \
     && printf '#!/bin/sh\nexec java -jar /opt/astf/astf.jar "$@"\n' > /usr/local/bin/astf \
     && chmod +x /usr/local/bin/astf \
     && rm -rf /var/lib/apt/lists/* \
@@ -286,8 +296,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends openjdk-21-jre-
 RUN pip install --no-cache-dir semgrep || echo "Semgrep installation skipped"
 
 # Trivy (container / filesystem / IaC vulnerability scanner)
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-        | sh -s -- -b /usr/local/bin \
+ARG TRIVY_VERSION=0.77.0
+RUN ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARCH" = "arm64" ]; then TV_ARCH="ARM64"; else TV_ARCH="64bit"; fi && \
+    (fetch-verified "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TV_ARCH}.tar.gz" /tmp/trivy.tgz && \
+     tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy && rm /tmp/trivy.tgz) \
     || echo "Trivy installation skipped"
 
 # Install subcat (passive subdomain enumeration — 19 sources)
@@ -303,7 +316,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends nikto \
     && rm -rf /var/lib/apt/lists/* || echo "Nikto installation skipped"
 
 # WhatWeb (tech fingerprint — was vanguard-only)
-RUN git clone --depth 1 https://github.com/urbanadventurer/WhatWeb.git /opt/whatweb \
+RUN git init -q /opt/whatweb && git -C /opt/whatweb fetch -q --depth 1 https://github.com/urbanadventurer/WhatWeb.git ed8b187e2090906786f9073014073b13d43ecdeb && git -C /opt/whatweb checkout -q FETCH_HEAD \
     && ln -sf /opt/whatweb/whatweb /usr/local/bin/whatweb \
     || echo "WhatWeb installation skipped"
 
@@ -311,7 +324,7 @@ RUN git clone --depth 1 https://github.com/urbanadventurer/WhatWeb.git /opt/what
 RUN pip install --no-cache-dir commix || echo "Commix installation skipped"
 
 # Install testssl.sh (TLS/SSL testing)
-RUN git clone --depth 1 https://github.com/drwetter/testssl.sh.git /opt/testssl \
+RUN git init -q /opt/testssl && git -C /opt/testssl fetch -q --depth 1 https://github.com/drwetter/testssl.sh.git f14f6610b86fa76735ec935a9b9d165e1eec51ee && git -C /opt/testssl checkout -q FETCH_HEAD \
     && chmod +x /opt/testssl/testssl.sh \
     && ln -sf /opt/testssl/testssl.sh /usr/local/bin/testssl \
     || echo "testssl.sh installation skipped"

@@ -118,6 +118,79 @@ async def _reject_proxy_error_page(response) -> None:
         raise AssessmentProxyAnswered(proxy_answered_message(response.status_code, url, body))
 
 
+class RedirectOutOfScope(RuntimeError):
+    """An in-scope request was redirected to a host outside the session scope."""
+
+
+def _session_scope_hosts() -> set:
+    """The session's registered scope (as published to its forward proxy),
+    plus the seed target and any autonomy host limit. Empty outside a run."""
+    from app.services.agent import egress_forward_proxy as fwd
+
+    hosts = set(fwd.published_scope(fwd._session_key()))
+    extra, limit_hosts = fwd._context_scope_hosts()
+    hosts |= extra
+    if limit_hosts:
+        hosts |= set(limit_hosts)
+    return hosts
+
+
+async def _note_bot_checkpoint(response) -> None:
+    """httpx response hook: record a JS bot challenge for the running tool call."""
+    if response.status_code not in (200, 202, 403, 405, 429, 503):
+        return
+    from app.services.agent import bot_checkpoint
+
+    if not bot_checkpoint.collecting():
+        return  # only inside a tool call, which reports what was seen
+    headers = response.headers
+    body = ""
+    try:
+        length = int(headers.get("content-length") or 0)
+    except ValueError:
+        length = 0
+    if length > 2_000_000:
+        body = ""  # never buffer a large download just to look for a challenge page
+    elif response.status_code != 200 or "text/html" in headers.get("content-type", ""):
+        try:
+            await response.aread()
+            body = response.text[:bot_checkpoint.BODY_SCAN]
+        except Exception:
+            body = ""
+    bot_checkpoint.note_response(str(response.request.url), response.status_code, headers, body)
+
+
+async def _guard_redirect_scope(response) -> None:
+    """httpx response hook: never follow a redirect off the session scope.
+
+    The forward proxy and probe-egress check every hop, but in-process
+    clients with follow_redirects=True only had the first URL checked by the
+    tool guard (ARTEX intercept/target_redirect.go checks each hop). Runs
+    before httpx follows the redirect, so nothing is sent off scope. Outside a
+    run, or with no scope registered, it does nothing.
+    """
+    if not response.has_redirect_location:
+        return
+    from urllib.parse import urljoin
+
+    import httpx
+
+    from app.services.agent.assessment_scope import host_in_scope
+
+    scope = _session_scope_hosts()
+    if not scope:
+        return
+    current = (response.request.url.host or "").lower()
+    if not host_in_scope(current, scope):
+        return  # the hop that got here was not ours to police
+    location = urljoin(str(response.request.url), response.headers.get("location", ""))
+    target = (httpx.URL(location).host or "").lower()
+    if target and not host_in_scope(target, scope):
+        raise RedirectOutOfScope(
+            f"Redirect from {current} to out-of-scope host {target} was not followed. "
+            "Request scope for the host if it belongs to the engagement.")
+
+
 async def _record_write_response(response) -> None:
     """Record writes and look for new leads in any counted client's responses."""
     request = response.request
@@ -168,6 +241,8 @@ def assessment_httpx_options(*, governed: bool = True, verify_target: bool = Tru
     # Any write another tool sends through this client is recorded too
     # (no body here; the agent's own exchanges record theirs with it).
     hooks.setdefault("response", []).append(_record_write_response)
+    hooks["response"].append(_guard_redirect_scope)
+    hooks["response"].append(_note_bot_checkpoint)
     if hooks:
         options["event_hooks"] = hooks
 

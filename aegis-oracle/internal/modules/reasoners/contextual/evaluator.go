@@ -68,7 +68,66 @@ func Assess(intrinsic *schema.IntrinsicAnalysis, asset *schema.Asset, assessedAt
 	assessment.Transitions = assessTransitions(context.Transitions, asset, assessedAt)
 	assessment.MissingChecks = missingChecks(out, assessment.Transitions)
 	assessment.State, assessment.Summary = assessmentState(assessment.Paths, out, assessment.Transitions)
+	// Appended after paths and state: static code analysis adjusts the
+	// precondition score, but never blocks a documented exploit path.
+	if eval, ok := codeReachabilityEval(intrinsic.CVEID, asset); ok {
+		assessment.Preconditions = append(assessment.Preconditions, eval)
+	}
 	return assessment
+}
+
+// CodeReachabilityPreconditionID names the synthesized condition.
+const CodeReachabilityPreconditionID = "code-calls-vulnerable-code"
+
+// codeReachabilityEval turns the ASM's static verdict for this CVE into a
+// contributing condition: "called" satisfies it, "not_applicable" and
+// "not_reachable" do not, "imported" leaves it unknown.
+func codeReachabilityEval(cveID string, asset *schema.Asset) (schema.PreconditionEval, bool) {
+	code := asset.Signals.CodeReachability
+	if code == nil || !strings.EqualFold(code.CVEID, cveID) {
+		return schema.PreconditionEval{}, false
+	}
+	status := schema.PreconditionUnknown
+	reason := "the application imports the package; the advisory lists no affected functions to look for"
+	switch code.Verdict {
+	case schema.CodeCalled:
+		status, reason = schema.PreconditionSatisfied, "the application calls a function the advisory lists"
+	case schema.CodeNotReachable:
+		status, reason = schema.PreconditionUnsatisfied, "no call to a function the advisory lists was found in the application code"
+	case schema.CodeNotApplicable:
+		status, reason = schema.PreconditionUnsatisfied, "the application code never imports the package"
+	case schema.CodeImported:
+	default:
+		return schema.PreconditionEval{}, false
+	}
+	if code.Evidence != "" {
+		reason += ": " + code.Evidence
+	}
+	return schema.PreconditionEval{
+		Precondition: schema.Precondition{
+			ID:                 CodeReachabilityPreconditionID,
+			Description:        "The deployed application code uses the vulnerable code in " + firstNonEmpty(code.Package, "the package"),
+			VerificationSignal: "code_reachability.verdict",
+			VerificationMethod: "static analysis of the source the asset runs (imports and listed functions)",
+			Severity:           schema.PreconditionContributing,
+		},
+		Status:      status,
+		Reason:      reason,
+		SignalValue: code.Verdict,
+		Evidence: []schema.EvidenceObservation{{
+			SignalPath: "code_reachability.verdict", Value: code.Verdict, Source: firstNonEmpty(code.Source, "code_reachability"),
+			Scope: asset.ID, ObservedAt: code.ObservedAt, Freshness: schema.EvidenceFresh,
+		}},
+	}, true
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func evaluateOne(p schema.Precondition, asset *schema.Asset, assessedAt time.Time) schema.PreconditionEval {

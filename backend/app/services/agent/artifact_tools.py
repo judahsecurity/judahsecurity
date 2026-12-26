@@ -30,6 +30,7 @@ ARTIFACT_TOOLS = (
     "analyze_apk_surface",
     "analyze_binary_ghidra",
     "run_bbot",
+    "ingest_scan_artifact",
 )
 
 _ALL_PHASES = ["informational", "exploitation", "post_exploitation"]
@@ -38,17 +39,18 @@ ARTIFACT_TOOL_PHASES = {name: list(_ALL_PHASES) for name in ARTIFACT_TOOLS}
 # Offline (no target traffic): safe without a confirmation prompt.
 ARTIFACT_READONLY_TOOLS = frozenset({
     "list_session_artifacts", "import_har", "export_har", "analyze_apk_surface",
-    "analyze_binary_ghidra",
+    "analyze_binary_ghidra", "ingest_scan_artifact",
 })
 
 ARTIFACT_TOOL_DOCS = """
 ### Operator artifacts and optional recon engines
-- **list_session_artifacts**: Files the operator uploaded to this conversation (POST /agent/sessions/{id}/artifacts): artifact_id, kind (har|apk|binary|proto), name, size, sha256. Use the artifact_id with the tools below (proto: grpc_list_services / grpc_invoke descriptor_artifact_id); never guess one.
+- **list_session_artifacts**: Files the operator uploaded to this conversation (POST /agent/sessions/{id}/artifacts): artifact_id, kind (har|apk|binary|proto|scan), name, size, sha256. Use the artifact_id with the tools below (proto: grpc_list_services / grpc_invoke descriptor_artifact_id); never guess one.
 - **import_har**: Import an uploaded HAR. In-scope entries become searchable http_exchange evidence (source har_import), mapped operations and capability-map api_samples (list_captured_requests / mutate_captured_request, or sample_ref=<evidence_id>); out-of-scope entries are only listed as skipped. Args: **artifact_id**, identity (default anonymous; label for the traffic), register_session (default false; true registers the HAR's cookies/auth headers as that named identity). Imported traffic is a lead: replay it before relying on it.
 - **export_har**: Export this run's recorded (redacted) traffic as HAR 1.2 into a downloadable session artifact. Args: host (optional), limit (default 500, max 1000).
 - **replay_har_entry**: Resend one recorded exchange (an import_har evidence_id or any http_exchange) as a test identity through the scoped transport: credentials and routing headers are dropped and the identity's session is applied; scope, write rules and the request budget apply. Args: **evidence_id**, identity (default anonymous), allow_state_change (default false: GET/HEAD/OPTIONS only). Compare original vs replay status/length; a 2xx replay as a named identity becomes an execution-owned capture for the authorization tools.
 - **analyze_apk_surface**: Offline static surface of an uploaded APK (no code runs, no network): manifest (exported components, deep links, permissions, debuggable, allowBackup, cleartext), network security config (cleartext, pins, user-CA trust), hosts/URLs/API paths from DEX/resources/assets, embedded secrets (redacted), native libs. In-scope first-party hosts and endpoints become observations and cards; third-party/out-of-scope hosts are intel only and never add scope. Args: **artifact_id**, ingest (default true), register_assets (default false: add in-scope hosts to the asset inventory). Method: skill pack android_surface.
 - **analyze_binary_ghidra**: Optional Ghidra headless analysis of an uploaded native binary (or one member of an uploaded APK, e.g. lib/arm64-v8a/libfoo.so): program info, ranked candidate functions, dangerous imports, URLs/secrets in strings. Returns installed=false with how to enable it when Ghidra is not configured; then continue without it. Args: **artifact_id**, member (optional APK path), timeout (default 900). Method: skill pack ghidra.
+- **ingest_scan_artifact**: Import uploaded scanner output (nmap XML -oX, nuclei JSONL, httpx JSON lines, ffuf JSON). Typed fields only: in-scope live hosts, technologies and endpoints become observations and cards; nuclei matches above info become vuln_triage hypotheses (a template match is a lead, not a finding); out-of-scope rows are dropped. Args: **artifact_id**, format (auto-detected when empty: nmap|nuclei|httpx|ffuf).
 - **run_bbot**: Optional bbot recon on in-scope targets with a safe preset: subdomain-enum (passive sources only) or web-basic (light active checks, strict scope). Events with scope_distance 0 that also pass the run scope become observations/cards; everything else is intel. Returns installed=false with install steps when bbot is absent. Args: **targets** (list or comma string), preset (default subdomain-enum), timeout (default 900), ingest (default true). Method: skill pack bbot.
 """
 
@@ -163,6 +165,36 @@ class ArtifactTools:
             return _dump({"ok": False, "error": str(exc)})
         except Exception as exc:  # transport refusals (scope, budget) surface as text
             return _dump({"ok": False, "error": f"replay failed: {exc}"})
+        return _dump(result)
+
+    async def ingest_scan_artifact(self, artifact_id: str = "", format: str = "", **kwargs: Any) -> str:
+        """Import uploaded scanner output (nmap XML, nuclei JSONL, httpx JSON lines,
+        ffuf JSON): in-scope hosts, technologies and endpoints become observations,
+        nuclei matches become vuln_triage hypotheses. format: auto-detected when empty."""
+        from app.services.agent import scan_ingest
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.session_artifacts import ArtifactError
+
+        try:
+            path, meta = self._artifact(artifact_id, "scan")
+            data = path.read_bytes()
+        except (ArtifactError, ValueError, OSError) as exc:
+            return _dump({"ok": False, "error": getattr(exc, "detail", str(exc))})
+        fmt = str(format or "").strip().lower() or scan_ingest.detect_format(data)
+        evidence_id = evidence_store(self).record(
+            "scan_import", {"artifact": {k: meta.get(k) for k in ("artifact_id", "filename", "sha256")},
+                            "format": fmt}, test_type="scan_import")
+        brain = self._brain()
+        try:
+            result = await asyncio.to_thread(scan_ingest.ingest, brain, data,
+                                             scope_hosts=self._scope_hosts(),
+                                             evidence_ref=evidence_id, fmt=fmt)
+        except Exception as exc:
+            return _dump({"ok": False, "error": f"could not parse {fmt or 'file'}: "
+                                                f"{type(exc).__name__}"})
+        if result.get("ok"):
+            self._engagement_brain = brain.to_dict()
+        result["evidence_id"] = evidence_id
         return _dump(result)
 
     async def analyze_apk_surface(self, artifact_id: str = "", ingest: bool = True,

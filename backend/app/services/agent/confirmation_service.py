@@ -64,6 +64,13 @@ def autonomous_mode_enabled() -> bool:
 
 # Asking a person to approve one DELETE (tools.request_delete_approval).
 DELETE_APPROVAL_TOOL = "request_delete_approval"
+# Adding a host to the session scope mid-run always needs a person (ARTEX
+# target_gate / network_access): never auto, never the AI reviewer.
+SCOPE_APPROVAL_TOOL = "request_scope_host"
+# Exact HTTP bytes (smuggling/desync) can affect other users' requests on a
+# shared front-end connection: a person approves every call.
+RAW_WIRE_TOOL = "send_raw_http"
+ALWAYS_HUMAN_TOOLS = (DELETE_APPROVAL_TOOL, SCOPE_APPROVAL_TOOL, RAW_WIRE_TOOL)
 
 from contextvars import ContextVar as _ContextVar
 
@@ -105,6 +112,7 @@ READONLY_TOOLS = {
     "analyze_screenshot",  # reads a local screenshot; no target traffic
     "describe_tools",
     "search_tools",
+    "load_skill",
     # Background tool execution control: reads, waits and cancels only.
     "get_tool_execution",
     "wait_tool_execution",
@@ -194,10 +202,48 @@ def preview_tool_args(tool_args: dict) -> dict:
     return redact_tool_args(tool_args or {})
 
 
+def remember_key(session_id: Optional[str], tool_name: str, tool_args: dict) -> Optional[tuple]:
+    """(session, tool, target hosts) for an "approve for this run" decision.
+
+    None when the call must never be remembered: the riskiest tools (the AI
+    reviewer's never-list), deletes and scope requests, or no session."""
+    from app.services.agent.approval_reviewer import NEVER_AI_TOOLS
+    from app.services.agent.governance.risk_scorer import hosts_in
+
+    if not session_id or tool_name in NEVER_AI_TOOLS or tool_name in ALWAYS_HUMAN_TOOLS:
+        return None
+    args = {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"}
+    return (str(session_id), tool_name, frozenset(h.lower() for h in hosts_in(args)))
+
+
 class ConfirmationStore:
     def __init__(self) -> None:
         self._items: dict[str, PendingConfirmation] = {}
         self._lock = threading.Lock()
+        # "Approve for this run" decisions (ARTEX always-allow), per worker.
+        self._remembered: set = set()
+
+    def remember(self, pc: "PendingConfirmation") -> bool:
+        """Remember an approved request for the rest of its session."""
+        if getattr(pc, "governance", None):
+            return False  # a governance-required approval is never generalized
+        key = remember_key(pc.session_id, pc.tool_name, pc.tool_args)
+        if key is None:
+            return False
+        with self._lock:
+            self._remembered.add(key)
+        return True
+
+    def is_remembered(self, session_id: Optional[str], tool_name: str, tool_args: dict) -> bool:
+        key = remember_key(session_id, tool_name, tool_args)
+        if key is None:
+            return False
+        with self._lock:
+            return key in self._remembered
+
+    def forget_session(self, session_id: str) -> None:
+        with self._lock:
+            self._remembered = {k for k in self._remembered if k[0] != session_id}
 
     def create(
         self,
@@ -512,19 +558,33 @@ async def gate(
     # Operator rule: nothing is deleted without a person's approval. This
     # request always reaches a human: never auto, never autonomous
     # auto-approve, never the AI reviewer, whatever the policy says.
-    delete_request = tool_name == DELETE_APPROVAL_TOOL
+    delete_request = tool_name in ALWAYS_HUMAN_TOOLS
+    # Operator rules on the arguments (operator_rules.py): deny / ask / allow.
+    rule_hit = None
+    try:
+        from app.services.agent import operator_rules
+
+        rule_hit = operator_rules.match(
+            tool_name, {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"},
+            operator_rules.rules_for(policy_cfg))
+    except Exception:
+        logger.warning("operator rules could not be evaluated", exc_info=True)
+    if rule_hit is not None and rule_hit.rule.action == "deny":
+        return {"decision": "deny", "reason": rule_hit.message, "rule": rule_hit.rule.name}
+    ask_rule = rule_hit is not None and rule_hit.rule.action == "ask"
+    allow_rule = rule_hit is not None and rule_hit.rule.action == "allow"
     # Risky action classes / high risk score (governance/): same human-only path.
     from app.services.agent.governance import approval_requirement
     governance = approval_requirement(tool_name, tool_args)
     delete_request = delete_request or bool(governance.get("required"))
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
-            and not login_crawl and not delete_request):
+            and not login_crawl and not delete_request and not ask_rule):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     readonly_auto = policy_cfg.get("tool_confirmation_readonly_auto_allow", True)
-    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action:
+    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action and not ask_rule:
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -538,6 +598,11 @@ async def gate(
     # Explicit "deny" still wins; everything else becomes auto for SAFE_RECON_TOOLS.
     # Bounded informational Nuclei (tech/exposure/panel) is the same class as httpx.
     if (tool_name in SAFE_RECON_TOOLS or nuclei_recon) and decision != "deny" and not login_crawl:
+        decision = "auto"
+
+    # An operator "allow" rule lifts the tool policy's confirm; the approvals
+    # forced below (delete/scope, login crawl, pilot, governance) still apply.
+    if allow_rule and decision == "confirm":
         decision = "auto"
 
     # RoE escalates "auto" -> "confirm" for non-readonly tools when enabled,
@@ -565,7 +630,12 @@ async def gate(
         decision = "confirm"
         roe_escalated = True
 
-    if delete_request and (tool_name == DELETE_APPROVAL_TOOL or decision != "deny"):
+    # An operator "ask" rule always reaches a person.
+    if ask_rule and decision != "deny":
+        decision = "confirm"
+        roe_escalated = True
+
+    if delete_request and (tool_name in ALWAYS_HUMAN_TOOLS or decision != "deny"):
         decision = "confirm"
         roe_escalated = True
 
@@ -601,6 +671,12 @@ async def gate(
 
     # decision == "confirm" ----------------------------------------------
     store = get_store()
+    # The operator approved this tool against these hosts "for this run".
+    # Forced approvals (RoE, deletes, scope, ask rules, pilot, governance)
+    # are never covered.
+    if (not existing_token and not roe_escalated and not governance.get("required")
+            and store.is_remembered(session_id, tool_name, tool_args)):
+        return {"decision": "auto", "human_approved": True, "remembered": True}
     if existing_token:
         pc = store.get(existing_token)
         if pc and pc.status == "approved":

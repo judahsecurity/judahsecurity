@@ -102,6 +102,33 @@ def _graph_summary(cmap: Dict[str, Any], brain: Dict[str, Any], session_id: str)
         return {"error": type(exc).__name__}
 
 
+def _exploration(brain: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.agent import exploration_graph
+
+    graph = exploration_graph.build(brain)
+    return {"summary": exploration_graph.summary(graph), "graph": graph}
+
+
+def _egress_summary(actions: list) -> Dict[str, Any]:
+    from app.services.agent import egress_audit
+
+    rows = [a for a in actions if a.phase == egress_audit.PHASE
+            and a.event in (egress_audit.EVENT_ALLOW, egress_audit.EVENT_DENY)]
+    by_run: Dict[str, list] = {}
+    for a in sorted(rows, key=lambda a: a.id):
+        by_run.setdefault(a.run_id, []).append({"detail": a.detail, "fingerprint": a.fingerprint})
+    problems = [p for chain in by_run.values() for p in egress_audit.verify(chain)]
+    denied = Counter(a.target for a in rows if a.event == egress_audit.EVENT_DENY)
+    return {
+        "allowed": sum(1 for a in rows if a.event == egress_audit.EVENT_ALLOW),
+        "denied": sum(denied.values()),
+        "by_source": dict(Counter(a.tool_name for a in rows)),
+        "denied_targets": [{"target": t, "count": n} for t, n in denied.most_common(10)],
+        "chain_intact": not problems,
+        "chain_problems": problems[:20],
+    }
+
+
 def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
     """Export a whole session: every run in it (continuations and resumes each
     get their own run record) and the session's saved assessment state."""
@@ -198,6 +225,12 @@ def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -
         "notes": [str(n)[:300] for n in (brain.get("notes") or [])[-20:]],
         "cost": _cost_summary(snapshot, brain, run_info),
         "gates": _gate_summary(brain),
+        # Every egress allow/deny decision, hash-chained per run (egress_audit.py).
+        "egress": _egress_summary(actions),
+        # Run goals closed by verified, in-run proof (run_goals.py).
+        "run_goals": brain.get("run_goals") or {},
+        # Goal -> task -> fact -> finding lineage (exploration_graph.py).
+        "exploration_graph": _exploration(brain),
     }
 
 

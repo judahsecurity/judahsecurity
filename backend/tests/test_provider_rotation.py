@@ -141,7 +141,7 @@ def test_explicit_provider_list_limits_pool(_router):
     cfg = {"task_models": {"rotation": ["deepseek", "anthropic"]}}
     labels = [_run(cfg=cfg) for _ in range(3)]
     assert labels == [
-        "deepseek:deepseek-chat", "anthropic:claude-sonnet-4-6", "deepseek:deepseek-chat",
+        "deepseek:deepseek-v4-pro", "anthropic:claude-sonnet-4-6", "deepseek:deepseek-v4-pro",
     ]
 
 

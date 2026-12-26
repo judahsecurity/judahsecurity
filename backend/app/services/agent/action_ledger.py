@@ -180,7 +180,7 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
 # the surface; requests and identity comparisons test logic.
 _MAPPING_TOOLS = frozenset({
     "graphql_introspect", "graphql_operations", "grpc_list_services",
-    "import_har", "analyze_apk_surface", "analyze_binary_ghidra",
+    "import_har", "analyze_apk_surface", "analyze_binary_ghidra", "ingest_scan_artifact",
 })
 _LOGIC_TOOLS = frozenset({
     "graphql_request", "graphql_authz_compare", "graphql_idor_probe",

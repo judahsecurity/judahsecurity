@@ -210,8 +210,18 @@ class ForwardProxy:
         exact = bare in scope
         for address in addresses:
             ip = ipaddress.ip_address(address.split("%", 1)[0])
-            special = (str(ip) in _METADATA_ADDRESSES or ip.is_loopback or ip.is_link_local
-                       or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
+            # Unwrap IPv4-mapped / NAT64 / 6to4 so ::ffff:169.254.169.254 or
+            # 64:ff9b::7f00:1 cannot reach metadata or loopback.
+            inner = ip.ipv4_mapped if ip.version == 6 else None
+            if ip.version == 6 and inner is None:
+                if ip in ipaddress.ip_network("64:ff9b::/96"):
+                    inner = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+                elif ip.sixtofour is not None:
+                    inner = ip.sixtofour
+            special = any(
+                str(x) in _METADATA_ADDRESSES or x.is_loopback or x.is_link_local
+                or x.is_unspecified or x.is_multicast or x.is_reserved
+                for x in (ip, inner) if x is not None)
             if special and not exact:
                 raise _Refused(403, f"{bare} resolves to a special-use address ({ip}); "
                                     "only an exact scope entry admits it")
@@ -263,6 +273,8 @@ class ForwardProxy:
                 self.stats["refused" if refused.status == 403 else "upstream_errors"] += 1
                 if refused.status == 403:
                     logger.warning("egress forward proxy %s refused: %s", self.key, refused.reason)
+                    host, port = _decision_host(method, target)
+                    self._audit(host, port, method, False, refused.reason)
                 await _respond(writer, refused.status, refused.reason)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
@@ -271,6 +283,16 @@ class ForwardProxy:
         finally:
             self._writers.discard(writer)
             writer.close()
+
+    def _audit(self, host: str, port: int | str, method: str, allowed: bool, reason: str = "") -> None:
+        from app.services.agent import egress_audit
+
+        run_id = self.key[3] if isinstance(self.key, tuple) and len(self.key) > 3 else None
+        try:
+            egress_audit.record(source="forward_proxy", host=host, port=port, method=method,
+                                allowed=allowed, reason=reason, run_id=run_id)
+        except Exception:
+            logger.debug("egress audit record failed", exc_info=True)
 
     def _authorized(self, headers: list[tuple[str, str]]) -> bool:
         supplied = next((v for k, v in headers if k.lower() == "proxy-authorization"), "")
@@ -324,6 +346,7 @@ class ForwardProxy:
         try:
             up_reader, up_writer = await self._open_upstream(host, port, scope, tunnel=True)
             self.stats["tunnels"] += 1
+            self._audit(host, port, "CONNECT", True)
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
             self._writers.add(up_writer)
@@ -368,6 +391,7 @@ class ForwardProxy:
         released = False
         try:
             up_reader, up_writer = await self._open_upstream(host, port, scope, tunnel=False)
+            self._audit(host, port, method, True)
             self._writers.add(up_writer)
             try:
                 self.stats["requests"] += 1
@@ -414,6 +438,17 @@ class ForwardProxy:
 
 
 # -- HTTP helpers --------------------------------------------------------------
+def _decision_host(method: str, target: str) -> tuple:
+    """(host, port) a refused request was for, for the egress audit."""
+    try:
+        if method == "CONNECT":
+            return _split_authority(target, default_port=443)
+        parts = urlsplit(target)
+        return (parts.hostname or "").lower(), parts.port or (443 if parts.scheme == "https" else 80)
+    except Exception:
+        return "", ""
+
+
 def _bracket(host: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 

@@ -1,6 +1,6 @@
 # Optional Ghidra runner for Prowl's analyze_binary_ghidra tool.
 # Build context: backend/ (see docker-compose.ghidra.yml). Not part of the main image.
-FROM eclipse-temurin:21-jdk-jammy
+FROM eclipse-temurin:21-jdk-jammy@sha256:22f88be5b263ffcbe2e2d70eeea13478a6010736146194f0bfb7f68d91d5bbf1
 
 # Pin the release you vetted: version, build date and the SHA-256 published on
 # https://github.com/NationalSecurityAgency/ghidra/releases (pass with --build-arg

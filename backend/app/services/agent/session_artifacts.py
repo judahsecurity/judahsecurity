@@ -30,9 +30,11 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional
 
-KINDS = ("har", "apk", "binary", "proto")
+KINDS = ("har", "apk", "binary", "proto", "scan")
 MAX_BYTES = {"har": 64 * 1024 * 1024, "apk": 300 * 1024 * 1024, "binary": 300 * 1024 * 1024,
-             "proto": 16 * 1024 * 1024}
+             "proto": 16 * 1024 * 1024, "scan": 64 * 1024 * 1024}
+# Scanner output (nmap XML, nuclei/httpx JSON lines, ffuf JSON): scan_ingest.py.
+SCAN_SUFFIXES = (".xml", ".jsonl", ".ndjson", ".nmap")
 PROTO_SUFFIXES = (".proto", ".pb", ".protoset", ".desc", ".binpb")
 MAX_ARTIFACTS_PER_SESSION = 50
 _ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -73,6 +75,9 @@ def guess_kind(filename: str, head: bytes) -> str:
     name = str(filename or "").lower()
     if name.endswith(PROTO_SUFFIXES):
         return "proto"
+    if name.endswith(SCAN_SUFFIXES) or any(tool in name for tool in ("nmap", "nuclei", "ffuf", "httpx")) \
+            or head.lstrip()[:5] == b"<?xml":
+        return "scan"
     if name.endswith(".har") or head.lstrip()[:1] == b"{":
         return "har"
     if name.endswith((".apk", ".aab")):

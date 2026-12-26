@@ -196,6 +196,32 @@ async def execute_browser_actions(
     if len(actions) > MAX_ACTIONS:
         actions = actions[:MAX_ACTIONS]
 
+    # AGENT_SCANNER_SANDBOX=isolated: during an agent run every browser session,
+    # scoped or not, goes through the run's scope-checking forward proxy, and
+    # one that cannot is refused rather than launched with a direct route out.
+    isolated_proxy = None
+    try:
+        from app.services.agent import scanner_sandbox
+
+        isolated = scanner_sandbox.mode() == "isolated" and scanner_sandbox.in_agent_run()
+    except Exception:
+        isolated = False
+    if isolated:
+        try:
+            from app.services.agent.egress_forward_proxy import browser_proxy_for_current_run
+
+            isolated_proxy = browser_proxy_for_current_run()
+        except Exception:
+            logger.warning("egress proxy unavailable for execute_browser", exc_info=True)
+        if not isolated_proxy:
+            return {
+                "success": False,
+                "output": ("AGENT_SCANNER_SANDBOX=isolated: the browser cannot launch without "
+                           "the run's scope-checking egress proxy (it needs an egress profile "
+                           "other than passthrough and a registered scope)."),
+                "error": "browser_isolation_unavailable",
+            }
+
     # Auth handoff from deep_crawl / prior browser session
     storage_state = None if isinstance(spec, list) else spec.get("storage_state")
     seed_cookies = None if isinstance(spec, list) else spec.get("cookies")
@@ -213,7 +239,9 @@ async def execute_browser_actions(
             logger.warning("Chromium sandbox disabled by explicit assessment configuration")
             browser_args.extend(["--no-sandbox", "--disable-setuid-sandbox"])
         launch_kwargs: Dict[str, Any] = {"headless": True, "args": browser_args}
-        if not isinstance(spec, list) and spec.get("allowed_origin"):
+        if isolated_proxy:
+            launch_kwargs["proxy"] = isolated_proxy
+        elif not isinstance(spec, list) and spec.get("allowed_origin"):
             # A scoped session already stays on one origin, so the run's
             # governed forward proxy (pacing, 429/503 backoff) cannot block
             # anything it would load. Unscoped sessions keep a direct launch.

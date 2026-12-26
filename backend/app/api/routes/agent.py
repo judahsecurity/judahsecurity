@@ -871,6 +871,45 @@ async def agent_run_outcome(
     return await asyncio.to_thread(outcome, org_id, session_id)
 
 
+class SideQuestionRequest(BaseModel):
+    question: str
+
+
+@router.post("/sessions/{session_id}/ask")
+async def ask_side_question(
+    session_id: str,
+    request: SideQuestionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Answer a question about the run from its saved state, without touching
+    the agent's transcript, tools or plan (side_questions.py)."""
+    org_id = _require_session_org(db, current_user, session_id)
+    from app.services.agent import side_questions
+    from app.services.agent.model_router import LLMTask, get_llm_for_task
+    from app.services.agent.run_outcome import raw_snapshot
+
+    snapshot = await asyncio.to_thread(raw_snapshot, org_id, session_id)
+    llm = get_llm_for_task(db, org_id, LLMTask.RECON, temperature=0, max_tokens=800,
+                           timeout=60, max_retries=1)
+    result = await side_questions.ask(llm, session_id, request.question, snapshot)
+    if not result.get("ok"):
+        raise HTTPException(status_code=422, detail=result.get("error") or "no answer")
+    return result
+
+
+@router.get("/sessions/{session_id}/ask")
+async def side_question_history(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_session_org(db, current_user, session_id)
+    from app.services.agent import side_questions
+
+    return {"session_id": session_id, "history": side_questions.history(session_id)}
+
+
 @router.get("/skill-gaps")
 async def agent_skill_gaps(
     limit: int = 50,
@@ -1108,6 +1147,86 @@ async def list_session_candidates(
     from app.services.agent.run_control import has_running_task
 
     return {**list_candidates(org_id, session_id), "run_in_progress": has_running_task(session_id)}
+
+
+class RunGoalsRequest(BaseModel):
+    goals: List[dict] = Field(default_factory=list)
+
+
+@router.get("/sessions/{session_id}/run-state")
+async def get_session_run_state(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Run goals, the exploration graph and the egress audit of a session (ARTEX task view)."""
+    _conv, org_id = _owned_conversation(db, session_id, current_user)
+    from app.core.config import settings as _settings
+    from app.services.agent import egress_audit, exploration_graph, run_goals
+    from app.services.agent.action_ledger import latest_run
+    from app.services.agent.run_snapshot import load_run_snapshot
+
+    brain = load_run_snapshot(org_id, session_id).get("engagement_brain") or {}
+    spec = run_goals.operator_spec(session_id)
+    goals = brain.get("run_goals") if isinstance(brain.get("run_goals"), dict) else None
+    if goals is None or (spec and goals.get("spec_version") != spec["version"]):
+        # Not evaluated yet (or the spec changed since): show the list the next
+        # evaluation starts from, all open.
+        source = run_goals.goals_from_spec(spec["goals"]) if spec else run_goals.template(
+            str(getattr(_settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"))
+        goals = run_goals.progress(source)
+    graph = exploration_graph.build(brain)
+    run = latest_run(db, session_id=session_id, organization_id=org_id,
+                     user_id=current_user.id) or {}
+    egress = egress_audit.verify_run(run["run_id"]) if run.get("run_id") else None
+    return {
+        "mode": run_goals.mode(),
+        "goals": goals,
+        "goal_spec": spec,
+        "exploration": {"summary": exploration_graph.summary(graph), "graph": graph},
+        "egress": egress,
+        "run_in_progress": _run_in_progress(session_id),
+    }
+
+
+def _run_in_progress(session_id: str) -> bool:
+    from app.services.agent.run_control import has_running_task
+
+    return has_running_task(session_id)
+
+
+@router.put("/sessions/{session_id}/run-goals")
+async def put_session_run_goals(
+    session_id: str,
+    body: RunGoalsRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set the goals this session's runs close on proof. Not while a run is going."""
+    _conv, org_id = _owned_conversation(db, session_id, current_user)
+    if _run_in_progress(session_id):
+        raise HTTPException(status_code=409, detail="A run is in progress; change goals after it ends.")
+    from app.services.agent import run_goals
+
+    try:
+        return run_goals.save_spec(session_id, int(org_id), body.goals)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/sessions/{session_id}/run-goals", status_code=204)
+async def delete_session_run_goals(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Go back to the default goal template."""
+    _owned_conversation(db, session_id, current_user)
+    if _run_in_progress(session_id):
+        raise HTTPException(status_code=409, detail="A run is in progress; change goals after it ends.")
+    from app.services.agent import run_goals
+
+    run_goals.clear_spec(session_id)
 
 
 @router.get("/playbooks")

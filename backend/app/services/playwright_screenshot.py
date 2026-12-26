@@ -197,10 +197,15 @@ def _file_hash(path: str) -> str:
     return h.hexdigest()
 
 
+SCREENSHOT_IMAGE_FORMATS = ("PNG", "JPEG")
+
+
 def _image_dimensions(path: str) -> tuple:
     try:
         from PIL import Image
-        with Image.open(path) as img:
+        # Our own screenshots only: Pillow refuses any other format (TIFF and
+        # friends carry most decoder advisories, e.g. CVE-2026-137940).
+        with Image.open(path, formats=SCREENSHOT_IMAGE_FORMATS) as img:
             return img.size
     except Exception:
         return None, None

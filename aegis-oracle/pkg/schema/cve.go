@@ -44,6 +44,17 @@ type AffectedPackage struct {
 	Fixed        []string `json:"fixed,omitempty"`
 	LastAffected []string `json:"last_affected,omitempty"`
 	Unfixed      bool     `json:"unfixed,omitempty"`
+	// Symbols are the functions an advisory says contain the flaw, when it
+	// lists them: Go (ecosystem_specific.imports) and RustSec
+	// (ecosystem_specific.affects.functions) do; most other databases don't.
+	Symbols []AffectedSymbol `json:"symbols,omitempty"`
+}
+
+// AffectedSymbol is a module or import path and the vulnerable functions in
+// it. Path is empty when the advisory names functions without a path.
+type AffectedSymbol struct {
+	Path    string   `json:"path,omitempty"`
+	Symbols []string `json:"symbols"`
 }
 
 // CVSSVector is a CVSS score from a single source. Multiple vectors per CVE

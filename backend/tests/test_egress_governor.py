@@ -167,11 +167,15 @@ def test_passthrough_adds_no_delay_and_no_wrapper(profile, monkeypatch):
     monkeypatch.delenv("AEGIS_ASSESSMENT_PROXY_URL", raising=False)
     monkeypatch.delenv("AEGIS_ALLOW_INSECURE_TLS", raising=False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_CA_BUNDLE", raising=False)
-    from app.services.agent.assessment_proxy import _record_write_response
+    from app.services.agent.assessment_proxy import (
+        _guard_redirect_scope, _note_bot_checkpoint, _record_write_response,
+    )
 
     options = assessment_httpx_options()
-    # The write ledger's response hook is the only addition: no transport wrapper.
-    assert options.pop("event_hooks") == {"response": [_record_write_response]}
+    # The write ledger and redirect-scope hooks are the only additions: no transport wrapper.
+    assert options.pop("event_hooks") == {"response": [_record_write_response,
+                                                       _guard_redirect_scope,
+                                                       _note_bot_checkpoint]}
     assert options == {"verify": True, "trust_env": False}
     sentinel = object()
     assert assessment_governed_opener(sentinel) is sentinel
@@ -390,3 +394,20 @@ def test_urllib_on_event_loop_is_not_paced(profile):
         return time.monotonic() - started
 
     assert asyncio.run(on_loop()) < 0.5
+
+
+def test_in_process_requests_reach_the_egress_audit(profile, monkeypatch):
+    from app.services.agent import egress_audit
+
+    profile(TEST_PROFILE)
+    recorded = []
+    monkeypatch.setattr(egress_audit, "record", lambda **kw: recorded.append(kw))
+    transport = GovernedAsyncTransport(httpx.MockTransport(_Recorder()))
+
+    async def run():
+        async with httpx.AsyncClient(transport=transport) as client:
+            await client.post("https://app.test:8443/login", content=b"x")
+
+    asyncio.run(run())
+    assert [(r["source"], r["host"], r["port"], r["method"], r["allowed"]) for r in recorded] == [
+        ("in_process", "app.test", 8443, "POST", True)]

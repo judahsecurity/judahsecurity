@@ -616,6 +616,7 @@ sudo docker system prune -a -f
 | Document | Description |
 |----------|-------------|
 | [docs/README.md](docs/README.md) | Documentation index (agent, harness, scans, graph) |
+| [docs/EMERGING_VULNERABILITY_CHECKS.md](docs/EMERGING_VULNERABILITY_CHECKS.md) | New CVE check workflow and Oracle24Shell safe exposure check |
 | [APPLICATION_MAP.md](APPLICATION_MAP.md) | Visual architecture, data flow, and database schema diagrams |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Complete AWS deployment guide (CloudFormation, EC2, SSL) |
 | [ENV_EXAMPLE.md](ENV_EXAMPLE.md) | Environment variable reference and troubleshooting |

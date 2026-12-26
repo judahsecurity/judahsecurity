@@ -309,8 +309,23 @@ Do NOT write generic security advice, compliance recommendations, or template co
 """
 
 
+def _skill_pack_names() -> str:
+    try:
+        from app.services.agent.skill_md import list_skill_packs
+
+        return ", ".join(list_skill_packs()) or "none installed"
+    except Exception:
+        return "see load_skill"
+
+
 def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type: str = "stateless") -> str:
     """Get available tools description for a phase."""
+    return _get_phase_tools(phase, post_expl_enabled, post_expl_type).replace(
+        "__SKILL_PACKS__", _skill_pack_names())
+
+
+def _get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type: str = "stateless") -> str:
+    """Tool docs for a phase (skill pack names filled in by get_phase_tools)."""
     
     informational_tools = """
 ### Informational Phase Tools
@@ -397,6 +412,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **run_hunt_engine**: Event-driven planner + parallel specialist workers over the first-pass signals (hunt_engine.py). After the first pass has tested observed inputs, call this to let an LLM planner turn SQLi/XSS signals and open candidates into focused worker tasks (including the explorer sandbox shell when enabled), run them concurrently within scope and the request ceiling, and wake on each result. The planner works from facts (first-pass signals, verifier verdicts, each worker's positive and negative conclusions) and every task names the facts it builds on; finished routes are retried only with a new fact. One memory (facts, finished routes, to-do) carries across every hunt in the run and is shown to you as "Hunt engine memory"; planning turns that start no check are handed to the hunt engine when it has something new. The pipeline starts it by itself once the first pass has signals; call it again only after new signals appear. Workers submit candidates; the independent verifier still decides true/false positive. Only available when AGENT_HUNT_ENGINE is on. Args: target (optional), max_seconds (default 900).
 - **list_created_records**: Every record this session created or changed on the target (each successful POST/PUT/PATCH is recorded automatically): method, path, status, returned ids, evidence id. Check it before any cleanup and cite it in reports.
 - **request_delete_approval**: Every DELETE is refused until the operator approves its exact path. Call request_delete_approval(url, reason) and wait; it always goes to a person. Give the full in-scope URL and why (normally removing a record you created, cited from list_created_records). After approval, send the DELETE with replay_http_request, sandbox_shell or the browser.
+- **request_scope_host**: A host outside the registered scope is refused. When testing reveals one that plausibly belongs to the engagement (SSO, API, CDN origin), call request_scope_host(host, reason) and wait; it always goes to a person. Give one hostname and what you saw. Never test the host until it is approved.
 - **client_first_pass**: Fetch first-party scripts once and flag library versions with known advisories (AngularJS, jQuery, lodash, Bootstrap, Moment.js, Handlebars), then probe the client cells from the JavaScript inventory in the browser with harmless markers (AngularJS template injection, DOM open redirect, prototype pollution). Hits become candidates. The pipeline runs it once per target by itself. Args: target (optional).
 - **check_exposures**: Request well-known sensitive paths with an anonymous GET (/.git/config, /.env, OpenAPI/Swagger schemas, /actuator/env, /server-status, /phpinfo.php, /.aws/credentials, /debug/pprof/) plus matching paths already in the map, and submit each content-signature hit as an exposure candidate citing the recorded GET. The pipeline runs it once per target by itself. Args: target (optional).
 - **spawn_recon_workers**: Launch Copilot-style background recon streams (non-blocking). Packs: `early` (httpx/waf/whatweb — auto on URL paste), `enrich` (ferox_dirs+katana_urls), `nuclei_recon` (informational Nuclei only, optional after mapping), `full`. Or pass kinds=[...]. Results inject into the next think automatically. Example: spawn_recon_workers(pack="enrich", target="https://target.com")
@@ -449,6 +465,8 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **scan_source_leads**: Source-aware runs only. Scans the run's source checkout (optional paths) and turns each static-analysis hit into an open hypothesis for the live specialist that can prove it, with file:line and the HTTP route that reaches the sink. Leads are not findings; prove them on the live target.
 - **read_source_file**: Source-aware runs only. Args: path (relative to the checkout), start_line, lines. Read the handler, guard or sink behind a lead before testing it live.
 - **grep_source**: Source-aware runs only. Args: pattern (regex), max_results. Find handlers, route declarations, authorization checks or sinks in the checkout.
+- **load_skill**: Load a methodology skill pack mid-run. Args: **name** (one of: __SKILL_PACKS__), reference (optional: one of the pack's references, read in full). Free, read-only.
+- **list_source_routes**: Source-aware runs only. Args: limit, queue_hypotheses (default true). Lists every declared route with method, file:line and an auth hint (auth/public/unknown), unguarded routes first, and queues up to 10 unguarded parameterised or state-changing routes as api_authz hypotheses.
 - **record_verify_verdict**: Verifier-only. Args: candidate_id, verdict, evidence, evidence_ids, proof, severity, severity_rationale. Requires fresh execution records from this verifier and a supported proof rule. When the mission hides the finder's severity, confirmed also needs your own severity from the impact you reproduced.
 - **run_assessment_workflow**: Run captured request steps with explicit identities, JSON field extraction, {{variable}} references, expected statuses, cleanup steps, and resumable workflow_id. Does not itself confirm findings.
 - **read_evidence**: Read full redacted artifacts by evidence_id, offset, limit.
@@ -569,6 +587,7 @@ These tools implement specialized offensive test workflows and require the explo
   Returns baseline status, bypass count, and list of successful techniques.
   Example: bypass_403(url="https://target.com/admin")
 
+- **send_raw_http**: Send exact HTTP bytes (needs a person's approval for every call). Args: **url** (in scope), raw (one raw HTTP/1.1 request) or raw_sequence (up to 5 requests on ONE connection, e.g. smuggling prefix then a follow-up GET), raw_base64 (byte-exact, for tab/vertical-tab header obfuscation), exact_bytes, protocol ("http1" or "h2" with h2_headers [[":method","POST"],...] and body), gap_seconds. Use after test_request_smuggling shows timing signs, to confirm a desync or try TE.TE/CL.0/H2.CL variants. Every Host header must be in scope; never aim a desync at other users' traffic.
 - **test_request_smuggling**: Probe for HTTP/1.1 request smuggling via timing-based CL.TE, TE.CL,
   and TE.TE obfuscation detection using raw TCP/TLS sockets.
   Args: **url** (required), technique (cl_te | te_cl | te_te | all, default all), timeout (default 20).
@@ -731,6 +750,7 @@ TOOL_PHASE_MAP = {
     "client_first_pass": ["informational", "exploitation", "post_exploitation"],
     "check_exposures": ["informational", "exploitation", "post_exploitation"],
     "request_delete_approval": ["informational", "exploitation", "post_exploitation"],
+    "request_scope_host": ["informational", "exploitation", "post_exploitation"],
     "list_created_records": ["informational", "exploitation", "post_exploitation"],
     "scoped_assessment_candidate": ["exploitation", "post_exploitation"],
     "scoped_assessment_publish": ["exploitation", "post_exploitation"],
@@ -779,6 +799,8 @@ TOOL_PHASE_MAP = {
     "scan_source_leads": ["informational", "exploitation", "post_exploitation"],
     "read_source_file": ["informational", "exploitation", "post_exploitation"],
     "grep_source": ["informational", "exploitation", "post_exploitation"],
+    "list_source_routes": ["informational", "exploitation", "post_exploitation"],
+    "load_skill": ["informational", "exploitation", "post_exploitation"],
     "record_surface_coverage": ["informational", "exploitation", "post_exploitation"],
     "get_coverage": ["informational", "exploitation", "post_exploitation"],
     
@@ -941,6 +963,7 @@ TOOL_PHASE_MAP = {
     "detect_bug_chains": ["informational", "exploitation", "post_exploitation"],
     "bypass_403": ["exploitation", "post_exploitation"],
     "test_request_smuggling": ["exploitation", "post_exploitation"],
+    "send_raw_http": ["exploitation", "post_exploitation"],
     "test_cache_poisoning": ["exploitation", "post_exploitation"],
     "test_race_condition": ["exploitation", "post_exploitation"],
     "test_saml_sso": ["exploitation", "post_exploitation"],

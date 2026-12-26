@@ -199,7 +199,7 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # or use "deepseek:<model>" in per-organization task_models.
 # Get key at: https://platform.deepseek.com/
 # DEEPSEEK_API_KEY=
-# DEEPSEEK_MODEL=deepseek-chat
+# DEEPSEEK_MODEL=deepseek-v4-pro  (deepseek-chat is retired; deepseek-flash is the cheaper model)
 
 # Moonshot / Kimi (OpenAI-compatible). Optional. Provider string in task_models: "kimi"
 # Get key at: https://platform.kimi.ai/

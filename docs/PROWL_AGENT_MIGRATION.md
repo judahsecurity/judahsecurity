@@ -196,10 +196,10 @@ those settings during a model switch. The assessment service itself does not
 require a Claude model for browser and HTTP execution.
 
 To use DeepSeek as the default Aegis agent model, set `AI_PROVIDER=deepseek`,
-`DEEPSEEK_API_KEY`, and optionally `DEEPSEEK_MODEL` (default `deepseek-chat`).
+`DEEPSEEK_API_KEY`, and optionally `DEEPSEEK_MODEL` (default `deepseek-v4-pro`; the retired `deepseek-chat` maps to `deepseek-flash`).
 The Compose backend passes these settings through. A DeepSeek-only deployment
 can initialize the agent and use the same scoped assessment tools. Organization
-`task_models` values such as `deepseek:deepseek-chat` override the default;
+`task_models` values such as `deepseek:deepseek-v4-pro` override the default;
 review existing overrides when switching providers. Tool execution and scope
 checks stay in Aegis and the assessment service, regardless of model provider.
 

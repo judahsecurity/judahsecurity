@@ -583,6 +583,12 @@ def update_project_settings_module(
         reviewer = body.config.get("tool_confirmation_reviewer")
         if reviewer is not None and reviewer not in ("human", "ai"):
             raise HTTPException(status_code=422, detail="tool_confirmation_reviewer must be 'human' or 'ai'")
+        if "tool_rules" in body.config:
+            from app.services.agent.operator_rules import validate_rules
+
+            problem = validate_rules(body.config.get("tool_rules"))
+            if problem:
+                raise HTTPException(status_code=422, detail=f"tool_rules: {problem}")
     if if_match and if_match.strip() != "*":
         current = ProjectSettings.config_version(db, org_id, module, lock=True)
         expected = {tag.strip() for tag in if_match.split(",")}
@@ -605,7 +611,8 @@ def update_project_settings_module(
     return ProjectSettings.get_config(db, org_id, module)
 
 
-_APPROVAL_POLICY_PREFIXES = ("tool_confirmation", "ai_reviewer", "agent_autonomous_auto_approve")
+_APPROVAL_POLICY_PREFIXES = ("tool_confirmation", "ai_reviewer", "agent_autonomous_auto_approve",
+                             "tool_rules")
 
 
 def _require_org_admin(user: User, target: str = MODULE_NOTIFICATIONS) -> None:

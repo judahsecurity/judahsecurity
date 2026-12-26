@@ -111,9 +111,42 @@ func (r *osvRecord) affectedPackages() []schema.AffectedPackage {
 				pkg.Unfixed = true
 			}
 		}
+		pkg.Symbols = affectedSymbols(aff.EcosystemSpecific)
 		if sawRange {
 			out = append(out, pkg)
 		}
+	}
+	return out
+}
+
+// affectedSymbols reads the vulnerable functions an advisory lists, in the
+// shapes OSV databases use: Go {"imports":[{"path","symbols"}]}, RustSec
+// {"affects":{"functions":[...]}}, and a plain {"affected_functions":[...]}.
+func affectedSymbols(raw json.RawMessage) []schema.AffectedSymbol {
+	if len(raw) == 0 {
+		return nil
+	}
+	var es struct {
+		Imports []struct {
+			Path    string   `json:"path"`
+			Symbols []string `json:"symbols"`
+		} `json:"imports"`
+		Affects struct {
+			Functions []string `json:"functions"`
+		} `json:"affects"`
+		AffectedFunctions []string `json:"affected_functions"`
+	}
+	if err := json.Unmarshal(raw, &es); err != nil {
+		return nil
+	}
+	var out []schema.AffectedSymbol
+	for _, imp := range es.Imports {
+		if len(imp.Symbols) > 0 {
+			out = append(out, schema.AffectedSymbol{Path: imp.Path, Symbols: imp.Symbols})
+		}
+	}
+	if fns := append(es.Affects.Functions, es.AffectedFunctions...); len(fns) > 0 {
+		out = append(out, schema.AffectedSymbol{Symbols: fns})
 	}
 	return out
 }
@@ -139,6 +172,18 @@ func mergeAffected(in []schema.AffectedPackage) []schema.AffectedPackage {
 			m.LastAffected = appendUnique(m.LastAffected, v)
 		}
 		m.Unfixed = m.Unfixed || p.Unfixed
+		for _, sym := range p.Symbols {
+			dup := false
+			for _, have := range m.Symbols {
+				if have.Path == sym.Path && strings.Join(have.Symbols, ",") == strings.Join(sym.Symbols, ",") {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				m.Symbols = append(m.Symbols, sym)
+			}
+		}
 		if !strings.Contains(m.Source, p.Source) {
 			m.Source += "," + p.Source
 		}

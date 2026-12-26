@@ -601,3 +601,29 @@ def test_raw_tcp_cap_only_inside_a_governed_run(run_context, monkeypatch):
     run_context()
     new, env = asyncio.run(fwd.govern_scanner_command(command, None))
     assert new == command + ["--max-rate", "500"] and env is None
+
+
+def test_every_proxy_decision_reaches_the_egress_audit(run_context, monkeypatch):
+    from app.services.agent import egress_audit
+
+    run_context()
+    recorded = []
+    monkeypatch.setattr(egress_audit, "record", lambda **kw: recorded.append(kw))
+
+    async def run():
+        async with _Target() as target:
+            proxy = await fwd.ensure_forward_proxy_async()
+            async with _client(proxy.url) as client:
+                ok = await client.get(f"http://127.0.0.1:{target.port}/")
+                refused = await client.get("http://other.invalid/")
+            status, _r, writer, _h = await _connect(proxy, "other.invalid:443")
+            writer.close()
+            return ok.status_code, refused.status_code, status
+
+    assert asyncio.run(run()) == (200, 403, 403)
+    decisions = [(r["host"], r["allowed"], r["source"], r["run_id"]) for r in recorded]
+    assert decisions == [("127.0.0.1", True, "forward_proxy", "run-fwd"),
+                         ("other.invalid", False, "forward_proxy", "run-fwd"),
+                         ("other.invalid", False, "forward_proxy", "run-fwd")]
+    assert recorded[1]["method"] == "GET" and recorded[2]["method"] == "CONNECT"
+    assert recorded[2]["port"] == 443

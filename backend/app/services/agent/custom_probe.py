@@ -513,7 +513,8 @@ async def run_sandbox_shell(
 
 async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: float, *,
                          method_policy: dict | None = None,
-                         oob_allowed: bool = True) -> dict[str, Any]:
+                         oob_allowed: bool = True,
+                         reserve: int | None = None) -> dict[str, Any]:
     """Send one job to probe-egress, metered against the run's request ceiling.
 
     Under a ceiling, a block of requests is reserved first and passed to the
@@ -525,7 +526,7 @@ async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: flo
     budget = active()
     granted = None
     if budget is not None:
-        granted = budget.reserve_block(SANDBOX_JOB_REQUESTS)
+        granted = budget.reserve_block(reserve or SANDBOX_JOB_REQUESTS)
         if not granted:
             return {"ok": False, "error": "request_ceiling_reached",
                     "detail": f"The run's request ceiling is spent ({budget.used}/{budget.limit}); "
@@ -607,6 +608,12 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         return {"ok": False, "error": "probe runner returned invalid JSON"}
     if governor is not None:
         await asyncio.to_thread(_apply_relay_backoffs, governor, result.get("egress_backoffs"))
+    try:
+        from app.services.agent import egress_audit
+
+        egress_audit.record_relay_log(result.get("egress") or [])
+    except Exception:  # the audit never fails a probe job
+        pass
     return {
         "ok": bool(result.get("ok")),
         "exit_code": result.get("exit_code"),

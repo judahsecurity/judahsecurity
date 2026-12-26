@@ -1,0 +1,430 @@
+"""Does the application code use the vulnerable package code? (phase 1)
+
+Deterministic and static, in the order Strix's dependency playbook uses:
+
+1. **Inventory.** ``trivy fs`` lists each lockfile's packages, whether each is
+   a direct dependency, and the CVEs that match their pinned versions. No
+   language has to be known in advance.
+2. **Import check.** Is the package imported by application code (tests,
+   vendored and build directories excluded)?
+3. **Affected-function check.** When the advisory lists the vulnerable
+   functions (Go, RustSec; stored by Oracle in
+   ``oracle.cves.affected_packages``), is any of them referenced in a file
+   that imports the package?
+
+Verdicts, per CVE and package:
+
+    called          a listed function is referenced in application code
+    imported        imported; the advisory lists no functions to look for
+    not_reachable   imported; no listed function is referenced
+    not_applicable  a direct dependency (as the lockfile marks it) that
+                    application code never imports
+
+A verdict is only given where absence can be trusted. Transitive
+dependencies get none (their parent package's code is not in the checkout).
+Neither do ecosystems where a package can be used without an import the
+search would see: Ruby (Bundler requires gems itself), Java (artifact and
+package names differ), and Python packages whose import name is not known.
+Static search misses dynamic imports and reflection, so a negative verdict
+lowers confidence in exploitability; it never proves safety.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+logger = logging.getLogger(__name__)
+
+CALLED, IMPORTED, NOT_REACHABLE, NOT_APPLICABLE = "called", "imported", "not_reachable", "not_applicable"
+VERDICT_ORDER = (CALLED, IMPORTED, NOT_REACHABLE, NOT_APPLICABLE)  # strongest evidence of use first
+MAX_EVIDENCE = 10
+MAX_FILE_BYTES = 2_000_000
+TRIVY_TIMEOUT = 1800
+
+_SKIP_DIRS = {".git", "node_modules", "vendor", "third_party", "__pycache__", ".venv", "venv", "env",
+              "dist", "build", "target", "out", ".next", ".nuxt", "site-packages", "bower_components"}
+_TEST_DIR = re.compile(r"(^|/)(tests?|__tests__|specs?|testdata|e2e|fixtures)(/|$)")
+_TEST_FILE = re.compile(r"(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|(^|/)test_[^/]*\.py|_test\.py|conftest\.py)$")
+
+# trivy result Type → (language, file suffixes, can absence be trusted for direct dependencies)
+_ECOSYSTEMS = {
+    "npm": ("js", (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"), True),
+    "yarn": ("js", (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"), True),
+    "pnpm": ("js", (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"), True),
+    "bun": ("js", (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"), True),
+    "pip": ("py", (".py",), True),
+    "pipenv": ("py", (".py",), True),
+    "poetry": ("py", (".py",), True),
+    "uv": ("py", (".py",), True),
+    "gomod": ("go", (".go",), True),
+    "cargo": ("rust", (".rs",), True),
+    "pom": ("java", (".java", ".kt", ".scala", ".groovy"), False),
+    "gradle": ("java", (".java", ".kt", ".scala", ".groovy"), False),
+    "bundler": ("ruby", (".rb", ".erb", ".rake"), False),
+    "gemspec": ("ruby", (".rb", ".erb", ".rake"), False),
+}
+
+# PyPI distribution → import name, where they differ. Absence is only trusted
+# for packages whose import name is known: listed here, or identical to the
+# distribution name by the rule in _python_import_names.
+PYTHON_IMPORT_NAMES = {
+    "pyyaml": ["yaml"], "pillow": ["PIL"], "beautifulsoup4": ["bs4"], "scikit-learn": ["sklearn"],
+    "python-dateutil": ["dateutil"], "opencv-python": ["cv2"], "opencv-python-headless": ["cv2"],
+    "protobuf": ["google.protobuf"], "pyjwt": ["jwt"], "psycopg2-binary": ["psycopg2"],
+    "pycryptodome": ["Crypto"], "pycryptodomex": ["Cryptodome"], "python-jose": ["jose"],
+    "python-multipart": ["multipart"], "attrs": ["attr", "attrs"], "pyopenssl": ["OpenSSL"],
+    "setuptools": ["setuptools", "pkg_resources"], "msgpack-python": ["msgpack"], "pymongo": ["pymongo", "bson", "gridfs"],
+    "python-ldap": ["ldap"], "pysaml2": ["saml2"], "python-socketio": ["socketio"], "python-engineio": ["engineio"],
+    "djangorestframework": ["rest_framework"], "google-cloud-storage": ["google.cloud.storage"],
+    "typing-extensions": ["typing_extensions"], "importlib-metadata": ["importlib_metadata"],
+    "pyyaml-include": ["yamlinclude"], "markdown": ["markdown"], "jinja2": ["jinja2"], "werkzeug": ["werkzeug"],
+    "requests": ["requests"], "urllib3": ["urllib3"], "flask": ["flask"], "django": ["django"],
+    "cryptography": ["cryptography"], "lxml": ["lxml"], "aiohttp": ["aiohttp"], "paramiko": ["paramiko"],
+    "sqlalchemy": ["sqlalchemy"], "numpy": ["numpy"], "pandas": ["pandas"], "tornado": ["tornado"],
+}
+
+
+@dataclass
+class PackageHit:
+    """One vulnerable package in one lockfile, from trivy."""
+    target: str
+    ecosystem: str
+    name: str
+    version: str
+    direct: bool | None
+    cves: dict[str, str | None] = field(default_factory=dict)  # CVE → fixed version
+
+
+# ── Inventory (trivy) ───────────────────────────────────────────────────────
+
+def trivy_available() -> bool:
+    return shutil.which("trivy") is not None
+
+
+def run_trivy(source_dir: str, *, timeout: int = TRIVY_TIMEOUT) -> dict[str, Any]:
+    """trivy fs over the checkout; dev dependencies are left out by trivy's default."""
+    cmd = ["trivy", "fs", "--scanners", "vuln", "--list-all-pkgs", "--format", "json", "--quiet", source_dir]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"trivy failed ({proc.returncode}): {proc.stderr.strip()[-500:]}")
+    return json.loads(proc.stdout or "{}")
+
+
+def parse_trivy(data: dict[str, Any]) -> list[PackageHit]:
+    hits: dict[tuple[str, str, str], PackageHit] = {}
+    for result in data.get("Results") or []:
+        target, eco = str(result.get("Target") or ""), str(result.get("Type") or "")
+        relationship = {(p.get("Name"), p.get("Version")): p.get("Relationship") for p in result.get("Packages") or []}
+        for vuln in result.get("Vulnerabilities") or []:
+            cve = str(vuln.get("VulnerabilityID") or "")
+            if not cve.startswith("CVE-"):
+                continue
+            name, version = str(vuln.get("PkgName") or ""), str(vuln.get("InstalledVersion") or "")
+            key = (target, name, version)
+            if key not in hits:
+                rel = relationship.get((name, version))
+                hits[key] = PackageHit(target, eco, name, version,
+                                       True if rel == "direct" else False if rel == "indirect" else None)
+            hits[key].cves[cve] = vuln.get("FixedVersion") or None
+    return list(hits.values())
+
+
+# ── Source walking ──────────────────────────────────────────────────────────
+
+def _source_files(root: Path, suffixes: tuple[str, ...]) -> Iterable[tuple[str, bool]]:
+    """(relative path, is_test) for application source files under root."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        for name in filenames:
+            if not name.endswith(suffixes):
+                continue
+            path = Path(dirpath) / name
+            rel = path.relative_to(root).as_posix()
+            try:
+                if path.is_symlink() or path.stat().st_size > MAX_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            yield rel, bool(_TEST_DIR.search(rel) or _TEST_FILE.search(rel))
+
+
+def _read_lines(root: Path, rel: str) -> list[str]:
+    try:
+        return (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+# ── Import patterns per language ────────────────────────────────────────────
+
+def _python_import_names(name: str) -> tuple[list[str], bool]:
+    """(import names, trusted). Unknown names fall back to the normalized
+    distribution name but are not trusted for an absence verdict."""
+    key = re.sub(r"[-_.]+", "-", name.lower())
+    if key in PYTHON_IMPORT_NAMES:
+        return PYTHON_IMPORT_NAMES[key], True
+    return [key.replace("-", "_")], False
+
+
+def import_pattern(lang: str, name: str) -> tuple[re.Pattern[str] | None, bool]:
+    """(regex matching an import of the package, whether absence is trusted)."""
+    if lang == "js":
+        n = re.escape(name)
+        return re.compile(
+            rf"""(require\s*\(\s*|from\s+|import\s*\(\s*|import\s+)['"]{n}(/[^'"]*)?['"]"""), True
+    if lang == "py":
+        names, trusted = _python_import_names(name)
+        alt = "|".join(re.escape(n) for n in names)
+        return re.compile(rf"^\s*(import\s+({alt})(\s|\.|,|$)|from\s+({alt})(\s|\.))"), trusted
+    if lang == "go":
+        return re.compile(rf'"{re.escape(name)}(/[^"]*)?"'), True
+    if lang == "rust":
+        crate = re.escape(name.replace("-", "_"))
+        return re.compile(rf"(\buse\s+(::)?{crate}\b|\bextern\s+crate\s+{crate}\b|\b{crate}::)"), True
+    if lang == "java":
+        return None, False
+    if lang == "ruby":
+        return re.compile(rf"""require\s*\(?\s*['"]{re.escape(name)}(/[^'"]*)?['"]"""), False
+    return None, False
+
+
+def find_imports(root: Path, lang: str, suffixes: tuple[str, ...], pattern: re.Pattern[str]
+                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(application imports, test-only imports) as file/line/snippet evidence."""
+    app, tests = [], []
+    for rel, is_test in _source_files(root, suffixes):
+        lines = _read_lines(root, rel)
+        for i, line in enumerate(lines, 1):
+            if pattern.search(line):
+                (tests if is_test else app).append({"file": rel, "line": i, "snippet": line.strip()[:200],
+                                                    "kind": "import"})
+                break  # one import per file is enough
+    return app, tests
+
+
+def _go_alias(lines: list[str], import_path: str) -> str | None:
+    pat = re.compile(rf'^\s*(?:import\s+)?([A-Za-z_][A-Za-z0-9_]*|\.|_)?\s*"{re.escape(import_path)}"')
+    for line in lines:
+        m = pat.search(line)
+        if m:
+            return m.group(1) or import_path.rsplit("/", 1)[-1]
+    return None
+
+
+def find_calls(root: Path, lang: str, import_files: list[str], symbols: list[dict[str, Any]],
+               package: str) -> list[dict[str, Any]]:
+    """References to listed vulnerable functions in files that import the package."""
+    found: list[dict[str, Any]] = []
+    for rel in import_files:
+        lines = _read_lines(root, rel)
+        for group in symbols:
+            path = str(group.get("path") or "")
+            names = [str(s) for s in group.get("symbols") or [] if s]
+            if lang == "go" and path:
+                alias = _go_alias(lines, path)
+                if alias is None or alias == "_":
+                    continue
+                pats = []
+                for sym in names:
+                    if "." in sym:  # Type.Method: any call of the method on a value
+                        pats.append(re.compile(rf"\.{re.escape(sym.rsplit('.', 1)[1])}\s*\("))
+                    elif alias == ".":
+                        pats.append(re.compile(rf"\b{re.escape(sym)}\s*\("))
+                    else:
+                        pats.append(re.compile(rf"\b{re.escape(alias)}\.{re.escape(sym)}\b"))
+            else:
+                # Rust paths and plain names: match the last segment as a call or reference.
+                pats = [re.compile(rf"\b{re.escape(re.split(r'::|\.', s)[-1])}\s*[\(!]") for s in names]
+            for i, line in enumerate(lines, 1):
+                if any(p.search(line) for p in pats):
+                    found.append({"file": rel, "line": i, "snippet": line.strip()[:200], "kind": "call"})
+                    if len(found) >= MAX_EVIDENCE:
+                        return found
+    return found
+
+
+# ── Verdict ─────────────────────────────────────────────────────────────────
+
+def symbols_for(affected: list[dict[str, Any]] | None, ecosystem_name: str, package: str) -> list[dict[str, Any]]:
+    """Listed vulnerable functions for this package from Oracle's OSV data."""
+    out = []
+    key = re.sub(r"[^a-z0-9]+", "", package.lower())
+    for pkg in affected or []:
+        if re.sub(r"[^a-z0-9]+", "", str(pkg.get("name") or "").lower()) != key:
+            continue
+        out.extend(s for s in (pkg.get("symbols") or []) if isinstance(s, dict) and s.get("symbols"))
+    return out
+
+
+def analyze_package(root: Path, hit: PackageHit, cve: str, affected: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """Verdict for one CVE in one package of one checkout, or None when none can be trusted."""
+    lang, suffixes, eco_trusted = _ECOSYSTEMS.get(hit.ecosystem, (None, (), False))
+    base = {"cve_id": cve, "package": hit.name, "version": hit.version, "ecosystem": hit.ecosystem,
+            "manifest": hit.target, "direct": hit.direct, "fixed_version": hit.cves.get(cve)}
+    if lang is None:
+        return {**base, "verdict": None, "reason": f"Ecosystem {hit.ecosystem or 'unknown'} is not analyzed yet"}
+    pattern, name_trusted = import_pattern(lang, hit.name)
+    if pattern is None:
+        return {**base, "verdict": None, "reason": "Package names do not map to import names in this ecosystem"}
+    app, tests = find_imports(root, lang, suffixes, pattern)
+    if not app:
+        caveat = "imported only by tests" if tests else None
+        if hit.direct is not True:
+            # pip freeze output pins transitive packages too; only a lockfile that marks
+            # the dependency direct makes "never imported" meaningful.
+            return {**base, "verdict": None, "reason": (
+                "Transitive dependency: its parent package's code is not in the checkout (phase 2)"
+                if hit.direct is False else
+                "Not imported, but the lockfile does not say whether it is a direct dependency")}
+        if not (eco_trusted and name_trusted):
+            return {**base, "verdict": None, "reason": "Not found, but in this ecosystem a package can be used "
+                    "without an import this search recognizes", "evidence": tests[:MAX_EVIDENCE]}
+        return {**base, "verdict": NOT_APPLICABLE, "evidence": tests[:MAX_EVIDENCE],
+                "reason": "Application code never imports it" + (f" ({caveat})" if caveat else "")
+                + "; it may still run as a command-line or build tool"}
+    symbols = symbols_for(affected, hit.ecosystem, hit.name)
+    if not symbols:
+        return {**base, "verdict": IMPORTED, "evidence": app[:MAX_EVIDENCE],
+                "reason": "Imported; the advisory lists no affected functions to look for"}
+    listed = sorted({s for g in symbols for s in g["symbols"]})
+    calls = find_calls(root, lang, [e["file"] for e in app], symbols, hit.name)
+    if calls:
+        return {**base, "verdict": CALLED, "symbols": listed, "evidence": calls,
+                "reason": "Application code references a function the advisory lists"}
+    return {**base, "verdict": NOT_REACHABLE, "symbols": listed, "evidence": app[:MAX_EVIDENCE],
+            "reason": "Imported, but no listed function is referenced (dynamic calls and reflection are not seen)"}
+
+
+def verify_evidence(root: Path, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only evidence whose snippet is really at that line of that file."""
+    kept = []
+    for item in evidence or []:
+        rel = str(item.get("file") or "")
+        if not rel or rel.startswith("/") or ".." in Path(rel).parts:
+            continue
+        lines = _read_lines(root, rel)
+        line = int(item.get("line") or 0)
+        if 1 <= line <= len(lines) and lines[line - 1].strip()[:200] == item.get("snippet"):
+            kept.append(item)
+    return kept
+
+
+def combine(results: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """One verdict per finding across packages and checkouts: the strongest evidence of use wins."""
+    judged = [r for r in results if r.get("verdict") in VERDICT_ORDER]
+    if not judged:
+        return None
+    return min(judged, key=lambda r: VERDICT_ORDER.index(r["verdict"]))
+
+
+def analyze_checkout(source_dir: str, trivy_json: dict[str, Any], affected_for: Any) -> dict[str, list[dict[str, Any]]]:
+    """CVE → per-package results for one checkout. ``affected_for(cve)`` returns Oracle's OSV packages."""
+    root = Path(source_dir)
+    out: dict[str, list[dict[str, Any]]] = {}
+    for hit in parse_trivy(trivy_json):
+        for cve in hit.cves:
+            result = analyze_package(root, hit, cve, affected_for(cve))
+            if result is None:
+                continue
+            if result.get("evidence"):
+                result["evidence"] = verify_evidence(root, result["evidence"])
+            out.setdefault(cve, []).append(result)
+    return out
+
+
+def summary(result: dict[str, Any]) -> str:
+    """One line of evidence for Oracle and the analyst view."""
+    ev = (result.get("evidence") or [])[:3]
+    where = ", ".join(f"{e['file']}:{e['line']}" for e in ev)
+    return f"{result.get('package')} {result.get('version')} ({result.get('manifest')}): {result.get('reason')}" + (
+        f" [{where}]" if where else "")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ── Run: checkout → findings ────────────────────────────────────────────────
+
+def analyze_repository(db: Any, repo: Any, *, trivy_json: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Analyze one linked checkout and update the verdicts of the findings it covers.
+
+    A finding's verdict combines every checkout linked to its asset that
+    contains the vulnerable package; the strongest evidence of use wins.
+    Findings whose verdict changed go back through Oracle.
+    """
+    from app.models.asset import Asset
+    from app.models.vulnerability import Vulnerability, VulnerabilityStatus
+    from app.services.agent.source_leads import resolve_source_dir
+    from app.services.fix_status import load_affected
+
+    source_dir = resolve_source_dir(repo.source_ref)
+    if trivy_json is None:
+        trivy_json = run_trivy(source_dir)
+    cache: dict[str, Any] = {}
+
+    def affected_for(cve: str) -> Any:
+        if cve not in cache:
+            cache[cve] = load_affected(db, cve)
+        return cache[cve]
+
+    repo.results = analyze_checkout(source_dir, trivy_json, affected_for)
+    repo.last_analyzed_at = datetime.utcnow()
+    repo.last_status, repo.last_error = "ok", None
+    verdicts = [r.get("verdict") or "none" for rs in repo.results.values() for r in rs]
+    repo.counts = {v: verdicts.count(v) for v in sorted(set(verdicts))}
+
+    asset_ids = [a for (a,) in db.query(Asset.id).filter(
+        Asset.organization_id == repo.organization_id, Asset.id.in_(list(repo.asset_ids or []) or [-1])).all()]
+    changed_assets: set[int] = set()
+    updated = 0
+    if asset_ids:
+        from app.models.code_repository import CodeRepository
+
+        siblings = [r for r in db.query(CodeRepository).filter(
+            CodeRepository.organization_id == repo.organization_id).all()]
+        vulns = db.query(Vulnerability).filter(
+            Vulnerability.asset_id.in_(asset_ids), Vulnerability.cve_id.isnot(None),
+            Vulnerability.status.in_([VulnerabilityStatus.OPEN, VulnerabilityStatus.IN_PROGRESS]),
+        ).all()
+        for vuln in vulns:
+            cve = str(vuln.cve_id).upper()
+            linked = [r for r in siblings if vuln.asset_id in (r.asset_ids or [])]
+            per_repo = [(r, res) for r in linked for res in (r.results or {}).get(cve, [])]
+            best = combine([res for _, res in per_repo])
+            meta = dict(vuln.metadata_ or {})
+            old = meta.get("code_reachability") or {}
+            if best is None:
+                if not old:
+                    continue
+                meta.pop("code_reachability", None)
+            else:
+                meta["code_reachability"] = {
+                    **best, "analyzed_at": now_iso(),
+                    "repositories": sorted({r.name for r, res in per_repo if res.get("verdict")}),
+                }
+            if (old.get("verdict"), old.get("package")) != ((best or {}).get("verdict"), (best or {}).get("package")):
+                changed_assets.add(vuln.asset_id)
+            vuln.metadata_ = meta
+            updated += 1
+    db.commit()
+
+    requeued = 0
+    if changed_assets:
+        try:
+            from app.services.scoring_pipeline import resubmit_for_gate
+
+            requeued = resubmit_for_gate(db, sorted(changed_assets))
+        except Exception as exc:  # noqa: BLE001 — the next scoring pass catches up
+            logger.warning("Code reachability: re-queue failed for %s: %s", sorted(changed_assets), exc)
+    return {"cves": len(repo.results), "findings_updated": updated, "findings_requeued": requeued,
+            "counts": repo.counts}

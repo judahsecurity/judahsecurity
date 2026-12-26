@@ -2004,6 +2004,7 @@ class ScannerWorker:
                 severity=severity,
                 tags=tags if tags else None,
                 exclude_tags=exclude_tags if exclude_tags else None,
+                routine=True,
                 templates=extra_templates or None,
                 rate_limit=rate_limit,
                 bulk_size=int(config.get("bulk_size", 25)),

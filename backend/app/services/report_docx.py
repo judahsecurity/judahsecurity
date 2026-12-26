@@ -147,6 +147,12 @@ def build_findings_docx(
             ("CVE", finding.get("cve_id")),
             ("CWE", finding.get("cwe_id")),
             ("Detected by", finding.get("detected_by")),
+            ("Verification", " · ".join(x for x in (
+                finding.get("verification_label"),
+                (f"{finding['evidence_bound']} recorded exchange(s)"
+                 if finding.get("evidence_bound") else "")) if x)),
+            ("Last retest", " ".join(str(x) for x in (finding.get("retest_status"),
+                                                       finding.get("retested_at")) if x)),
             ("First detected", finding.get("first_detected")),
             ("Last detected", finding.get("last_detected")),
         ))

@@ -28,6 +28,7 @@ Technical docs for the Judah Security ASM platform, AI agent, and Aegis tooling.
 | [GRAPH_KNOWLEDGE_EXPANSION.md](./GRAPH_KNOWLEDGE_EXPANSION.md) | JS evidence, source graph import, and agent retrieval |
 | [NETBRAIN_INTEGRATION.md](./NETBRAIN_INTEGRATION.md) | Network-device configuration evidence and exploit prerequisites |
 | [RUNTIME_AGENT.md](./RUNTIME_AGENT.md) | eBPF host agent: which packages are installed, loaded and running, and observed host-to-host connections |
+| [CODE_REACHABILITY.md](./CODE_REACHABILITY.md) | Static code reachability: does application code import or call the vulnerable package code (phase 1) |
 | [GRAPH_AND_DATA_FLOW_ROADMAP.md](./GRAPH_AND_DATA_FLOW_ROADMAP.md) | Graph feature roadmap |
 | [MCP_AND_TLDFINDER.md](./MCP_AND_TLDFINDER.md) | MCP tool server and TLDFinder |
 | [GUARDIAN_TOOL_PARITY.md](./GUARDIAN_TOOL_PARITY.md) | Agent MCP tool parity vs Guardian-CLI |

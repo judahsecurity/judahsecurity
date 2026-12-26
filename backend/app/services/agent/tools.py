@@ -600,6 +600,29 @@ def _in_worker_thread(func):
 
     return wrapper
 
+def scope_request_host(value: Any) -> str:
+    """A hostname fit for a scope request, or "": no scheme/path/port, no
+    wildcard, no IP literal, no local or internal names."""
+    import ipaddress as _ip
+
+    name = str(value or "").strip().lower().rstrip(".")
+    if not name or len(name) > 253 or any(c in name for c in "/:@*? \t\\"):
+        return ""
+    try:
+        _ip.ip_address(name)
+        return ""
+    except ValueError:
+        pass
+    if "." not in name or name.endswith((".local", ".internal", ".localhost", ".lan", ".home",
+                                         ".corp")) or name == "localhost":
+        return ""
+    labels = name.split(".")
+    if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9-]+", label)
+           or label.startswith("-") or label.endswith("-") for label in labels):
+        return ""
+    return name
+
+
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools,
                       ProtocolAssessmentTools):
     """Manager for ASM platform tools accessible by the AI agent."""
@@ -870,6 +893,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "scan_source_leads": self.scan_source_leads,
             "read_source_file": self.read_source_file,
             "grep_source": self.grep_source,
+            "list_source_routes": self.list_source_routes,
+            "load_skill": self.load_skill,
             "read_evidence": self.read_evidence,
             "search_evidence": self.search_evidence,
             "run_assessment_workflow": self.run_assessment_workflow,
@@ -895,6 +920,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             "check_exposures": self.check_exposures,
             "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
+            "request_scope_host": self.request_scope_host,
+            "send_raw_http": self.send_raw_http,
             "list_created_records": self.list_created_records,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
@@ -1716,6 +1743,146 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                                  "baseline_status": baseline["status"],
                                  "probe_status": probe["status"],
                                  "sql_error_family": probe.get("sql_error_family", "")}}
+
+    async def send_raw_http(self, url: str, raw: str = "", raw_sequence: Any = None,
+                            raw_base64: str = "", exact_bytes: bool = False,
+                            protocol: str = "http1", h2_headers: Any = None, body: str = "",
+                            gap_seconds: float = 0.0, timeout: int = 10) -> str:
+        """Send exact HTTP bytes for request smuggling and parser-differential tests.
+
+        Every call needs a person's approval: a real desync can affect other
+        users' requests on a shared front-end connection.
+
+        url: in-scope URL whose scheme/host/port the connection opens to.
+        raw: one raw HTTP/1.1 request; raw_sequence: up to 5 raw requests sent in
+        order on ONE connection (e.g. a smuggling prefix, then a follow-up GET
+        to observe the desync). Lone LF become CRLF unless exact_bytes=true;
+        raw_base64 sends a byte-exact request (for tab/VT obfuscation).
+        protocol: "http1" (default) or "h2" with h2_headers [[name, value], ...]
+        (pseudo-headers included, sent unnormalised) and body.
+        gap_seconds: pause between pipelined requests. Every Host header in the
+        raw bytes must be in scope.
+        """
+        import base64 as _b64
+
+        from app.services.agent import last_byte_sync, raw_wire
+        from app.services.agent.assessment_scope import (
+            allowed_hosts, assert_url_in_scope, host_in_scope,
+        )
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.write_ledger import allow_writes, record_write
+
+        try:
+            assert_url_in_scope(self, url)
+        except Exception as exc:
+            return json.dumps({"success": False, "error": "assessment_scope_denied", "output": str(exc)})
+        if not last_byte_sync.available():
+            return json.dumps({"success": False, "error": "raw_http_unavailable",
+                               "output": "Raw bytes cannot pass the assessment proxy; use "
+                                         "test_request_smuggling or replay_http_request."})
+        scope = allowed_hosts(self)
+        protocol = str(protocol or "http1").lower()
+        timeout = max(2, min(int(timeout or 10), 30))
+        try:
+            if protocol == "h2":
+                pairs = [(str(k), str(v)) for k, v in (h2_headers or []) if str(k)]
+                authority = next((v for k, v in pairs if k in (":authority", "host")), "")
+                hosts = [authority.rsplit(":", 1)[0].lower()] if authority else []
+                methods = [v.upper() for k, v in pairs if k == ":method"]
+                requests_bytes = [("\n".join(f"{k}: {v}" for k, v in pairs) + "\n\n" + body)
+                                  .encode("utf-8", "replace")]
+            else:
+                if raw_base64:
+                    requests_bytes = [_b64.b64decode(raw_base64, validate=True)]
+                else:
+                    texts = raw_sequence if isinstance(raw_sequence, list) and raw_sequence else [raw]
+                    requests_bytes = [raw_wire.prepare(str(t), normalize_newlines=not exact_bytes)
+                                      for t in texts if str(t or "")]
+                joined = b"".join(requests_bytes)
+                hosts = raw_wire.host_headers(joined)
+                methods = raw_wire.methods_of(joined)
+                if not requests_bytes:
+                    raise ValueError("give raw, raw_sequence or raw_base64")
+        except (ValueError, TypeError) as exc:
+            return json.dumps({"success": False, "error": "invalid_raw_request", "output": str(exc)})
+        off_scope = sorted({h for h in hosts if not host_in_scope(h, scope)})
+        if off_scope:
+            return json.dumps({"success": False, "error": "assessment_scope_denied",
+                               "output": f"Host header(s) outside scope: {', '.join(off_scope)}"})
+        if "DELETE" in methods:
+            return json.dumps({"success": False, "error": "delete_needs_approval",
+                               "output": "Raw DELETE requests are not sent; use "
+                                         "request_delete_approval and replay_http_request."})
+        if set(methods) & {"POST", "PUT", "PATCH"} and not allow_writes(self):
+            return json.dumps({"success": False, "error": "writes_closed",
+                               "output": "This assessment's policy does not allow writes."})
+        try:
+            if protocol == "h2":
+                result = await raw_wire.send_h2(url, pairs, body.encode("utf-8", "replace"),
+                                                timeout=float(timeout))
+            else:
+                result = await raw_wire.send_http1(url, requests_bytes, timeout=float(timeout),
+                                                   gap=max(0.0, min(float(gap_seconds or 0), 10.0)))
+        except Exception as exc:
+            return json.dumps({"success": False, "error": "raw_http_failed",
+                               "output": f"{type(exc).__name__}: {exc}"[:500]})
+        rows = []
+        for index, resp in enumerate(result["responses"]):
+            text = resp["body"].decode("utf-8", "replace") if isinstance(resp["body"], bytes) else str(resp["body"])
+            rows.append({"index": index, "status": resp["status"], "complete": resp["complete"],
+                         "length": len(resp["body"]),
+                         "headers": {k: v for k, v in list(resp["headers"].items())[:20]},
+                         "body_preview": text[:1500]})
+            if methods:
+                record_write(methods[min(index, len(methods) - 1)], url, resp["status"],
+                             headers=resp["headers"], source="send_raw_http")
+        evidence_id = evidence_store(self).record(
+            "raw_http_exchange",
+            {"request": {"url": url, "method": methods[0] if methods else "RAW", "protocol": protocol,
+                         "raw": b"".join(requests_bytes).decode("latin-1", "replace")[:16000]},
+             "response": {"status": rows[0]["status"] if rows else 0,
+                          "responses": rows, "elapsed_s": result.get("elapsed_s"),
+                          "trailing": (result.get("trailing_bytes") or b"").decode("latin-1", "replace"),
+                          "reset": result.get("reset", "")}},
+            target=url, test_type="raw_http")
+        return json.dumps({
+            "success": True, "protocol": protocol, "requests_sent": len(requests_bytes),
+            "responses_received": len(rows), "responses": rows,
+            "trailing_bytes": (result.get("trailing_bytes") or b"").decode("latin-1", "replace")[:500],
+            "reset": result.get("reset", ""), "evidence_id": evidence_id,
+            "note": ("More responses than requests, or a follow-up answered as if prefixed by "
+                     "another request, points to a desync; confirm before reporting."),
+        }, indent=2)[:_tool_output_max_chars()]
+
+    async def request_scope_host(self, host: str, reason: str = "", **_: Any) -> Dict[str, Any]:
+        """Ask the operator to add one host to this engagement's scope.
+
+        Use it when testing reveals a host that plausibly belongs to the
+        engagement (an SSO or API host, a CDN origin the app depends on) but is
+        outside the registered scope. The call waits for a person's decision;
+        it is never approved automatically. host: a hostname (no scheme or
+        path); reason: what you saw and why it belongs to this target.
+        """
+        from app.services.agent.assessment_scope import register_scope
+        from app.services.agent.confirmation_service import SCOPE_APPROVAL_TOOL, human_approved_tool
+
+        if human_approved_tool.get() != SCOPE_APPROVAL_TOOL:
+            return {"success": False, "error": "operator_approval_required",
+                    "output": "Adding a host to scope needs the operator's approval; it was not given."}
+        human_approved_tool.set("")
+        name = scope_request_host(host)
+        if not name:
+            return {"success": False, "error": "invalid_host",
+                    "output": "Give one public hostname, e.g. api.example.com (no scheme, path, "
+                              "wildcard or private address)."}
+        added = register_scope(self, name)
+        brain = getattr(self, "_engagement_brain", None)
+        if isinstance(brain, dict):
+            notes = list(brain.get("notes") or [])
+            notes.append(f"Operator added {name} to scope: {str(reason or '')[:200]}")
+            brain["notes"] = notes[-200:]
+        return {"success": True, "host": name, "scope_size": len(added),
+                "output": f"The operator added {name} to this engagement's scope. Test it as in scope."}
 
     async def request_delete_approval(self, url: str, reason: str = "", **_: Any) -> Dict[str, Any]:
         """Ask the operator to approve one DELETE before sending it.
@@ -3578,7 +3745,25 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         await append_action_async(run_id, action_id, "started", tool_name, target=target,
                       fingerprint=fingerprint)
         try:
-            result = await self._execute_impl(tool_name, tool_args)
+            # One state-changing test per host at a time across specialists.
+            from app.services.agent.host_lease import mutation_lease
+
+            from app.services.agent import bot_checkpoint
+
+            from app.services.agent import target_health
+
+            paused = target_health.before_call(self, tool_name, tool_args)
+            with bot_checkpoint.collect() as checkpoints:
+                if paused is not None:
+                    result = paused
+                else:
+                    async with mutation_lease(self, tool_name, tool_args) as lease_refusal:
+                        if lease_refusal is not None:
+                            result = lease_refusal
+                        else:
+                            result = await self._execute_impl(tool_name, tool_args)
+            result = bot_checkpoint.annotate(result, checkpoints)
+            result = target_health.after_call(self, tool_name, tool_args, result)
             from app.services.agent.evidence_store import evidence_store
             if tool_name not in ("read_evidence", "search_evidence"):
                 artifact_id = evidence_store(self).record("tool_output", result, success=result.get("success", False))
@@ -3871,6 +4056,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         if guard.blocked:
             logger.warning("Tool guard blocked %s (rule=%s)", tool_name, guard.rule)
             return guard.to_result(tool_name)
+
+        # Rules of Engagement exclusions (scope_out) apply to agent calls too.
+        from app.services.agent import roe_exclusions
+
+        _uid, _org = get_tenant_context()
+        roe_hit = roe_exclusions.excluded(self, _org, tool_args)
+        if roe_hit:
+            logger.warning("RoE exclusion blocked %s (%s)", tool_name, roe_hit[1])
+            return roe_exclusions.refusal(tool_name, roe_hit)
 
         # Custom roles can withhold active testing from a user's agent runs.
         denied = self._active_testing_denied(tool_name)
@@ -8045,7 +8239,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
     def _start_ai_review(self, token: str, tool_name: str, tool_args: Dict[str, Any],
                          org_id: Optional[int]):
         """Ask the AI reviewer to approve a routine call; humans can still decide."""
-        from app.services.agent.approval_reviewer import review_and_decide
+        from app.services.agent.approval_reviewer import operator_policy_text, review_and_decide
         from app.services.agent.confirmation_service import preview_tool_args
         from app.services.agent.model_router import LLMTask, get_llm_for_task
 
@@ -8063,6 +8257,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             scope=sorted(getattr(self, "_assessment_scope", set()) or []),
             objective=current_seed_target.get() or getattr(self, "_fallback_target", "") or "",
             organization_id=org_id,
+            operator_policy=operator_policy_text(org_id),
         ))
 
     def _lookup_execution(self, execution_id: str):
@@ -13310,6 +13505,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             from app.services.agent.fireteam_service import _run_specialist, get_specialist
 
             pending_before = set(_pending_ids())
+            brain_before = getattr(self, "_engagement_brain", None) or {}
+            all_before = {str(c.get("id")) for c in (brain_before.get("candidates") or [])
+                          if isinstance(c, dict) and c.get("id")}
 
             profile = get_specialist(intent.specialist)
             if profile is None:
@@ -13354,8 +13552,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 verify_scheduled.update(fresh)
                 if fresh:
                     verify_tasks.append(asyncio.create_task(_verify_inline(fresh)))
+            brain_after_worker = getattr(self, "_engagement_brain", None) or {}
+            submitted = [str(c.get("id")) for c in (brain_after_worker.get("candidates") or [])
+                         if isinstance(c, dict) and c.get("id")
+                         and str(c.get("id")) not in all_before]
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
+                    # Candidates this task's worker submitted (exploration graph).
+                    "candidates": submitted,
                     "key_findings": list(getattr(report, "key_findings", []) or []),
                     "facts": list(getattr(report, "facts", []) or []),
                     "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
@@ -13408,6 +13612,21 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             return {"success": False, "error": f"hunt_{early_stop}",
                     "output": f"The hunt cannot start: {early_stop.replace('_', ' ')} reached."}
 
+        from app.services.agent import run_goals
+
+        goals_mode = run_goals.mode(settings)
+
+        def _goals() -> Dict[str, Any]:
+            # Code closes goals from confirmed candidates with evidence this
+            # run recorded; the planner only sees the result.
+            brain_live = getattr(self, "_engagement_brain", None)
+            goals = run_goals.update_brain(
+                brain_live, _known_evidence,
+                str(getattr(settings, "AGENT_RUN_GOAL_TEMPLATE", "web") or "web"),
+                session_id=str(session_id or ""))
+            return {"text": run_goals.progress_text(goals), "all_met": run_goals.all_met(goals),
+                    "progress": run_goals.progress(goals)}
+
         engine = HuntEngine(
             plan=_plan, run_worker=_run_worker, overview=_overview, in_scope=_in_scope,
             specialists=specialists, scope_label=active_target,
@@ -13426,6 +13645,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
+            goals=None if goals_mode == "off" else _goals,
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -13461,6 +13681,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             })
             brain_after["recon_observations"] = rows[-200:]
             brain_after["hunt_memory"] = engine.memory()
+            # Goal -> task -> fact -> finding lineage of this hunt (ARTEX graph).
+            # Bookkeeping only: it never fails the hunt.
+            try:
+                from app.services.agent import exploration_graph
+
+                brain_after["exploration"] = exploration_graph.merge_hunt(
+                    brain_after.get("exploration"), hunt_nonce,
+                    [f.brief() for f in getattr(engine, "facts", None) or []],
+                    [i.brief() for i in getattr(engine, "intents", None) or []])
+            except Exception:
+                logger.warning("exploration graph merge failed", exc_info=True)
             from app.services.agent.engagement_brain import count_gate_event
 
             count_gate_event(brain_after, "planner_recoveries", int(summary.get("recoveries") or 0))
@@ -13471,6 +13702,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             count_gate_event(brain_after, "host_lease_waits",
                              int(summary.get("lease_waits") or 0))
             count_gate_event(brain_after, "planner_steers", int(summary.get("steers") or 0))
+            if goals_mode != "off":
+                # Inline verification may have confirmed more after the hunt.
+                summary["goals"] = _goals()["progress"]
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,
@@ -14057,6 +14291,67 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         except (source_leads.SourceAccessError, OSError, ValueError) as exc:
             out = {"error": str(exc)}
         return json.dumps(out, indent=2)[:_tool_output_max_chars()]
+
+    async def load_skill(self, name: str = "", reference: str = "") -> str:
+        """Load a methodology skill pack by name (the tool index lists them).
+
+        Returns the pack's guidance and the names of its references; pass
+        reference=<name> to read one reference in full."""
+        from app.services.agent.skill_md import list_skill_packs, load_skill_md
+
+        packs = list_skill_packs()
+        name = str(name or "").strip().lower()
+        if name not in packs:
+            return json.dumps({"error": "unknown skill pack", "available": packs})
+        pack = load_skill_md(name) or {}
+        refs = pack.get("references") or {}
+        if reference:
+            text = refs.get(str(reference).strip())
+            if text is None:
+                return json.dumps({"error": "unknown reference", "references": sorted(refs)})
+            return json.dumps({"skill": name, "reference": reference, "text": text}, indent=2)
+        return json.dumps({"skill": name, "description": pack.get("description") or "",
+                           "guidance": str(pack.get("body") or "")[:12000],
+                           "references": sorted(refs)}, indent=2)[:_tool_output_max_chars()]
+
+    async def list_source_routes(self, limit: int = 100, queue_hypotheses: bool = True) -> str:
+        """Every route this run's source checkout declares, unguarded ones first.
+
+        Returns method, path, file:line and an auth hint (auth, public or
+        unknown: no guard next to the declaration) for Flask/FastAPI/Django,
+        Express/Next.js, Spring, Go, Laravel and Rails routes. With
+        queue_hypotheses, up to 10 unguarded routes that take parameters or
+        change state become open hypotheses for the api_authz specialist."""
+        import asyncio as _asyncio
+
+        from app.services.agent import source_leads
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+        source_dir = self._run_source_dir()
+        if not source_dir:
+            return json.dumps({"error": "This run has no source checkout (source_ref)."})
+        routes = await _asyncio.to_thread(source_leads.extract_routes, source_dir)
+        ranked = source_leads.rank_routes(routes)
+        added = []
+        if queue_hypotheses and ranked:
+            brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+            base_url = brain.target or (current_seed_target.get() or "")
+            added = source_leads.ingest_route_hypotheses(brain, ranked, base_url=base_url)
+            if added:
+                try:
+                    from app.services.agent.penetration_task_graph import sync_graph_from_brain
+
+                    sync_graph_from_brain(brain)
+                except Exception:
+                    logger.debug("task graph sync after source routes failed", exc_info=True)
+                self._engagement_brain = brain.to_dict()
+        by_auth: Dict[str, int] = {}
+        for row in routes:
+            by_auth[row["auth"]] = by_auth.get(row["auth"], 0) + 1
+        return json.dumps({
+            "routes": len(routes), "by_auth": by_auth, "hypotheses_added": len(added),
+            "top_routes": ranked[:max(1, min(int(limit or 100), 300))],
+        }, indent=2)[:_tool_output_max_chars()]
 
     async def grep_source(self, pattern: str, max_results: int = 40) -> str:
         """Regex search across this run's source checkout (handlers, guards, sinks)."""
