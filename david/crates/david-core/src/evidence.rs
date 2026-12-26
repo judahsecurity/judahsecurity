@@ -129,6 +129,15 @@ impl TrafficLedger {
         self.inner.lock().expect("ledger poisoned").clone()
     }
 
+    /// Passes every exchange to `f` in order, without copying them.
+    pub fn each(&self, f: impl FnMut(&Exchange)) {
+        self.inner
+            .lock()
+            .expect("ledger poisoned")
+            .iter()
+            .for_each(f);
+    }
+
     /// For an access-control finding: the cited requests must have been made
     /// as at least two different identities (anonymous counts as one), since
     /// one account's view alone cannot show that another's data is exposed.

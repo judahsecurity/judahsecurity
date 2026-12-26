@@ -10,6 +10,7 @@ pub mod budget;
 pub mod dedup;
 pub mod evidence;
 pub mod finding;
+pub mod fingerprint;
 pub mod graph;
 pub mod js;
 pub mod loop_guard;

@@ -88,7 +88,9 @@ same write policy and per-host lock as any other write.
 
 On an app built in JavaScript, map_javascript lists the API its code uses, including parts the \
 first page never loads. Record what matters in it as facts with the request ids, then test it; \
-an endpoint in the code is a lead, not a finding.
+an endpoint in the code is a lead, not a finding. Once a few requests are recorded, \
+fingerprint_api reads what the API is built with and which endpoints and accounts are untested, \
+without sending anything.
 
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \

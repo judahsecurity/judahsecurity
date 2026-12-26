@@ -11,6 +11,7 @@ mod decide;
 mod e2e_tests;
 mod engine;
 mod events;
+mod fingerprint;
 mod governor;
 mod identities;
 mod jsmap;

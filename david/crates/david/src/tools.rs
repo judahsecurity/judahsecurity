@@ -46,6 +46,17 @@ pub struct MapJavascriptInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct FingerprintApiInput {
+    /// Host to describe, such as api.example.com or api.example.com:8443. Without it, every host
+    /// in the recorded traffic gets one line.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Show only lines that contain this text, such as /admin or DELETE.
+    #[serde(default)]
+    pub find: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CompareIdentitiesInput {
     /// HTTP method; GET unless writes are allowed.
     pub method: String,
@@ -232,6 +243,14 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              features the first page never calls. Downloads only: nothing it lists is requested. \
              Use it early on any app built in JavaScript, and again as a test account if the \
              signed-in app is a different page.",
+        ),
+        BetaTool::for_type::<FingerprintApiInput>("fingerprint_api").description(
+            "Describe an API from the traffic every worker has recorded so far, sending nothing: \
+             products and versions with what shows them, API styles, sign-in, error shapes, paths \
+             that may be different backends, every endpoint seen with the status each account \
+             got, operations an OpenAPI document declares that nobody has requested, and what is \
+             still unknown. Use it after some traffic exists, to choose tests that fit the \
+             technology, and again when more has been recorded.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
