@@ -19,7 +19,7 @@
 //! known. When any is unclear it is `None`, so nothing is ever matched by
 //! guesswork.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -497,35 +497,167 @@ impl DeadEnds {
 
 // ---------- mutation leases ----------
 
-/// Which intent may change state on each host.
+/// Turns with writes in a row after which a holder lets others go first.
+pub const LEASE_TURNS: u32 = 4;
+
+/// How the holder of a lease has used it. Not kept across restarts: a resumed
+/// intent has one turn to look at what its last write did.
+#[derive(Debug, Clone, Copy, Default)]
+struct Hold {
+    /// Turns that ended while the lease was held.
+    turns: u32,
+    /// Whether the turn now running took the lease for a write.
+    wrote: bool,
+}
+
+/// Which intent may change state on each host, and which wait for their turn.
+///
+/// A lease covers a write and the turn after it, so the holder sees what its
+/// write did before another intent changes the host. It ends with the first
+/// turn that writes nothing. A holder that writes in every turn gives way to
+/// waiting intents after [`LEASE_TURNS`] turns, at its next write, so that its
+/// last write still gets its look.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MutationLeases {
     holders: HashMap<String, NodeId>,
+    /// Intents that have held each host's lease, the latest last.
+    #[serde(default)]
+    past: HashMap<String, Vec<NodeId>>,
+    #[serde(skip)]
+    holds: HashMap<String, Hold>,
+    #[serde(skip)]
+    waiting: HashMap<String, VecDeque<NodeId>>,
+    /// Intent -> a host it got back after another intent had its lease.
+    #[serde(skip)]
+    news: HashMap<NodeId, (String, NodeId)>,
+}
+
+/// What came of asking for a lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lease {
+    /// The intent held it already.
+    Kept,
+    /// The intent has it now.
+    Taken,
+    /// The intent is in the queue behind this one.
+    Wait(NodeId),
 }
 
 impl MutationLeases {
-    /// Takes the host's lease for `intent`, or returns the current holder.
-    /// Re-entrant: an intent that holds the lease gets it again.
-    pub fn try_acquire(&mut self, host: &str, intent: NodeId) -> Result<(), NodeId> {
+    /// Asks for the host's lease for a write by `intent`. Leases go out in the
+    /// order they were asked for; an intent told to wait stays in the queue
+    /// until it gets the lease or calls [`Self::stop_waiting`].
+    pub fn acquire(&mut self, host: &str, intent: NodeId) -> Lease {
         let host = crate::scope::normalize_host(host);
-        match self.holders.get(&host) {
-            Some(&h) if h != intent => Err(h),
-            _ => {
-                self.holders.insert(host, intent);
-                Ok(())
+        let queue = self.waiting.entry(host.clone()).or_default();
+        let ahead = match self.holders.get(&host) {
+            Some(&h) if h == intent => {
+                let hold = self.holds.entry(host).or_default();
+                hold.wrote = true;
+                return Lease::Kept;
+            }
+            Some(&h) => Some(h),
+            None => queue.front().copied().filter(|&first| first != intent),
+        };
+        if let Some(ahead) = ahead {
+            if !queue.contains(&intent) {
+                queue.push_back(intent);
+            }
+            return Lease::Wait(ahead);
+        }
+        queue.retain(|&i| i != intent);
+        self.holders.insert(host.clone(), intent);
+        self.holds.insert(
+            host.clone(),
+            Hold {
+                turns: 0,
+                wrote: true,
+            },
+        );
+        let past = self.past.entry(host.clone()).or_default();
+        if let Some(&last) = past.last()
+            && last != intent
+            && past.contains(&intent)
+        {
+            self.news.insert(intent, (host, last));
+        }
+        past.retain(|&i| i != intent);
+        past.push(intent);
+        Lease::Taken
+    }
+
+    /// The host `intent` got back after another intent could write to it, and
+    /// the last such intent. Told once.
+    pub fn take_news(&mut self, intent: NodeId) -> Option<(String, NodeId)> {
+        self.news.remove(&intent)
+    }
+
+    /// Before another write: gives the lease up if `intent` has had it for
+    /// long enough and others wait. Returns whether it did.
+    pub fn give_way(&mut self, host: &str, intent: NodeId) -> bool {
+        let host = crate::scope::normalize_host(host);
+        let due = self.holders.get(&host) == Some(&intent)
+            && self
+                .holds
+                .get(&host)
+                .is_some_and(|h| h.turns >= LEASE_TURNS)
+            && self.waited_for(&host);
+        if due {
+            self.drop_lease(&host);
+        }
+        due
+    }
+
+    /// A turn of `intent` is over: its leases end unless the turn wrote.
+    /// Returns whether any ended.
+    pub fn end_turn(&mut self, intent: NodeId) -> bool {
+        let mut over = Vec::new();
+        for (host, _) in self.holders.iter().filter(|(_, h)| **h == intent) {
+            let hold = self.holds.entry(host.clone()).or_default();
+            if hold.wrote {
+                hold.wrote = false;
+                hold.turns += 1;
+            } else {
+                over.push(host.clone());
             }
         }
+        for host in &over {
+            self.drop_lease(host);
+        }
+        !over.is_empty()
+    }
+
+    /// Whether any intent is in the queue for `host`.
+    pub fn waited_for(&self, host: &str) -> bool {
+        self.waiting
+            .get(&crate::scope::normalize_host(host))
+            .is_some_and(|q| !q.is_empty())
+    }
+
+    /// Takes `intent` out of the queue for `host`.
+    pub fn stop_waiting(&mut self, host: &str, intent: NodeId) {
+        let host = crate::scope::normalize_host(host);
+        if let Some(q) = self.waiting.get_mut(&host) {
+            q.retain(|&i| i != intent);
+        }
+    }
+
+    fn drop_lease(&mut self, host: &str) {
+        self.holders.remove(host);
+        self.holds.remove(host);
     }
 
     /// Drops the leases of every intent `keep` rejects.
     pub fn retain(&mut self, keep: impl Fn(NodeId) -> bool) {
         self.holders.retain(|_, h| keep(*h));
+        let holders = &self.holders;
+        self.holds.retain(|host, _| holders.contains_key(host));
     }
 
     /// Releases every lease `intent` holds. Returns whether it held any.
     pub fn release_all(&mut self, intent: NodeId) -> bool {
         let before = self.holders.len();
-        self.holders.retain(|_, h| *h != intent);
+        self.retain(|h| h != intent);
         self.holders.len() != before
     }
 
@@ -725,14 +857,70 @@ mod tests {
     #[test]
     fn leases() {
         let mut l = MutationLeases::default();
-        assert_eq!(l.try_acquire("A.com", 1), Ok(()));
-        assert_eq!(l.try_acquire("a.com", 1), Ok(()), "re-entrant");
-        assert_eq!(l.try_acquire("a.com", 2), Err(1));
-        assert_eq!(l.try_acquire("b.com", 2), Ok(()));
+        assert_eq!(l.acquire("A.com", 1), Lease::Taken);
+        assert_eq!(l.acquire("a.com", 1), Lease::Kept);
+        assert_eq!(l.acquire("a.com", 2), Lease::Wait(1));
+        assert_eq!(l.acquire("b.com", 2), Lease::Taken);
         assert_eq!(l.holder("a.com"), Some(1));
         assert!(l.release_all(1));
         assert!(!l.release_all(1));
-        assert_eq!(l.try_acquire("a.com", 2), Ok(()));
+        assert_eq!(l.acquire("a.com", 2), Lease::Taken);
+    }
+
+    #[test]
+    fn a_lease_covers_the_write_and_the_turn_after_it() {
+        let mut l = MutationLeases::default();
+        l.acquire("a.com", 1);
+        assert!(!l.end_turn(1), "the turn that wrote");
+        assert_eq!(l.acquire("a.com", 2), Lease::Wait(1));
+        assert!(!l.end_turn(2), "another intent's turn changes nothing");
+        assert!(l.end_turn(1), "the look at the result");
+        assert_eq!(l.acquire("a.com", 2), Lease::Taken);
+        l.end_turn(2);
+        l.end_turn(2);
+        assert_eq!(l.take_news(2), None, "it has not written here before");
+        assert_eq!(l.acquire("a.com", 1), Lease::Taken);
+        assert_eq!(l.take_news(1), Some(("a.com".into(), 2)));
+        assert_eq!(l.take_news(1), None);
+    }
+
+    #[test]
+    fn a_steady_writer_gives_way_only_when_others_wait() {
+        let mut l = MutationLeases::default();
+        for _ in 0..LEASE_TURNS + 3 {
+            assert!(!l.give_way("a.com", 1));
+            l.acquire("a.com", 1);
+            l.end_turn(1);
+        }
+        assert_eq!(l.acquire("a.com", 2), Lease::Wait(1));
+        assert_eq!(l.holder("a.com"), Some(1), "its last write gets its look");
+        assert!(l.give_way("a.com", 1));
+        assert_eq!(l.acquire("a.com", 1), Lease::Wait(2), "behind the other");
+        assert_eq!(l.acquire("a.com", 2), Lease::Taken);
+        // A new hold starts its count again.
+        l.end_turn(2);
+        assert!(!l.give_way("a.com", 2));
+    }
+
+    #[test]
+    fn leases_go_out_in_order() {
+        let mut l = MutationLeases::default();
+        l.acquire("a.com", 1);
+        l.acquire("a.com", 2);
+        l.acquire("a.com", 3);
+        l.release_all(1);
+        assert_eq!(l.acquire("a.com", 3), Lease::Wait(2));
+        l.stop_waiting("a.com", 2);
+        assert_eq!(l.acquire("a.com", 3), Lease::Taken);
+    }
+
+    #[test]
+    fn a_restored_lease_lasts_one_look() {
+        // As saved before leases had a queue.
+        let mut l: MutationLeases = serde_json::from_str(r#"{"holders":{"a.com":1}}"#).unwrap();
+        assert_eq!(l.acquire("a.com", 2), Lease::Wait(1));
+        assert!(l.end_turn(1));
+        assert_eq!(l.acquire("a.com", 2), Lease::Taken);
     }
 
     #[test]

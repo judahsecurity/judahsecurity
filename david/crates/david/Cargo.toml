@@ -11,6 +11,7 @@ anthropic.workspace = true
 rand.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 david-core.workspace = true

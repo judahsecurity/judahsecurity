@@ -12,6 +12,7 @@ RUN apt-get update \
  && useradd --system --uid 10001 --home-dir /work david \
  && mkdir -p /work/david-runs && chown -R david /work
 COPY --from=build /src/target/release/david /usr/local/bin/david
+COPY profiles /etc/david
 USER david
 WORKDIR /work
 ENV DAVID_OUT=/work/david-runs

@@ -173,6 +173,9 @@ fn script_routes(mock: &MockHttpClient, routes: Vec<(&'static str, Vec<Reply>)>)
                 }
                 if let Some(n) = &next.wait_for {
                     n.notified().await;
+                    // Mocked replies never yield; the task that signalled
+                    // gets to act on its own reply first.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 Ok::<_, TransportError>(
                     http::Response::builder()
@@ -199,6 +202,7 @@ struct Setup {
     client: Client,
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
     decider: bool,
@@ -214,6 +218,7 @@ impl Setup {
             client,
             identities: Vec::new(),
             sandbox: None,
+            callbacks: None,
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
@@ -239,6 +244,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         budget: Budget::new(BudgetLimits::default()),
         graph: Mutex::new(graph),
         ledger: TrafficLedger::new(),
+        endpoints: Default::default(),
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -246,6 +252,11 @@ fn make_run(s: Setup) -> Arc<Run> {
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
         sandbox: s.sandbox,
+        callbacks: crate::callbacks::Callbacks::new(
+            s.callbacks.as_ref(),
+            &scope,
+            &TrafficLedger::new(),
+        ),
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
@@ -371,6 +382,7 @@ async fn planner_worker_evidence_and_report() {
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -505,6 +517,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -573,6 +586,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         client,
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -588,6 +602,53 @@ async fn worker_starts_while_planner_round_is_still_running() {
     let g = run.graph.lock().unwrap();
     assert_eq!(g.count_status(IntentStatus::Done), 1);
     assert_eq!(g.goal_proved.as_deref(), Some("done"));
+}
+
+/// The last turn of the budget goes to a worker, whose end makes a planner round
+/// due. That round can never start, so the run has to end instead of waiting.
+#[tokio::test]
+async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "done for now")),
+        ],
+        vec![reply(tool_use(
+            "w1",
+            "finish_intent",
+            json!({ "summary": "ok", "status": "done" }),
+        ))],
+    );
+    let mut run = make_run(Setup {
+        client: real_timer_client(&mock),
+        identities: Vec::new(),
+        sandbox: None,
+        callbacks: None,
+        more_clients: Vec::new(),
+        decider: false,
+        writes: WritePolicy::Deny,
+        judah_url: None,
+        max_workers: 1,
+        out_dir: std::env::temp_dir(),
+    });
+    // Exactly the three scripted turns, and no reserve to conclude with.
+    Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
+        run_turns: 3,
+        intent_turns: 3,
+        ..BudgetLimits::default()
+    });
+    tokio::time::timeout(Duration::from_secs(5), crate::engine::execute(run.clone()))
+        .await
+        .expect("the run kept waiting for a planner round it cannot afford")
+        .unwrap();
+    assert!(run.budget.exhausted());
+    assert_eq!(mock.remaining(), 0);
 }
 
 /// Intents still queued when the planner concludes are marked skipped, not
@@ -636,6 +697,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         client,
         identities: Vec::new(),
         sandbox: None,
+        callbacks: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -998,6 +1060,437 @@ async fn one_state_changing_worker_per_host() {
     );
 }
 
+fn send(id: &str, method: &str, url: String) -> Reply {
+    reply(tool_use(
+        id,
+        "http_request",
+        json!({ "method": method, "url": url }),
+    ))
+}
+
+use resume::finish_worker;
+
+fn two_intents() -> Vec<Reply> {
+    let intent = |id: &str, title: &str| {
+        reply(tool_use(
+            id,
+            "dispatch_intent",
+            json!({ "from_node": 0, "title": title, "rationale": "", "host": "127.0.0.1" }),
+        ))
+    };
+    vec![
+        intent("p1", "Update profile name"),
+        intent("p2", "Upload avatar file"),
+        reply(end_turn("p3", "ok")),
+        reply(end_turn("p4", "ok")),
+        reply(tool_use("p5", "prove_goal", json!({ "summary": "done" }))),
+    ]
+}
+
+/// A run with two workers and writes allowed, whose workers wait `wait` for
+/// their turn to write.
+fn two_writers(mock: &MockHttpClient, wait: Duration) -> Arc<Run> {
+    let mut setup = Setup::new(real_timer_client(mock));
+    setup.writes = WritePolicy::Allow;
+    setup.max_workers = 2;
+    let mut run = make_run(setup);
+    Arc::get_mut(&mut run).unwrap().cfg.lease_wait = wait;
+    run
+}
+
+/// The second worker's write waits until the first has read back what its own
+/// write did, and then goes out although the first worker is still at work.
+#[tokio::test]
+async fn a_waiting_write_goes_out_while_the_first_worker_works_on() {
+    let (url, seen) = serve(|_| (200, "text/plain", "saved".into())).await;
+    let mock = MockHttpClient::new();
+    let a_posted = Arc::new(Notify::new());
+    let b_wrote = Arc::new(Notify::new());
+    script_routes(
+        &mock,
+        vec![
+            ("You are the planner", two_intents()),
+            (
+                "Your intent [n1]",
+                vec![
+                    send("a1", "POST", format!("{url}/profile")),
+                    Reply {
+                        signal: Some(a_posted.clone()),
+                        ..send("a2", "GET", format!("{url}/profile"))
+                    },
+                    // A goes on only once B's write was answered.
+                    Reply {
+                        wait_for: Some(b_wrote.clone()),
+                        ..send("a3", "POST", format!("{url}/profile?again"))
+                    },
+                    finish_worker("a4"),
+                ],
+            ),
+            (
+                "Your intent [n2]",
+                vec![
+                    Reply {
+                        wait_for: Some(a_posted),
+                        ..send("b1", "POST", format!("{url}/avatar"))
+                    },
+                    Reply {
+                        signal: Some(b_wrote),
+                        ..finish_worker("b2")
+                    },
+                ],
+            ),
+        ],
+    );
+    let run = two_writers(&mock, Duration::from_secs(8));
+    run_to_end(&run).await;
+
+    let paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(paths, ["/profile", "/profile", "/avatar", "/profile?again"]);
+    assert!(
+        mock.requests()
+            .iter()
+            .map(|r| r.json().to_string())
+            .filter(|b| b.contains("Your intent [n1]"))
+            .any(|b| b.contains("intent n2 could change state on 127.0.0.1")),
+        "A is told that B may have changed the host"
+    );
+}
+
+/// A worker that writes in every turn lets a waiting one in between.
+#[tokio::test]
+async fn a_steady_writer_lets_a_waiting_worker_in() {
+    let (url, seen) = serve(|_| (200, "text/plain", "saved".into())).await;
+    let mock = MockHttpClient::new();
+    let a_posted = Arc::new(Notify::new());
+    let mut a: Vec<Reply> = (0..12)
+        .map(|k| send(&format!("a{k}"), "POST", format!("{url}/a{k}")))
+        .collect();
+    a[1].signal = Some(a_posted.clone());
+    // A goes on only once B is in the queue.
+    let b_waits = Arc::new(Notify::new());
+    a[1].wait_for = Some(b_waits.clone());
+    a.push(finish_worker("a-end"));
+    script_routes(
+        &mock,
+        vec![
+            ("You are the planner", two_intents()),
+            ("Your intent [n1]", a),
+            (
+                "Your intent [n2]",
+                vec![
+                    Reply {
+                        wait_for: Some(a_posted),
+                        ..send("b1", "POST", format!("{url}/avatar"))
+                    },
+                    finish_worker("b2"),
+                ],
+            ),
+        ],
+    );
+    let run = two_writers(&mock, Duration::from_secs(8));
+    let watched = run.clone();
+    let watch = tokio::spawn(async move {
+        while !watched.leases.lock().unwrap().waited_for("127.0.0.1") {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        b_waits.notify_one();
+    });
+    run_to_end(&run).await;
+    watch.await.unwrap();
+    let paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(paths.len(), 13, "every write was sent: {paths:?}");
+    let b = paths.iter().position(|p| p == "/avatar").unwrap();
+    assert_eq!(b, david_core::dedup::LEASE_TURNS as usize, "{paths:?}");
+}
+
+/// A read after a write is sent again, even if the same read was just made.
+#[tokio::test]
+async fn a_read_after_a_write_is_not_answered_from_the_cache() {
+    let (url, seen) = serve(|_| (200, "text/plain", "page".into())).await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Change the name", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            send("w1", "GET", format!("{url}/me")),
+            send("w2", "GET", format!("{url}/me")),
+            send("w3", "PUT", format!("{url}/me")),
+            send("w4", "GET", format!("{url}/me")),
+            finish_worker("w5"),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    run_to_end(&run).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "read, write, read");
+}
+
+/// A file is uploaded from its parts, a hand-typed multipart body is refused
+/// before it is sent, and the proof uploads the same file again.
+#[tokio::test]
+async fn uploads_a_file_and_proves_it() {
+    // Says "stored" only to a complete upload of a script, whatever type it claims.
+    let (url, seen) = serve_full_by(
+        |body| {
+            let whole = body.contains("filename=\"shell.php\"\r\nContent-Type: image/png\r\n\r\n")
+                && body.ends_with("\r\n------DavidFormBoundary0--\r\n");
+            if whole { 201 } else { 400 }
+        },
+        "{\"result\":\"answered\"}".into(),
+    )
+    .await;
+    let upload = |id: &str, file: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({
+                "method": "POST", "url": format!("{url}/upload"),
+                "headers": [{ "name": "content-type", "value": "multipart/form-data" }],
+                "form": [
+                    { "name": "note", "value": "hi" },
+                    { "name": "file", "filename": file, "content_type": "image/png",
+                      "base64": "iVBORw0KGgoA/zw/cGhwID8+" },
+                ],
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Test the upload", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({
+                    "method": "POST", "url": format!("{url}/upload"),
+                    "headers": [{ "name": "Content-Type", "value": "multipart/form-data; boundary=x" }],
+                    "body": r#"--x\r\nContent-Disposition: form-data; name="file"\r\n\r\na\r\n--x--"#,
+                }),
+            )),
+            upload("w2", "shell.php"),
+            upload("w3", "photo.png"),
+            reply(tool_use(
+                "w4",
+                "record_finding",
+                json!({
+                    "title": "Upload accepts scripts", "severity": "high",
+                    "vuln_type": "file-upload", "host": "127.0.0.1", "description": "d",
+                    "reproduction": "r", "request_ids": ["r1"], "quotes": ["201 Created"],
+                    "control_request_id": "r2"
+                }),
+            )),
+            finish_worker("w5"),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    run_to_end(&run).await;
+
+    let worker = requests_of(&mock, "You are a worker");
+    assert!(worker[1].to_string().contains("nothing was sent"));
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert_eq!(
+        f.verification,
+        david_core::Verification::Verified,
+        "{:?}",
+        f.proof
+    );
+    let seen = seen.lock().unwrap();
+    let bodies: Vec<&String> = seen.iter().map(|r| &r.2).collect();
+    assert_eq!(bodies.len(), 4, "two uploads, each sent again");
+    assert_eq!(bodies[0], bodies[2]);
+    assert_eq!(bodies[1], bodies[3]);
+    let types = seen[0]
+        .1
+        .to_ascii_lowercase()
+        .matches("content-type:")
+        .count();
+    assert_eq!(types, 1, "{}", seen[0].1);
+    // Judah could not repeat a body that is not text, so it is told not to.
+    let sent = david_judah::to_unified(&f, "127.0.0.1", &|id| run.ledger.get(id), "t");
+    let evidence = sent["raw_data"]["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 2);
+    for e in evidence {
+        let body = e["request"]["body"].as_str().unwrap();
+        assert!(body.starts_with("[redacted: "), "{body}");
+    }
+}
+
+/// A reply cut off at the length limit.
+fn cut_off(id: &str) -> Reply {
+    let mut body = tool_use(
+        id,
+        "finish_intent",
+        json!({ "summary": "half a", "status": "done" }),
+    );
+    body["stop_reason"] = json!("max_tokens");
+    reply(body)
+}
+
+/// A planner and a worker each hit the length limit: they are asked again,
+/// what was cut off is not carried out, and the work goes on.
+#[tokio::test]
+async fn a_reply_that_is_too_long_is_asked_for_again() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            cut_off("p0"),
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Look", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            cut_off("w1"),
+            cut_off("w2"),
+            reply(tool_use(
+                "w3",
+                "record_fact",
+                json!({ "title": "t", "detail": "d" }),
+            )),
+            cut_off("w4"),
+            finish_worker("w5"),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.count_status(IntentStatus::Done), 1);
+    assert_eq!(g.node(1).unwrap().outcome.as_deref(), Some("ok"));
+    for role in ["You are a worker", "You are the planner"] {
+        for r in requests_of(&mock, role) {
+            let m = r["messages"].as_array().unwrap();
+            let roles: Vec<&str> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+            assert!(roles.windows(2).all(|w| w[0] != w[1]), "{roles:?}");
+            assert!(!r["messages"].to_string().contains("half a"));
+        }
+    }
+    let again = &requests_of(&mock, "You are a worker")[1];
+    assert!(again["messages"][0].to_string().contains("length limit"));
+}
+
+/// Replies that are always too long end the intent with the reason.
+#[tokio::test]
+async fn replies_that_stay_too_long_end_the_intent() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Look", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![cut_off("w1"), cut_off("w2"), cut_off("w3")],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    let g = run.graph.lock().unwrap();
+    assert_eq!(g.count_status(IntentStatus::Failed), 1);
+    let why = g.node(1).unwrap().outcome.clone().unwrap();
+    assert!(why.contains("length limit"), "{why}");
+}
+
+/// One call requests every untouched read endpoint as each identity, leaves
+/// out what may change something, and the planner sees the answers without
+/// the endpoints counting as tested.
+#[tokio::test]
+async fn a_sweep_tries_every_read_endpoint_once() {
+    let (url, seen) = serve(|p| match p {
+        "/" => (200, "text/html", "<script src=/app.js></script>".into()),
+        "/app.js" => (
+            200,
+            "application/javascript",
+            "http.get('/api/notes');http.get('/api/orders/'+id);http.post('/api/orders',{a:1});\
+             http.get('/logout');http.get('/api/seen')"
+                .into(),
+        ),
+        "/api/orders/1" => (401, "text/plain", "no".into()),
+        _ => (200, "application/json", "{\"secret\":1}".into()),
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let sweep = |id: &str| reply(tool_use(id, "sweep_endpoints", json!({})));
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Sweep", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            send("w1", "GET", format!("{url}/")),
+            send("w2", "GET", format!("{url}/api/seen")),
+            sweep("w3"),
+            sweep("w4"),
+            finish_worker("w5"),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    run_to_end(&run).await;
+    let mut paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        ["/", "/api/notes", "/api/orders/1", "/api/seen", "/app.js"]
+    );
+    let worker = requests_of(&mock, "You are a worker");
+    let table = worker[3].to_string();
+    assert!(
+        table.contains("swept 2 endpoint(s) with 2 request(s)"),
+        "{table}"
+    );
+    assert!(
+        table.contains("GET /api/orders/{id} | anonymous: 401"),
+        "{table}"
+    );
+    assert!(table.contains("/logout"));
+    assert!(worker[4].to_string().contains("swept 0 endpoint(s)"));
+    let planner = requests_of(&mock, "You are the planner")
+        .pop()
+        .unwrap()
+        .to_string();
+    assert!(
+        planner.contains("GET /api/notes [sweep: anonymous 200 r"),
+        "{planner}"
+    );
+    assert!(
+        planner.contains("of which 4 were never requested by a test; 2 of those"),
+        "{planner}"
+    );
+}
+
 /// Large responses come back as a short preview; the worker reads the rest
 /// from the ledger with read_response, its requests ask the API to clear old
 /// tool results, and the planner reads collapsed history with graph_detail.
@@ -1160,6 +1653,124 @@ async fn repeated_reads_are_served_from_cache() {
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("| 127.0.0.1 | 2 | 0 |"), "{report}");
     let _ = std::fs::remove_dir_all(out_dir);
+}
+
+/// A page's scripts are read in full, once, within scope; the planner and the
+/// worker are told which endpoints were never requested.
+#[tokio::test]
+async fn endpoints_in_scripts_reach_planner_and_worker() {
+    let (target_url, target_seen) = serve(|path| {
+        let js = "text/javascript";
+        match path {
+            "/" => (
+                200,
+                "text/html",
+                "<script src=main.js></script><script src=gone.js></script>\
+                 <script src=http://other.test/x.js></script>"
+                    .into(),
+            ),
+            // The endpoint is past what is stored of a response.
+            "/main.js" => (
+                200,
+                js,
+                format!(
+                    "import(`./chunk-1.js`);{}fetch('/api/late')",
+                    "x();".repeat(150_000)
+                ),
+            ),
+            "/chunk-1.js" => (
+                200,
+                js,
+                "import'./main.js';class A{host=this.server+`/api/notes`;\
+                 add(t){return this.http.post(this.host,{text:t})}}"
+                    .into(),
+            ),
+            "/api/late" => (200, "application/json", "{}".into()),
+            // A missing file answered with the start page.
+            _ => (200, "text/html", "<a href=/not-a-script>x</a>".into()),
+        }
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    let get = |id: &str, path: &str| {
+        reply(tool_use(
+            id,
+            "http_request",
+            json!({ "method": "GET", "url": format!("{target_url}{path}") }),
+        ))
+    };
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Read the start page", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            get("w1", "/"),
+            get("w2", "/api/late"),
+            get("w3", "/main.js"),
+            reply(tool_use(
+                "w4",
+                "list_endpoints",
+                json!({ "filter": "/api/" }),
+            )),
+            reply(tool_use(
+                "w5",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let run = make_run(Setup::new(mock.client()));
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let paths: Vec<String> = target_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/",
+            "/main.js",
+            "/gone.js",
+            "/chunk-1.js",
+            "/api/late",
+            "/main.js"
+        ],
+        "David reads each script once; the last request is the worker's"
+    );
+    let main = run.ledger.get("r2").unwrap();
+    assert!(main.body_truncated && main.response_body.len() <= crate::net::BODY_STORE_MAX);
+
+    let worker = requests_of(&mock, "You are a worker");
+    assert!(
+        worker[1].to_string().contains("2 of them never requested"),
+        "{}",
+        worker[1]
+    );
+    let listed = worker[4].to_string();
+    assert!(
+        listed.contains("/api/late [requested] from /main.js"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("/api/notes (text) [never requested] from /chunk-1.js"),
+        "{listed}"
+    );
+    let planner = requests_of(&mock, "You are the planner");
+    let last = planner.last().unwrap().to_string();
+    assert!(last.contains("of which 1 were never requested"), "{last}");
+    assert!(last.contains("POST /api/notes (text)"), "{last}");
+    assert!(!last.contains("not-a-script"));
 }
 
 /// A 429 with Retry-After pauses the host for that long; the next request
@@ -1709,6 +2320,15 @@ async fn serve_full(status: u16) -> (String, Seen) {
 
 /// `serve_full` with a fixed JSON reply body.
 async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
+    serve_full_by(move |_| status, reply).await
+}
+
+/// `serve_full_with`, with the status chosen by request body.
+async fn serve_full_by(
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
+    reply: String,
+) -> (String, Seen) {
+    let status = Arc::new(status);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -1718,6 +2338,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
             let (mut sock, _) = listener.accept().await.unwrap();
             let seen = seen2.clone();
             let reply = reply.clone();
+            let status = status.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
@@ -1753,6 +2374,7 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
                         } else {
                             reply
                         };
+                        let status = status(&body);
                         seen.lock().unwrap().push((path, head, body));
                         let resp = format!(
                             "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -1787,6 +2409,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         decision_model: None,
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
+        callbacks: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2597,6 +3220,16 @@ async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
                         String::new(),
                         format!("debug dump: {ALICE_TOKEN}"),
                     ),
+                    ("/login/alice", _) => (
+                        "200 OK",
+                        String::new(),
+                        format!(r#"{{"token":"{ALICE_TOKEN}","email":"alice@example.com"}}"#),
+                    ),
+                    ("/login/bob", _) => (
+                        "200 OK",
+                        String::new(),
+                        format!(r#"{{"token":"{BOB_TOKEN}","email":"bob@example.com"}}"#),
+                    ),
                     (_, None) => (
                         "401 Unauthorized",
                         String::new(),
@@ -2822,6 +3455,203 @@ async fn identities_expose_idor_without_leaking_sessions() {
     );
 }
 
+fn dispatch_one() -> Reply {
+    reply(tool_use(
+        "p1",
+        "dispatch_intent",
+        json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+    ))
+}
+
+/// No accounts are configured: the worker logs in twice, and only once both
+/// sessions are saved does the finding rest on two accounts.
+#[tokio::test]
+async fn accounts_made_during_the_run_prove_an_idor() {
+    let (url, _) = orders_server().await;
+    let http = |id: &str, method: &str, path: &str, extra: Value| {
+        let mut input = json!({ "method": method, "url": format!("{url}{path}") });
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        reply(tool_use(id, "http_request", input))
+    };
+    let bearer = |t: &str| json!({ "headers": [{ "name": "Authorization", "value": format!("Bearer {t}") }] });
+    let save = |id: &str, name: &str, rid: &str| {
+        reply(tool_use(
+            id,
+            "save_identity",
+            json!({ "name": name, "account": format!("{name}@example.com"), "request_id": rid }),
+        ))
+    };
+    let finding = |id: &str, ids: Value| {
+        reply(tool_use(
+            id,
+            "record_finding",
+            json!({
+                "title": "IDOR on orders", "severity": "high", "vuln_type": "idor",
+                "host": "127.0.0.1", "description": "d", "reproduction": "r",
+                "request_ids": ids, "quotes": ["Order 1001 for alice@example.com"],
+                "control_request_id": "r5"
+            }),
+        ))
+    };
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            dispatch_one(),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "s" }))),
+        ],
+        vec![
+            http("w1", "POST", "/login/alice", json!({})),
+            http("w2", "POST", "/login/bob", json!({})),
+            // As in the runs that failed: tokens copied into headers.
+            http("w3", "GET", "/orders/1001", bearer(ALICE_TOKEN)),
+            http("w4", "GET", "/orders/1001", bearer(BOB_TOKEN)),
+            http("w5", "GET", "/orders/2002", bearer(BOB_TOKEN)),
+            finding("w6", json!(["r3", "r4"])),
+            save("w7", "alice", "r1"),
+            save("w8", "bob", "r2"),
+            // The same requests within the cache window: sent again, because
+            // the earlier answers belong to nobody known.
+            http(
+                "w9",
+                "GET",
+                "/orders/1001",
+                json!({ "as_identity": "alice" }),
+            ),
+            // A saved account's token by hand is still that account.
+            http("w10", "GET", "/orders/1001", bearer(BOB_TOKEN)),
+            finding("w11", json!(["r6", "r7"])),
+            reply(tool_use(
+                "w12",
+                "finish_intent",
+                json!({ "summary": "s", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+
+    let seen = requests_of(&mock, "You are a worker");
+    let has = |turn: usize, text: &str| {
+        let body = seen[turn].to_string();
+        assert!(body.contains(text), "turn {turn} lacks {text:?}: {body}");
+    };
+    has(1, "this response issued a session");
+    has(6, "r3, r4 carried a token or cookie set by hand");
+    has(8, "Accounts now: alice, bob");
+    has(11, "CONFIRMED");
+    let who = |id: &str| run.ledger.get(id).unwrap().identity;
+    assert_eq!(who("r6").as_deref(), Some("alice"));
+    assert_eq!(who("r7").as_deref(), Some("bob"));
+    let f = run.findings.lock().unwrap();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].verification, Verification::Verified);
+    // Later rounds and workers are told about the accounts.
+    let last_round = requests_of(&mock, "You are the planner").pop().unwrap();
+    assert!(last_round.to_string().contains("alice@example.com"));
+    assert!(!last_round.to_string().contains(ALICE_TOKEN));
+}
+
+/// Workers stop at the reserve, and the planner still concludes.
+#[tokio::test]
+async fn the_turn_reserve_leaves_room_for_a_conclusion() {
+    let mock = MockHttpClient::new();
+    let search = |id: &str| reply(tool_use(id, "search_graph", json!({ "query": id })));
+    // The worker starts once the first round is on its second and last turn.
+    let planned = Arc::new(Notify::new());
+    let mut worker: Vec<Reply> = (0..6).map(|k| search(&format!("w{k}"))).collect();
+    worker[0].wait_for = Some(planned.clone());
+    let mut second = reply(end_turn("p2", "ok"));
+    second.signal = Some(planned);
+    script(
+        &mock,
+        vec![
+            dispatch_one(),
+            second,
+            reply(end_turn("p3", "Nothing found; orders are untested.")),
+        ],
+        worker,
+    );
+    let mut setup = Setup::new(real_timer_client(&mock));
+    setup.max_workers = 1;
+    let mut run = make_run(setup);
+    // Eight turns are left before the reserve: two planner, six worker.
+    Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
+        run_turns: 30,
+        reserve_turns: 3,
+        intent_turns: 20,
+        ..BudgetLimits::default()
+    });
+    for _ in 0..19 {
+        run.budget.charge(0);
+    }
+    tokio::time::timeout(Duration::from_secs(5), crate::engine::execute(run.clone()))
+        .await
+        .expect("the run did not end")
+        .unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert!(!run.budget.exhausted());
+    let g = run.graph.lock().unwrap();
+    assert_eq!(
+        g.goal_proved.as_deref(),
+        Some("Nothing found; orders are untested.")
+    );
+    assert_eq!(g.count_status(IntentStatus::Failed), 1);
+
+    let rounds = requests_of(&mock, "You are the planner");
+    let last = rounds.last().unwrap();
+    assert_eq!(last["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(last["tools"][0]["name"], "prove_goal");
+    // The worker was told in time to record what it had, and only once.
+    let worker = requests_of(&mock, "You are a worker");
+    let text = worker.last().unwrap().to_string();
+    assert_eq!(
+        text.matches("[David: the run's budget").count(),
+        1,
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_is_told_before_its_turns_run_out() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            dispatch_one(),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "s" }))),
+        ],
+        vec![
+            reply(tool_use("w1", "search_graph", json!({ "query": "a" }))),
+            reply(tool_use("w2", "search_graph", json!({ "query": "b" }))),
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "half done", "status": "done" }),
+            )),
+        ],
+    );
+    let mut run = make_run(Setup::new(mock.client()));
+    Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
+        intent_turns: 7,
+        ..BudgetLimits::default()
+    });
+    crate::engine::execute(run.clone()).await.unwrap();
+    let w = requests_of(&mock, "You are a worker");
+    assert!(!w[1].to_string().contains("turns are left for this intent"));
+    assert!(
+        w[2].to_string()
+            .contains("5 turns are left for this intent")
+    );
+}
+
 #[tokio::test]
 async fn unknown_identity_and_bad_specs_are_refused() {
     assert!(
@@ -2867,3 +3697,9 @@ mod resume;
 
 #[path = "proof_tests.rs"]
 mod proof;
+
+#[path = "browser_tests.rs"]
+mod browser;
+
+#[path = "callback_tests.rs"]
+mod callback;

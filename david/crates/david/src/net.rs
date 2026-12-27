@@ -79,7 +79,7 @@ pub struct HttpCall {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    pub body: Option<Vec<u8>>,
     /// Secret values (an identity's session) and the labels that replace them
     /// in the recorded request and response.
     pub redact: Vec<(String, String)>,
@@ -148,6 +148,10 @@ impl Net {
         self.allow_internal
     }
 
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
     pub fn governor(&self) -> &Governor {
         &self.governor
     }
@@ -155,6 +159,16 @@ impl Net {
     /// Sends the request. Out-of-scope requests return `Err` without any
     /// network traffic; network failures still produce an `Exchange`.
     pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
+        self.send_up_to(call, intent, BODY_STORE_MAX).await
+    }
+
+    /// `send`, reading up to `body_max` bytes of the response.
+    pub async fn send_up_to(
+        &self,
+        call: &HttpCall,
+        intent: Option<usize>,
+        body_max: usize,
+    ) -> Result<Exchange, String> {
         let (url, host) = self.check_url(&call.url)?;
         let method =
             reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
@@ -180,7 +194,7 @@ impl Net {
         let request_raw = format!(
             "{method} {path} HTTP/1.1\nhost: {}\n{raw_headers}\n{}",
             url.host_str().unwrap_or_default(),
-            call.body.as_deref().unwrap_or("")
+            recorded(call.body.as_deref().unwrap_or_default())
         );
 
         // Waits for the host's rate limit, in-flight cap and any backoff;
@@ -202,6 +216,9 @@ impl Net {
             elapsed_ms: 0,
             identity: None,
             replay: None,
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         };
 
@@ -224,7 +241,7 @@ impl Net {
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
-                            let room = BODY_STORE_MAX.saturating_sub(body.len());
+                            let room = body_max.saturating_sub(body.len());
                             if chunk.len() > room {
                                 body.extend_from_slice(&chunk[..room]);
                                 truncated = true;
@@ -272,6 +289,19 @@ impl Net {
         ips.dedup();
         Ok(ips.into_iter().map(|ip| (ip, is_internal(ip))).collect())
     }
+}
+
+/// Bytes of a sent body shown in the record. A repeat uses the whole body.
+const SENT_SHOWN_MAX: usize = 64 * 1024;
+
+/// What was sent, as text for the record.
+pub fn recorded(sent: &[u8]) -> String {
+    let shown = &sent[..sent.len().min(SENT_SHOWN_MAX)];
+    let mut s = String::from_utf8_lossy(shown).into_owned();
+    if shown.len() < sent.len() {
+        s.push_str(&format!("\n[{} more bytes sent]", sent.len() - shown.len()));
+    }
+    s
 }
 
 fn error_chain(e: &dyn std::error::Error) -> String {

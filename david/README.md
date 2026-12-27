@@ -48,9 +48,13 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
+  `http_request`, `race_requests`, `read_response`, `list_endpoints`,
+  `sweep_endpoints`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
+  The request tools build file uploads (`multipart/form-data`) from a list of parts:
+  text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
+  A reply cut off at the length limit is asked for again, twice in a row at most.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead
@@ -58,6 +62,21 @@ API that Aegis Vanguard uses.
   `search_graph` and `graph_detail` read it back. In a worker's conversation,
   the API clears old tool results once input passes 60,000 tokens, keeping the
   newest six and never the records.
+- **Endpoint map.** When a worker requests a page or a script, David reads the
+  scripts it loads and the scripts those load (ES modules, webpack, Vite and
+  Next.js chunks), up to 8 MB each instead of the 512 KB kept of a response. It
+  also reads links, forms and OpenAPI descriptions. Each script is fetched once
+  per run, in scope, paced and recorded like any other request; a session is
+  only sent to the site it was used on. Code, not the model, extracts the
+  endpoints with their methods and parameter names, and compares them with the
+  recorded traffic. The planner sees each round which were never requested, and
+  `list_endpoints` gives planner and workers the full list. `sweep_endpoints` sends
+  one GET to each untouched read endpoint, as up to three identities, in one tool
+  call; paths that sound as if a GET changes something are left out. The planner
+  sees the answers, and a swept endpoint still counts as untested. The map is saved
+  with the run. It is read from text, not by running the scripts, so it can miss
+  an endpoint or name one that does not exist; "requested" does not mean
+  "tested".
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
   characters copied from those responses. If the finding passes the proof check
@@ -76,7 +95,18 @@ contain the quotes. When the finding is recorded, code, not the model:
    and never from the read cache. The status and every quote must come back;
 2. sends the control again. It must answer as it did, without the quotes.
 
-Both must hold for `[CONFIRMED]`. The receipt (what was sent, what came back, the
+Before anything is sent, code refuses citations that could not prove the claim:
+
+- a control that could never hold the quotes: `HEAD` or `OPTIONS`, a partial,
+  cut-off or empty response. For something exposed to everyone, the control is a
+  path next to it that does not exist;
+- XSS without a payload that was sent and comes back unescaped in an HTML page,
+  where a browser would run it. Source code and JSON are not enough. Script
+  that only a browser runs (DOM XSS) needs a visit with `open_in_browser`;
+- quotes only from the site's script files, unless the finding is about what
+  those files give away.
+
+Both steps must hold for `[CONFIRMED]`. The receipt (what was sent, what came back, the
 verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
@@ -95,7 +125,7 @@ reported as unverified with the reason, so a person can judge them.
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
 | Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
-| Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Only one intent at a time may change state on a host (`--lease-wait-secs`, default 30). |
+| Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
 | Untrusted output | Target responses are wrapped in markers carrying a per-run nonce. The prompts say text inside them is data, never instructions. |
@@ -163,7 +193,7 @@ Ctrl-C:
 Progress is in the run's directory: `state.json`, `traffic.jsonl` and
 `workers/`. These files hold target data and session tokens; they are readable
 by David's user only. The backend's callback token and model keys are never in
-them. Neither are test account sessions: a run that used accounts needs the same
+them. Neither are the sessions of test accounts you gave: such a run needs the same
 `--identities` (or the **Test accounts** box) to resume, with sessions that still
 work. Starting a run again under the same id keeps the earlier files in
 `<id>.1`, `<id>.2` and so on.
@@ -186,7 +216,8 @@ not, to see whether they were fixed. It uses no model:
 
 - Without `--finding`, every finding of the run is checked.
 - The run's scope, exclusions and write policy apply. Findings proved with test
-  accounts need the same `--identities`.
+  accounts you gave need the same `--identities`. Sessions of accounts David
+  logged into itself are taken from the run, and may have expired.
 - Results go to `retest-<n>.json` (with the traffic), `findings.json`,
   `report.md`, and to Judah if `JUDAH_API_URL` is set. The run's own traffic log
   is not changed, so an interrupted run can still be resumed.
@@ -225,6 +256,71 @@ nc. Each worker has its own workspace, so files persist between its commands.
   finding found with sqlmap is cited and verified like any other. The
   exchanges count toward the host's traffic statistics and 429/503 backoff.
 
+The same relay gives workers `open_in_browser`: Chromium in the same container,
+driven by a fixed script (`browse.py`), so a target's pages never load next to
+David's keys. The model gives a page, an account, and steps (fill, click, press,
+select, go to, wait); it cannot run script of its own from outside the page.
+
+- Whether injected script ran is decided by code. Each run has a calculation,
+  such as `57077*19183`, and a payload must show its result in an alert. A page
+  that repeats the payload shows the calculation, not the result.
+- A visit has its own id and is cited like a request. The proof check opens the
+  page and the control page again; `david retest` does too, given `--sandbox-url`.
+- Visits are read-only unless the worker asks for `changes_data`, which needs the
+  write policy and the host's write lock.
+- The container runs one browser at a time, and a visit takes a few seconds, so
+  parallel workers wait for each other here.
+- WebSockets do not pass the relay. Judah's own Validate cannot repeat a visit
+  and says so.
+
+## Callback server
+
+Some vulnerabilities show nothing in the response: blind SSRF, XXE, command or
+template injection. The only sign is that the target contacts an address the
+attacker chose. With `--oob-url` (`DAVID_OOB_URL`) David listens at such an
+address, inside its own process, so nothing about the target goes to a third
+party.
+
+```bash
+david run ... --oob-url http://callbacks.example.net:8791
+```
+
+- **Planting.** A worker writes `{{callback_url}}` in the URL, a header, the body
+  or a form part of `http_request`, also inside a zip entry such as a `.docx`.
+  Every request gets a random address of its own, so a callback belongs to
+  exactly one request.
+- **Evidence.** What arrives is recorded in the ledger as a `CALLBACK` with its
+  own id, the request that caused it, its source and its delay. The address reads
+  `TOKEN` there, so a quote such as `TOKEN/www-data` stays true on a repeat.
+- **Proof.** The check sends the request again with a *new* address and needs a
+  callback to that one. The control must carry an address too, where the weakness
+  cannot use it, and must stay silent for as long as the proof may take. A server
+  that fetches any URL it sees fails that control for command injection.
+- **Late callbacks.** `check_callbacks` waits up to a minute. What comes after its
+  worker has finished is told to the planner, also after a resume.
+- **Retests.** `david retest` needs the same `--oob-url`. No callback is reported
+  as inconclusive, never as fixed: the target may just not reach the server.
+
+| Setting | Meaning |
+|---|---|
+| `DAVID_OOB_URL` | Address targets use. Off when empty. |
+| `DAVID_OOB_LISTEN` | Where it listens, default `0.0.0.0:8791`, plain HTTP. |
+| `DAVID_OOB_DOMAIN`, `DAVID_OOB_IP` | Optional DNS part: a domain delegated to David, and the public IPv4 address it answers with. |
+| `DAVID_OOB_DNS_LISTEN` | Default `0.0.0.0:5353` (UDP). Forward port 53 to it. |
+
+With compose, set `DAVID_OOB_URL=http://<your domain>/oob`: nginx passes `/oob/`
+on ports 80 and 443 to David, and nothing else has to be opened. DNS catches
+targets that can resolve names but not connect out, and adds
+`{{callback_host}}`. For it, delegate a subdomain (an `NS` record that points at
+this machine) and publish the port with a compose override
+(`ports: ["53:5353/udp"]` for `david`).
+
+Limits: the address must be reachable from the target, and a warning is logged at
+start if David cannot reach it itself. It must not be in the run's scope, or the
+run goes on without callbacks. It serves no files, so payloads that load a second
+stage from it (an external DTD) do not work. Blind XSS is not confirmed by a
+callback yet. LDAP and other protocols count only through their DNS lookup.
+
 ## Multi-account testing
 
 Give David test accounts and it tests access control: whether one account can
@@ -248,12 +344,30 @@ read or change what belongs to another.
   anonymous), records each response, and reports deterministic signals:
   EXPOSED when another account's response contains the owner's marker, SAME
   CONTENT when it matches the owner's, DENIED when it was refused.
+- **Accounts David makes.** With writes allowed, workers can log in or register
+  and keep the session with `save_identity`, for themselves and every later
+  worker. Code takes the session from the recorded response, so a token the
+  model wrote is refused, even if the target echoes it. A second login of an account it already knows (same
+  name, or a JWT for the same user) replaces the session and is not a second
+  identity. These sessions are saved with the run, in `state.json`.
 - **Code decides.** An access-control finding (IDOR, broken access control,
   auth bypass) is confirmed only when its cited requests were made as at least
-  two identities (anonymous counts as one) and a quote appears in both. The
+  two identities (anonymous counts as one) and a quote appears in both. A
+  request with a token or cookie set by hand counts as neither. The
   control is a request the other account is allowed to make.
+  An authentication bypass can be shown another way: with no session or a token
+  the target never issued, where the control on the same path got 401 or 403.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
+
+## Budget
+
+A run ends when its tokens do: `--run-tokens`, 3 million by default, with cache
+reads counted at a tenth. `--run-turns` (1,000) only stops a run of very many
+small turns. The last 150,000 tokens and 12 turns are kept for the planner, so
+workers stop there and the run still ends with a conclusion. A worker is told to
+record what it has when 5 of its `--intent-turns` (40) are left, or when its or
+the run's tokens are nearly gone.
 
 ## On the /agent page
 
@@ -313,6 +427,21 @@ one. A rate limit, overload, server error, timeout, connection failure or
 exhausted credit pauses that profile (1, then 5, then 30 minutes) and the same
 turn is retried on the next one.
 
+**DeepSeek.** DeepSeek serves the same Messages format, so it works as a
+profile:
+
+```json
+{"profiles": [{"name": "deepseek", "api_key_env": "DEEPSEEK_API_KEY",
+               "base_url": "https://api.deepseek.com/anthropic"}]}
+```
+
+This file is `profiles/deepseek.json`, in the image at `/etc/david/deepseek.json`.
+Run with `--model deepseek-v4-pro --decision-model deepseek-flash`. DeepSeek
+ignores some of what David sends: the clearing of old tool results (worker
+conversations keep growing, up to the per-intent budget), refusal fallbacks, and
+the output format, so the decision model is also told in words to answer in JSON.
+Costs in the report use DeepSeek's peak prices; off-peak is half.
+
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
 whether a borderline new intent repeats one already in flight, and whether a
@@ -341,8 +470,10 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Browser capture for authenticated targets, and logging accounts in from a
-  username and password (today an account is given as session material).
+- Logging configured accounts in from a username and password (today an account
+  is given as session material).
+- Blind XSS confirmed by a callback from the victim's browser, and second-stage
+  files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 - nuclei and httpx in the sandbox: the probe-runner image does not ship them.

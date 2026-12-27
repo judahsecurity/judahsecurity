@@ -1,6 +1,6 @@
 //! Token usage and cost per model.
 //!
-//! Prices are Anthropic's first-party list prices per million tokens, as of
+//! Prices are the providers' own list prices per million tokens, as of
 //! the model table this was written from (late 2026). They are for reporting
 //! and budget weighting only; the bill is the source of truth. A model not in
 //! the table is counted in tokens with no dollar figure.
@@ -26,6 +26,15 @@ const fn p(input: f64, output: f64, cache_read: f64) -> Price {
     }
 }
 
+const fn deepseek(input: f64, output: f64, cache_read: f64) -> Price {
+    Price {
+        input,
+        output,
+        cache_read,
+        cache_write: input,
+    }
+}
+
 /// $ per million tokens. Longest prefix wins, so `claude-opus-5-5` is not
 /// priced as `claude-opus-5`.
 const TABLE: &[(&str, Price)] = &[
@@ -40,6 +49,10 @@ const TABLE: &[(&str, Price)] = &[
     ("claude-sonnet-5", p(2.0, 10.0, 0.20)),
     ("claude-haiku-5-5", p(0.10, 0.50, 0.01)),
     ("claude-haiku-4-5", p(1.0, 5.0, 0.10)),
+    // DeepSeek, peak rates (December 2026). Off-peak hours cost half, so this
+    // overstates a run made then. Cache writes are not billed separately.
+    ("deepseek-v4-pro", deepseek(1.32, 3.96, 0.044)),
+    ("deepseek-flash", deepseek(0.30, 1.20, 0.006)),
 ];
 
 pub fn price(model: &str) -> Option<Price> {
@@ -119,6 +132,7 @@ mod tests {
         assert_eq!(price("claude-opus-5-5").unwrap().input, 4.0);
         assert_eq!(price("claude-opus-5").unwrap().input, 5.0);
         assert_eq!(price("claude-haiku-5-5").unwrap().output, 0.50);
+        assert_eq!(price("deepseek-v4-pro").unwrap().output, 3.96);
         assert!(price("gpt-whatever").is_none());
     }
 
