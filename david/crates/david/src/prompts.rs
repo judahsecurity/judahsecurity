@@ -121,6 +121,10 @@ source in source maps. An endpoint in the code is a lead, not a finding. Once a 
 recorded, fingerprint_api reads what the API is built with and which endpoints and accounts are \
 untested, without sending anything.
 
+When a payload may run but changes nothing in the response, test_delay shows a blind injection \
+by the time it takes. For such a finding leave quotes empty. Try the visible form first; it needs \
+fewer requests.
+
 {sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \

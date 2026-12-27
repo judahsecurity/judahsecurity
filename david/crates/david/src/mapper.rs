@@ -24,6 +24,9 @@ use crate::run::Run;
 const SCRIPT_MAX: usize = 8 * 1024 * 1024;
 /// Script files read after one response. The next page goes on from there.
 const FILES_MAX: usize = 40;
+/// Script files asked for after one response. Names worked out from a bundler's
+/// code can be wrong, and each costs the target a request.
+const TRIES_MAX: usize = 60;
 const TIME_MAX: Duration = Duration::from_secs(60);
 
 #[derive(PartialEq)]
@@ -89,9 +92,10 @@ pub async fn learn(
     }
 
     let started = tokio::time::Instant::now();
-    let mut read = 0;
+    let (mut read, mut tried) = (0, 0);
     while let Some(mut url) = queue.pop_front() {
-        if read >= FILES_MAX || started.elapsed() > TIME_MAX || run.control.stopping() {
+        let enough = read >= FILES_MAX || tried >= TRIES_MAX;
+        if enough || started.elapsed() > TIME_MAX || run.control.stopping() {
             break;
         }
         url.set_fragment(None);
@@ -108,6 +112,7 @@ pub async fn learn(
         let source = if url == page && ex.status == Some(200) && !ex.body_truncated {
             Some(ex.response_body.clone())
         } else {
+            tried += 1;
             // A session is only sent to the site it was used on.
             let same_site = url.origin() == page.origin();
             fetch(run, intent, &url, identity.filter(|_| same_site)).await

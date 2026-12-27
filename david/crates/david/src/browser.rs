@@ -367,6 +367,7 @@ pub async fn open(
             requests: made,
         }),
         callback: None,
+        timed: None,
         received: None,
         at: Utc::now(),
     });
@@ -394,8 +395,10 @@ fn is_static(ex: &Exchange) -> bool {
 fn refused(egress: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let refused = egress.iter().filter(|e| {
-        // The second is Chromium's own, not the page's.
-        e["allowed"] == false && e["host"] != "content-autofill.googleapis.com"
+        // Chromium's own requests are not the page's.
+        let host = e["host"].as_str().unwrap_or_default();
+        let own = host == "content-autofill.googleapis.com" || host.ends_with(".gvt1.com");
+        e["allowed"] == false && !own
     });
     for e in refused {
         let of = |k: &str| e[k].as_str().unwrap_or("?").to_string();

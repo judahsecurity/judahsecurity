@@ -501,7 +501,11 @@ impl Drop for Queued<'_> {
 
 /// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
 /// for up to `lease_wait`. [`end_lease_turn`] gives it back.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let gave_way = run
         .leases
         .lock()
@@ -686,6 +690,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_delay" => {
+            let i = input!(TestDelayInput);
+            let r = crate::delay::test_delay(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1744,7 +1754,7 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::for_class(
+    let plan = david_core::delay::AnyPlan::new(
         &run.ledger,
         &i.request_ids,
         &i.quotes,
@@ -1752,7 +1762,7 @@ async fn prove(
         &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| changes_data(e)) {
+    for ex in plan.requests().into_iter().filter(|e| changes_data(e)) {
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
@@ -1767,12 +1777,10 @@ async fn prove(
     }
     let receipt = crate::prove::check(&run.sender(intent), &plan).await;
     let mut g = run.graph.lock().expect("graph poisoned");
-    for (ex, _) in plan
-        .requests()
-        .zip(&receipt.checks)
-        .filter(|(_, c)| c.repeat.is_some())
-    {
-        g.touch_asset(&ex.host, Some(intent));
+    for c in &receipt.checks {
+        if let Some(ex) = c.repeat.as_ref().and_then(|id| run.ledger.get(id)) {
+            g.touch_asset(&ex.host, Some(intent));
+        }
     }
     Ok(receipt)
 }

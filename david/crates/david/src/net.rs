@@ -218,6 +218,7 @@ impl Net {
             replay: None,
             visit: None,
             callback: None,
+            timed: None,
             received: None,
             at: Utc::now(),
         };

@@ -298,6 +298,7 @@ pub async fn race(
             replay: None,
             visit: None,
             callback: None,
+            timed: None,
             received: None,
             at: sent_at,
         };

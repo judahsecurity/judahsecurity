@@ -5,7 +5,8 @@
 
 use std::time::Duration;
 
-use david_core::proof::Plan;
+use david_core::delay::{AnyPlan, FIRST_DELAY, SCHEDULE, Sample, Timed, judge_delay};
+use david_core::proof::{Outcome, Plan};
 use david_core::{Exchange, NodeId, Receipt, Replayable, TrafficLedger};
 
 use crate::callbacks::Callbacks;
@@ -136,8 +137,74 @@ async fn repeat(
     })
 }
 
+/// Sends a request with the delays of the schedule. Stops at the first answer
+/// that decides nothing or shows no delay.
+pub async fn time(
+    s: &Sender<'_>,
+    method: &str,
+    identity: Option<&str>,
+    timed: &Timed,
+) -> Vec<Sample> {
+    let mut samples = Vec::new();
+    for seconds in SCHEDULE {
+        let repeat = send_timed(s, method, identity, timed.with(seconds)).await;
+        let failed = !repeat.as_ref().is_ok_and(|r| r.error.is_none());
+        samples.push(Sample { seconds, repeat });
+        // The first delay has no effect, or a harmful one: no more of them.
+        let first_delay = seconds > 0 && samples.len() == FIRST_DELAY;
+        if failed || (first_delay && judge_delay(&samples, None).0 != Outcome::Shown) {
+            break;
+        }
+    }
+    samples
+}
+
+async fn send_timed(
+    s: &Sender<'_>,
+    method: &str,
+    identity: Option<&str>,
+    timed: Timed,
+) -> Result<Exchange, String> {
+    let (url, mut headers, body) = timed.filled();
+    let body = body.map(String::into_bytes);
+    let replay = replayable(
+        &s.identities.configured_secrets(),
+        &headers,
+        body.as_deref(),
+    );
+    let identity = s.identities.resolve_name(identity)?;
+    if let Some(id) = &identity {
+        id.apply(&mut headers);
+    }
+    let call = HttpCall {
+        method: method.to_string(),
+        url,
+        headers,
+        body,
+        redact: s.identities.secrets(),
+    };
+    let mut ex = s.net.send(&call, s.intent).await?;
+    if let Some(id) = &identity {
+        settle_identity(s.identities, id, &mut ex);
+    }
+    ex.replay = replay;
+    ex.timed = Some(timed);
+    ex.id = s.ledger.record(ex.clone());
+    Ok(ex)
+}
+
 /// Carries out a plan. The caller has cleared any request that changes data.
-pub async fn check(sender: &Sender<'_>, plan: &Plan) -> Receipt {
+pub async fn check(sender: &Sender<'_>, plan: &AnyPlan) -> Receipt {
+    match plan {
+        AnyPlan::Response(p) => check_responses(sender, p).await,
+        AnyPlan::Delay(p) => {
+            let identity = p.proof.identity.as_deref();
+            p.judge(&time(sender, &p.proof.method, identity, &p.timed).await)
+        }
+    }
+}
+
+async fn check_responses(sender: &Sender<'_>, plan: &Plan) -> Receipt {
     // As long as the slowest callback may take, for the control too: a short
     // look would find nothing whatever the control does.
     let slowest = plan

@@ -95,6 +95,22 @@ pub struct SaveIdentityInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct TestDelayInput {
+    /// HTTP method, such as GET or POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host. Put {{seconds}} in the URL, a header or
+    /// the body, inside the payload, such as 1' AND SLEEP({{seconds}})-- - (URL-encoded).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct MapJavascriptInput {
     /// 1 to 10 absolute URLs on in-scope hosts: pages of the app, or scripts.
     pub urls: Vec<String>,
@@ -298,10 +314,12 @@ pub struct RecordFindingInput {
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
+    /// Empty for a blind injection shown by test_delay.
+    #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
-    /// the content. For something exposed to everyone, a path next to it that does not exist.
+    /// the content. For a delay, the request of test_delay that asked for 0 seconds. For something exposed to everyone, a path next to it that does not exist.
     /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
@@ -349,6 +367,15 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<TestDelayInput>("test_delay").description(
+            "Test a blind injection by time. Write the request once with {{seconds}} where the \
+             payload has its delay; it is sent up to 8 times with 0, 2 and 5 seconds in turn, and \
+             the answer says whether the time follows the number. That rules out a slow page. Use \
+             it where a payload changes nothing visible: SLEEP (MySQL), pg_sleep (PostgreSQL), \
+             WAITFOR DELAY '0:0:{{seconds}}' (SQL Server), sleep in a shell or template. The \
+             payload must sleep once, not once per row: use (SELECT 1 FROM (SELECT \
+             SLEEP({{seconds}}))x), not OR SLEEP({{seconds}}).",
         ),
         BetaTool::for_type::<MapJavascriptInput>("map_javascript").description(
             "Read a web app's JavaScript and list what it talks to: API requests with their \

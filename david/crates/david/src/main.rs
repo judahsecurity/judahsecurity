@@ -9,6 +9,7 @@ mod browser;
 mod callbacks;
 mod checkpoint;
 mod decide;
+mod delay;
 #[cfg(test)]
 mod e2e_tests;
 mod endpoints;

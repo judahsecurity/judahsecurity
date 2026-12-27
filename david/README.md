@@ -49,7 +49,7 @@ API that Aegis Vanguard uses.
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `dns_lookup`, `search_graph`,
+  `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
@@ -341,6 +341,21 @@ start if David cannot reach it itself. It must not be in the run's scope, or the
 run goes on without callbacks. It serves no files, so payloads that load a second
 stage from it (an external DTD) do not work. Blind XSS is not confirmed by a
 callback yet. LDAP and other protocols count only through their DNS lookup.
+
+## Blind injection by delay
+
+Where a payload runs but nothing comes back and nothing can call out, the time to
+answer is the only sign. `test_delay` takes one request with `{{seconds}}` inside
+the payload, such as `SLEEP({{seconds}})`, and sends it up to 8 times, asking for
+0, 2 and 5 seconds in turn. Code decides: the extra time must follow the number, so
+a slow page or a fixed hold-up does not count. If the first delay has no effect, or
+runs many times over, the test stops after three requests. `{{seconds}}` as a whole
+parameter value is refused, because a target that then waits does what it was asked.
+
+A finding cites one delayed request, leaves the quotes empty, and gives the request
+that asked for 0 seconds as control. Recording it, and `david retest`, run the whole
+test again. Judah's Validate gets no requests for such a finding, because it compares
+responses, which look the same with and without the delay.
 
 ## Multi-account testing
 

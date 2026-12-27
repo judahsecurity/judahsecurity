@@ -280,6 +280,7 @@ mod tests {
             replay: Some(Replayable::default()),
             visit: None,
             callback: None,
+            timed: None,
             received: None,
             at: Utc::now(),
         }

@@ -4039,6 +4039,21 @@ async fn javascript_is_mapped_through_the_scoped_client() {
     let second = results(2);
     assert!(second.contains("/api/admin/users/{userId}") && !second.contains("/api/me"));
     assert!(results(3).contains("is_error\":true"), "{}", results(3));
+
+    // What it read is in the map that the planner and the sweep work from,
+    // also from a file loaded only when needed and from a source map.
+    let map = run.endpoints.lock().unwrap().clone();
+    let known = map.with_use(&[]);
+    for (method, path) in [
+        ("DELETE", "/api/admin/users/{id}"),
+        ("POST", "/api/refunds"),
+    ] {
+        let found = known
+            .iter()
+            .any(|(e, _)| e.method.as_deref() == Some(method) && e.path == path);
+        assert!(found, "{method} {path}: {known:?}");
+    }
+    assert!(known.iter().all(|(e, _)| !e.origin.contains("example.net")));
 }
 
 /// Like `serve`, with the Authorization header instead of the body.
@@ -4172,3 +4187,6 @@ mod browser;
 
 #[path = "callback_tests.rs"]
 mod callback;
+
+#[path = "delay_tests.rs"]
+mod delay;

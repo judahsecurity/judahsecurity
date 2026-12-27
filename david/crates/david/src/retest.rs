@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use david_core::delay::AnyPlan;
 use david_core::proof::Verdict;
-use david_core::{Finding, NodeId, Plan, Receipt, Scope, TrafficLedger, Verification};
+use david_core::{Finding, NodeId, Receipt, Scope, TrafficLedger, Verification};
 use david_judah::JudahClient;
 use serde_json::json;
 
@@ -152,7 +153,7 @@ async fn check(
     sender: &crate::prove::Sender<'_>,
     approver: &Approver,
 ) -> Receipt {
-    let plan = match Plan::for_class(
+    let plan = match AnyPlan::new(
         recorded,
         &f.request_ids,
         &f.quotes,
@@ -168,7 +169,7 @@ async fn check(
             return Receipt::inconclusive(format!("request {} needs its test account: {e}", ex.id));
         }
     }
-    for ex in plan.requests().filter(|e| changes_data(e)) {
+    for ex in plan.requests().into_iter().filter(|e| changes_data(e)) {
         let what = format!("retest of n{}: {} {}", f.node, ex.sent_method(), ex.url);
         if let Err(e) = approver.approve(what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));

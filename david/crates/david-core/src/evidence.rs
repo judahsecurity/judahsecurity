@@ -54,6 +54,9 @@ pub struct Exchange {
     /// `replay` and `status` are those of the request that caused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<Received>,
+    /// Set when this is one request of a timing test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed: Option<crate::delay::Timed>,
     pub at: DateTime<Utc>,
 }
 
@@ -412,6 +415,7 @@ mod tests {
             replay: None,
             visit: None,
             callback: None,
+            timed: None,
             received: None,
             at: Utc::now(),
         }
