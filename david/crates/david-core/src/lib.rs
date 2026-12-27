@@ -5,7 +5,6 @@
 //! (the exploration graph and the traffic ledger), and the checks that decide
 //! whether a finding is backed by evidence.
 
-pub mod blind;
 pub mod boundary;
 pub mod budget;
 pub mod dedup;

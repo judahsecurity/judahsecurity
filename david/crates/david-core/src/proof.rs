@@ -129,7 +129,7 @@ fn first_segment(url: &url::Url) -> Option<String> {
 }
 
 /// Whether the control exercises the same part of the application.
-pub(crate) fn related(proof: &Exchange, control: &Exchange) -> bool {
+fn related(proof: &Exchange, control: &Exchange) -> bool {
     let (Ok(p), Ok(c)) = (url::Url::parse(&proof.url), url::Url::parse(&control.url)) else {
         return false;
     };
@@ -372,7 +372,7 @@ fn ids(checks: &[&Check]) -> String {
         .join(", ")
 }
 
-pub(crate) fn code(status: Option<u16>) -> String {
+fn code(status: Option<u16>) -> String {
     status.map_or("no status".into(), |s| s.to_string())
 }
 

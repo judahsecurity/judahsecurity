@@ -310,8 +310,6 @@ services:
     restart: unless-stopped
     environment:
       - DOMAIN=${DOMAIN:-localhost}
-      # Requests to this domain and names under it go to david-callbacks.
-      - DAVID_OAST_DOMAIN=${DAVID_OAST_DOMAIN:-}
     ports:
       - "80:80"
       - "443:443"
@@ -331,7 +329,6 @@ services:
     command: >
       /bin/sh -c '
         sed "s|\$${DOMAIN}|$$DOMAIN|g" /etc/nginx/templates/app.conf.template > /etc/nginx/conf.d/app.conf || exit 1;
-        if [ -n "$$DAVID_OAST_DOMAIN" ]; then sed "s|\$${DOMAIN}|$$DOMAIN|g; s|\$${DAVID_OAST_DOMAIN}|$$DAVID_OAST_DOMAIN|g" /etc/nginx/templates/callbacks.conf.template > /etc/nginx/conf.d/callbacks.conf || exit 1; fi;
         rm -f /etc/nginx/conf.d/default.conf || exit 1;
         (while :; do sleep 6h & wait $${!}; nginx -s reload; done) &
         exec nginx -g "daemon off;"
@@ -589,12 +586,6 @@ services:
       # and token the backend uses. Empty URL leaves workers with HTTP and DNS.
       - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
-      # Optional: a callback server for blind vulnerabilities, best david-callbacks
-      # below (http://david-callbacks:8054). It sees which targets call back.
-      # Empty: David tests those by delay only.
-      - DAVID_OAST_SERVER=${DAVID_OAST_SERVER:-}
-      - DAVID_OAST_DOMAIN=${DAVID_OAST_DOMAIN:-}
-      - DAVID_OAST_TOKEN=${DAVID_OAST_TOKEN:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
@@ -602,41 +593,6 @@ services:
       - RUST_LOG=${DAVID_LOG:-info}
     volumes:
       - ./data/david-runs:/work/david-runs
-    networks:
-      - asm_network
-
-  # Receives callbacks of blind vulnerabilities (david/README.md, "Your own
-  # callback server"). DNS is public, HTTP comes in through nginx, and the API on
-  # 8054 stays on the internal network: never publish it.
-  david-callbacks:
-    build:
-      context: ./david
-      dockerfile: Dockerfile
-    profiles:
-      - david-callbacks
-    restart: unless-stopped
-    command:
-      - callback-server
-      - --dns-listen=0.0.0.0:5353
-      - --http-listen=0.0.0.0:8080
-      - --api-listen=0.0.0.0:8054
-      - --behind-proxy
-    environment:
-      - DAVID_OAST_DOMAIN=${DAVID_OAST_DOMAIN:-}
-      - DAVID_OAST_PUBLIC_IP=${DAVID_OAST_PUBLIC_IP:-}
-      - DAVID_OAST_TOKEN=${DAVID_OAST_TOKEN:-}
-      - RUST_LOG=${DAVID_LOG:-info}
-    ports:
-      # Where systemd-resolved holds port 53, set the bind address to the
-      # server's own network address (on EC2 the private one).
-      - "${DAVID_OAST_DNS_BIND:-0.0.0.0}:53:5353/udp"
-      - "${DAVID_OAST_DNS_BIND:-0.0.0.0}:53:5353/tcp"
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 512m
     networks:
       - asm_network
 

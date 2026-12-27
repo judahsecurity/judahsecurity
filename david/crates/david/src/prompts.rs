@@ -8,8 +8,6 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
-    /// Whether a callback server is configured.
-    pub callbacks: bool,
     /// Names, notes and markers of the test accounts, if any.
     pub identities: Option<String>,
 }
@@ -94,10 +92,6 @@ an endpoint in the code is a lead, not a finding. Once a few requests are record
 fingerprint_api reads what the API is built with and which endpoints and accounts are untested, \
 without sending anything.
 
-Some vulnerabilities change nothing in the response. test_delay shows a blind injection by the \
-time a payload takes. {callbacks}For a blind finding leave quotes empty. Try the visible form \
-first; it needs fewer requests.
-
 {sandbox}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. Older tool results in this conversation \
@@ -139,16 +133,6 @@ exposed data that is in both responses, ideally the owner's marker. As its contr
 the other account is allowed to make, such as reading its own object.\n\n"
             ),
             None => String::new(),
-        },
-        callbacks = if c.callbacks {
-            "Where a payload may make the target contact another host (a URL it fetches, XML \
-entities, a shell or database command that looks up a name), write {{CALLBACK}} for the host in \
-http_request: each request gets a host name of its own, and check_callbacks tells whether the \
-target contacted it. To confirm it, also send a control that carries {{CALLBACK}} where it should \
-take no effect, such as in an unused parameter or without the characters that break out. Do not \
-put data of the target into the host name or its path. "
-        } else {
-            "No callback server is configured for this run. "
         },
         sandbox = if c.sandbox {
             "run_command runs real tools (nuclei, httpx, katana, ffuf, sqlmap, curl, python3, and nmap -sT \

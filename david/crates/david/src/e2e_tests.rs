@@ -199,7 +199,6 @@ struct Setup {
     client: Client,
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
-    oast: Option<crate::oast::OastConfig>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
     decider: bool,
@@ -215,7 +214,6 @@ impl Setup {
             client,
             identities: Vec::new(),
             sandbox: None,
-            oast: None,
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
@@ -249,8 +247,6 @@ fn make_run(s: Setup) -> Arc<Run> {
         get_cache: Mutex::new(Default::default()),
         js_files: Default::default(),
         sandbox: s.sandbox,
-        oast: s.oast.map(|c| crate::oast::Oast::new(c).unwrap()),
-        callbacks: Default::default(),
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
         net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
@@ -373,7 +369,6 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
-        oast: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -508,7 +503,6 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
-        oast: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -577,7 +571,6 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
-        oast: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -641,7 +634,6 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
-        oast: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -1784,7 +1776,6 @@ const SERVICE_TOKEN: &str = "test-service-token-0123456789";
 async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
     let m = mock.clone();
     let cfg = crate::server::ServiceConfig {
-        oast: None,
         token: SERVICE_TOKEN.into(),
         callback_base: callback_base.into(),
         out_root: std::env::temp_dir().join(format!("david-svc-{}", std::process::id())),
@@ -3340,6 +3331,3 @@ async fn an_api_is_fingerprinted_from_recorded_traffic() {
     );
     assert!(result(8).1);
 }
-
-#[path = "blind_tests.rs"]
-mod blind_tests;

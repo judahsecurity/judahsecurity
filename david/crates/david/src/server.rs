@@ -54,7 +54,6 @@ pub struct ServiceConfig {
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
-    pub oast: Option<crate::oast::OastConfig>,
 }
 
 struct Inner {
@@ -268,7 +267,6 @@ async fn start_run(
         },
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
-        oast: state.0.cfg.oast.clone(),
         identities,
     };
     let events = parts.stream.events.clone();
@@ -495,7 +493,6 @@ async fn resume_run(
         saved,
         &req.resumed_by,
         state.0.cfg.sandbox.clone(),
-        state.0.cfg.oast.clone(),
         identities,
         parts.llm,
         parts.decider,

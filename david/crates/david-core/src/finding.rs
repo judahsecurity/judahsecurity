@@ -52,9 +52,8 @@ impl Confidence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", content = "reason", rename_all = "lowercase")]
 pub enum Verification {
-    /// The proof gave the same result when it was sent again, while a control
-    /// request did not: the quotes came back, or, for a blind vulnerability,
-    /// a new callback host was contacted or the time followed the delay.
+    /// Every quote appears verbatim in a cited response, and the proof gave the
+    /// same result when it was sent again while a control request did not.
     Verified,
     /// The finding's evidence did not check out; the reason says why.
     Unverified(String),
@@ -76,7 +75,6 @@ pub struct Finding {
     pub reproduction: String,
     pub remediation: Option<String>,
     pub request_ids: Vec<String>,
-    /// Empty for a blind vulnerability.
     pub quotes: Vec<String>,
     /// A harmless version of the request, whose response does not show it.
     #[serde(default)]

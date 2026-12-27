@@ -12,7 +12,7 @@ use david_core::proof::Verdict;
 
 const QUOTE: &str = "error in your SQL syntax";
 
-pub(super) fn http(id: &str, method: &str, url: String) -> Reply {
+fn http(id: &str, method: &str, url: String) -> Reply {
     reply(tool_use(
         id,
         "http_request",
@@ -35,13 +35,6 @@ fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
 /// Runs one worker and returns the run and the text of each request it made
 /// to the model.
 async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<String>) {
-    one_worker_in(steps, |s| s.writes = writes).await
-}
-
-pub(super) async fn one_worker_in(
-    steps: Vec<Reply>,
-    change: impl FnOnce(&mut Setup),
-) -> (Arc<Run>, Vec<String>) {
     let mock = MockHttpClient::new();
     let planner = vec![
         dispatch("p1", "Test it", "127.0.0.1"),
@@ -50,7 +43,7 @@ pub(super) async fn one_worker_in(
     ];
     script(&mock, planner, steps);
     let mut setup = Setup::new(mock.client());
-    change(&mut setup);
+    setup.writes = writes;
     let run = make_run(setup);
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -59,7 +52,7 @@ pub(super) async fn one_worker_in(
 }
 
 /// The reason the run's only finding is not confirmed.
-pub(super) fn unverified(run: &Run) -> String {
+fn unverified(run: &Run) -> String {
     let f = run.findings.lock().unwrap();
     assert_eq!(f.len(), 1);
     match &f[0].verification {
@@ -218,7 +211,6 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
             sink: Some(dir.join("reported.jsonl")),
         })
         .unwrap(),
-        oast: None,
     }
 }
 

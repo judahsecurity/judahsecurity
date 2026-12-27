@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anthropic::types::beta::messages::BetaEffortLevel;
 use anyhow::{Result, bail};
-use david_core::blind::Callbacks;
 use david_core::{
     Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases, Scope,
     TrafficLedger,
@@ -47,8 +46,6 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
-    #[serde(skip)]
-    pub oast: Option<crate::oast::OastConfig>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -86,7 +83,6 @@ pub async fn build_run(
         outbox: Vec::new(),
         leases: MutationLeases::default(),
         steering: Vec::new(),
-        callbacks: Default::default(),
     };
     assemble(p, scope, checkpoint, start, llm, decider, judah, events)
 }
@@ -99,7 +95,6 @@ pub fn resume_run(
     saved: Saved,
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
-    oast: Option<crate::oast::OastConfig>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -112,7 +107,6 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
-    p.oast = oast;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.names());
@@ -168,7 +162,6 @@ pub fn resume_run(
         graph: state.graph,
         leases,
         steering: state.steering,
-        callbacks: Callbacks::restored(state.callbacks),
     };
     let run = assemble(p, scope, checkpoint, start, llm, decider, judah, events)?;
     for (host, status) in sent {
@@ -188,7 +181,6 @@ struct Start {
     outbox: Vec<Finding>,
     leases: MutationLeases,
     steering: Vec<String>,
-    callbacks: Callbacks,
 }
 
 fn check(p: &RunParams) -> Result<Arc<Scope>> {
@@ -243,8 +235,6 @@ fn assemble(
         llm,
         decider,
         sandbox: p.sandbox,
-        oast: p.oast.map(crate::oast::Oast::new).transpose()?,
-        callbacks: start.callbacks,
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,

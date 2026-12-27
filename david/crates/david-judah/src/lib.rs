@@ -317,9 +317,7 @@ pub fn to_unified(
     };
 
     let evidence: Vec<Value> = match &f.proof {
-        // A blind finding has no quote. Judah's own replay compares responses,
-        // which for these say nothing, so it is not given any.
-        Some(r) if verified && f.quotes.iter().any(|q| !q.trim().is_empty()) => r
+        Some(r) if verified => r
             .checks
             .iter()
             .filter_map(|c| evidence(f, c.role, &traffic(&c.request)?))
@@ -463,7 +461,6 @@ mod tests {
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
                 body: None,
-                template: None,
             }),
             at: Utc::now(),
         };

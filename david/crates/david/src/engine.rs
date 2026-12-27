@@ -180,13 +180,6 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             g.set_outcome(id, "not run: the engagement ended first");
         }
     }
-    if let Some(oast) = &run.oast {
-        // The last chance to hear of late callbacks.
-        if let Err(e) = oast.poll(&run.callbacks).await {
-            tracing::warn!("callbacks were not fetched: {e}");
-        }
-        oast.close().await;
-    }
     flush(&run).await;
     keep_rounds(&run, &sched);
     if let Some(cp) = &run.checkpoint {
@@ -372,21 +365,6 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             ));
         }
     }
-    let contacted: Vec<_> = run
-        .callbacks
-        .all()
-        .into_iter()
-        .filter(|c| !c.expected && !c.hits.is_empty())
-        .collect();
-    if !contacted.is_empty() {
-        md.push_str("## Callback hosts contacted\n\n");
-        for c in &contacted {
-            let first: Vec<_> = c.hits.iter().take(3).map(|h| h.summary()).collect();
-            md.push_str(&format!("- {}: {}\n", c.used_in, first.join(", ")));
-        }
-        md.push('\n');
-    }
-
     md.push_str("## Traffic per host\n\n");
     let traffic = run.net.governor().all_stats();
     if traffic.is_empty() {

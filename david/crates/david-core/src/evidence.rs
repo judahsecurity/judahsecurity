@@ -49,9 +49,6 @@ pub struct Exchange {
 pub struct Replayable {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
-    /// The request with its marker, if it was sent to find a blind vulnerability.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<crate::blind::Template>,
 }
 
 impl Exchange {

@@ -26,7 +26,6 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         limits: BudgetLimits::default(),
         out_dir: dir.to_path_buf(),
         sandbox: None,
-        oast: None,
         identities: Default::default(),
     }
 }
@@ -178,7 +177,6 @@ async fn a_cut_off_worker_goes_on_without_repeating_its_request() {
         saved,
         "tester",
         None,
-        None,
         Default::default(),
         llm(&mock),
         None,
@@ -284,7 +282,6 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
         cp,
         saved,
         "t",
-        None,
         None,
         Default::default(),
         llm(&mock),
@@ -528,7 +525,6 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         saved,
         "t",
         None,
-        None,
         Default::default(),
         llm(&mock),
         None,
@@ -612,7 +608,6 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
             saved,
             "t",
             None,
-            None,
             accounts(given),
             llm(&mock),
             None,
@@ -631,18 +626,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     );
     let (cp, saved) = Checkpoint::open(&dir).unwrap();
     let ids = accounts(&both);
-    let run = setup::resume_run(
-        cp,
-        saved,
-        "t",
-        None,
-        None,
-        ids,
-        llm(&mock),
-        None,
-        dry(),
-        none(),
-    );
+    let run = setup::resume_run(cp, saved, "t", None, ids, llm(&mock), None, dry(), none());
     let run = run.unwrap();
     run_to_end(&run).await;
     let who: Vec<_> = run
