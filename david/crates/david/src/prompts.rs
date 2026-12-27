@@ -42,7 +42,9 @@ and their outcomes, older facts in full.
 Where a server-rendered page reflects a parameter, script injection and template injection are \
 two separate questions: a page that escapes HTML can still evaluate a template expression. If \
 no fact, dead end or outcome shows that template expressions were tried on it, dispatch an \
-intent for that (vuln_class ssti).
+intent for that (vuln_class ssti). Computed output settles it: do not dispatch an intent to \
+escalate a proven template injection to file reads or command execution; spend the budget on \
+what is still untested.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -181,6 +183,11 @@ mod tests {
                 identities: None,
             };
             assert!(planner(&c).contains("vuln_class ssti"));
+            // Workers stop at computed output; the planner must not send
+            // another one to go further, as it did in three runs of three.
+            assert!(
+                planner(&c).contains("do not dispatch an intent to escalate a proven template")
+            );
             let worker = worker(&c);
             assert!(worker.contains("({{a*b}}, ${a*b}, <%= a*b %>, #{a*b})"));
             assert!(worker.contains("even when only arithmetic works"));
