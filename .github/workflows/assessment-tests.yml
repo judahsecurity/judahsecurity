@@ -8,6 +8,7 @@ on:
       - 'harness/**'
       - 'docker-compose.yml'
       - 'scripts/push-to-ec2.sh'
+      - 'scripts/update-server.sh'
       - '.github/workflows/assessment-tests.yml'
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - 'harness/**'
       - 'docker-compose.yml'
       - 'scripts/push-to-ec2.sh'
+      - 'scripts/update-server.sh'
       - '.github/workflows/assessment-tests.yml'
   workflow_dispatch: {}
 

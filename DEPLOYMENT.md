@@ -697,6 +697,13 @@ sudo docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d --b
 `scripts/push-to-ec2.sh` and the production deploy workflow add the overlay
 automatically when both values are set.
 
+To **update everything in one command**, including David, with a database backup,
+migrations, health checks and rollback, run on the server:
+
+```bash
+cd /opt/asm && git fetch origin main && git show origin/main:scripts/update-server.sh | bash
+```
+
 To **pull from a different branch** (e.g. `develop`):
 
 ```bash

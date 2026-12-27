@@ -434,7 +434,11 @@ NEO4J_PASSWORD=your_neo4j_password
 
 David runs as its own service on the internal network. The backend starts its
 runs and receives their events and findings, filed under the user's
-organization. To turn it on, add to `.env`:
+organization.
+
+On the production server, `scripts/update-server.sh` sets all of this up and
+starts him whenever `.env` has a model key (`DEEPSEEK_API_KEY` or
+`ANTHROPIC_API_KEY`). `DAVID_ENABLED=false` keeps him off. By hand, add to `.env`:
 
 ```bash
 DAVID_SERVICE_URL=http://david:8790
