@@ -113,6 +113,8 @@ pub struct RunConfig {
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
+    /// Trial: give workers playbooks that fit their intent (see `skills`).
+    pub skills: bool,
 }
 
 pub struct Run {
@@ -224,6 +226,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            skills: self.cfg.skills,
             identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
         }
     }

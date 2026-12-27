@@ -254,6 +254,7 @@ async fn start_run(
         writes,
         noise,
         allow_internal: false,
+        skills: false,
         max_workers,
         max_planner_rounds: 30,
         planner_debounce: state.0.cfg.planner_debounce,

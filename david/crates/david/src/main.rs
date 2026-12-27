@@ -26,6 +26,7 @@ mod sandbox;
 mod scheduler;
 mod server;
 mod setup;
+mod skills;
 mod tools;
 mod worker;
 
@@ -151,6 +152,10 @@ struct RunArgs {
     /// Allow requests to loopback, private and link-local addresses (for lab targets).
     #[arg(long)]
     allow_internal: bool,
+    /// Trial: give a worker a short playbook that fits its intent's
+    /// vulnerability class. Off unless asked for.
+    #[arg(long)]
+    skills: bool,
 
     /// Cost-weighted token budget for the whole run.
     #[arg(long, default_value_t = BudgetLimits::default().run_tokens)]
@@ -330,6 +335,7 @@ async fn run(args: RunArgs) -> Result<()> {
             writes: args.writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
+            skills: args.skills,
             max_workers: args.max_workers,
             max_planner_rounds: args.max_planner_rounds,
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),

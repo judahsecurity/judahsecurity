@@ -8,6 +8,8 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
+    /// Whether workers get playbooks.
+    pub skills: bool,
     /// Names, notes and markers of the test accounts, if any.
     pub identities: Option<String>,
 }
@@ -45,7 +47,7 @@ parameters, methods and accounts on the same endpoint remain open.
 {accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
-or the budget is in its reserve, call prove_goal.
+or the budget is in its reserve, call prove_goal.{skills}
 
 Write policy for workers: {writes}.
 
@@ -55,6 +57,11 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        skills = if c.skills {
+            crate::skills::planner_note()
+        } else {
+            String::new()
+        },
         accounts = match &c.identities {
             Some(list) => format!(
                 "Test accounts are available for access-control testing:\n{list}\nPlan intents that \

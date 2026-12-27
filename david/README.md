@@ -255,6 +255,24 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Skills (trial)
+
+`david run --skills` gives a worker a short playbook when its intent is about
+one of five kinds of bug: `idor`, `jwt`, `ssti`, `padding-oracle` or
+`xslt-injection`. It is off by default, and runs started from the /agent page
+never use it. With it off, no prompt changes.
+
+- Code picks the playbook from the intent's vulnerability class, then its title;
+  a worker gets two at most. The planner is told which class names have one.
+- Playbooks add advice only. Scope, write policy and the proof check are the same.
+- `skills.json` in the run's directory lists what each intent got. A resumed run
+  keeps the setting it was started with.
+- The texts are in `crates/david/skills/`, with their sources in `CREDITS.md`.
+
+Whether skills help is not known yet. Measure it with the trial in
+[`harness/README.md`](../harness/README.md#davids-skills-trial) before turning
+them on.
+
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.

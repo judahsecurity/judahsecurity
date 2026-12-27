@@ -195,16 +195,17 @@ pub async fn run_intent(
     saved: Option<WorkerState>,
     resumed: bool,
 ) -> WorkerOutcome {
-    let (title, rationale, asset, acting_as) = {
+    let (title, rationale, asset, target) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
         (
             n.title.clone(),
             n.detail.clone(),
             n.asset.clone(),
-            n.target.as_ref().and_then(|t| t.identity.clone()),
+            n.target.clone(),
         )
     };
+    let acting_as = target.as_ref().and_then(|t| t.identity.clone());
     let verb = if resumed { "resumed" } else { "started" };
     tracing::info!(intent, "worker {verb}: {title}");
     run.control
@@ -230,6 +231,10 @@ pub async fn run_intent(
                  from its work rather than repeating it. {}",
                 list_recovered(&run, &lines)
             ));
+        }
+        if run.cfg.skills {
+            let skills = crate::skills::select(target.as_ref(), &title);
+            brief.push_str(&crate::skills::brief(&skills));
         }
         brief
     };

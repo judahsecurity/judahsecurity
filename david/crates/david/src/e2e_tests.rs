@@ -206,6 +206,7 @@ struct Setup {
     judah_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
+    skills: bool,
 }
 
 impl Setup {
@@ -220,6 +221,7 @@ impl Setup {
             judah_url: None,
             max_workers: 1,
             out_dir: std::env::temp_dir(),
+            skills: false,
         }
     }
 }
@@ -278,6 +280,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             planner_effort: effort_from_str("high").unwrap(),
             worker_effort: effort_from_str("medium").unwrap(),
             out_dir: s.out_dir,
+            skills: s.skills,
         },
         scope,
     })
@@ -368,6 +371,7 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        skills: false,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -502,6 +506,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        skills: false,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -570,6 +575,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        skills: false,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -633,6 +639,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        skills: false,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -2867,3 +2874,72 @@ mod resume;
 
 #[path = "proof_tests.rs"]
 mod proof;
+
+/// Runs one intent (n1) of `class` to its end. Returns the requests the
+/// planner and the worker sent to the model, and the run's directory.
+async fn run_one_intent(class: &str, title: &str, skills: bool) -> (Value, Value, PathBuf) {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({
+                    "from_node": 0, "title": title, "rationale": "seen on the index",
+                    "host": "127.0.0.1", "vuln_class": class,
+                }),
+            )),
+            reply(end_turn("p2", "Dispatched.")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "Done." }))),
+        ],
+        vec![reply(end_turn("w1", "Nothing there."))],
+    );
+    let out_dir = std::env::temp_dir().join(format!("david-skills-{:016x}", rand::random::<u64>()));
+    let run = make_run(Setup {
+        skills,
+        out_dir: out_dir.clone(),
+        ..Setup::new(real_timer_client(&mock))
+    });
+    run_to_end(&run).await;
+    crate::engine::write_artifacts(&run).await.unwrap();
+    let planner = requests_of(&mock, "You are the planner").remove(0);
+    let worker = requests_of(&mock, "You are a worker").remove(0);
+    (planner, worker, out_dir)
+}
+
+#[tokio::test]
+async fn skills_reach_only_the_matching_worker_when_on() {
+    let title = "Test the state parameter";
+    let (planner, worker, dir) = run_one_intent("padding oracle", title, true).await;
+    assert!(
+        planner["system"]
+            .to_string()
+            .contains("gets a short playbook")
+    );
+    let first = worker["messages"][0].to_string();
+    assert!(first.contains("[padding-oracle]"));
+    assert!(!first.contains("[jwt]") && !first.contains("[ssti]"));
+    // Not in the system prompt, which all workers share in the cache.
+    assert!(!worker["system"].to_string().contains("[padding-oracle]"));
+    let given: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("skills.json")).unwrap()).unwrap();
+    assert_eq!(
+        given,
+        json!([{ "intent": 1, "skills": ["padding-oracle"] }])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let (_, worker, dir) = run_one_intent("sqli", "Test id for SQL injection", true).await;
+    assert!(!worker["messages"][0].to_string().contains("Playbook"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn skills_off_changes_no_prompt() {
+    let (planner, worker, dir) = run_one_intent("padding oracle", "Test state", false).await;
+    assert!(!planner.to_string().to_lowercase().contains("playbook"));
+    assert!(!worker.to_string().to_lowercase().contains("playbook"));
+    assert!(!dir.join("skills.json").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

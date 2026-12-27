@@ -479,3 +479,34 @@ JSON list (`title`, optional `url`, `vulnerability_class`, `verified`) and pass
 `--compare other.json`. The ground truth's endpoints are best guesses; matching
 is by vulnerability class first. Update the file when a run shows the exact
 location.
+
+David's `findings.json` can be passed as it is, for example to compare a run
+with `--skills` against one without.
+
+## David's skills trial
+
+Answers one question: does `david run --skills` find more verified bugs without
+more false positives or much more cost? Each trial is four runs with the same
+model and limits: skills off and on, against a local shop with five planted bugs
+(`local_harness/benchmark/skills_lab.py`) and against a patched copy.
+
+```bash
+cd david && cargo build --release && cd ../harness
+export ANTHROPIC_API_KEY=...
+python3 -m local_harness.benchmark.david_skills_trial --out-dir runs/skills --max-usd 40
+```
+
+- **Cost.** Runs use real model tokens. No new run starts once `--max-usd`
+  (default 25) is spent, so the total can pass it by one run. `--dry-run` prints
+  the plan, and the same command again continues an unfinished trial.
+- **Runs.** The default of 3 trials is 12 runs, the least that gives a verdict.
+  Add more with `--trials` if the result is UNCLEAR.
+- **Verdict.** SKILLS HELP needs more verified bugs per vulnerable run (p at most
+  0.10), no more false positives on the patched shop, and cost up by at most 25%.
+- **Isolation.** The shop listens on 127.0.0.1 and David may send read-only
+  requests to that address only, on any port: use a machine or container with
+  nothing sensitive listening. Nothing is sent to Judah.
+- **Limits.** The five bugs are the five the skills cover, so a good result says
+  that the skills work where they apply, not that David is better in general.
+  Check a wider target too, such as Gin & Juice Shop above. David runs without
+  its sandbox here, because the sandbox cannot reach the shop.

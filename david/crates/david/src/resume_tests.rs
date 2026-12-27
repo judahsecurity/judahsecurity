@@ -16,6 +16,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         writes,
         noise: crate::governor::NoiseProfile::Aggressive,
         allow_internal: true,
+        skills: false,
         max_workers: 1,
         max_planner_rounds: 5,
         planner_debounce: Duration::from_millis(10),

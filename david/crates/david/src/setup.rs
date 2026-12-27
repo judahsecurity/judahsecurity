@@ -34,6 +34,9 @@ pub struct RunParams {
     pub writes: WritePolicy,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
+    /// Trial: playbooks for workers. Saved, so a resumed run stays in its arm.
+    #[serde(default)]
+    pub skills: bool,
     pub max_workers: usize,
     pub max_planner_rounds: u32,
     pub planner_debounce: Duration,
@@ -247,6 +250,7 @@ fn assemble(
             planner_effort: p.planner_effort,
             worker_effort: p.worker_effort,
             out_dir: p.out_dir,
+            skills: p.skills,
         },
         checkpoint: Some(checkpoint),
         control,

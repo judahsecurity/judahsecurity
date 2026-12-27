@@ -160,3 +160,16 @@ def test_cost_and_gates_are_scored_and_compared(tmp_path):
     table = sc.format_comparison(card, other)
     assert "gate killed_variant_refused" in table and "usd per proven issue" in table
     assert "requests per proven issue" in table
+
+
+def test_david_findings_are_read_as_they_are(tmp_path):
+    rows = [{"title": "SQL injection in category", "vuln_type": "sqli", "severity": "high",
+             "url": "https://ginandjuice.shop/catalog?category=x",
+             "verification": {"status": "verified"}},
+            {"title": "XXE in the stock check", "vuln_type": "xxe", "severity": "high", "url": None,
+             "verification": {"status": "unverified", "reason": "no control request"}}]
+    path = tmp_path / "findings.json"
+    path.write_text(json.dumps(rows))
+    card = sc.score_run(sc.load_run(path), sc.load_ground_truth())
+    buckets = {r["id"]: r["bucket"] for r in card["rows"]}
+    assert buckets["GJ-SQLI-CATALOG"] == "verified" and buckets["GJ-XXE-STOCK"] == "unverified"

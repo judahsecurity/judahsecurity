@@ -272,6 +272,14 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         serde_json::to_vec_pretty(&findings)?,
     )
     .await?;
+    let skills = run.cfg.skills.then(|| crate::skills::given(&graph));
+    if let Some(given) = &skills {
+        let rows: Vec<_> = given
+            .iter()
+            .map(|(id, names)| serde_json::json!({ "intent": id, "skills": names }))
+            .collect();
+        tokio::fs::write(dir.join("skills.json"), serde_json::to_vec_pretty(&rows)?).await?;
+    }
     // A checkpointed run has been writing this file all along.
     if !run.checkpoint.as_ref().is_some_and(|c| c.intact()) {
         let mut traffic = tokio::fs::File::create(dir.join("traffic.jsonl")).await?;
@@ -297,6 +305,13 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             md.push_str(&format!("- Resumed: {} by {}\n", r.at.to_rfc3339(), r.by));
         }
         md.push('\n');
+    }
+    if let Some(given) = &skills {
+        let with = given.iter().filter(|(_, names)| !names.is_empty()).count();
+        md.push_str(&format!(
+            "Skills trial: on. {with} of {} intents got a playbook (`skills.json`).\n\n",
+            given.len()
+        ));
     }
     md.push_str("## Summary\n\n");
     md.push_str(
