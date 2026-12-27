@@ -1,9 +1,6 @@
 # Prowl governance
 
-Three controls around the Prowl pentest agent's tool calls. The design follows
-ARTEX-Ultra (`security/policy/assess.go`, `content.go`, `taint.go`,
-`security/audit/`, `server/rbac.go`). The code here is a separate Python
-implementation.
+Three controls around the Prowl pentest agent's tool calls.
 
 | Piece | Code |
 |---|---|

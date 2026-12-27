@@ -165,7 +165,7 @@ class ReportService:
             "oracle": oracle,
             "delphi": delphi,
             # How far the finding was proven, and what the proof rests on
-            # (ARTEX report/quality.go): verification level, last retest and
+            #: verification level, last retest and
             # the number of recorded exchanges bound to it.
             **finding_quality(finding),
         }

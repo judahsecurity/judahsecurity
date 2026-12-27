@@ -2,8 +2,8 @@
 
 The egress governor (``egress_governor.py``) lives in this process, so
 external CLIs (nuclei, katana, ffuf, ...) and the Playwright browser, which
-open their own connections, never reached it. Modeled on ARTEX's per-task
-egress proxy, this module gives each run its own HTTP/HTTPS forward proxy:
+open their own connections, never reached it. This module gives each run its
+own HTTP/HTTPS forward proxy:
 
 * bound to ``127.0.0.1`` on an ephemeral port, started lazily per governor
   key (profile, organization, session, run) and shut down when that run's

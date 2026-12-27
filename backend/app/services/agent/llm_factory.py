@@ -83,7 +83,7 @@ def thinking_for_task(task: Optional[str] = None, spec: Optional[str] = None) ->
     ``"off"`` or ``"off,reasoning=provider"``. Modes: off, on, provider (send
     nothing; the provider default applies). Returns False, True or None.
 
-    The default is off: in the ARTEX + DeepSeek V4 run, reasoning mode burned
+    The default is off: in a public DeepSeek V4 agent run, reasoning mode burned
     large token budgets for no gain and broke the judge's JSON.
     """
     if spec is None:

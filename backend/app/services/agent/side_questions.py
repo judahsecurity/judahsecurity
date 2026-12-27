@@ -7,9 +7,6 @@ cheap model over a snapshot of the run (the engagement brain summary, the
 objective and the latest notes); the agent's transcript, tools and plan are
 untouched. Questions and answers are kept per session (newest
 ``MAX_HISTORY``) so follow-ups have context.
-
-Idea from ARTEX's side questions (github.com/BaaRai/ARTEX, sidequestion/);
-independent implementation.
 """
 
 from __future__ import annotations

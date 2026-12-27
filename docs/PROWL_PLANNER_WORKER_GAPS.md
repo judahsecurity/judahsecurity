@@ -1,11 +1,11 @@
-# Prowl vs ARTEX: remaining gaps
+# Prowl planner/worker design: remaining gaps
 
-`PROWL_ARTEX_ALIGNMENT.md` brought most of ARTEX's design into Prowl: the planner/worker
+`PROWL_PLANNER_WORKER_ALIGNMENT.md` brought most of a public planner/worker agent's design ("the reference design") into Prowl: the planner/worker
 loop, loop guards, compaction, layered budgets, fingerprints, replay vault and provider
 rotation. This plan covers what is still different. Each item below was checked against the
 current code, and the file references point to that code.
 
-The rule ARTEX follows throughout: **the model proposes and code decides.** A negative result,
+The rule the reference design follows throughout: **the model proposes and code decides.** A negative result,
 a chain or a finding counts only when a deterministic check accepts it. The gaps below are the
 places where Prowl still accepts the model's word.
 
@@ -59,7 +59,7 @@ verified findings without adding negative-twin false positives.
 turns an executor's "killed" verdict into `inconclusive`. Killing a hypothesis bypassed both
 rules: `engagement_brain.update_hypothesis` wrote `tested_clean` for the hypothesis target,
 and the write was scoped to anonymous GET with no evidence. So a dead IDOR idea tested as
-`alice` closed the surface for every identity and method. That is ARTEX's
+`alice` closed the surface for every identity and method. That is the reference design's
 "unexamined ≠ clean" failure (`fact_scope.go`, `observation_blindspots.go`).
 
 **Change.**
@@ -93,7 +93,7 @@ Check this against the Phase 0 scorecard: watch requests used and negative-twin 
 **Problem.** Hypotheses were de-duplicated only by an id built from source, target and title.
 A reworded variant of a killed idea got a new id and ran again. Any `update_hypothesis` call
 could also move `killed` back to `open` or `in_progress`. `compare_requests` did this on
-every call that named a killed hypothesis. ARTEX's `add_intent` refuses a variant of a
+every call that named a killed hypothesis. The reference design's `add_intent` refuses a variant of a
 closed hypothesis unless it gets `new_evidence` and `reopen_reason` (`hypothesis.go`,
 `checkClosedHypothesis`).
 
@@ -148,16 +148,16 @@ finding candidates, which carry an explicit `vulnerability_class`, were never co
 2. **Negation filter.** A proven hypothesis with no confirmed candidate falls back to text.
    The class comes from the title (the claim) only. A keyword counts only if it is not
    negated or hedged within three words, before or after. The rule is
-   `capability_primitives.affirmed`, after ARTEX's `nonConfirmedRCEPrefixRe` and its suffix
+   `capability_primitives.affirmed`, after the reference design's `nonConfirmedRCEPrefixRe` and its suffix
    counterpart. Examples that no longer count: "no API key exposed", "potential SSRF",
    "stack trace ruled out".
-3. **Four single-step escalation patterns** from ARTEX's chain rules:
+3. **Four single-step escalation patterns** from the reference design's chain rules:
    - `read_to_secrets` (lfi_to_secret_or_rce)
    - `ssrf_to_internal` (ssrf_to_internal_pivot)
    - `sqli_to_auth` (sqli_to_auth_or_exec)
    - `upload_to_exec_or_xss`, with a new `upload` primitive from `file_upload`
 
-   ARTEX's `xss_to_privileged_action` was already covered by `xss_to_admin_action`.
+   the reference design's `xss_to_privileged_action` was already covered by `xss_to_admin_action`.
    `multi_account_bola_matrix` is covered by `authorization_engine`, which builds the
    identity × operation matrix. `ai_surface_oob_chain` is based on an observed surface, not
    on a proof, so it fits Phase 5.
@@ -183,7 +183,7 @@ could be published on model judgement, does not hold:
 - **The verifier can't confirm an unclassed or unsupported claim.** `proof_kind_allowed`
   rejects a claim with no supported class or no proof kind for that class. Classes with no
   validator, such as business logic, stay inconclusive.
-- **The generic kinds are already stricter than ARTEX's rule:**
+- **The generic kinds are already stricter than the reference design's rule:**
   - `response_match` needs a literal marker of 12+ characters in a successful anonymous GET
     body.
   - `authorization` needs two verified identities that both see the owner's field.
@@ -201,7 +201,7 @@ are trimmed of surrounding whitespace. In `create_finding`, a refused explicit r
 error and nothing is filed. `bind_finding_evidence` behaves the same way. In both cases the
 model can retry with a real quote.
 
-**Not done.** ARTEX's declared proof-of-exploit level has a counterpart already: the
+**Not done.** The reference design's declared proof-of-exploit level has a counterpart already: the
 verifier's assessed severity is a ceiling on publication (`publication_severity`). The
 decisions on the three shadow features (decision triage, risk scorer, finding lessons) need
 the Phase 0 run logs, so they wait.
@@ -213,7 +213,7 @@ the Phase 0 run logs, so they wait.
 **What the "confirm first" step showed.**
 - **Object flow is already present.** `value_flow.py` (`ValueFlowTracker`) records id-like
   values that one response produces and a later request consumes, in the capability map,
-  and `tester_loop` uses them. This is ARTEX's `traffic_object_flow`.
+  and `tester_loop` uses them. This is the reference design's `traffic_object_flow`.
 - **Cross-identity comparison is already present.** `compare_requests` takes a per-request
   identity, and the `authorization` proof kind requires two verified identities.
   `authorization_engine` builds the identity × operation matrix.
@@ -245,7 +245,7 @@ default:
    pass on the `AGENT_COVERAGE_FROM_TRAFFIC_SECONDS` interval, reads each record once, and
    adds at most 20 leads per pass.
 
-ARTEX's source-map and cookie-flag signals were already covered by `js_intelligence` and
+The reference design's source-map and cookie-flag signals were already covered by `js_intelligence` and
 `hygiene_checks`.
 
 **Tests.** `tests/test_passive_signals.py`, six tests:
@@ -265,7 +265,7 @@ against the Phase 0 baseline.
 **Change.**
 1. **Goal anchor in the hunt engine.** `PLANNER_PROMPT` now ends with the objective,
    restated after the facts, to-do list and state, which grow every round. It appears there
-   once. This follows ARTEX's `plannerGoalAnchor`.
+   once. This follows the reference design's `plannerGoalAnchor`.
 2. **Goal anchor in the commander.** The orchestrator's think node restates the objective in
    the final message, just before "what is your next action?". Operator steers still come
    first. The cached system prompt is unchanged.
@@ -276,13 +276,13 @@ against the Phase 0 baseline.
    planner had not set `done`, used to end the hunt as idle. That included rounds where
    every proposed task was rejected. Now the planner gets one immediate re-plan with a note
    saying so. A second empty round goes idle as before, and the recovery resets once work is
-   queued. This is ARTEX's `report_planning_wait` single recovery.
+   queued. This is the reference design's `report_planning_wait` single recovery.
 
 **Already present.** The hunter self-check (`SELF_CHALLENGE_FIELDS`, enforced by
-`AGENT_SELF_CHALLENGE`) covers ARTEX's five axes plus a strongest objection and a disproof
+`AGENT_SELF_CHALLENGE`) covers the reference design's five axes plus a strongest objection and a disproof
 test, and code rejects short answers.
 
-**Not adopted.** ARTEX's "impact with a denominator". Prowl's typed proofs already require
+**Not adopted.** The reference design's "impact with a denominator". Prowl's typed proofs already require
 controlled repeats, such as matching double sequences for SQLi, so a model-written "3 of 20"
 would add prose, not proof.
 
@@ -320,7 +320,7 @@ place to look for a refusal that cost recall.
 
 ## Still open after Phase 7 (re-check, 2026-12-20)
 
-ARTEX's agent code was read again and compared against Prowl's current code. Items already
+The reference design's agent code was read again and compared against Prowl's current code. Items already
 covered above are left out:
 - carrying dead ends forward is covered by Phases 1–2, through the shared engagement brain
 - the discovery gate is covered by `tester_loop.complete_blocked_reason`
@@ -329,7 +329,7 @@ covered above are left out:
 The items below had no counterpart in the code. None of them is sized against a baseline,
 because Phase 0 hasn't run.
 
-1. **Measure per task.** ARTEX serves `GET /api/tasks/{id}/outcome` and `/api/skill-gaps`:
+1. **Measure per task.** The reference design serves `GET /api/tasks/{id}/outcome` and `/api/skill-gaps`:
    - findings by disposition and retest verdicts
    - tokens, tool calls and wall time
    - skills the agent asked for but didn't have (`server/task_outcome.go`,
@@ -347,10 +347,9 @@ because Phase 0 hasn't run.
 
    Any run started outside compose (tests, the harness, a different deploy) gets the slow
    path. Change the code defaults after Phase 0 confirms the compose flag set.
-3. **One cached prompt prefix shared by all workers.** ARTEX splits the worker system prompt
-   into a fixed prefix shared by sibling workers and a per-worker tail (`agent/worker.go`,
-   `ARTEX_CACHE_PREFIX`). It also leaves deferred MCP tool schemas out of the prompt and
-   lists them by name only (`agent/deferred.go`). An earlier ARTEX bug (#809) re-billed the
+3. **One cached prompt prefix shared by all workers.** The reference design splits the worker system prompt
+   into a fixed prefix shared by sibling workers and a per-worker tail (`agent/worker.go`). It also leaves deferred MCP tool schemas out of the prompt and
+   lists them by name only (`agent/deferred.go`). An earlier bug there (#809) re-billed the
    whole prompt every round.
    - In Prowl, the static/tools/dynamic split in `prompt_cache.build_system_message` is used
      only by the orchestrator.
@@ -359,7 +358,7 @@ because Phase 0 hasn't run.
    Check whether the specialists' system prompts share a byte-identical prefix. Measure the
    cache-read ratio per role before changing anything.
 4. **Duplicate in-flight intents and host mutation leases.** `hunt_engine` refuses an intent
-   that duplicates an existing task by its key (L863, L929). ARTEX does two more things:
+   that duplicates an existing task by its key (L863, L929). The reference design does two more things:
    - It also refuses an in-flight intent with the same normalized summary and the same
      targets (`agent/duplicate_intent.go`; bug #1193 sent two workers to one PoC).
    - It keeps per-host mutation leases, so two mutating intents can't run against one host
@@ -367,27 +366,27 @@ because Phase 0 hasn't run.
 
    Prowl's leases cover task claims and coverage cells, not mutations per host.
 5. **Blind differential checks over recorded traffic.** `passive_signals.py` covers CORS,
-   errors, unencoded reflection, JWT headers and leaked credentials. ARTEX also runs
+   errors, unencoded reflection, JWT headers and leaked credentials. The reference design also runs
    zero-request boolean, timing and reflection diffs across recorded exchanges
    (`traffic/blind_diff.go`). Prowl has these only as active probes.
-6. **Race and raw-wire tooling.** ARTEX has `RawHTTP` and `RaceHTTP` (`agent/wiretools.go`):
+6. **Race and raw-wire tooling.** The reference design has `RawHTTP` and `RaceHTTP` (`agent/wiretools.go`):
    - races are sent with last-byte sync or as a single HTTP/2 packet
    - the prompt forbids emulating races with threads
 
    Race, smuggling and desync classes appear in Prowl's catalog and prompts, but no tool
    sends synchronized requests. Without one, race findings are mostly out of reach.
-7. **Environmental-block handoff.** After the first environmental failure, an ARTEX worker
+7. **Environmental-block handoff.** After the first environmental failure, a reference-design worker
    stops and asks the operator for one exact command (`agent/worker.go`). A paused,
    blocked or exhausted intent resumes its own transcript with "Continue." instead of
    starting over. Prowl's `loop_guard` stops after 3 identical failures; it doesn't hand off,
    and specialists don't resume.
-8. **Mid-run steering.** ARTEX's `steerBox` queues a planner correction that the worker
+8. **Mid-run steering.** The reference design's `steerBox` queues a planner correction that the worker
    picks up before its next tool call, so the run isn't restarted. Prowl has no equivalent
    for a running specialist.
 9. **Egress governor coverage.** Raw-TCP scanners (nmap, naabu and others) and the
-   `execute_browser` / `deep_crawl` Chromium launches bypass `egress_governor`. ARTEX sends
+   `execute_browser` / `deep_crawl` Chromium launches bypass `egress_governor`. The reference design sends
    all agent HTTP through its recording proxy.
-10. **Negation audit on reports.** Phase 1 stops a kill from counting as clean. ARTEX also
+10. **Negation audit on reports.** Phase 1 stops a kill from counting as clean. The reference design also
     audits *text* claims that over-generalize one negative probe, such as "no SQLi anywhere"
     (`agent/negation_audit.go`). Prowl's report and debrief text is not checked this way.
 
@@ -414,19 +413,19 @@ suites pass.
 
 ## Parity pass 2 (2026-12-22)
 
-Checked against ARTEX's shipped defaults: ARTEX ships Tool RAG, RSI lessons and JEPA off, and its
+Checked against the reference design's shipped defaults: it ships Tool RAG, RSI lessons and JEPA off, and its
 decision-model triage acts only once a decision-model profile is configured.
 
-| ARTEX | Prowl now | Default |
+| Reference design | Prowl now | Default |
 |---|---|---|
 | Deferred tool schemas | Already present: `AGENT_TOOL_DOCS_MODE=index` (one line per tool, ~4.9k tokens for ~178 tools; `describe_tools` loads full docs). | index |
-| Tool RAG (`toolrag.go`, BM25) | `tool_rag.py`: with `AGENT_TOOL_RAG_TOP_K>0` only core, used and the top-k relevant tools keep an index line, the rest are named; new `search_tools(query)` ranks the whole catalog. | off (as ARTEX) |
+| Tool RAG (`toolrag.go`, BM25) | `tool_rag.py`: with `AGENT_TOOL_RAG_TOP_K>0` only core, used and the top-k relevant tools keep an index line, the rest are named; new `search_tools(query)` ranks the whole catalog. | off (as the reference design) |
 | Decision-model triage (`triage.go`) | Already present for duplicates; `AGENT_DECISION_TRIAGE=auto` enforces when `AGENT_TRIAGE_BASE_URL` names a local model. `docker-compose.triage.yml` runs llama.cpp (Qwen2.5 3B) on an internal network. | auto |
 | Closed-question approval judge (`closed_judge.go`) | `approval_reviewer.py` asks nine fixed yes/no/unknown questions and decides in code. Any destructive or unsure answer goes to a human; a free-form approve no longer approves; oversized arguments are never reviewed truncated. | on with the AI reviewer |
 | `/api/tasks/{id}/outcome`, `/api/skill-gaps` | `GET /agent/sessions/{id}/outcome`, `GET /agent/skill-gaps` (`run_outcome.py`, shared with the export script). | on |
 | RSI lessons inject (`lessons.go`) | `AGENT_FINDING_LESSONS=inject` reaches the commander, the hunt planner and every specialist. | inject |
-| JEPA sidecar (`jepa/`, `jepa_service/`) | `jepa.py` records secret-free exchange pairs and scores them in shadow, keeping only calibration (`world_model` in the outcome); `jepa_sidecar/` is a numpy JEPA-style model, stdlib scorer and `train.py`; `docker-compose.jepa.yml`. Active mode is not built. | off (as ARTEX) |
-| Dreamer | Not built; ARTEX does not install it either. | — |
+| JEPA sidecar (`jepa/`, `jepa_service/`) | `jepa.py` records secret-free exchange pairs and scores them in shadow, keeping only calibration (`world_model` in the outcome); `jepa_sidecar/` is a numpy JEPA-style model, stdlib scorer and `train.py`; `docker-compose.jepa.yml`. Active mode is not built. | off (as the reference design) |
+| Dreamer | Not built; the reference design does not install it either. | — |
 | Go runtime | Not a feature; Prowl stays Python. | — |
 
 Fixed on the way: `tool_gaps` was dropped whenever the engagement brain was re-parsed; it and
@@ -437,11 +436,11 @@ validates both overlays.
 
 ## Parity pass 3: whole-system audit (2026-12-22)
 
-Three read-only audits compared ARTEX's remaining subsystems with Prowl
+Three read-only audits compared the reference design's remaining subsystems with Prowl
 (intercept/guard/sandbox/egress; llmpool/llmpolicy/llmrec/sidequestion/knowledge;
 traffic/wire/android/sourceintel/report/notify). Built:
 
-| ARTEX | Prowl | Default |
+| Reference design | Prowl | Default |
 |---|---|---|
 | llmpool failover on refusals, transient errors; rate limit is not quota | `model_router.classify_llm_failure`: cyber_policy / content-policy refusals, 429/5xx/overload/transport fail over without tripping the breaker; real credit/quota/auth trips it | on |
 | Window-aware pool order | fallback members too small for the request are skipped (`AGENT_OLLAMA_CONTEXT_TOKENS`) | on |
@@ -485,7 +484,7 @@ Deliberately not built, with the reason:
   identity diff by evidence id, OTel GenAI per-call spans, offline ATT&CK/CWE/WSTG pack, NOA
   model-chosen compaction, DEX call-site anchors.** Low value for the core loop; the taxonomy
   pack also needs a licensing review (CC-BY-SA for WSTG) and the source data.
-- **JEPA active mode, Dreamer.** As before: off/unbuilt in ARTEX too.
+- **JEPA active mode, Dreamer.** As before: off/unbuilt in the reference design too.
 
 ## Not planned
 
@@ -493,8 +492,8 @@ Deliberately not built, with the reason:
   active mode (hint nodes, held calls) is not built.
 - **Dreamer background consolidation.** Reconsider after Phase 2, when hypotheses are
   reliable enough to consolidate.
-- **RSI loop C, the harness editing itself.** It isn't built in ARTEX either.
-- **ARTEX's discovery gate.** `tester_loop.complete_blocked_reason` covers it, per the
+- **RSI loop C, the harness editing itself.** It isn't built in the reference design either.
+- **The reference design's discovery gate.** `tester_loop.complete_blocked_reason` covers it, per the
   alignment doc. Phase 1's blindspots should make the remaining shallow-404 misses visible in
   the scorecard; revisit then.
 
@@ -512,13 +511,13 @@ Deliberately not built, with the reason:
 
 Phases 1–3 change what Prowl believes. Re-run the scorecard after each one.
 
-## ARTEX v0.7.2 end-to-end run: what it showed that Prowl lacked
+## A public end-to-end agent run: what it showed that Prowl lacked
 
-A public write-up ran ARTEX v0.7.2 with DeepSeek V4 Pro against Juice Shop 20.5.0. The run
+A public write-up ran the reference agent with DeepSeek V4 Pro against Juice Shop 20.5.0. The run
 ended "done" with all five task goals met by proof in 13 minutes, for about $0.49. Compared
 with Prowl:
 
-| # | ARTEX | Prowl | State |
+| # | Reference design | Prowl | State |
 |---|---|---|---|
 | A1 | Task goals from a template; the task is done when every goal is met by proof | One objective sentence restated in prompts | **done**: `run_goals.py` |
 | A2 | Every worker is a throwaway container with no route out except its task's egress proxy | Only model-written probes (`probe-runner` on `probe_net`). Scanners and the browser run in the backend; raw-TCP scanners bypass the forward proxy | **built, off by default**: `AGENT_SCANNER_SANDBOX` |
@@ -534,7 +533,7 @@ with Prowl:
   sensitive data exposure. Each lists the `PROOFS_BY_CLASS` classes that satisfy it. Hygiene
   classes and `known_cve` close none.
 - Code closes a goal, never the model. A goal is met only by a candidate the verifier marked
-  `confirmed` that cites an evidence_id in this run's evidence store (ARTEX bench-v2 rule R2).
+  `confirmed` that cites an evidence_id in this run's evidence store.
   A confirmed candidate without in-run evidence is listed as `unbound` on the goal and in the
   hunt summary, so the gap between found and counted shows.
 - Saved as `engagement_brain["run_goals"]`; shown to the hunt planner before the goal anchor.

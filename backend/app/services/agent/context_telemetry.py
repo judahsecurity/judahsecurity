@@ -9,10 +9,6 @@ and whether tool RAG or compaction actually shrank it.
 
 It also recognises a provider's context-overflow error, so the next planning
 turn compacts the trace instead of failing the same way again.
-
-Idea from ARTEX's context telemetry (github.com/BaaRai/ARTEX,
-llmrec/context_telemetry.go, sizes only, on by default); independent
-implementation.
 """
 
 from __future__ import annotations

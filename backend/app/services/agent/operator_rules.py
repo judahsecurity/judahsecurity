@@ -18,9 +18,6 @@ The organization's agent settings may carry ``tool_rules``::
 * ``priority``: lower runs first; the first matching rule decides.
 
 A rule with an invalid pattern is skipped and logged; it never breaks the gate.
-
-Idea from ARTEX's interception rules (github.com/BaaRai/ARTEX,
-intercept/intercept.go); independent implementation.
 """
 
 from __future__ import annotations

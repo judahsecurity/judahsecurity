@@ -1,8 +1,7 @@
 """Tamper-evident governance audit: an append-only SHA-256 hash chain per org.
 
-Modelled on ARTEX-Ultra's ``security/audit`` (``hash.go``: the hash covers the
-meaningful fields, not storage ids, with a deterministic canonical form). This
-is an independent Python implementation for Judah's Prowl agent.
+The hash covers the meaningful fields, not storage ids, with a deterministic
+canonical form.
 
 Each record stores ``prev_hash`` (the previous record's ``hash`` in the same
 organization's chain, ``""`` for the first) and::

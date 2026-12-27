@@ -18,10 +18,6 @@ The projection keeps what the directive touches:
 Anything else is one call away: the specialist gets a local ``brain_overview``
 tool (``scope`` = ``host`` / ``hypothesis`` / ``full``) answered from the same
 brain, without using its tool budget.
-
-Idea borrowed from ARTEX's worker intent projection
-(github.com/BaaRai/ARTEX, agent/worker_projection.go); this is an
-independent implementation.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
-"""Run goals that close only on proof (ARTEX's task goals).
+"""Run goals that close only on proof.
 
-ARTEX starts every task from a goal template and ends it "done" when each goal
-is met by proof, which is also what lets a run stop early. Prowl had one
+A run starts from a goal template and is done when each goal is met by proof,
+which is also what lets it stop early. Before this, Prowl had one
 objective sentence restated in prompts and no list that closed on evidence.
 
 Here the code decides, never the model:
@@ -11,7 +11,7 @@ Here the code decides, never the model:
   narrowed by a title pattern.
 * A goal is met only by a candidate the independent verifier marked
   ``confirmed`` that cites at least one evidence_id recorded in this run's
-  evidence store (ARTEX bench-v2 rule R2: a sentence is not evidence).
+  evidence store (a sentence is not evidence).
 * A confirmed candidate whose evidence is not in this run's store does not
   close the goal. It is listed as ``unbound`` so the gap between found and
   counted is visible instead of silently dropped.
@@ -20,7 +20,7 @@ Here the code decides, never the model:
 Modes (``AGENT_RUN_GOALS``): ``off``; ``track`` (default: goals are evaluated,
 saved in the brain, shown to the hunt planner, and the hunt stops once every
 goal is met); ``enforce`` (also: all goals met lets ``complete`` pass the
-methodology gate, as ARTEX's run ends when its goals are met).
+methodology gate, since the run ends when its goals are met).
 """
 
 from __future__ import annotations

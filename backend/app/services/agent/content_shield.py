@@ -128,8 +128,7 @@ def fence(text: str) -> str:
 # nonce, and any marker text already inside the data is neutralised first, so
 # the target can neither close the frame early nor open a fake one. The frame
 # is advisory to the model: it marks data, it cannot force the model to ignore
-# it. Idea from ARTEX's untrusted-output boundary (github.com/BaaRai/ARTEX);
-# independent implementation. Markers avoid '<', '>' and '&' so JSON encoding
+# it. Markers avoid '<', '>' and '&' so JSON encoding
 # never escapes them.
 
 _MARK_STEM = "UNTRUSTED_DATA_"

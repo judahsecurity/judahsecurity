@@ -2207,7 +2207,7 @@ class AgentOrchestrator:
             clock = self._run_clock_line(state)
             if clock:
                 # The planner sees how much time and spend is left, so it can
-                # finish the most valuable work first (ARTEX taskclock.go).
+                # finish the most valuable work first.
                 todo_list_formatted = f"{todo_list_formatted}\n{clock}" if todo_list_formatted else clock
             target_info_formatted = json_dumps_safe(state.get("target_info") or {}, indent=2)
             qa_history_formatted = format_qa_history(state.get("qa_history") or [])
@@ -2441,7 +2441,7 @@ class AgentOrchestrator:
                 steer_prompt = "Based on the current state, what is your next action? Output EXACTLY ONE valid JSON object."
             # Goal anchor: the objective sits near the top of a long system
             # prompt; restate it right before the question, the last text the
-            # model reads (ARTEX's plannerGoalAnchor). Outside the cached prefix.
+            # model reads. Outside the cached prefix.
             if current_objective:
                 steer_prompt = (
                     f"Objective (restated; the next action must serve it): "
@@ -2651,8 +2651,8 @@ class AgentOrchestrator:
                 state, decision.completion_reason or ""
             )
             # Run goals (run_goals.py): in enforce mode a run whose every goal
-            # is met by verified, in-run proof may finish, as an ARTEX task
-            # does. The background-execution block above still applies.
+            # is met by verified, in-run proof may finish. The
+            # background-execution block above still applies.
             goals_done = self._run_goals_met(state)
             if goals_done:
                 force_complete = True

@@ -6,9 +6,6 @@ call kind, model, timing, the messages sent and the response text, both
 passed through ``observability.redact_value`` (tokens, cookies and secret
 formats removed). Off by default: transcripts are large and may contain
 target data, so turn it on for a run you mean to debug.
-
-Idea from ARTEX's LLM wire recorder (github.com/BaaRai/ARTEX, llmrec/);
-independent implementation.
 """
 
 from __future__ import annotations

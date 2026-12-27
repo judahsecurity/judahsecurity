@@ -1,4 +1,4 @@
-"""Images are pinned by digest and every downloaded tool has a checksum (ARTEX A5)."""
+"""Images are pinned by digest and every downloaded tool has a checksum."""
 
 import re
 from pathlib import Path

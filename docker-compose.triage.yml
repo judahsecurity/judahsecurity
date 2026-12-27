@@ -1,6 +1,5 @@
 # Optional local decision model for Prowl's closed-list triage
-# (backend/app/services/agent/decision_triage.py). ARTEX runs the same idea as a
-# llama.cpp "decision model" profile (agent/triage.go).
+# (backend/app/services/agent/decision_triage.py).
 #
 # With this overlay the backend's AGENT_DECISION_TRIAGE=auto becomes "enforce":
 # a confident "duplicate of finding N" answer (logprob confidence at least

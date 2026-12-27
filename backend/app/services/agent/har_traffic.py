@@ -1,10 +1,5 @@
 """HAR import, export and identity-substituted replay for a Prowl run.
 
-Modelled on ARTEX ``traffic/har.go`` (HAR 1.2 import/export with bounded
-entries, placeholder timings instead of fabricated measurements) and
-``traffic/replay.go`` (replay of a recorded exchange). Independent Python
-implementation for Prowl's evidence model.
-
 Import (``import_har``)
     Each entry is normalized by ``operator_capture`` (text bodies only,
     bounded sizes), then checked against the run's network scope. In-scope

@@ -8,9 +8,6 @@ nuclei match becomes an open hypothesis for the vuln_triage specialist. Free
 text from the file (titles, template names) is kept short and only ever used
 as data, never as an instruction. Out-of-scope rows are counted and dropped
 by the adapter's scope check.
-
-Idea from ARTEX's scanner ingest (github.com/BaaRai/ARTEX,
-agent/scan_ingest.go); independent implementation.
 """
 
 from __future__ import annotations

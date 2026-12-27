@@ -15,9 +15,7 @@ Primitives come from the verified candidate's explicit vulnerability class
 whenever there is one. Free text is only a fallback for proven hypotheses
 without a confirmed candidate, and a keyword there counts only when it is not
 negated or hedged ("no API key exposed", "potential SSRF", "RCE not
-confirmed"). The negation filter follows ARTEX's chain perceptor
-(github.com/BaaRai/ARTEX, agent/chain_perceptor.go); independent
-implementation.
+confirmed").
 
 Everything here is a hypothesis. A chain is proven only when each step has its
 own execution receipt and the chain is filed through the normal finding gate.
@@ -207,7 +205,7 @@ PATTERNS: Tuple[ChainPattern, ...] = (
                  "known accounts plus Host poisoning sends reset links to an attacker host",
                  "Trigger a reset for your own test account with a poisoned Host; observe "
                  "the link domain in the received email or an Interactsh hit.", "auth_logic"),
-    # Single-step escalations from one verified primitive (ARTEX chain rules
+    # Single-step escalations from one verified primitive (chain rules
     # lfi_to_secret_or_rce, ssrf_to_internal_pivot, sqli_to_auth_or_exec,
     # upload_to_exec_or_xss).
     ChainPattern("read_to_secrets", frozenset({READ_FILE}),

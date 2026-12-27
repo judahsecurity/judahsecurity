@@ -1,8 +1,8 @@
 """Record and score HTTP exchanges for the world-model sidecar (shadow mode).
 
-ARTEX's optional JEPA sidecar (github.com/BaaRai/ARTEX, docs/jepa.md) learns
+An optional JEPA sidecar learns
 which requests change nothing or get refused, from secret-free descriptions
-of recorded exchanges. Prowl's counterpart:
+of recorded exchanges. The parts:
 
 * ``canonical(record)`` reduces one recorded HTTP exchange to typed values
   only: method, a hash of the route template (ids collapsed), parameter count,
@@ -17,7 +17,7 @@ of recorded exchanges. Prowl's counterpart:
   of the refused / no-change predictions against what happened, and mean
   surprise. Nothing the agent does changes.
 
-``active`` (ARTEX's hint nodes and held calls) is not implemented; it is
+``active`` (hint nodes and held calls) is not implemented; it is
 treated as ``shadow``. Calls to the scorer have a short deadline and a 30 s
 circuit breaker, so a slow or dead sidecar never slows a run.
 """

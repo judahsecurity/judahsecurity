@@ -38,10 +38,6 @@ Rules:
 State (round counter, cold stamps, digests) is process memory keyed by
 organization and session, bounded LRU. A restart only means the cold clocks
 start again.
-
-Idea borrowed from ARTEX's cold-node digests (github.com/BaaRai/ARTEX,
-agent/coldgraph.go, agent/compaction.go); this is an independent
-implementation.
 """
 
 from __future__ import annotations

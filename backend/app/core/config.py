@@ -190,7 +190,7 @@ class Settings(BaseSettings):
     # Continuous worker pool for attack waves: when a specialist finishes, its
     # slot claims the next ready task-graph node at once instead of idling
     # until the slowest specialist ends. Scheduled autonomy runs keep fixed
-    # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
+    # waves. See docs/PROWL_PLANNER_WORKER_ALIGNMENT.md (Phase 2).
     AGENT_WORKER_POOL: bool = True
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
@@ -293,7 +293,7 @@ class Settings(BaseSettings):
     AGENT_TOOL_HARD_TIMEOUT_SECONDS: int = 600
     # Per-host egress governor shared by every specialist in a run
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
-    # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
+    # passthrough adds no limiter. See docs/PROWL_PLANNER_WORKER_ALIGNMENT.md, Phase 4.
     # The efficiency flags above and this profile default to what
     # docker-compose.yml runs, so runs started elsewhere (harness, tests,
     # other deploys) take the same path.
@@ -305,7 +305,7 @@ class Settings(BaseSettings):
     # as blocked).
     AGENT_LOOP_GUARD: bool = True
     AGENT_LOOP_GUARD_THRESHOLD: int = 3
-    # Sweep guard (loop_guard.py, after ARTEX's constant gate): once a tool
+    # Sweep guard (loop_guard.py): once a tool
     # has sent AGENT_SWEEP_GUARD_THRESHOLD calls to one route (method + host
     # + path) with different query/body values and every normalized response
     # was identical, further value-sweeps of that route are refused. Polling
@@ -322,7 +322,7 @@ class Settings(BaseSettings):
     AGENT_SPECIALIST_COMPACTION_CHARS: int = 80000
     AGENT_SPECIALIST_COMPACTION_KEEP_TURNS: int = 4
     AGENT_SPECIALIST_COMPACTION_DIGEST_CHARS: int = 300
-    # Layered budgets (layered_budget.py, after ARTEX's budget.go): with a run
+    # Layered budgets (layered_budget.py): with a run
     # cost cap (AGENT_RUN_COST_BUDGET_USD and/or AGENT_PRICE_LIMIT_USD) each
     # specialist may spend at most min(its own cap, run remaining - wrap-up
     # reserve). The worker pool stops claiming once the next specialist
@@ -334,8 +334,8 @@ class Settings(BaseSettings):
     AGENT_BUDGET_WRAPUP_RESERVE_PCT: float = 0.05
     AGENT_BUDGET_WRAPUP_RESERVE_MIN_USD: float = 0.25
     AGENT_MIN_WORKER_BUDGET_USD: float = 0.10
-    # Scoped worker context (worker_projection.py, after ARTEX's worker
-    # projection): a specialist's opening carries only the engagement-brain
+    # Scoped worker context (worker_projection.py): a specialist's
+    # opening carries only the engagement-brain
     # hosts and hypothesis lineage its directive touches, plus a local
     # brain_overview tool to pull more on demand, instead of the first 6000
     # characters of the whole brain.
@@ -360,8 +360,8 @@ class Settings(BaseSettings):
     # create_finding refuses a web finding of medium severity or higher with no
     # bound proof snapshot (finding_evidence.missing_required_proof).
     AGENT_REQUIRE_FINDING_PROOF: bool = True
-    # Cold-node digests for the engagement brain (cold_graph.py, ARTEX
-    # coldgraph/compaction): settled cards and old approaches that stay cold
+    # Cold-node digests for the engagement brain (cold_graph.py):
+    # settled cards and old approaches that stay cold
     # for AGENT_COLD_GRAPH_COLD_ROUNDS planner rounds are grouped (lineage,
     # then host) and compressed by the cheap recon-tier model in a background
     # task; the prompt shows the digest (with source and evidence ids)
@@ -374,7 +374,7 @@ class Settings(BaseSettings):
     AGENT_COLD_GRAPH_MAX_BLOCK: int = 24
     AGENT_COLD_GRAPH_MIN_UNCOVERED: int = 8
     AGENT_COLD_GRAPH_COOLDOWN_S: float = 60.0
-    # Cheap closed-list decisions (decision_triage.py, ARTEX triage.go): a
+    # Cheap closed-list decisions (decision_triage.py): a
     # tiny prompt to the cheapest model answers "which listed finding is this
     # a duplicate of, if any?". Used as a second opinion in create_finding
     # when the deterministic fingerprint finds no match.
@@ -496,25 +496,25 @@ class Settings(BaseSettings):
     AGENT_FINAL_VERIFY_SPEND_SHARE: float = 0.1
     # Verify hunt candidates while the hunt runs (not only after it ends).
     AGENT_HUNT_VERIFY_INLINE: bool = True
-    # Run goals that close only on proof (run_goals.py, after ARTEX's task
-    # goals): off | track (evaluate, show the planner, stop the hunt once all
+    # Run goals that close only on proof (run_goals.py): off | track
+    # (evaluate, show the planner, stop the hunt once all
     # are met) | enforce (also: all goals met lets the run complete past the
     # methodology gate).
     AGENT_RUN_GOALS: str = "track"
     AGENT_RUN_GOAL_TEMPLATE: str = "web"
     # Hash-chained log of every egress allow/deny decision per run, in the
-    # action ledger (egress_audit.py, after ARTEX's egress audit). Past
+    # action ledger (egress_audit.py). Past
     # AGENT_EGRESS_AUDIT_MAX rows, allowed decisions are only counted.
     AGENT_EGRESS_AUDIT: bool = True
     # Model reasoning ("thinking") mode: a default plus task=mode overrides
     # (tasks: reasoning, offensive, report, recon, vision; modes: off, on,
     # provider). Off by default: it burned budget and broke JSON verdicts in
-    # the ARTEX + DeepSeek V4 run. Applied where the provider takes a switch
+    # a public DeepSeek V4 agent run. Applied where the provider takes a switch
     # (DeepSeek V4); "provider" sends nothing.
     AGENT_MODEL_THINKING: str = "off"
     # Run target-facing scanners (nuclei, httpx, katana, ffuf, sqlmap, nmap,
     # naabu) in probe-runner during agent runs, so their only way out is
-    # probe-egress (scanner_sandbox.py, after ARTEX's per-task worker):
+    # probe-egress (scanner_sandbox.py):
     # off | prefer (fall back to the backend when a command cannot be
     # sandboxed) | isolated (refuse it instead).
     AGENT_SCANNER_SANDBOX: str = "off"
@@ -600,15 +600,15 @@ class Settings(BaseSettings):
     # Default "index": the planner reads a tool's full docs only when it picks
     # it (production default). Set "full" to restore the old prompt.
     AGENT_TOOL_DOCS_MODE: str = "index"
-    # Tool RAG (tool_rag.py, ARTEX toolrag.go): with a value above 0, only the
+    # Tool RAG (tool_rag.py): with a value above 0, only the
     # core tools, tools already used and this many tools most relevant to the
     # objective and latest steps keep an index line; the rest are listed by
     # name (search_tools / describe_tools still reach every tool). 0 = off.
     AGENT_TOOL_RAG_TOP_K: int = 0
-    # World-model sidecar (jepa.py, jepa_sidecar/, docker-compose.jepa.yml;
-    # ARTEX docs/jepa.md). off | shadow: shadow scores recorded exchanges and
+    # World-model sidecar (jepa.py, jepa_sidecar/, docker-compose.jepa.yml).
+    # off | shadow: shadow scores recorded exchanges and
     # keeps calibration only; nothing the agent does changes. "active" is not
-    # implemented and is treated as shadow. Off by default, as in ARTEX.
+    # implemented and is treated as shadow. Off by default.
     AGENT_JEPA_MODE: str = "off"
     # Append secret-free (context, target) exchange pairs to the training
     # archive under AGENT_JEPA_ARCHIVE_DIR (empty = ~/.aegis/jepa-archive).
@@ -623,8 +623,8 @@ class Settings(BaseSettings):
     # tool binding fall back to the text format.
     AGENT_NATIVE_DECISION: bool = False
     # Read each tool's output in the planner's next decision instead of a
-    # separate analysis model call, so a tool step costs one call, not two
-    # (how ARTEX's planner works). On by default; pilot mode keeps its
+    # separate analysis model call, so a tool step costs one call, not two.
+    # On by default; pilot mode keeps its
     # separate analysis. Set False to restore the extra analysis call.
     AGENT_FOLD_OUTPUT_ANALYSIS: bool = True
     # Tool guard (tool_guard.py): regex block-list checked before any tool

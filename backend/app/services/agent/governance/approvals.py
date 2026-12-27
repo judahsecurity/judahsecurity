@@ -11,8 +11,7 @@ on (default off) they must also be a different user than the run's initiator.
 Who approved, when and why is kept on the confirmation and written to the
 hash-chained audit log.
 
-Role/permission model follows ARTEX-Ultra ``server/rbac.go`` (a dedicated
-approve permission separate from operate); independent implementation.
+Role/permission model: a dedicated approve permission, separate from operate.
 """
 
 from __future__ import annotations

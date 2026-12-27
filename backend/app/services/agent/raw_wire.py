@@ -18,9 +18,6 @@ in the raw bytes must be in the session scope (checked by the caller), each
 request draws from the request ceiling, writes are recorded, and the exchange
 is stored as evidence by the caller. Behind an assessment proxy raw bytes
 cannot be captured, so the caller refuses.
-
-Idea from ARTEX's wire tools (github.com/BaaRai/ARTEX, wire/rawhttp.go,
-agent/wiretools.go); independent implementation.
 """
 
 from __future__ import annotations

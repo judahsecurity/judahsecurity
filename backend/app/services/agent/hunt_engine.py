@@ -9,7 +9,7 @@ engine spends model reasoning only on what those passes surfaced.
   (signals, candidates and verifier verdicts, finished intents). It emits
   0..MAX_INTENTS_PER_ROUND intents, may cancel or steer running ones, or
   declare done. A steer note reaches the running worker before its next model
-  call (ARTEX's steerBox), so a redirect does not cost a restart.
+  call, so a redirect does not cost a restart.
   Zero intents is a valid answer.
 - Workers claim intents from a queue and run one specialist each
   (fireteam_service._run_specialist) through the normal tool path, so scope,
@@ -18,8 +18,8 @@ engine spends model reasoning only on what those passes surfaced.
   results costs one planning round.
 - Every intent is checked against the session scope and deduplicated. A task
   that restates one already in flight on the same input is refused even when
-  it names another specialist (ARTEX's duplicate_intent check, where two
-  workers ended up on one PoC).
+  it names another specialist (otherwise two
+  workers end up on one PoC).
 - Host mutation lease: two tasks that change server state never run against
   one host at the same time. The second waits in the queue; it is not refused.
 - Facts with lineage. What the first pass and the verifier found, and what
@@ -703,7 +703,7 @@ class HuntEngine:
         self.rejected: List[Dict[str, str]] = []
         self._last_rejected: List[Dict[str, str]] = []
         # One immediate re-plan when a round queues nothing without "done"
-        # (ARTEX's report_planning_wait recovery); reset when work is queued.
+        # (a single recovery); reset when work is queued.
         self._recovered = False
         self.recoveries = 0
         self._recovery_note = ""
@@ -723,7 +723,7 @@ class HuntEngine:
         self.prior_routes: List[Intent] = []
         self.load_prior(prior)
         # Run goals (run_goals.py): {"text": str, "all_met": bool}. The hunt
-        # stops once every goal is met by proof, like an ARTEX task.
+        # stops once every goal is met by proof.
         self._goals = goals
         self.goal_state: Dict[str, Any] = {}
 

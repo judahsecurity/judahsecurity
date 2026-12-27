@@ -1,4 +1,4 @@
-"""Scanners run in probe-runner during agent runs (ARTEX A2)."""
+"""Scanners run in probe-runner during agent runs."""
 
 import asyncio
 import importlib.util

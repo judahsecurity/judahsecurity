@@ -17,10 +17,6 @@ The store is advisory. Every call has a short socket timeout, swallows errors
 and, after a failure, skips Redis for ``_DOWN_BACKOFF_SECONDS``. The router
 keeps its in-memory state either way, so an unavailable Redis means exactly the
 previous behaviour.
-
-Idea borrowed from ARTEX's shared LLM pool health
-(github.com/BaaRai/ARTEX, llmpool/pool.go, server/llmpool.go, llmpolicy/);
-this is an independent implementation.
 """
 
 from __future__ import annotations

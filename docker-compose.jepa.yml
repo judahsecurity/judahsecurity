@@ -1,6 +1,5 @@
 # Optional world-model sidecar for Prowl (backend/jepa_sidecar,
-# backend/app/services/agent/jepa.py). ARTEX ships the same idea as an
-# optional PyTorch sidecar (docs/jepa.md); Prowl's model is a small numpy
+# backend/app/services/agent/jepa.py). Prowl's model is a small numpy
 # JEPA-style network.
 #
 # What this overlay turns on:

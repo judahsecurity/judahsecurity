@@ -3,7 +3,7 @@ Score a scan against OWASP Juice Shop's own answer key (``/api/Challenges``).
 
 Juice Shop records which of its planted challenges are solved and when. That is
 a better score than the agent's own report, and it exposes reporting faults the
-report hides. Lessons from a public 18h ARTEX run on Juice Shop 20.4.0:
+report hides. Lessons from a public 18h agent run on Juice Shop 20.4.0:
 
 * Snapshot before AND after. Solves carried over from earlier use of the same
   instance must not be credited; attribute each solve by its timestamp.

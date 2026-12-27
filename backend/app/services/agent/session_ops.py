@@ -145,7 +145,7 @@ def trace_chars(trace: List[Any]) -> int:
 
 def should_auto_compact(trace: List[Any], threshold: Optional[int] = None) -> bool:
     """Compact by step count, or by size before the prompt can overflow the
-    model's window (ARTEX noa_budget.go pre-flight check)."""
+    model's window (pre-flight check)."""
     limit = threshold if threshold is not None else int(
         getattr(settings, "AGENT_COMPACT_TRACE_STEPS", 24) or 24
     )

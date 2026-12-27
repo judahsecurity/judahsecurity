@@ -240,8 +240,7 @@ def route_hint(source_dir: str, path: str, line: int, *, window: int = 80) -> st
 
 # -- route inventory -------------------------------------------------------------
 # Every route the code declares, with its method and an authentication hint,
-# so unauthenticated-looking routes can be tested first (ARTEX
-# sourceintel/extract.go). Regex extraction, no execution of the code.
+# so unauthenticated-looking routes can be tested first. Regex extraction, no execution of the code.
 _ROUTE_DECLS = (
     # Flask / FastAPI / Starlette: @app.get("/x"), @router.post("/x"), @app.route("/x", methods=[..])
     (re.compile(r"""@\w+(?:\.\w+)*\.(route|get|post|put|patch|delete|api_route)\(\s*['"]([^'"]+)['"]([^)]*)"""), "py"),

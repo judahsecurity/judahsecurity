@@ -1,5 +1,5 @@
 """Evidence reaches the report, findings stay in one language, and a
-confirmation suggests the cheap follow-up steps (ARTEX Juice Shop lessons)."""
+confirmation suggests the cheap follow-up steps (Juice Shop lessons)."""
 import json
 import sys
 from pathlib import Path

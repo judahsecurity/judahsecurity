@@ -7,10 +7,6 @@ queried with the objective, the phase and the latest steps) keep their index
 line; every other tool is listed by name only. ``search_tools(query)`` ranks
 the whole catalog on demand, and ``describe_tools`` still returns any tool's
 full docs, so nothing becomes unreachable.
-
-Idea from ARTEX's Tool RAG (github.com/BaaRai/ARTEX, agent/toolrag.go, BM25
-over tool name, description and parameters, off by default there too);
-independent implementation.
 """
 
 from __future__ import annotations

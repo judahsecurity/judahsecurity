@@ -1159,7 +1159,7 @@ async def get_session_run_state(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Run goals, the exploration graph and the egress audit of a session (ARTEX task view)."""
+    """Run goals, the exploration graph and the egress audit of a session."""
     _conv, org_id = _owned_conversation(db, session_id, current_user)
     from app.core.config import settings as _settings
     from app.services.agent import egress_audit, exploration_graph, run_goals

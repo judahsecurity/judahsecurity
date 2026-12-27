@@ -1,4 +1,4 @@
-"""Passive traffic signals (docs/PROWL_ARTEX_GAPS.md, Phase 5): leads, zero requests."""
+"""Passive traffic signals (docs/PROWL_PLANNER_WORKER_GAPS.md, Phase 5): leads, zero requests."""
 
 import base64
 import json

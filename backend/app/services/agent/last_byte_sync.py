@@ -9,8 +9,7 @@ wider than most race windows. Last-byte sync removes that spread:
 3. release the final byte on every connection back to back.
 
 The requests then complete within a few hundred microseconds of each other on
-the client side. ARTEX's ``RaceHTTP`` wire tool does the same (with an HTTP/2
-single-packet variant). This module only speaks HTTP/1.1 with
+the client side. This module only speaks HTTP/1.1 with
 ``Connection: close``.
 
 It sends raw bytes, so it does what Prowl's httpx client hooks would: it draws

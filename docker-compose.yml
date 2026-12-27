@@ -123,7 +123,7 @@ services:
       # paused/interrupted runs survive a backend restart (DEPLOYMENT.md). A
       # failed Postgres setup falls back to memory with a warning.
       - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-postgres}
-      # ARTEX-style planner/worker efficiency (docs/PROWL_ARTEX_ALIGNMENT.md).
+      # Planner/worker efficiency (docs/PROWL_PLANNER_WORKER_ALIGNMENT.md).
       # Code defaults match these. Set any to false (egress: passthrough) to
       # roll back.
       - AGENT_WORKER_POOL=${AGENT_WORKER_POOL:-true}

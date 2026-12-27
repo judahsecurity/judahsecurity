@@ -398,7 +398,7 @@ def test_planner_cannot_send_more_work_to_a_confirmed_input():
     assert {r["title"] for r in blocked} == {"dump tables", "explore it"}
 
 
-# --- Phase 6 (docs/PROWL_ARTEX_GAPS.md): goal last, rejections fed back, one recovery ---
+# --- Phase 6 (docs/PROWL_PLANNER_WORKER_GAPS.md): goal last, rejections fed back, one recovery ---
 
 
 def test_goal_is_the_last_thing_the_planner_reads():

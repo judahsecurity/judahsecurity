@@ -1,7 +1,7 @@
-"""Run target-facing scanners in probe-runner, not in the backend (ARTEX A2).
+"""Run target-facing scanners in probe-runner, not in the backend.
 
-ARTEX runs every worker in a disposable container with no route out except
-its task's egress proxy. Prowl did that only for model-written probes
+A worker should have no route out except its run's egress proxy. Prowl did
+that only for model-written probes
 (probe-runner on the internal ``probe_net``, exiting through probe-egress).
 Scanners (nuclei, httpx, katana, ffuf, sqlmap, nmap, naabu) ran inside the
 backend, where the forward proxy is advisory: a tool that ignores its proxy

@@ -700,7 +700,7 @@ def test_ml_pipeline_rbac_queues_train_delete_without_destroying_models():
     assert "train" in tests or "celery" in tests
     assert "do not delete" in tests or "production" in tests
 
-# --- Phase 1 (docs/PROWL_ARTEX_GAPS.md): a kill is scoped, never clean coverage ---
+# --- Phase 1 (docs/PROWL_PLANNER_WORKER_GAPS.md): a kill is scoped, never clean coverage ---
 
 
 def _kill_brain():
@@ -799,7 +799,7 @@ def test_advisory_write_cannot_settle():
         )
 
 
-# --- Phase 2 (docs/PROWL_ARTEX_GAPS.md): dead ideas stay dead ---
+# --- Phase 2 (docs/PROWL_PLANNER_WORKER_GAPS.md): dead ideas stay dead ---
 
 
 def _hyp(hid, title, **kw):

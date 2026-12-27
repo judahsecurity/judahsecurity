@@ -16,9 +16,6 @@ exactly one parameter's value:
 
 Each one becomes a lead (an open hypothesis through ``passive_signals``),
 never a finding: the specialist still has to reproduce and prove it.
-
-Idea from ARTEX's blind diff oracles (github.com/BaaRai/ARTEX,
-traffic/blind_diff.go); independent implementation.
 """
 
 from __future__ import annotations
