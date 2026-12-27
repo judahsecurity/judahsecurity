@@ -270,6 +270,90 @@ def first_party_detection_events(
     return events
 
 
+def first_party_response_status(
+    db: Session,
+    cve_ids: Iterable[str],
+    organization_id: int | None,
+) -> dict[str, dict[str, Any]]:
+    """Summarize recorded response evidence for one organization in two DB reads.
+
+    A missing record means "not recorded in Aegis", not that no work was done.
+    Global intelligence must never be mistaken for an organization's response.
+    """
+    if organization_id is None:
+        return {}
+    ids = {str(cve).upper() for cve in cve_ids if cve}
+    if not ids:
+        return {}
+
+    status: dict[str, dict[str, Any]] = {
+        cve: {
+            "assessment": "not_recorded",
+            "detection": "not_recorded",
+            "scan": "not_recorded",
+            "last_scan_at": None,
+            "last_detected_at": None,
+            "affected_assets": 0,
+            "findings": {},
+        }
+        for cve in ids
+    }
+    assets: dict[str, set[int]] = {cve: set() for cve in ids}
+    detection_order = {"not_recorded": 0, "disabled": 1, "draft": 2, "active": 3}
+
+    templates = db.query(CustomNucleiTemplate).filter(
+        CustomNucleiTemplate.organization_id == organization_id
+    ).all()
+    for template in templates:
+        for cve in {str(item).upper() for item in (template.cve_ids or [])} & ids:
+            item = status[cve]
+            current = str(template.status or "not_recorded").lower()
+            if current in detection_order and detection_order[current] > detection_order[item["detection"]]:
+                item["detection"] = current
+            run_at = normalize_timestamp(template.last_run_at)
+            if run_at and (item["last_scan_at"] is None or run_at > item["last_scan_at"]):
+                item["last_scan_at"] = run_at
+                item["scan"] = "run_recorded"
+
+    rows = (
+        db.query(
+            Vulnerability.cve_id,
+            Vulnerability.asset_id,
+            Vulnerability.status,
+            Vulnerability.oracle_enriched_at,
+            Vulnerability.oracle_opes_score,
+            Vulnerability.last_detected,
+            Vulnerability.scan_id,
+        )
+        .join(Asset, Vulnerability.asset_id == Asset.id)
+        .filter(
+            Asset.organization_id == organization_id,
+            func.upper(Vulnerability.cve_id).in_(ids),
+        )
+        .all()
+    )
+    for row in rows:
+        cve = str(row.cve_id or "").upper()
+        item = status[cve]
+        if row.oracle_enriched_at or row.oracle_opes_score is not None:
+            item["assessment"] = "completed"
+        if row.asset_id is not None:
+            assets[cve].add(row.asset_id)
+        finding_status = getattr(row.status, "value", row.status) or "open"
+        item["findings"][finding_status] = item["findings"].get(finding_status, 0) + 1
+        detected_at = normalize_timestamp(row.last_detected)
+        if detected_at and (item["last_detected_at"] is None or detected_at > item["last_detected_at"]):
+            item["last_detected_at"] = detected_at
+        if row.scan_id is not None and detected_at and (item["last_scan_at"] is None or detected_at > item["last_scan_at"]):
+            item["last_scan_at"] = detected_at
+            item["scan"] = "run_recorded"
+
+    for cve, item in status.items():
+        item["affected_assets"] = len(assets[cve])
+        item["finding_count"] = sum(item["findings"].values())
+    return status
+
+
 def order_and_dedupe(events: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     unique = {event["id"]: event for event in events if event and event.get("timestamp")}
 
@@ -295,3 +379,4 @@ def build_cve_timeline(
         *external_intel_events(cve_id, catalog, exploitation),
         *detection_events,
     ])
+
