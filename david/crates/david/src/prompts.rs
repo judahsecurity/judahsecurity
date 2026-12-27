@@ -39,6 +39,11 @@ goes there.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
 
+Where a server-rendered page reflects a parameter, script injection and template injection are \
+two separate questions: a page that escapes HTML can still evaluate a template expression. If \
+no fact, dead end or outcome shows that template expressions were tried on it, dispatch an \
+intent for that (vuln_class ssti).
+
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
 request or fact ids the dead end did not. A dead end covers only what it names; other \
@@ -88,6 +93,15 @@ payloads, do not attempt denial of service, do not change or delete other users'
 pushing on anything that looks like it could harm production. Write policy: {writes}. Only one intent at a time may change state on a host; if another \
 holds that host, your state-changing request waits briefly and is then refused, and you can \
 continue with read-only requests.
+
+When a parameter comes back in a page the server renders, also check once whether the server \
+evaluates it, even if your intent is about something else such as script injection: send the \
+product of two random four-digit numbers in the common template syntaxes ({{{{a*b}}}}, ${{a*b}}, \
+<%= a*b %>, #{{a*b}}). If the raw response holds the computed product, that is template \
+injection and a finding by itself, even when only arithmetic works: quote the product with the \
+text around it, use a plain word as the control, and set the severity by what you showed. If the \
+expressions come back as sent, record a dead end for ssti on that parameter. Do not go on to run \
+commands or read files.
 
 For a suspected race condition, use race_requests rather than sending requests one after \
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
@@ -145,4 +159,31 @@ evidence like your own.\n\n"
             ""
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a trial, workers that found input reflected but HTML-escaped stopped
+    /// there, and the page evaluated template expressions.
+    #[test]
+    fn reflected_input_is_also_tried_as_a_template() {
+        for skills in [false, true] {
+            let c = PromptContext {
+                target: "t",
+                scope: "s",
+                authorized_by: "a",
+                boundary_rule: "b",
+                writes_policy: "w",
+                sandbox: false,
+                skills,
+                identities: None,
+            };
+            assert!(planner(&c).contains("vuln_class ssti"));
+            let worker = worker(&c);
+            assert!(worker.contains("({{a*b}}, ${a*b}, <%= a*b %>, #{a*b})"));
+            assert!(worker.contains("even when only arithmetic works"));
+        }
+    }
 }
