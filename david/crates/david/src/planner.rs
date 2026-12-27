@@ -21,6 +21,19 @@ pub struct RoundResult {
 }
 
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
+    // A callback can come after its worker has finished.
+    if let Some(oast) = &run.oast
+        && let Err(e) = oast.poll(&run.callbacks).await
+    {
+        tracing::warn!("callbacks were not fetched: {e}");
+    }
+    let running = |c: &david_core::blind::Callback| {
+        let g = run.graph.lock().expect("graph poisoned");
+        c.intent
+            .and_then(|i| g.node(i))
+            .is_some_and(|n| n.status == Some(IntentStatus::Running))
+    };
+    let late = run.callbacks.take_news(|c| !running(c));
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -45,6 +58,20 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
             );
             for m in steering.iter().rev().take(10).rev() {
                 s.push_str(&format!("- {m}\n"));
+            }
+        }
+        if !late.is_empty() {
+            s.push_str(
+                "\nLATE CALLBACKS: a callback host was contacted after the worker that sent it had \
+                 finished. Dispatch an intent that confirms it:\n",
+            );
+            for c in late.iter().take(10) {
+                s.push_str(&format!(
+                    "- the host of {} (intent n{}): {}\n",
+                    c.used_in,
+                    c.intent.unwrap_or_default(),
+                    c.hits[c.hits.len() - 1].summary()
+                ));
             }
         }
         s.push('\n');

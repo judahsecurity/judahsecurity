@@ -92,6 +92,39 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct TestDelayInput {
+    /// HTTP method, such as GET or POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host. Put {{SECONDS}} in the URL, a header or
+    /// the body, inside the payload, such as 1' AND SLEEP({{SECONDS}})-- - (URL-encoded).
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckCallbacksInput {
+    /// Only the host this request carried, such as r5. Without it, every host of this intent.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// How long to wait for a new contact, 0 to 60. Default 10.
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct NewCallbackHostInput {
+    /// What it will be used for, such as "display name saved in the browser". Shown with its
+    /// contacts.
+    pub purpose: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
     /// The tool's description lists what is installed. Files persist between your commands.
@@ -185,9 +218,13 @@ pub struct RecordFindingInput {
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
+    /// Empty for a blind vulnerability shown by a callback or a delay.
+    #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Without it a finding stays unverified.
+    /// For a callback, it carries {{CALLBACK}} too but where it takes no effect; for a delay, it
+    /// is the request of test_delay that asked for 0 seconds.
     #[serde(default)]
     pub control_request_id: Option<String>,
 }
@@ -221,7 +258,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, identities: bool, callbacks: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -252,6 +289,15 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              still unknown. Use it after some traffic exists, to choose tests that fit the \
              technology, and again when more has been recorded.",
         ),
+        BetaTool::for_type::<TestDelayInput>("test_delay").description(
+            "Test a blind injection by time. Write the request once with {{SECONDS}} where the \
+             payload has its delay; it is sent up to 8 times with 0, 2 and 5 seconds in turn, and \
+             the answer says whether the time follows the number. That rules out a slow page. Use \
+             it where a payload changes nothing visible: SLEEP (MySQL), pg_sleep (PostgreSQL), \
+             WAITFOR DELAY '0:0:{{SECONDS}}' (SQL Server), sleep in a shell or template. The \
+             payload must sleep once, not once per row: use (SELECT 1 FROM (SELECT \
+             SLEEP({{SECONDS}}))x), not OR SLEEP({{SECONDS}}).",
+        ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
              text with context. Use it instead of repeating a request to see the rest.",
@@ -278,6 +324,22 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
+    if callbacks {
+        tools.push(
+            BetaTool::for_type::<CheckCallbacksInput>("check_callbacks").description(
+                "Wait for and list contacts with the hosts that {{CALLBACK}} stood for in this \
+             intent's http_request calls: DNS lookups, HTTP requests, mail. Shows which request's \
+             host was contacted, from where, and what was received.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<NewCallbackHostInput>("new_callback_host").description(
+                "Get one callback host for a place where {{CALLBACK}} cannot be written: a browser \
+             step, or a payload you encode yourself. A contact with it is a lead: only a request \
+             sent by http_request with {{CALLBACK}} can be confirmed.",
+            ),
+        );
+    }
     if identities {
         tools.push(BetaTool::for_type::<CompareIdentitiesInput>("compare_identities").description(
             "Test access control: send the same request as several test accounts (and anonymous), \

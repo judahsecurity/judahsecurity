@@ -452,7 +452,9 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "anyhow",
+ "aws-lc-rs",
  "axum",
+ "base64",
  "chrono",
  "clap",
  "david-browser",

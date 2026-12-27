@@ -146,6 +146,10 @@ pub struct Run {
     pub decider: Option<crate::decide::Decider>,
     /// Judah's probe sandbox, if configured: enables `run_command` and `run_browser`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Where callback hosts come from; `None` turns callback tests off.
+    pub oast: Option<crate::oast::Oast>,
+    /// The callback hosts handed out, and who contacted them.
+    pub callbacks: david_core::blind::Callbacks,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
@@ -218,6 +222,18 @@ impl Control {
 }
 
 impl Run {
+    /// Sends recorded requests again, and tests for delays.
+    pub fn checker(&self, intent: Option<david_core::NodeId>) -> crate::prove::Checker<'_> {
+        crate::prove::Checker {
+            net: &self.net,
+            identities: &self.identities,
+            ledger: &self.ledger,
+            intent,
+            oast: self.oast.as_ref(),
+            callbacks: &self.callbacks,
+        }
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,
@@ -226,6 +242,7 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            callbacks: self.oast.is_some(),
             identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
         }
     }

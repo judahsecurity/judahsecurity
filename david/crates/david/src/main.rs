@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod blind;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -17,6 +18,7 @@ mod identities;
 mod jsmap;
 mod llm;
 mod net;
+mod oast;
 mod planner;
 mod pricing;
 mod prompts;
@@ -201,7 +203,31 @@ struct ServiceArgs {
     no_decision_model: bool,
 
     #[command(flatten)]
+    oast: OastArgs,
+    #[command(flatten)]
     judah: JudahArgs,
+}
+
+/// The callback server for blind vulnerabilities. It learns the addresses and
+/// requests of the targets that contact it, so there is no default.
+#[derive(clap::Args)]
+struct OastArgs {
+    /// Interactsh server, such as https://oast.example.com, best your own.
+    /// Enables {{CALLBACK}} in requests; without it, blind injection is only
+    /// found by delay.
+    #[arg(long, env = "DAVID_OAST_SERVER")]
+    oast_server: Option<String>,
+    /// Domain of the callback hosts, if it is not the server's own name.
+    #[arg(long, env = "DAVID_OAST_DOMAIN")]
+    oast_domain: Option<String>,
+    #[arg(long, env = "DAVID_OAST_TOKEN", hide_env_values = true)]
+    oast_token: Option<String>,
+}
+
+impl OastArgs {
+    fn config(self) -> Result<Option<oast::OastConfig>> {
+        oast::OastConfig::optional(self.oast_server, self.oast_domain, self.oast_token)
+    }
 }
 
 #[derive(clap::Args)]
@@ -241,6 +267,8 @@ struct RetestArgs {
     /// an account that is not in it are reported as inconclusive.
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
+    #[command(flatten)]
+    oast: OastArgs,
     #[command(flatten)]
     judah: JudahArgs,
 }
@@ -299,6 +327,7 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    oast: oast::OastConfig::from_env()?,
                 },
             )
             .await
@@ -319,6 +348,7 @@ async fn run(args: RunArgs) -> Result<()> {
         judah,
         sandbox,
         identities,
+        oast,
     } = connect(args.services, &out_dir)?;
 
     let run = setup::build_run(
@@ -348,6 +378,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox,
+            oast,
             identities,
         },
         llm,
@@ -369,6 +400,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         saved,
         &args.resumed_by,
         services.sandbox,
+        services.oast,
         services.identities,
         services.llm,
         services.decider,
@@ -384,6 +416,7 @@ struct Services {
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
     identities: identities::Identities,
+    oast: Option<oast::OastConfig>,
 }
 
 fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
@@ -397,6 +430,7 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        oast: args.oast.config()?,
         identities: load_identities(args.identities)?,
     })
 }
@@ -438,6 +472,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         by: args.retested_by,
         identities: load_identities(args.identities)?,
         judah: connect_judah(args.judah, &args.dir)?,
+        oast: args.oast.config()?,
     })
     .await?;
     for (f, r) in &done {

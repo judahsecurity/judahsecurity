@@ -58,7 +58,8 @@ Status: **done**, **partial**, or **missing**.
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for race bugs, which stay unverified |
+| Blind bugs: out-of-band callbacks and delays | **done**: `blind.rs` in both crates, `oast.rs` (a native Interactsh client). `{{CALLBACK}}` and `test_delay`; confirmed and retested by code with new hosts and new delays. Needs an Interactsh server for callbacks. Missing: blind differences by content, confirmation of payloads sent by the browser |
 | Scoped race probe with canaries and readback | missing |
 | Specialists with skill packs and tool allowlists | missing |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |

@@ -72,6 +72,11 @@ REDIS_PORT=6379
 # do not discard callback correlation or proof artifacts.
 AEGIS_INTERACTSH_RPC_ENABLED=true
 AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=35
+# David's own callback server (Interactsh). Empty: blind bugs by delay only.
+# Use one you run: it sees which targets call back.
+DAVID_OAST_SERVER=
+DAVID_OAST_DOMAIN=
+DAVID_OAST_TOKEN=
 AEGIS_EVIDENCE_DIR=/app/data/evidence
 AEGIS_EVIDENCE_RETENTION_SECONDS=86400
 

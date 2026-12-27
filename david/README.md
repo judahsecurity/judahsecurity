@@ -48,7 +48,7 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `map_javascript`, `fingerprint_api`,
+  `http_request`, `test_delay`, `map_javascript`, `fingerprint_api`,
   `race_requests`, `read_response`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
@@ -83,8 +83,51 @@ pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
 Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
-reported as unverified with the reason, so a person can judge them.
+coupon, a missing header. They are reported as unverified with the reason, so a
+person can judge them.
+
+### Blind vulnerabilities
+
+Some bugs change nothing in the response. David shows those in two ways, and
+confirms both by code, without quotes:
+
+- **By time.** `test_delay` sends one request up to 8 times with 0, 2 and 5
+  seconds in place of `{{SECONDS}}`, in turn. It counts only if the time to
+  answer follows the number: a slow page, or a filter that holds a request up
+  for a fixed time, does not. It stops if the first delay does nothing, or if
+  the payload sleeps more than about three times over. Recording the finding
+  runs the test again.
+- **By callback.** `http_request` replaces `{{CALLBACK}}` with a host name of
+  that request's own, and `check_callbacks` lists who contacted it (DNS, HTTP,
+  mail and more). Recording the finding sends the request again with a **new**
+  host, along with a control that carries a host where it should take no effect.
+  Only a contact with the proof's host and none with the control's confirms it,
+  so a filter that visits every URL it sees does not pass. For server-side
+  request forgery a DNS lookup alone is not enough.
+
+Callbacks need an [Interactsh](https://github.com/projectdiscovery/interactsh)
+server. There is no default, and without one David only tests by time:
+
+| Setting | Meaning |
+|---|---|
+| `DAVID_OAST_SERVER` | The server, such as `https://oast.example.com` |
+| `DAVID_OAST_TOKEN` | Its token, if it was started with one |
+| `DAVID_OAST_DOMAIN` | Domain of the host names, if the server is reached under another name |
+
+Run your own with a domain you control. A public server sees the address of every
+target that calls back and what it sends, which a customer may not have agreed
+to. The target must be able to reach the server, and the server must use
+Interactsh's default id lengths.
+
+- A callback that comes after its worker has finished goes to the planner, and is
+  listed in the report.
+- After a resume, hosts handed out before it are no longer heard.
+- "Fixed" for a callback means that none came while the callback server was seen
+  to work. A firewall that now blocks the target's outgoing traffic looks the same.
+- A host from `new_callback_host`, for payloads that the browser or an encoding
+  carries, gives a lead but no confirmation.
+- Judah's **Validate** button compares responses, so it cannot check a blind
+  finding; use `david retest`.
 
 ## Safety controls
 
@@ -189,7 +232,7 @@ not, to see whether they were fixed. It uses no model:
 
 - Without `--finding`, every finding of the run is checked.
 - The run's scope, exclusions and write policy apply. Findings proved with test
-  accounts need the same `--identities`.
+  accounts need the same `--identities`, and callback findings a callback server.
 - Results go to `retest-<n>.json` (with the traffic), `findings.json`,
   `report.md`, and to Judah if `JUDAH_API_URL` is set. The run's own traffic log
   is not changed, so an interrupted run can still be resumed.

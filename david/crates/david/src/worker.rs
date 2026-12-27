@@ -8,6 +8,7 @@ use anthropic::types::beta::messages::{
     BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
 };
 use chrono::Utc;
+use david_core::blind::{AnyPlan, CALLBACK, Fill};
 use david_core::{
     ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
 };
@@ -240,7 +241,11 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            worker_tools(
+                run.sandbox.is_some(),
+                !run.identities.is_empty(),
+                run.oast.is_some(),
+            ),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -392,7 +397,11 @@ pub async fn run_intent(
 
 /// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
 /// for another intent to release it.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let held = {
         let leases = run.leases.lock().expect("leases poisoned");
         leases.holder(host) == Some(intent)
@@ -551,6 +560,24 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "test_delay" => {
+            let i = input!(TestDelayInput);
+            let r = crate::blind::test_delay(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_callbacks" => {
+            let i = input!(CheckCallbacksInput);
+            let r = crate::blind::check_callbacks(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "new_callback_host" => {
+            let i = input!(NewCallbackHostInput);
+            let r = crate::blind::new_callback_host(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "read_response" => {
             let i = input!(ReadResponseInput);
             let r = read_response(run, i);
@@ -646,6 +673,15 @@ async fn http_request(
 ) -> Result<String, String> {
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
+    let mut i = i;
+    let template = crate::blind::with_callback(run, intent, &i).await?;
+    if let Some(t) = &template {
+        let headers;
+        (i.url, headers, i.body) = t.filled();
+        for (h, (_, value)) in i.headers.iter_mut().zip(headers) {
+            h.value = value;
+        }
+    }
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
@@ -659,7 +695,12 @@ async fn http_request(
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    let replay = replayable(&run.identities.secrets(), &headers, i.body.as_deref());
+    let replay = replayable(&run.identities.secrets(), &headers, i.body.as_deref()).map(|r| {
+        david_core::Replayable {
+            template: template.clone(),
+            ..r
+        }
+    });
     if let Some(id) = identity {
         id.apply(&mut headers);
     }
@@ -708,6 +749,11 @@ async fn http_request(
         .expect("graph poisoned")
         .touch_asset(&ex.host, Some(intent));
     let id = run.ledger.record(ex.clone());
+    let mut carried = String::new();
+    if let Some(Fill::Callback(host)) = template.map(|t| t.fill) {
+        run.callbacks.used_in(&host, &id);
+        carried = format!("\n{CALLBACK} was {host}; check_callbacks tells whether it is contacted");
+    }
 
     let as_who = ex
         .identity
@@ -722,6 +768,7 @@ async fn http_request(
         (None, Some(e)) => format!("request {id}: {} {} failed: {e}", ex.method, ex.url),
         (None, None) => format!("request {id}: {} {} got no response", ex.method, ex.url),
     };
+    let summary = summary + &carried;
     let Some(status) = ex.status else {
         return Err(summary);
     };
@@ -1429,15 +1476,20 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::new(
+    let plan = AnyPlan::new(
         &run.ledger,
+        &run.callbacks,
         &i.request_ids,
         &i.quotes,
         i.control_request_id.as_deref(),
-        david_core::dedup::is_access_control(&i.vuln_type),
+        &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+    for ex in plan
+        .requests()
+        .into_iter()
+        .filter(|e| !is_safe_method(&e.method))
+    {
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
@@ -1448,15 +1500,12 @@ async fn prove(
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
-    let receipt =
-        crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;
+    let receipt = run.checker(Some(intent)).check(&plan).await;
     let mut g = run.graph.lock().expect("graph poisoned");
-    for (ex, _) in plan
-        .requests()
-        .zip(&receipt.checks)
-        .filter(|(_, c)| c.repeat.is_some())
-    {
-        g.touch_asset(&ex.host, Some(intent));
+    for c in &receipt.checks {
+        if let Some(ex) = c.repeat.as_ref().and_then(|id| run.ledger.get(id)) {
+            g.touch_asset(&ex.host, Some(intent));
+        }
     }
     Ok(receipt)
 }

@@ -105,6 +105,10 @@ pub struct State {
     pub costs: CostLedger,
     pub leases: MutationLeases,
     pub steering: Vec<String>,
+    /// Callback hosts and their contacts. The key for more is not saved, so a
+    /// resumed run hears no more from hosts of before.
+    #[serde(default)]
+    pub callbacks: Vec<david_core::blind::Callback>,
     /// Names of the run's test accounts. Their session values are not saved.
     pub identities: Vec<String>,
     /// Exchanges recorded when this was saved; the log has at least as many.
@@ -445,6 +449,7 @@ impl Checkpoint {
                 .lock()
                 .expect("steering poisoned")
                 .clone(),
+            callbacks: run.callbacks.all(),
             identities: run.identities.names(),
             requests,
         };

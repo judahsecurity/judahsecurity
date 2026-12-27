@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use david_core::blind::{AnyPlan, Callbacks};
 use david_core::proof::Verdict;
-use david_core::{Finding, NodeId, Plan, Receipt, Scope, TrafficLedger, Verification};
+use david_core::{Finding, NodeId, Receipt, Scope, TrafficLedger, Verification};
 use david_judah::JudahClient;
 use serde_json::json;
 
@@ -18,6 +19,8 @@ use crate::checkpoint::Held;
 use crate::engine::receipt_line;
 use crate::identities::Identities;
 use crate::net::Net;
+use crate::oast::{Oast, OastConfig};
+use crate::prove::Checker;
 use crate::run::{Approver, is_safe_method};
 
 /// Receipts kept per finding.
@@ -30,6 +33,7 @@ pub struct Request {
     pub by: String,
     pub identities: Identities,
     pub judah: JudahClient,
+    pub oast: Option<OastConfig>,
 }
 
 fn node_id(text: &str) -> Result<NodeId> {
@@ -78,17 +82,34 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let recorded = TrafficLedger::from_exchanges(held.exchanges.clone());
     let sent = TrafficLedger::prefixed(&format!("t{number}"));
 
+    let callbacks = Callbacks::restored(held.state.callbacks.clone());
+    let oast = req.oast.map(Oast::new).transpose()?;
+
     let mut done: Vec<(Finding, Receipt)> = Vec::new();
     for i in 0..held.state.findings.len() {
         let f = &held.state.findings[i];
         if !wanted.is_empty() && !wanted.contains(&f.node) {
             continue;
         }
-        let mut receipt = check(f, &recorded, &sent, &net, &approver, &req.identities).await;
+        let mut receipt = {
+            let checker = Checker {
+                net: &net,
+                identities: &req.identities,
+                ledger: &sent,
+                intent: f.intent,
+                oast: oast.as_ref(),
+                callbacks: &callbacks,
+            };
+            check(f, &recorded, &checker, &approver).await
+        };
         receipt.by = Some(by.clone());
         tracing::info!(finding = f.node, "retest: {}", receipt_line(&receipt));
         apply(&mut held.state.findings[i], &receipt);
         done.push((held.state.findings[i].clone(), receipt));
+    }
+
+    if let Some(oast) = &oast {
+        oast.close().await;
     }
 
     let results: Vec<_> = done
@@ -132,32 +153,35 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
 async fn check(
     f: &Finding,
     recorded: &TrafficLedger,
-    sent: &TrafficLedger,
-    net: &Net,
+    checker: &Checker<'_>,
     approver: &Approver,
-    identities: &Identities,
 ) -> Receipt {
-    let plan = match Plan::new(
+    let plan = match AnyPlan::new(
         recorded,
+        checker.callbacks,
         &f.request_ids,
         &f.quotes,
         f.control_id.as_deref(),
-        david_core::dedup::is_access_control(&f.vuln_type),
+        &f.vuln_type,
     ) {
         Ok(p) => p,
         Err(why) => return Receipt::inconclusive(why),
     };
     // Without every account the answer is known to be unclear, so nothing is sent.
     for ex in plan.requests() {
-        if let Err(e) = identities.resolve_name(ex.identity.as_deref()) {
+        if let Err(e) = checker.identities.resolve_name(ex.identity.as_deref()) {
             return Receipt::inconclusive(format!("request {} needs its test account: {e}", ex.id));
         }
     }
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+    for ex in plan
+        .requests()
+        .into_iter()
+        .filter(|e| !is_safe_method(&e.method))
+    {
         let what = format!("retest of n{}: {} {}", f.node, ex.method, ex.url);
         if let Err(e) = approver.approve(what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
         }
     }
-    crate::prove::check(net, identities, sent, f.intent, &plan).await
+    checker.check(&plan).await
 }
