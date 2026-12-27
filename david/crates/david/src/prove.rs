@@ -61,7 +61,9 @@ async fn repeat(
         body: recipe.body.clone(),
         redact: identities.secrets(),
     };
-    let mut ex = net.send(&call, intent).await?;
+    let mut ex = net
+        .send_for(&call, intent, crate::governor::Purpose::Proof)
+        .await?;
     if let Some(id) = identity {
         settle_identity(identities, id, &mut ex);
     }

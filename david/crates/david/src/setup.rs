@@ -167,6 +167,7 @@ pub fn resume_run(
     for (host, status) in sent {
         run.net.governor().restore(&host, status);
     }
+    run.net.governor().restore_used(state.requests_used);
     Ok(run)
 }
 
@@ -230,7 +231,12 @@ fn assemble(
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
-        net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
+        net: Net::new(
+            scope.clone(),
+            p.allow_internal,
+            p.noise.limits(),
+            p.limits.run_requests,
+        )?,
         llm,
         decider,
         sandbox: p.sandbox,
@@ -285,8 +291,8 @@ pub fn final_answer(run: &Run) -> String {
     }
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();
     s.push_str(&format!(
-        "\n\n{} requests sent; {}; model cost {}.",
-        run.ledger.len(),
+        "\n\n{} sent; {}; model cost {}.",
+        run.net.governor().summary(),
         run.budget.summary(),
         cost.map(|c| format!("${c:.2}"))
             .unwrap_or_else(|| "unknown".into())

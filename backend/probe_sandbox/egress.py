@@ -313,9 +313,13 @@ class JobPacer:
     back in the result so the run's governor honors them too. Threads sleep
     here (this proxy is a threading server). A request never waits longer
     than ``max_wait`` in total; past that it is refused with 429.
+
+    With ``per_host`` (sent by David) one bucket covers every scheme and port
+    of a host, and raw TCP connections are paced like requests.
     """
 
     def __init__(self, spec: dict):
+        self.per_host = spec.get("per_host") is True
         self.rate = max(0.0, float(spec.get("rate_per_second") or 0))
         self.burst = max(1, int(spec.get("burst") or 1))
         self.max_concurrent = max(0, int(spec.get("max_concurrent") or 0))
@@ -935,7 +939,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 return
         # Counted only once the request will actually be sent upstream.
         pacer = job.get("pacer")
-        key = pace_key(scheme, host, port)
+        key = (_norm_host(host) if pacer is not None and pacer.per_host
+               else pace_key(scheme, host, port))
         if pacer is not None and not pacer.acquire(key):
             entry.update(allowed=False, reason="egress pacing wait exceeded")
             self._deny(429, "egress pacing: host is cooling down or saturated", wfile)
@@ -1145,11 +1150,18 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, False, reason)
                 client.sendall(_socks_reply(2))
                 return
-            if not _reserve_sent(job):
-                _tcp_note(job, host, port, False, "run request ceiling reached")
+            pacer = job.get("pacer")
+            if pacer is not None and not pacer.per_host:
+                pacer = None
+            if pacer is not None and not pacer.acquire(host):
+                _tcp_note(job, host, port, False, "egress pacing wait exceeded")
                 client.sendall(_socks_reply(2))
                 return
             try:
+                if not _reserve_sent(job):
+                    _tcp_note(job, host, port, False, "run request ceiling reached")
+                    client.sendall(_socks_reply(2))
+                    return
                 upstream, _address = connect_checked(addresses, port, 10)
             except ConnectionRefusedError:
                 _tcp_note(job, host, port, True, "refused")
@@ -1159,6 +1171,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, True, "unreachable")
                 client.sendall(_socks_reply(4))
                 return
+            finally:
+                # Only the connect counts as in flight, not the open connection.
+                if pacer is not None:
+                    pacer.release(host, None)
             _tcp_note(job, host, port, True, "open")
             client.sendall(_socks_reply(0))
             try:
@@ -1196,8 +1212,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             # Callers that need exact scope matching (David) check for
             # "scope_rules" before sending a job: an older relay ignores the
-            # field and would match every allowed host's subdomains.
-            self._json(200, {"ok": True, "features": ["scope_rules"]})
+            # field and would match every allowed host's subdomains. Likewise
+            # "host_pacing": per_host in egress_pacing, raw TCP included.
+            self._json(200, {"ok": True, "features": ["scope_rules", "host_pacing"]})
         else:
             self._json(404, {"error": "not found"})
 

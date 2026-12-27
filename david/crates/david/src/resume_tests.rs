@@ -295,6 +295,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
     let last = first["messages"].as_array().unwrap().last().unwrap();
     assert!(last.to_string().contains("r1: GET"), "{last}");
     assert_eq!(run.net.governor().all_stats()[0].1.sent, 1);
+    assert_eq!(run.net.governor().used(), 1);
     drop(run);
 
     std::fs::remove_dir_all(dir).unwrap();

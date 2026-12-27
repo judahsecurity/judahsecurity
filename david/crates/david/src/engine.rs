@@ -69,7 +69,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
 
         // Fill free worker slots first, whatever the planner is doing.
         if sched.may_claim() && !exhausted {
-            while workers.len() < run.cfg.max_workers && run.budget.can_start_worker() {
+            while workers.len() < run.cfg.max_workers && run.can_start_worker() {
                 let Some(intent) = run.graph.lock().expect("graph poisoned").claim_next() else {
                     break;
                 };
@@ -86,7 +86,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             }));
         }
 
-        let can_start = sched.may_claim() && !exhausted && run.budget.can_start_worker();
+        let can_start = sched.may_claim() && !exhausted && run.can_start_worker();
         match sched.idle(workers.len(), queued(&run), can_start) {
             Idle::Finish => break,
             Idle::WakePlanner if !exhausted => {
@@ -283,14 +283,14 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
     }
 
     let mut md = format!(
-        "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Model: {}\n- Budget used: {}\n- Requests sent: {}\n\n",
+        "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Model: {}\n- Budget used: {}\n- Sent to targets: {}\n\n",
         run.id,
         run.target,
         run.scope_text,
         run.authorized_by,
         run.llm.model(),
         run.budget.summary(),
-        run.ledger.len(),
+        run.net.governor().summary(),
     );
     if let Some(cp) = &run.checkpoint {
         for r in &cp.progress.lock().expect("progress poisoned").resumes {

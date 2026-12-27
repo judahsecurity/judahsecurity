@@ -16,7 +16,7 @@ use chrono::Utc;
 use david_core::{Exchange, Scope};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-use crate::governor::{Governor, Limits, parse_retry_after};
+use crate::governor::{Governor, Limits, Purpose, parse_retry_after};
 
 /// Bytes of a response body that are stored.
 pub const BODY_STORE_MAX: usize = 512 * 1024;
@@ -93,7 +93,13 @@ pub struct Net {
 }
 
 impl Net {
-    pub fn new(scope: Arc<Scope>, allow_internal: bool, limits: Limits) -> anyhow::Result<Self> {
+    /// `request_cap` limits what the run may send in all; 0 means no limit.
+    pub fn new(
+        scope: Arc<Scope>,
+        allow_internal: bool,
+        limits: Limits,
+        request_cap: u64,
+    ) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
@@ -109,7 +115,7 @@ impl Net {
             client,
             scope,
             allow_internal,
-            governor: Governor::new(limits),
+            governor: Governor::new(limits, request_cap),
         })
     }
 
@@ -155,6 +161,16 @@ impl Net {
     /// Sends the request. Out-of-scope requests return `Err` without any
     /// network traffic; network failures still produce an `Exchange`.
     pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
+        self.send_for(call, intent, Purpose::Test).await
+    }
+
+    /// `send`, saying what the request is for.
+    pub async fn send_for(
+        &self,
+        call: &HttpCall,
+        intent: Option<usize>,
+        purpose: Purpose,
+    ) -> Result<Exchange, String> {
         let (url, host) = self.check_url(&call.url)?;
         let method =
             reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
@@ -185,7 +201,7 @@ impl Net {
 
         // Waits for the host's rate limit, in-flight cap and any backoff;
         // refuses if the host has asked David to stay away for too long.
-        let _ticket = self.governor.acquire(&host).await?;
+        let _ticket = self.governor.acquire(&host, purpose).await?;
         let started = Instant::now();
         let mut ex = Exchange {
             id: String::new(),
@@ -295,7 +311,7 @@ mod tests {
             ["admin.example.com"],
         )
         .unwrap();
-        Net::new(Arc::new(scope), false, crate::governor::tests_limits()).unwrap()
+        Net::new(Arc::new(scope), false, crate::governor::tests_limits(), 0).unwrap()
     }
 
     #[test]

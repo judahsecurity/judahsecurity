@@ -102,6 +102,9 @@ pub struct State {
     pub unsent: Vec<NodeId>,
     pub tokens_used: u64,
     pub turns_used: u64,
+    /// Requests counted against the run's limit, recorded or not.
+    #[serde(default)]
+    pub requests_used: u64,
     pub costs: CostLedger,
     pub leases: MutationLeases,
     pub steering: Vec<String>,
@@ -437,6 +440,7 @@ impl Checkpoint {
             unsent,
             tokens_used: run.budget.tokens_used(),
             turns_used: run.budget.turns_used(),
+            requests_used: run.net.governor().used(),
             costs: run.llm.costs.lock().expect("costs poisoned").clone(),
             leases: run.leases.lock().expect("leases poisoned").clone(),
             steering: run

@@ -70,7 +70,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     }
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
-    let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
+    let net = Net::new(scope, p.allow_internal, p.noise.limits(), 0)?;
     let approver = Approver::new(p.writes);
     let number = (1..)
         .find(|n| !req.dir.join(format!("retest-{n}.json")).exists())

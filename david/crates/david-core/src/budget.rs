@@ -20,6 +20,10 @@ pub struct BudgetLimits {
     pub intent_turns: u64,
     /// Part of the run budget held back for the planner's final judgement.
     pub reserve_tokens: u64,
+    /// Requests and connections the whole run may send to targets, sandboxed
+    /// tools included. 0 means no limit, as in runs saved before there was one.
+    #[serde(default)]
+    pub run_requests: u64,
 }
 
 impl Default for BudgetLimits {
@@ -30,6 +34,7 @@ impl Default for BudgetLimits {
             intent_tokens: 400_000,
             intent_turns: 40,
             reserve_tokens: 150_000,
+            run_requests: 2_000,
         }
     }
 }
@@ -118,6 +123,7 @@ mod tests {
             intent_tokens: 400,
             intent_turns: 10,
             reserve_tokens: 200,
+            run_requests: 0,
         });
         assert!(b.can_start_worker());
         b.charge(750);

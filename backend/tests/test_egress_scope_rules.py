@@ -76,3 +76,4 @@ def test_healthz_advertises_scope_rules():
     handler.do_GET()
     assert sent["code"] == 200
     assert "scope_rules" in sent["body"]["features"]
+    assert "host_pacing" in sent["body"]["features"]

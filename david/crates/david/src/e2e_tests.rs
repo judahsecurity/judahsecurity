@@ -205,6 +205,7 @@ struct Setup {
     writes: WritePolicy,
     judah_url: Option<String>,
     max_workers: usize,
+    request_cap: u64,
     out_dir: PathBuf,
 }
 
@@ -219,6 +220,7 @@ impl Setup {
             writes: WritePolicy::Deny,
             judah_url: None,
             max_workers: 1,
+            request_cap: 0,
             out_dir: std::env::temp_dir(),
         }
     }
@@ -248,7 +250,13 @@ fn make_run(s: Setup) -> Arc<Run> {
         sandbox: s.sandbox,
         sandbox_nonce: "0123456789abcdef".into(),
         identities: crate::identities::Identities::from_specs(s.identities, false).unwrap(),
-        net: Net::new(scope.clone(), true, crate::governor::tests_limits()).unwrap(),
+        net: Net::new(
+            scope.clone(),
+            true,
+            crate::governor::tests_limits(),
+            s.request_cap,
+        )
+        .unwrap(),
         llm: {
             let mut profiles = vec![Profile::new("a", s.client, None)];
             for (k, c) in s.more_clients.into_iter().enumerate() {
@@ -368,6 +376,7 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        request_cap: 0,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -502,6 +511,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        request_cap: 0,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -570,6 +580,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        request_cap: 0,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -633,6 +644,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        request_cap: 0,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -1176,7 +1188,7 @@ async fn throttled_host_is_backed_off() {
     })
     .await;
     let scope = Arc::new(Scope::new(["127.0.0.1"], [""; 0]).unwrap());
-    let net = Net::new(scope, true, crate::governor::tests_limits()).unwrap();
+    let net = Net::new(scope, true, crate::governor::tests_limits(), 0).unwrap();
     let call = |p: &str| crate::net::HttpCall {
         method: "GET".into(),
         url: format!("{url}{p}"),
@@ -1749,7 +1761,8 @@ async fn serve_full_with(status: u16, reply: String) -> (String, Seen) {
                         let body = String::from_utf8_lossy(&buf[p + 4..]).to_string();
                         // A sandbox relay's health check: it supports exact scope rules.
                         let reply = if path == "/healthz" {
-                            json!({ "ok": true, "features": ["scope_rules"] }).to_string()
+                            json!({ "ok": true, "features": ["scope_rules", "host_pacing"] })
+                                .to_string()
                         } else {
                             reply
                         };
@@ -2359,6 +2372,11 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
     assert_eq!(job["method_policy"]["allow_writes"], false);
     assert_eq!(job["workspace"], "dv-0123456789abcdef-1");
     assert_eq!(job["timeout_sec"], 90.0);
+    // The relay is told to hold the job to the run's per-host limits.
+    assert_eq!(job["max_requests"], 300);
+    assert_eq!(job["egress_pacing"]["per_host"], true);
+    assert_eq!(job["egress_pacing"]["rate_per_second"], 5_000.0);
+    assert_eq!(run.net.governor().used(), 4);
 
     // The recorded exchange is r1; David sent it again itself to confirm the
     // finding, and then the control.
@@ -2478,6 +2496,74 @@ async fn sandbox_writes_follow_the_write_policy() {
     assert_eq!(job["method_policy"]["allow_writes"], true);
     // The lock was taken for the intent's host and released when it finished.
     assert!(run.leases.lock().unwrap().holder("127.0.0.1").is_none());
+}
+
+/// Once the run's request limit is spent, no tool or request goes out, no
+/// further worker starts and the planner is told to conclude.
+#[tokio::test]
+async fn spent_request_limit_ends_the_testing() {
+    let (target, target_seen) = serve(quote_breaks_sql).await;
+    let (relay, seen) = serve_full_with(
+        200,
+        json!({ "ok": true, "exit_code": 0, "stdout": "", "exchanges": [], "requests_sent": 9 })
+            .to_string(),
+    )
+    .await;
+    let mock = MockHttpClient::new();
+    let curl = json!({ "command": "curl -s http://127.0.0.1/" });
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "scan", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        vec![
+            reply(tool_use("w1", "run_command", curl.clone())),
+            reply(tool_use("w2", "run_command", curl)),
+            reply(tool_use(
+                "w3",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{target}/item?id=1") }),
+            )),
+            reply(tool_use(
+                "w4",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+        ],
+    );
+    let mut setup = Setup::new(mock.client());
+    setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
+    setup.request_cap = 10;
+    let run = make_run(setup);
+    crate::engine::execute(run.clone()).await.unwrap();
+
+    let jobs: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _, _)| p == "/run")
+        .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["max_requests"], 9, "one is kept for proofs");
+    assert!(target_seen.lock().unwrap().is_empty());
+    assert!(!run.can_start_worker());
+    let w = requests_of(&mock, "You are a worker");
+    assert!(w[1].to_string().contains("was stopped at 9 requests"));
+    assert!(w[3].to_string().contains("request limit (10) is reached"));
+    let p = requests_of(&mock, "You are the planner");
+    assert!(
+        p.last()
+            .unwrap()
+            .to_string()
+            .contains("request limit is reached")
+    );
 }
 
 /// A relay that does not advertise exact scope rules gets no job: it would

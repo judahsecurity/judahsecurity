@@ -132,7 +132,10 @@ the other account is allowed to make, such as reading its own object.\n\n"
             "run_command runs real tools (sqlmap, ffuf, nmap -sT via proxychains4, curl, python3) in an \
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
-one path list), and never point a tool at anything out of scope. Its recorded requests are \
+one path list), and never point a tool at anything out of scope. A tool shares this run's request \
+limit and its per-host rate, which can be about one request a second, and no other tool runs \
+meanwhile: use one or two threads (ffuf -t 2, sqlmap --threads 1) and only as many inputs as fit \
+in the timeout. Its recorded requests are \
 evidence like your own.\n\n"
         } else {
             ""

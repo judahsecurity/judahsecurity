@@ -216,6 +216,11 @@ impl Control {
 }
 
 impl Run {
+    /// Whether the token budget and the request limit leave room for a worker.
+    pub fn can_start_worker(&self) -> bool {
+        self.budget.can_start_worker() && !self.net.governor().spent()
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,

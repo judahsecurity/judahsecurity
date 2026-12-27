@@ -24,9 +24,10 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
-            "Planner round {number}.\nBudget used: {}.\nIntents queued: {}, running: {}. Up to {} \
+            "Planner round {number}.\nBudget used: {}, {} to targets.\nIntents queued: {}, running: {}. Up to {} \
              workers run at once.\n",
             run.budget.summary(),
+            run.net.governor().summary(),
             g.count_status(IntentStatus::Queued),
             g.count_status(IntentStatus::Running),
             run.cfg.max_workers,
@@ -35,6 +36,11 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
             s.push_str(
                 "\nThe budget is in its wrap-up reserve: no new worker can start. Call prove_goal \
                  now with your final summary.\n",
+            );
+        } else if run.net.governor().spent() {
+            s.push_str(
+                "\nThe run's request limit is reached: no new worker can start. Call prove_goal now \
+                 with your final summary, and say what was left untested.\n",
             );
         }
         let steering = run.control.steering.lock().expect("steering poisoned");

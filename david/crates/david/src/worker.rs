@@ -807,9 +807,14 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     if allow_writes {
         acquire_mutation_lease(run, intent, &host).await?;
     }
-    // Waits out any backoff the host asked for before the tool starts; the
-    // tool's requests are counted as they come back recorded.
-    run.net.governor().wait_until_clear(&host).await?;
+    // One tool at a time, after any backoff the host asked for. The relay
+    // paces it at the share of the run's limits that comes with the slot.
+    let gov = run.net.governor();
+    let slot = gov
+        .begin_tool(&host, crate::sandbox::MAX_REQUESTS_PER_JOB)
+        .await?;
+    // If David goes down now, the resumed run counts all the job may send.
+    crate::checkpoint::save(run).await;
 
     let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
@@ -819,18 +824,27 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         allow_writes,
         timeout_secs: i.timeout_sec.unwrap_or(60.0),
         workspace: &workspace,
+        max_requests: slot.max_requests,
+        pacing: slot.pacing(),
     };
-    let res = sandbox.run(&job).await?;
+    let res = match sandbox.run(&job).await {
+        Ok(r) => r,
+        Err(e) => {
+            if !e.may_have_run {
+                slot.finish(0);
+            }
+            return Err(e.message);
+        }
+    };
 
     // Every exchange the sandbox recorded becomes citable evidence.
-    let gov = run.net.governor();
     let mut recorded = Vec::new();
     for raw in &res.exchanges {
         let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
             continue;
         };
-        gov.note_burst(&ex.host, 1);
-        gov.record(&ex.host, ex.status, None);
+        gov.note_tool_request(&ex.host);
+        gov.record(&ex.host, ex.status, crate::sandbox::retry_after(raw));
         run.graph
             .lock()
             .expect("graph poisoned")
@@ -847,7 +861,19 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         recorded.push(format!("{id}: {line}"));
     }
 
+    let sent = res
+        .requests_sent
+        .unwrap_or(recorded.len() as u64 + res.exchanges_dropped);
+    let limit = slot.max_requests;
+    slot.finish(sent);
+
     let mut out = note;
+    if sent >= limit {
+        out.push_str(&format!(
+            "The tool was stopped at {limit} requests, all it was allowed: its result is not \
+             complete.\n"
+        ));
+    }
     out.push_str(&format!(
         "exit code {}{}\n",
         res.exit_code
@@ -899,7 +925,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         && sent as usize != recorded.len()
     {
         out.push_str(&format!(
-            "The sandbox sent {sent} HTTP request(s) in all.\n"
+            "The sandbox sent {sent} request(s) and connection(s) in all.\n"
         ));
     }
     let tcp_total = res
@@ -1146,7 +1172,10 @@ async fn race_requests(
     }
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
-    let _ticket = run.net.governor().acquire(&host).await?;
+    let gov = run.net.governor();
+    let _ticket = gov
+        .acquire_burst(&host, i.copies as u64, crate::governor::Purpose::Test)
+        .await?;
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     let mut headers: Vec<(String, String)> =
         i.headers.into_iter().map(|h| (h.name, h.value)).collect();
@@ -1163,8 +1192,6 @@ async fn race_requests(
         copies: i.copies,
     };
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
-    let gov = run.net.governor();
-    gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
 
     // Record every copy, then group identical outcomes.
     let mut groups: Vec<(Option<u16>, String, Vec<String>)> = Vec::new();

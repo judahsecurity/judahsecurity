@@ -161,6 +161,10 @@ struct RunArgs {
     intent_tokens: u64,
     #[arg(long, default_value_t = BudgetLimits::default().intent_turns)]
     intent_turns: u64,
+    /// Requests and connections the whole run may send to targets, sandboxed
+    /// tools included. 0 turns the limit off.
+    #[arg(long, default_value_t = BudgetLimits::default().run_requests)]
+    run_requests: u64,
 
     /// Directory for run artifacts; a subdirectory per run is created.
     #[arg(long, env = "DAVID_OUT", default_value = "david-runs")]
@@ -342,6 +346,7 @@ async fn run(args: RunArgs) -> Result<()> {
                 run_turns: args.run_turns,
                 intent_tokens: args.intent_tokens,
                 intent_turns: args.intent_turns,
+                run_requests: args.run_requests,
                 ..BudgetLimits::default()
             },
             out_dir: out_dir.clone(),

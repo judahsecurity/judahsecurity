@@ -177,6 +177,9 @@ pub struct StartRun {
     pub max_workers: Option<usize>,
     #[serde(default)]
     pub run_tokens: Option<u64>,
+    /// Requests the run may send to targets; 0 means no limit.
+    #[serde(default)]
+    pub run_requests: Option<u64>,
     /// Token the backend issued for this run's callbacks.
     pub callback_token: String,
     /// Test accounts for access-control testing. Literal values only: env:
@@ -263,6 +266,9 @@ async fn start_run(
         worker_effort: effort_from_str("high").expect("valid"),
         limits: BudgetLimits {
             run_tokens: req.run_tokens.unwrap_or(BudgetLimits::default().run_tokens),
+            run_requests: req
+                .run_requests
+                .unwrap_or(BudgetLimits::default().run_requests),
             ..BudgetLimits::default()
         },
         out_dir: parts.out_dir,

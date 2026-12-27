@@ -8,6 +8,9 @@
 //!   no more than David's own requests can;
 //! - enforces a method policy: with writes denied, only GET and HEAD leave
 //!   the sandbox and the raw-TCP lane is closed;
+//! - paces the job per host (`egress_pacing`), port scans included, at the
+//!   share of the run's limits the governor gave it, and stops it at
+//!   `max_requests`;
 //! - refuses private and internal addresses, checks the address it connects
 //!   to, and records every HTTP exchange, HTTPS included.
 //!
@@ -25,7 +28,7 @@ use serde_json::{Value, json};
 pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
-pub const MAX_REQUESTS_PER_JOB: u32 = 300;
+pub const MAX_REQUESTS_PER_JOB: u64 = 300;
 
 /// Flags and tools refused outright: destructive or noisy, never needed to
 /// prove a finding. Mirrors the backend's list for Prowl.
@@ -82,8 +85,8 @@ pub struct SandboxClient {
     url: String,
     token: String,
     http: reqwest::Client,
-    /// Set once the relay has said it matches `scope_rules` exactly.
-    exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set once the relay has said it applies `scope_rules` and `egress_pacing`.
+    checked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub struct Job<'a> {
@@ -93,6 +96,27 @@ pub struct Job<'a> {
     pub timeout_secs: f64,
     /// Persistent directory for one worker's commands.
     pub workspace: &'a str,
+    /// Requests and connections the job may send.
+    pub max_requests: u64,
+    /// `egress_pacing`, from the governor.
+    pub pacing: Value,
+}
+
+/// Why a job gave no result.
+#[derive(Debug)]
+pub struct JobError {
+    pub message: String,
+    /// False when the job surely never ran, so nothing was sent.
+    pub may_have_run: bool,
+}
+
+impl JobError {
+    fn not_run(message: String) -> Self {
+        Self {
+            message,
+            may_have_run: false,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -130,7 +154,7 @@ impl SandboxClient {
             token,
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
-            exact_scope: Default::default(),
+            checked: Default::default(),
         })
     }
 
@@ -161,10 +185,11 @@ impl SandboxClient {
 
     /// Confirms the relay matches `scope_rules` exactly. An older relay
     /// ignores the field and matches every allowed host's subdomains, which
-    /// is wider than David's scope, so no job is sent to one.
-    async fn check_exact_scope(&self) -> Result<(), String> {
+    /// is wider than David's scope, so no job is sent to one. The same goes
+    /// for per-host pacing, without which a tool runs at full speed.
+    async fn check_relay(&self) -> Result<(), String> {
         use std::sync::atomic::Ordering;
-        if self.exact_scope.load(Ordering::Relaxed) {
+        if self.checked.load(Ordering::Relaxed) {
             return Ok(());
         }
         let health: Value = self
@@ -177,10 +202,12 @@ impl SandboxClient {
             .json()
             .await
             .map_err(|e| format!("sandbox health reply was not understood: {e}"))?;
-        let supported = health["features"]
-            .as_array()
-            .is_some_and(|f| f.iter().any(|x| x == "scope_rules"));
-        if !supported {
+        let supports = |name: &str| {
+            health["features"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|x| x == name))
+        };
+        if !supports("scope_rules") {
             return Err(
                 "the sandbox relay does not support exact scope rules, so it could reach \
                         hosts outside this run's scope; run_command stays off until probe-egress \
@@ -188,12 +215,20 @@ impl SandboxClient {
                     .into(),
             );
         }
-        self.exact_scope.store(true, Ordering::Relaxed);
+        if !supports("host_pacing") {
+            return Err(
+                "the sandbox relay does not support per-host pacing, so a tool could exceed \
+                        this run's rate limit; run_command stays off until probe-egress is \
+                        rebuilt from this repository"
+                    .into(),
+            );
+        }
+        self.checked.store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
-        self.check_exact_scope().await?;
+    pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, JobError> {
+        self.check_relay().await.map_err(JobError::not_run)?;
         let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
@@ -206,7 +241,8 @@ impl SandboxClient {
             "scope_rules": job.rules,
             "oob_suffixes": [],
             "method_policy": method_policy,
-            "max_requests": MAX_REQUESTS_PER_JOB,
+            "max_requests": job.max_requests,
+            "egress_pacing": job.pacing,
             "workspace": job.workspace,
             "timeout_sec": timeout,
         });
@@ -218,18 +254,25 @@ impl SandboxClient {
             .timeout(Duration::from_secs_f64(timeout + 20.0))
             .send()
             .await
-            .map_err(|e| format!("sandbox unreachable: {e}"))?;
+            .map_err(|e| JobError {
+                message: format!("sandbox unreachable: {e}"),
+                may_have_run: !e.is_connect(),
+            })?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "sandbox refused the job ({status}): {}",
-                text.chars().take(300).collect::<String>()
-            ));
+            return Err(JobError {
+                message: format!(
+                    "sandbox refused the job ({status}): {}",
+                    text.chars().take(300).collect::<String>()
+                ),
+                may_have_run: !status.is_client_error(),
+            });
         }
-        resp.json::<RelayResult>()
-            .await
-            .map_err(|e| format!("sandbox reply was not understood: {e}"))
+        resp.json::<RelayResult>().await.map_err(|e| JobError {
+            message: format!("sandbox reply was not understood: {e}"),
+            may_have_run: true,
+        })
     }
 }
 
@@ -242,6 +285,15 @@ fn header_lines(headers: &Value) -> String {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The `Retry-After` a recorded response asked for.
+pub fn retry_after(raw: &Value) -> Option<Duration> {
+    let headers = raw.pointer("/response/headers")?.as_object()?;
+    let (_, v) = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))?;
+    crate::governor::parse_retry_after(v.as_str()?)
 }
 
 /// Converts one exchange recorded by the relay into a ledger exchange.
