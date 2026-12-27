@@ -171,3 +171,10 @@ def test_a_failed_run_is_not_scored_as_finding_nothing(tmp_path, capsys):
     assert "Failed runs, left out: t1-vulnerable-off" in out and "NOT ENOUGH RUNS" in out
     saved = json.loads((tmp_path / "out/results.json").read_text())
     assert len(saved["runs"]) == 1 and saved["spent_usd"] == 2.0
+
+
+def test_parallel_runs_are_all_saved(tmp_path):
+    trial.main(["--out-dir", str(tmp_path / "out"), "--david", stub(tmp_path),
+                "--parallel", "4", "--max-usd", "100"])
+    saved = json.loads((tmp_path / "out/results.json").read_text())
+    assert len({r["id"] for r in saved["runs"]}) == 12 and saved["spent_usd"] == 24.0

@@ -497,8 +497,8 @@ python3 -m local_harness.benchmark.david_skills_trial --out-dir runs/skills --ma
 ```
 
 - **Cost.** Runs use real model tokens. No new run starts once `--max-usd`
-  (default 25) is spent, so the total can pass it by one run. `--dry-run` prints
-  the plan, and the same command again continues an unfinished trial.
+  (default 25) is spent, so the total can pass it by the runs in progress: one,
+  or as many as `--parallel` allows. `--dry-run` prints the plan, and the same command again continues an unfinished trial.
 - **Runs.** The default of 3 trials is 12 runs, the least that gives a verdict.
   Add more with `--trials` if the result is UNCLEAR.
 - **Verdict.** SKILLS HELP needs more verified bugs per vulnerable run (p at most

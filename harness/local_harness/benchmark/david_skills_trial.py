@@ -11,7 +11,8 @@ hour does not fall on one side only.
     python -m local_harness.benchmark.david_skills_trial --out-dir runs/skills --max-usd 40
 
 Runs cost real model tokens. ``--max-usd`` is checked before each run, so the
-total can pass it by one run at most; ``--run-tokens`` bounds a single run.
+total can pass it by the runs in progress (one, or ``--parallel``);
+``--run-tokens`` bounds a single run.
 Repeating the command goes on after the runs already saved in ``--out-dir``.
 """
 
@@ -26,6 +27,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -258,9 +260,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-usd", type=float, default=25.0)
     parser.add_argument("--run-tokens", type=int, default=1_000_000)
     parser.add_argument("--timeout-min", type=float, default=60)
+    parser.add_argument("--parallel", type=int, default=1,
+                        help="runs at the same time; an even number keeps both arms side by side")
     parser.add_argument("--dry-run", action="store_true", help="print the plan; run nothing")
     parser.add_argument("--report", action="store_true", help="compare the saved runs; run nothing")
     args = parser.parse_args(argv)
+    if args.parallel < 1:
+        parser.error("--parallel must be at least 1")
     args.out_dir = args.out_dir.resolve()
     args.david = args.david.resolve()
     saved = args.out_dir / "results.json"
@@ -286,24 +292,33 @@ def main(argv: Optional[List[str]] = None) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     identities = args.out_dir / "identities.json"
     identities.write_text(json.dumps(skills_lab.IDENTITIES, indent=1))
-    spent = data.setdefault("spent_usd", 0.0)
-    for run in todo:
-        if spent >= args.max_usd:
-            print(f"stopped: ${spent:.2f} spent, limit ${args.max_usd:.2f}")
-            break
-        print(f"{run['id']} ...", flush=True)
-        result = execute(run, args, identities)
-        data["runs"] = [r for r in data["runs"] if r["id"] != run["id"]] + [result]
-        spent = data["spent_usd"] = round(spent + (result.get("usd") or 0.0), 4)
-        saved.write_text(json.dumps(data, indent=1))
-        print(f"  {result.get('error') or 'verified: ' + (', '.join(result['verified']) or 'none')}"
-              f" ({_num(result.get('usd'), '$')}, {result['seconds']:.0f}s)", flush=True)
-        if result.get("error"):
-            print("stopped: fix the cause and run the same command again")
-            break
-        if result["usd"] is None:
-            print("stopped: this model has no list price, so --max-usd cannot be kept")
-            break
+    data.setdefault("spent_usd", 0.0)
+    stop = None
+    with ThreadPoolExecutor(args.parallel) as pool:
+        running = set()
+        while todo or running:
+            while todo and not stop and len(running) < args.parallel:
+                if data["spent_usd"] >= args.max_usd:
+                    stop = f"${data['spent_usd']:.2f} spent, limit ${args.max_usd:.2f}"
+                    break
+                print(f"{todo[0]['id']} ...", flush=True)
+                running.add(pool.submit(execute, todo.pop(0), args, identities))
+            if not running:
+                break
+            finished, running = wait(running, return_when=FIRST_COMPLETED)
+            for result in (f.result() for f in finished):
+                data["runs"] = [r for r in data["runs"] if r["id"] != result["id"]] + [result]
+                data["spent_usd"] = round(data["spent_usd"] + (result.get("usd") or 0.0), 4)
+                saved.write_text(json.dumps(data, indent=1))
+                outcome = result.get("error") or "verified: " + (", ".join(result["verified"]) or "none")
+                print(f"  {result['id']}: {outcome} ({_num(result.get('usd'), '$')}, "
+                      f"{result['seconds']:.0f}s)", flush=True)
+                if result.get("error"):
+                    stop = "a run failed; fix the cause and run the same command again"
+                elif result["usd"] is None:
+                    stop = "this model has no list price, so --max-usd cannot be kept"
+    if stop:
+        print(f"stopped: {stop}")
     print("\n" + report(data["runs"]))
     return 0
 
