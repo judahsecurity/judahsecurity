@@ -12,8 +12,10 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::dedup::{is_access_control, normalize_class};
 use crate::evidence::{Exchange, TrafficLedger};
 use crate::finding::Verification;
+use crate::shown::{class_is_shown, control_says_nothing};
 
 /// Requests of one finding that are sent again. Each one costs the target a
 /// request, and a proof that needs more is not a specific one.
@@ -113,12 +115,12 @@ pub struct Plan {
     pub two_identities: bool,
 }
 
-fn contains_all(ex: &Exchange, quotes: &[String]) -> bool {
-    quotes.iter().all(|q| ex.contains(q))
-}
-
-fn who(ex: &Exchange) -> &str {
-    ex.identity.as_deref().unwrap_or("anonymous")
+/// Whether a response shows what the proof does: every quote, and injected
+/// script that ran or a callback that came, if the proof is that.
+fn shows(p: &Proof, ex: &Exchange) -> bool {
+    p.quotes.iter().all(|q| ex.contains(q))
+        && (!p.original.script_ran() || ex.script_ran())
+        && p.original.received.is_some() == ex.received.is_some()
 }
 
 fn first_segment(url: &url::Url) -> Option<String> {
@@ -137,13 +139,43 @@ fn related(proof: &Exchange, control: &Exchange) -> bool {
 }
 
 fn same_request(a: &Exchange, b: &Exchange) -> bool {
-    a.method == b.method && a.url == b.url && a.identity == b.identity && a.replay == b.replay
+    // Callback addresses always differ, which does not make it another request.
+    let (url, replay) = match (&a.callback, &b.callback) {
+        (Some(from), Some(to)) => (
+            from.swap(to, &a.url),
+            a.replay
+                .as_ref()
+                .and_then(|r| from.swap_request(to, r).ok()),
+        ),
+        _ => (a.url.clone(), a.replay.clone()),
+    };
+    a.sent_method() == b.sent_method()
+        && url == b.url
+        && a.identity == b.identity
+        && replay == b.replay
+        && a.visit.as_ref().map(|v| &v.recipe) == b.visit.as_ref().map(|v| &v.recipe)
 }
 
 const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, or it was \
                               not recorded exactly as sent)";
 
 impl Plan {
+    /// The check for a finding of this vulnerability class.
+    pub fn for_class(
+        ledger: &TrafficLedger,
+        request_ids: &[String],
+        quotes: &[String],
+        control: Option<&str>,
+        vuln_type: &str,
+    ) -> Result<Self, String> {
+        let bypass = normalize_class(vuln_type).as_deref() == Some("auth-bypass")
+            && ledger.shows_auth_bypass(request_ids, control);
+        let two_identities = is_access_control(vuln_type) && !bypass;
+        let plan = Self::new(ledger, request_ids, quotes, control, two_identities)?;
+        class_is_shown(ledger, &plan.proofs, vuln_type)?;
+        Ok(plan)
+    }
+
     /// Works out the check, or says why the citations do not allow one.
     pub fn new(
         ledger: &TrafficLedger,
@@ -186,7 +218,7 @@ impl Plan {
             ));
         }
         if two_identities {
-            let shown: BTreeSet<&str> = proofs.iter().map(|p| who(&p.original)).collect();
+            let shown: BTreeSet<&str> = proofs.iter().filter_map(|p| p.original.party()).collect();
             if shown.len() < 2 {
                 return Err(
                     "an access-control finding needs a quote that appears in the responses of two \
@@ -211,10 +243,25 @@ impl Plan {
                 "control request {id} is the same request as the proof"
             ));
         }
-        if proofs.iter().any(|p| contains_all(&control, &p.quotes)) {
+        if proofs.iter().any(|p| p.original.received.is_some()) {
+            let came = ledger.map(|e| e.received.as_ref().is_some_and(|r| r.request == *id));
+            if control.received.is_some() || came.contains(&true) {
+                return Err(format!(
+                    "control request {id} led to a callback too, so the callback does not show a \
+                     vulnerability. Use a version whose payload cannot work"
+                ));
+            }
+        }
+        if proofs.iter().any(|p| shows(p, &control)) {
             return Err(format!(
                 "the response to control request {id} contains the quoted text too, so the quotes \
                  do not show a vulnerability. Quote something only the vulnerable response has"
+            ));
+        }
+        if let Some(why) = control_says_nothing(&proofs, &control) {
+            return Err(format!(
+                "control request {id} shows nothing: {why}. Use the same method with a normal \
+                 value or, for something exposed to everyone, a path next to it that does not exist"
             ));
         }
         if !proofs.iter().any(|p| related(&p.original, &control)) {
@@ -277,10 +324,16 @@ impl Plan {
     }
 
     fn judge_control(&self, repeat: &Exchange) -> (Outcome, String) {
-        if self.proofs.iter().any(|p| contains_all(repeat, &p.quotes)) {
+        if self.proofs.iter().any(|p| shows(p, repeat)) {
             return (
                 Outcome::Shown,
                 "the harmless request shows the quoted text too".into(),
+            );
+        }
+        if repeat.received.is_some() {
+            return (
+                Outcome::Shown,
+                "the harmless request led to a callback too".into(),
             );
         }
         if let Some(why) = unusable(repeat, self.control.status) {
@@ -295,6 +348,9 @@ impl Plan {
                     code(self.control.status)
                 ),
             );
+        }
+        if let Some(why) = control_says_nothing(&self.proofs, repeat) {
+            return (Outcome::Unclear, why);
         }
         (Outcome::Absent, "answered as before".into())
     }
@@ -413,7 +469,31 @@ fn unusable(repeat: &Exchange, recorded: Option<u16>) -> Option<String> {
 }
 
 fn judge_proof(p: &Proof, repeat: &Exchange) -> (Outcome, String) {
-    if contains_all(repeat, &p.quotes) {
+    if p.original.received.is_some() {
+        // The answer to the request does not matter, only what came back. No
+        // callback is never called a fix: the target may not reach the server.
+        return if shows(p, repeat) {
+            (
+                Outcome::Shown,
+                "sent again with a new address, and a callback came to that one".into(),
+            )
+        } else if repeat.received.is_some() {
+            (
+                Outcome::Unclear,
+                "a callback came again, but without every quote".into(),
+            )
+        } else {
+            (
+                Outcome::Unclear,
+                format!(
+                    "sent again with a new address, answered {}, and no callback came. It may be \
+                     fixed, or the target may not reach the callback server",
+                    code(repeat.status)
+                ),
+            )
+        };
+    }
+    if shows(p, repeat) {
         return if repeat.status == p.original.status {
             (
                 Outcome::Shown,
@@ -437,6 +517,12 @@ fn judge_proof(p: &Proof, repeat: &Exchange) -> (Outcome, String) {
         return (
             Outcome::Unclear,
             "the response is too long to be sure a quote is missing".into(),
+        );
+    }
+    if p.original.script_ran() && !repeat.script_ran() {
+        return (
+            Outcome::Absent,
+            "opened again, no injected script ran".into(),
         );
     }
     let missing = p.quotes.iter().find(|q| !repeat.contains(q));
@@ -475,6 +561,9 @@ mod tests {
             elapsed_ms: 1,
             identity: identity.map(str::to_string),
             replay: Some(Replayable::default()),
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         }
     }

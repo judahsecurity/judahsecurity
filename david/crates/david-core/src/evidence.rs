@@ -8,9 +8,12 @@
 
 use std::sync::Mutex;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::callback::{Address, Received};
 use crate::finding::Verification;
 use crate::graph::NodeId;
 
@@ -40,7 +43,37 @@ pub struct Exchange {
     /// What to send to make this request again; `None` if that is not possible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Replayable>,
+    /// Set when this is a page opened in a browser and not one request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit: Option<Visit>,
+    /// The callback address this request carried. On a recorded callback, the
+    /// address that was contacted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback: Option<Address>,
+    /// Set when this is a callback and not a response: `url`, `identity`,
+    /// `replay` and `status` are those of the request that caused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<Received>,
     pub at: DateTime<Utc>,
+}
+
+/// Method of a page opened in a browser.
+pub const VISIT: &str = "BROWSER";
+
+/// A page opened in a browser: what to do to open it again, and whether
+/// injected script ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visit {
+    /// The steps and settings, as the browser is given them.
+    pub recipe: serde_json::Value,
+    /// Whether its requests were allowed to change data.
+    pub changes_data: bool,
+    /// Alerts that showed the result of the run's calculation, which only
+    /// script that ran can know.
+    pub ran: Vec<String>,
+    /// Ids of the requests the page made, as far as they were kept.
+    #[serde(default)]
+    pub requests: Vec<String>,
 }
 
 /// The parts of a request that `method`, `url` and `identity` do not hold. The
@@ -49,9 +82,103 @@ pub struct Exchange {
 pub struct Replayable {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The body instead, when it is not text, such as an uploaded image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
 }
 
+impl Replayable {
+    pub fn new(headers: Vec<(String, String)>, body: Option<&[u8]>) -> Self {
+        let text = body.map(std::str::from_utf8);
+        Self {
+            headers,
+            body: text.and_then(Result::ok).map(str::to_string),
+            body_base64: match text {
+                Some(Err(_)) => body.map(|b| STANDARD.encode(b)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The body as it was sent.
+    pub fn bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        match &self.body_base64 {
+            Some(b) => STANDARD
+                .decode(b)
+                .map(Some)
+                .map_err(|e| format!("the recorded body cannot be read: {e}")),
+            None => Ok(self.body.clone().map(String::into_bytes)),
+        }
+    }
+}
+
+/// Request headers that carry a session or another credential.
+const SESSION_HEADERS: &[&str] = &[
+    "authorization",
+    "cookie",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+];
+
 impl Exchange {
+    /// Values of the credential headers on this request: the whole header,
+    /// without a scheme such as `Bearer`, and each cookie on its own.
+    pub fn session_values(&self) -> Vec<String> {
+        let headers: Vec<(String, String)> = match &self.replay {
+            Some(r) => r.headers.clone(),
+            None => self
+                .request_raw
+                .lines()
+                .skip(1)
+                .take_while(|l| !l.trim().is_empty())
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let mut out = Vec::new();
+        for (k, v) in &headers {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            if v.is_empty() || !SESSION_HEADERS.contains(&k.as_str()) {
+                continue;
+            }
+            if k == "cookie" {
+                out.extend(
+                    v.split(';')
+                        .filter_map(|c| c.split_once('='))
+                        .map(|(_, v)| v.trim().to_string())
+                        .filter(|v| !v.is_empty()),
+                );
+            } else {
+                out.push(v.rsplit(' ').next().unwrap_or(v).to_string());
+            }
+        }
+        out
+    }
+
+    /// Who sent this request: a test account, or anonymous when it carries no
+    /// credential. `None` when a credential was set by hand, since nothing
+    /// says which account it belongs to.
+    pub fn party(&self) -> Option<&str> {
+        match self.identity.as_deref() {
+            Some(name) => Some(name),
+            None => self.session_values().is_empty().then_some("anonymous"),
+        }
+    }
+
+    /// Whether this is a visit in which injected script ran.
+    pub fn script_ran(&self) -> bool {
+        self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())
+    }
+
+    /// Method of the request that a repeat of this sends.
+    pub fn sent_method(&self) -> &str {
+        match &self.received {
+            Some(r) => &r.method,
+            None => &self.method,
+        }
+    }
+
     pub fn contains(&self, quote: &str) -> bool {
         self.response_head.contains(quote) || self.response_body.contains(quote)
     }
@@ -131,28 +258,44 @@ impl TrafficLedger {
 
     /// Passes every exchange to `f` in order, without copying them.
     pub fn each(&self, f: impl FnMut(&Exchange)) {
-        self.inner
-            .lock()
-            .expect("ledger poisoned")
-            .iter()
-            .for_each(f);
+        self.map(f);
+    }
+
+    /// `f` of every exchange, without copying the responses.
+    pub fn map<T>(&self, f: impl FnMut(&Exchange) -> T) -> Vec<T> {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().map(f).collect()
     }
 
     /// For an access-control finding: the cited requests must have been made
     /// as at least two different identities (anonymous counts as one), since
     /// one account's view alone cannot show that another's data is exposed.
+    /// A request whose session was set by hand belongs to nobody known: two
+    /// such tokens may be the same account.
     pub fn verify_identities(&self, request_ids: &[String]) -> Result<(), String> {
         let mut seen: Vec<String> = Vec::new();
+        let mut unknown: Vec<&str> = Vec::new();
         for id in request_ids {
             if let Some(e) = self.get(id) {
-                let who = e.identity.clone().unwrap_or_else(|| "anonymous".into());
-                if !seen.contains(&who) {
-                    seen.push(who);
+                match e.party() {
+                    Some(who) if seen.iter().any(|s| s == who) => {}
+                    Some(who) => seen.push(who.to_string()),
+                    None => unknown.push(id),
                 }
             }
         }
         if seen.len() >= 2 {
             Ok(())
+        } else if !unknown.is_empty() {
+            Err(format!(
+                "an access-control finding must cite requests made as two different identities, \
+                 and {} carried a token or cookie set by hand, so nothing shows whose session it \
+                 was. Call save_identity with the login response of each account, send the \
+                 requests again with as_identity, and cite those. A forged token is no account: \
+                 report it as auth-bypass, cite only requests with it to one path, and give as \
+                 control the same request with an invalid token, refused with 401 or 403",
+                unknown.join(", ")
+            ))
         } else {
             Err(format!(
                 "an access-control finding must cite requests made as two different identities \
@@ -160,6 +303,51 @@ impl TrafficLedger {
                 seen.first().map(String::as_str).unwrap_or("nobody")
             ))
         }
+    }
+
+    /// Whether the target gave out this value: it was in a response before any
+    /// request carried it. A forged token that the target echoes was not.
+    pub fn issued(&self, value: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("ledger poisoned")
+            .iter()
+            .find_map(|e| {
+                if e.request_raw.contains(value) {
+                    Some(false)
+                } else {
+                    e.contains(value).then_some(true)
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// For an authentication bypass, which one party alone can show: the
+    /// cited requests got in with no session, or with one the target never
+    /// issued (a forged token), where the control on the same path was
+    /// refused.
+    pub fn shows_auth_bypass(&self, request_ids: &[String], control: Option<&str>) -> bool {
+        let path = |e: &Exchange| {
+            url::Url::parse(&e.url)
+                .ok()
+                .map(|u| (u.origin().ascii_serialization(), u.path().to_string()))
+        };
+        let Some(control) = control.and_then(|c| self.get(c.trim())) else {
+            return false;
+        };
+        let place = path(&control);
+        matches!(control.status, Some(401 | 403))
+            && place.is_some()
+            && !request_ids.is_empty()
+            && request_ids.iter().all(|id| {
+                self.get(id).is_some_and(|e| {
+                    e.identity.is_none()
+                        && e.method == control.method
+                        && path(&e) == place
+                        && matches!(e.status, Some(200..=399))
+                        && !e.session_values().iter().any(|v| self.issued(v))
+                })
+            })
     }
 
     /// Checks a finding's citations against the stored traffic. `Verified` here
@@ -171,7 +359,7 @@ impl TrafficLedger {
         let mut cited = Vec::new();
         for id in request_ids {
             match self.get(id) {
-                Some(e) if e.status.is_some() => cited.push(e),
+                Some(e) if e.status.is_some() || e.received.is_some() => cited.push(e),
                 Some(_) => {
                     return Verification::Unverified(format!("request {id} got no response"));
                 }
@@ -222,6 +410,9 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: None,
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         }
     }
@@ -286,5 +477,69 @@ mod tests {
         let e = l.verify_identities(&[ra, ra2]).unwrap_err();
         assert!(e.contains("all made as alice"), "{e}");
         assert!(l.verify_identities(&[]).is_err());
+    }
+
+    #[test]
+    fn a_repeat_sends_the_same_bytes() {
+        for body in [&b"a=1"[..], b"\x89PNG\r\n\x1a\n\x00\xff"] {
+            let r = Replayable::new(Vec::new(), Some(body));
+            let saved = serde_json::to_string(&r).unwrap();
+            let r: Replayable = serde_json::from_str(&saved).unwrap();
+            assert_eq!(r.bytes().unwrap().as_deref(), Some(body));
+        }
+        let old: Replayable = serde_json::from_str(r#"{"headers":[],"body":"a=1"}"#).unwrap();
+        assert_eq!(old, Replayable::new(Vec::new(), Some(b"a=1")));
+        assert_eq!(Replayable::default().bytes(), Ok(None));
+    }
+
+    fn with_auth(value: &str, status: u16) -> Exchange {
+        let mut e = exchange("admin@example.com and everyone else", Some(status));
+        e.replay = Some(Replayable {
+            headers: vec![("Authorization".into(), value.into())],
+            ..Default::default()
+        });
+        e
+    }
+
+    #[test]
+    fn a_hand_set_session_is_nobody_known() {
+        let l = TrafficLedger::new();
+        let anon = l.record(exchange("order 1001", Some(200)));
+        let one = l.record(with_auth("Bearer token-one", 200));
+        let two = l.record(with_auth("Bearer token-two", 200));
+        for ids in [vec![one.clone(), two], vec![anon, one]] {
+            let e = l.verify_identities(&ids).unwrap_err();
+            assert!(e.contains("save_identity"), "{e}");
+        }
+
+        let mut c = exchange("", Some(200));
+        c.request_raw = "GET / HTTP/1.1\nCookie: lang=en; sid=abc\n\nCookie: body=no".into();
+        assert_eq!(c.session_values(), ["en", "abc"]);
+        assert_eq!(c.party(), None);
+        c.identity = Some("alice".into());
+        assert_eq!(c.party(), Some("alice"));
+    }
+
+    #[test]
+    fn a_forged_token_shows_an_auth_bypass() {
+        let l = TrafficLedger::new();
+        l.record(exchange("{\"token\":\"real-token\"}", Some(200)));
+        let forged = l.record(with_auth("Bearer forged-token", 200));
+        let real = l.record(with_auth("Bearer real-token", 200));
+        let refused = l.record(with_auth("Bearer junk", 401));
+        let open = l.record(exchange("public", Some(200)));
+        // The target sets the forged token as a cookie; it still did not issue it.
+        let mut echo = with_auth("Bearer forged-token", 200);
+        echo.request_raw = "GET / HTTP/1.1\nAuthorization: Bearer forged-token\n".into();
+        echo.response_head = "HTTP/1.1 200\nset-cookie: token=forged-token".into();
+        l.record(echo);
+        assert!(!l.issued("forged-token") && l.issued("real-token"));
+        let ok = |id: &String, c: &String| {
+            l.shows_auth_bypass(std::slice::from_ref(id), Some(c.as_str()))
+        };
+        assert!(ok(&forged, &refused));
+        assert!(!ok(&real, &refused), "the target issued this one");
+        assert!(!ok(&forged, &open), "the control was not refused");
+        assert!(!l.shows_auth_bypass(&[forged], None));
     }
 }

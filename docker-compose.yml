@@ -577,15 +577,22 @@ services:
       - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
       - DAVID_DECISION_MODEL=${DAVID_DECISION_MODEL:-claude-haiku-5-5}
       # Optional: a profiles file for rotation and failover (see david/README.md).
+      # /etc/david/deepseek.json is in the image and uses DEEPSEEK_API_KEY.
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
       - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
       - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
       - DAVID_LISTEN=0.0.0.0:8790
       - DAVID_CALLBACK_BASE=http://backend:8000
       - DAVID_MAX_RUNS=${DAVID_MAX_RUNS:-4}
-      # Sandboxed tools (run_command, run_browser) through the probe sandbox, the same relay
+      # Sandboxed tools and browser (run_command, open_in_browser) through the probe sandbox, the same relay
       # and token the backend uses. Empty URL leaves workers with HTTP and DNS.
       - DAVID_SANDBOX_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - DAVID_SANDBOX_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      # Optional callback server for blind vulnerabilities (see david/README.md).
+      # With nginx in front: DAVID_OOB_URL=http://<your domain>/oob
+      - DAVID_OOB_URL=${DAVID_OOB_URL:-}
+      - DAVID_OOB_DOMAIN=${DAVID_OOB_DOMAIN:-}
+      - DAVID_OOB_IP=${DAVID_OOB_IP:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}

@@ -126,17 +126,23 @@ pub struct SandboxClient {
     /// The runner takes one browser job at a time and fails the ones that wait
     /// too long, so this process's workers queue here.
     browser: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Workspace for visits, and so a user of their own: no command can read an
+    /// account's session from it.
+    pub visits: String,
 }
 
+/// What a job runs.
 #[derive(Clone, Copy)]
 pub enum Work<'a> {
     /// A shell command.
     Command(&'a str),
-    /// Steps for headless Chromium.
+    /// Steps for headless Chromium. `pacing` holds its requests to the run's
+    /// limits.
     Browser {
         steps: &'a [Step],
         /// The test account to browse as.
         session: Option<&'a Session>,
+        pacing: &'a Value,
     },
 }
 
@@ -145,7 +151,7 @@ pub struct Job<'a> {
     pub rules: &'a SandboxRules,
     pub allow_writes: bool,
     pub timeout_secs: f64,
-    /// Persistent directory for one worker's commands.
+    /// Persistent directory for one worker's commands; empty for a new one.
     pub workspace: &'a str,
 }
 
@@ -206,6 +212,7 @@ impl SandboxClient {
             http: reqwest::Client::builder().no_proxy().build()?,
             features: Default::default(),
             browser: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            visits: format!("dv-{:016x}-browser", rand::random::<u64>()),
         })
     }
 
@@ -274,7 +281,7 @@ impl SandboxClient {
             && !features.iter().any(|f| f == "browser_steps")
         {
             return Err(
-                "the sandbox does not have David's browser yet; run_browser stays off \
+                "the sandbox does not have David's browser yet; open_in_browser stays off \
                         until probe-egress and probe-runner are rebuilt from this repository"
                     .into(),
             );
@@ -316,8 +323,13 @@ impl SandboxClient {
         });
         match job.work {
             Work::Command(c) => body["command"] = json!(c),
-            Work::Browser { steps, session } => {
+            Work::Browser {
+                steps,
+                session,
+                pacing,
+            } => {
                 body["browser_steps"] = json!(steps);
+                body["egress_pacing"] = pacing.clone();
                 if let Some(s) = session {
                     body["browser_session"] = json!(s);
                 }
@@ -420,6 +432,9 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         elapsed_ms,
         identity: None,
         replay,
+        visit: None,
+        callback: None,
+        received: None,
         at: Utc::now(),
     })
 }
@@ -461,6 +476,7 @@ fn sandbox_replay(req: &Value, sent: &str, url: &url::Url) -> Option<Replayable>
     Some(Replayable {
         headers,
         body: (!body.is_empty()).then(|| body.to_string()),
+        body_base64: None,
     })
 }
 

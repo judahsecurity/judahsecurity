@@ -906,9 +906,12 @@ def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
     kinds = {kind for kind, _ in seen}
     assert runner.resource.RLIMIT_AS not in kinds  # Chromium reserves large address space
     assert (runner.resource.RLIMIT_NPROC, (400, 400)) in seen
+    # 16 MB killed Chromium on larger pages: its shared memory is files.
+    assert (runner.resource.RLIMIT_FSIZE, (256 * 1024 * 1024,) * 2) in seen
     seen.clear()
     runner._limits()
     assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
+    assert (runner.resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2) in seen
 
 
 def test_browser_steps_run_davids_program(monkeypatch, tmp_path):

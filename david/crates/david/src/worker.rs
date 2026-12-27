@@ -5,9 +5,11 @@ use std::sync::Arc;
 use anthropic::types::beta::messages::{
     BetaClearToolUses20250919Edit, BetaClearToolUses20250919EditKeep,
     BetaClearToolUses20250919EditTrigger, BetaContextManagementConfig, BetaInputTokensClearAtLeast,
-    BetaMessageParam, BetaStopReason, BetaToolResultBlockParam, BetaToolUseBlock,
+    BetaMessageContentParam, BetaMessageParam, BetaStopReason, BetaTextBlockParam,
+    BetaToolResultBlockParam, BetaToolUseBlock, MessageCreateParams,
 };
 use chrono::Utc;
+use david_core::budget::WRAP_UP_TURNS;
 use david_core::{
     ExplorationGraph, Finding, IntentStatus, LoopGuard, NodeId, Severity, Target, Verdict,
 };
@@ -19,7 +21,7 @@ use crate::identities::scrub;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::prove::{replayable, settle_identity};
-use crate::run::{Run, WritePolicy, is_safe_method};
+use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -47,6 +49,7 @@ const NEVER_CLEARED: &[&str] = &[
     "record_finding",
     "finish_intent",
     "graph_detail",
+    "save_identity",
 ];
 
 pub struct WorkerOutcome {
@@ -178,9 +181,7 @@ fn interrupted_results(
                 format!("Interrupted by the same restart ({}).", call.name)
             };
             BetaToolResultBlockParam::new(call.id.clone())
-                .add_block(anthropic::types::beta::messages::BetaTextBlockParam::new(
-                    text,
-                ))
+                .add_block(BetaTextBlockParam::new(text))
                 .is_error(true)
         })
         .collect()
@@ -224,6 +225,14 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        let saved = run.identities.describe_saved();
+        if !saved.is_empty() {
+            // Names and notes were written from what the target showed.
+            brief.push_str(&format!(
+                "\n\nAccounts logged into earlier in this run (use as_identity):\n{}",
+                run.boundary.wrap("accounts saved in this run", &saved)
+            ));
+        }
         if resumed {
             let lines = recorded_since(&run, &g, intent, 0, 0, 0);
             brief.push_str(&format!(
@@ -240,7 +249,11 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(run.sandbox.is_some(), !run.identities.is_empty()),
+            worker_tools(
+                run.sandbox.is_some(),
+                run.accounts(),
+                run.callbacks.is_some(),
+            ),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -265,6 +278,8 @@ pub async fn run_intent(
     let mut guard = LoopGuard::default();
     let mut spent = 0u64;
     let mut first_turn = 0u64;
+    let mut warned = false;
+    let mut cut = 0;
     if let Some(mut w) = saved {
         if !w.pending.is_empty() {
             let results = interrupted_results(&run, intent, &w);
@@ -277,12 +292,13 @@ pub async fn run_intent(
     }
 
     for turn in first_turn..limits.intent_turns {
-        if run.budget.exhausted() {
+        // The reserve is the planner's, for the conclusion.
+        if run.budget.in_reserve() {
             return finish(
                 &run,
                 intent,
                 IntentStatus::Failed,
-                "run budget exhausted".into(),
+                format!("stopped after {turn} turns: the run's budget is nearly used up"),
             );
         }
         if spent >= limits.intent_tokens {
@@ -311,6 +327,7 @@ pub async fn run_intent(
 
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
+                cut = 0;
                 let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
                 // Saved before any call runs, so a restart knows they may have.
                 params = params.add_message(reply);
@@ -337,7 +354,10 @@ pub async fn run_intent(
                 let mut results: Vec<BetaToolResultBlockParam> = Vec::new();
                 let mut finished = None;
                 for call in &calls {
-                    let (result, step) = run_tool(&run, intent, call, &mut guard).await;
+                    let (mut result, step) = run_tool(&run, intent, call, &mut guard).await;
+                    if let Some(news) = lease_news(&run, intent) {
+                        result = result.add_block(BetaTextBlockParam::new(news));
+                    }
                     results.push(result);
                     if let Step::Finish { status, summary } = step {
                         finished = Some((status, summary));
@@ -345,6 +365,13 @@ pub async fn run_intent(
                 }
                 if let Some((status, summary)) = finished {
                     return finish(&run, intent, status, summary);
+                }
+                end_lease_turn(&run, intent);
+                if !warned && let Some(note) = wrap_up_note(&run, turn + 1, spent) {
+                    warned = true;
+                    if let Some(last) = results.pop() {
+                        results.push(last.add_block(BetaTextBlockParam::new(note)));
+                    }
                 }
                 params = params.add_message(BetaMessageParam::user(results));
                 // The state first: the results name facts and findings in it.
@@ -372,6 +399,22 @@ pub async fn run_intent(
                     format!("the model declined this intent: {:?}", reply.stop_details),
                 );
             }
+            Some(BetaStopReason::MaxTokens) if cut < CUT_REPLIES => {
+                cut += 1;
+                tracing::warn!(
+                    intent,
+                    "a reply hit the length limit and is asked for again"
+                );
+                params = after_cut_reply(params);
+            }
+            Some(BetaStopReason::MaxTokens) => {
+                return finish(
+                    &run,
+                    intent,
+                    IntentStatus::Failed,
+                    format!("{} replies in a row hit the length limit", cut + 1),
+                );
+            }
             other => {
                 return finish(
                     &run,
@@ -390,43 +433,147 @@ pub async fn run_intent(
     )
 }
 
-/// Takes `host`'s mutation lease for `intent`, waiting up to `lease_wait`
-/// for another intent to release it.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
-    let held = {
-        let leases = run.leases.lock().expect("leases poisoned");
-        leases.holder(host) == Some(intent)
+/// Replies in a row that may hit the length limit before a role gives up.
+pub const CUT_REPLIES: u32 = 2;
+
+/// Asks again after a reply that was cut off at the length limit. The reply is
+/// left out: a tool call in it may be incomplete.
+pub fn after_cut_reply(mut params: MessageCreateParams) -> MessageCreateParams {
+    let note = BetaTextBlockParam::new(
+        "[David: your last reply reached the length limit before it was complete, so it was \
+         dropped and none of its tool calls ran. Do not work through long material in your head. \
+         Take one small step now: make the next tool call, or record what you have and finish.]",
+    );
+    // Added to the last message, as two user messages in a row are not
+    // accepted everywhere.
+    match params.messages.last_mut() {
+        Some(BetaMessageParam::User(m)) => {
+            if let BetaMessageContentParam::Text(t) = &m.content {
+                let first = BetaTextBlockParam::new(t.clone());
+                m.content = BetaMessageContentParam::Blocks(vec![first.into()]);
+            }
+            if let BetaMessageContentParam::Blocks(b) = &mut m.content {
+                b.push(note.into());
+            }
+        }
+        _ => params.messages.push(BetaMessageParam::user(vec![note])),
+    }
+    params
+}
+
+/// Tells a worker that it is about to be stopped, while it can still record
+/// what it has. `turns` and `spent` are what the intent has used.
+fn wrap_up_note(run: &Run, turns: u64, spent: u64) -> Option<String> {
+    let limits = run.budget.limits();
+    let left = limits.intent_turns.saturating_sub(turns);
+    let why = if left <= WRAP_UP_TURNS {
+        format!("{left} turns are left for this intent")
+    } else if spent >= limits.intent_tokens / 8 * 7 {
+        "this intent's token budget is nearly used up".into()
+    } else if run.budget.nearly_in_reserve(run.cfg.max_workers as u64) {
+        "the run's budget is nearly used up".into()
+    } else {
+        return None;
     };
+    Some(format!(
+        "[David: {why}. Start nothing new. Record what you showed or ruled out (record_finding, \
+         record_dead_end, record_fact), several calls in one turn, then call finish_intent and \
+         say what is left open.]"
+    ))
+}
+
+/// Takes an intent out of a lease queue when it stops waiting, also when the
+/// worker is cancelled, so it never holds up the intents behind it.
+struct Queued<'a> {
+    run: &'a Run,
+    intent: NodeId,
+    host: &'a str,
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut l) = self.run.leases.lock() {
+            l.stop_waiting(self.host, self.intent);
+        }
+        self.run.lease_released.notify_waiters();
+    }
+}
+
+/// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
+/// for up to `lease_wait`. [`end_lease_turn`] gives it back.
+async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+    let gave_way = run
+        .leases
+        .lock()
+        .expect("leases poisoned")
+        .give_way(host, intent);
+    let _queued = Queued { run, intent, host };
     let deadline = tokio::time::Instant::now() + run.cfg.lease_wait;
+    let mut told = false;
     loop {
         // Register for the release signal before checking, so a release
         // between the check and the wait is not missed.
         let released = run.lease_released.notified();
         tokio::pin!(released);
         released.as_mut().enable();
-        let taken = run
+        let lease = run
             .leases
             .lock()
             .expect("leases poisoned")
-            .try_acquire(host, intent);
-        let holder = match taken {
-            Ok(()) => {
+            .acquire(host, intent);
+        let ahead = match lease {
+            david_core::Lease::Wait(ahead) => ahead,
+            taken => {
+                // What was read before this write no longer describes the host.
+                run.get_cache.lock().expect("cache poisoned").clear();
                 // Saved before the request goes out, so after a restart no
                 // other intent changes this host while the outcome is unknown.
-                if !held {
+                if taken == david_core::Lease::Taken {
                     checkpoint::save(run).await;
                 }
                 return Ok(());
             }
-            Err(h) => h,
         };
+        if !told {
+            told = true;
+            tracing::info!(intent, "waits for n{ahead} to change state on {host}");
+            // Only now that this intent is in the queue behind the others.
+            if gave_way {
+                run.lease_released.notify_waiters();
+                continue;
+            }
+        }
         if tokio::time::timeout_at(deadline, released).await.is_err() {
             return Err(format!(
-                "intent n{holder} is changing state on {host}; only one intent may do that at a \
-                 time. Continue with read-only requests, or finish and leave the write for later"
+                "nothing was sent: intent n{ahead} is changing state on {host}, one intent may do \
+                 that at a time, and your turn did not come within {} s. Go on with read-only \
+                 requests and try this one again after them",
+                run.cfg.lease_wait.as_secs()
             ));
         }
     }
+}
+
+/// Ends the leases a finished turn no longer needs; see
+/// [`david_core::MutationLeases`].
+fn end_lease_turn(run: &Run, intent: NodeId) {
+    let ended = run.leases.lock().expect("leases poisoned").end_turn(intent);
+    if ended {
+        run.lease_released.notify_waiters();
+    }
+}
+
+/// Tells a worker that got a host back that others may have changed it.
+fn lease_news(run: &Run, intent: NodeId) -> Option<String> {
+    let (host, by) = run
+        .leases
+        .lock()
+        .expect("leases poisoned")
+        .take_news(intent)?;
+    Some(format!(
+        "[David: intent n{by} could change state on {host} since your last write there. Check \
+         again anything you rely on from before.]"
+    ))
 }
 
 fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
@@ -508,6 +655,15 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             }
         };
     }
+    // Only http_request fills in an address; elsewhere the text would be sent.
+    if matches!(
+        call.name.as_str(),
+        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+    ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
+    {
+        let why = "nothing was sent: only http_request can carry a callback address";
+        return (why.into(), false, Step::Continue);
+    }
     match call.name.as_str() {
         "http_request" => {
             let i = input!(HttpRequestInput);
@@ -515,15 +671,21 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
-        "run_command" => {
-            let i = input!(RunCommandInput);
-            let r = run_command(run, intent, i).await;
+        "check_callbacks" => {
+            let i = input!(CheckCallbacksInput);
+            let r = check_callbacks(run, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
-        "run_browser" => {
-            let i = input!(RunBrowserInput);
-            let r = run_browser(run, intent, i).await;
+        "open_in_browser" => {
+            let i = input!(OpenInBrowserInput);
+            let r = open_in_browser(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "run_command" => {
+            let i = input!(RunCommandInput);
+            let r = run_command(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -536,6 +698,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "fingerprint_api" => {
             let i = input!(FingerprintApiInput);
             let r = crate::fingerprint::fingerprint_api(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "save_identity" => {
+            let i = input!(SaveIdentityInput);
+            let r = save_identity(run, i);
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -565,6 +733,17 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 .expect("graph poisoned")
                 .search(&i.query, 20);
             (out, true, Step::Continue)
+        }
+        "list_endpoints" => {
+            let i = input!(ListEndpointsInput);
+            let out = crate::mapper::list(run, i.filter.as_deref(), i.never_requested);
+            (out, true, Step::Continue)
+        }
+        "sweep_endpoints" => {
+            let i = input!(SweepEndpointsInput);
+            let r = crate::sweep::sweep(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
         "graph_detail" => {
             let i = input!(GraphDetailInput);
@@ -642,38 +821,51 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
 async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
-    i: HttpRequestInput,
+    mut i: HttpRequestInput,
 ) -> Result<String, String> {
+    let address = place_address(run, &mut i)?;
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
+    let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let crate::forms::Built {
+        mut headers,
+        body,
+        files,
+    } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: {} {}",
+                "worker n{intent}: {} {}{files}",
                 i.method.to_ascii_uppercase(),
                 i.url
             ))
             .await?;
     }
-    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    let replay = replayable(&run.identities.secrets(), &headers, i.body.as_deref());
-    if let Some(id) = identity {
+    let mut identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    // A saved account's token pasted in by hand is still that account.
+    if identity.is_none() && i.as_identity.is_none() {
+        identity = run.identities.holder_of(&headers);
+    }
+    let replay = replayable(
+        &run.identities.configured_secrets(),
+        &headers,
+        body.as_deref(),
+    );
+    if let Some(id) = &identity {
         id.apply(&mut headers);
     }
     let call = HttpCall {
         method: i.method,
         url: i.url,
         headers,
-        body: i.body,
+        body,
         redact: run.identities.secrets(),
     };
 
     // A repeated identical read within the cache window is answered from the
     // earlier recorded exchange, which keeps its own request id as evidence.
-    let cache_key = cache_key(&call);
+    let cache_key = cache_key(&call, identity.as_ref().map(|i| i.name.as_str()));
     if let Some(key) = &cache_key {
         let hit = run
             .get_cache
@@ -700,7 +892,8 @@ async fn http_request(
 
     let mut ex = run.net.send(&call, Some(intent)).await?;
     ex.replay = replay;
-    if let Some(id) = identity {
+    ex.callback = address;
+    if let Some(id) = &identity {
         settle_identity(&run.identities, id, &mut ex);
     }
     run.graph
@@ -722,8 +915,15 @@ async fn http_request(
         (None, Some(e)) => format!("request {id}: {} {} failed: {e}", ex.method, ex.url),
         (None, None) => format!("request {id}: {} {} got no response", ex.method, ex.url),
     };
+    let came = match &ex.callback {
+        Some(_) => {
+            ex.id = id.clone();
+            format!("\n{}", after_planting(run, &ex).await)
+        }
+        None => String::new(),
+    };
     let Some(status) = ex.status else {
-        return Err(summary);
+        return Err(summary + &came);
     };
     if let Some(key) = cache_key
         && !run.cfg.get_cache_ttl.is_zero()
@@ -735,13 +935,152 @@ async fn http_request(
             .expect("cache poisoned")
             .insert(key, (id.clone(), std::time::Instant::now()));
     }
-    Ok(show_exchange(run, &ex, &id, summary))
+    let mut shown = show_exchange(run, &ex, &id, summary) + &came;
+    if identity.is_none()
+        && run.accounts()
+        && !is_safe_method(&ex.method)
+        && crate::sessions::issues_session(&ex)
+    {
+        shown.push_str(&format!(
+            "\n[David: this response issued a session. To act as this account, call save_identity \
+             with request_id {id}, then use as_identity instead of copying the token.]"
+        ));
+    }
+    if let Some(note) = crate::mapper::learn(run, intent, &ex, identity.as_deref()).await {
+        shown.push_str(&format!("\n{note}"));
+    }
+    Ok(shown)
 }
 
-/// Cache key for a request that only reads: method, URL and every header, so
-/// requests made as different users never share an answer. `None` when the
-/// request must always be sent.
-fn cache_key(call: &HttpCall) -> Option<String> {
+/// How long a request with a callback address waits for the callback. Most
+/// come before the response; `check_callbacks` waits for slower ones.
+const CALLBACK_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+const CALLBACK_WAIT_MAX: u64 = 60;
+
+/// Puts a callback address made for this request where the model asked for one.
+fn place_address(
+    run: &Run,
+    i: &mut HttpRequestInput,
+) -> Result<Option<david_core::callback::Address>, String> {
+    let texts = std::iter::once(&mut i.url)
+        .chain(i.headers.iter_mut().map(|h| &mut h.value))
+        .chain(&mut i.body)
+        .chain(i.form.iter_mut().flat_map(|p| {
+            p.value
+                .iter_mut()
+                .chain(&mut p.filename)
+                .chain(p.zip.iter_mut().map(|z| &mut z.value))
+        }));
+    let texts: Vec<&mut String> = texts.filter(|t| david_core::callback::wanted(t)).collect();
+    if texts.is_empty() {
+        return Ok(None);
+    }
+    let address = run.callbacks.as_ref().ok_or(NO_CALLBACKS)?.address();
+    for t in texts {
+        *t = address.fill(t)?;
+    }
+    Ok(Some(address))
+}
+
+const NO_CALLBACKS: &str = "this run has no callback server, so {{callback_url}} cannot be used";
+
+/// What came to the address of a request that was just recorded.
+async fn after_planting(run: &Run, ex: &david_core::Exchange) -> String {
+    let (Some(callbacks), Some(address)) = (&run.callbacks, &ex.callback) else {
+        return String::new();
+    };
+    callbacks.plant(ex);
+    let came = callbacks
+        .look(&address.token, CALLBACK_LOOK, &run.ledger, &run.identities)
+        .await;
+    if came.is_empty() {
+        return format!(
+            "[David: no callback to {} so far. check_callbacks with request_id {} waits longer.]",
+            address.url, ex.id
+        );
+    }
+    show_callbacks(run, &came)
+}
+
+fn show_callbacks(run: &Run, came: &[david_core::Exchange]) -> String {
+    if let Some(c) = &run.callbacks {
+        c.shown(came);
+    }
+    let mut out = String::from("CALLBACK RECEIVED:");
+    for ex in came {
+        out.push_str(&format!(
+            "\n{}\n{}",
+            crate::callbacks::line(ex),
+            run.boundary.wrap(
+                "sent to the callback server",
+                slice_bytes(&ex.response_body, 0, 1500)
+            )
+        ));
+    }
+    out
+}
+
+async fn check_callbacks(run: &Run, i: CheckCallbacksInput) -> Result<String, String> {
+    let callbacks = run.callbacks.as_ref().ok_or(NO_CALLBACKS)?;
+    let rid = i.request_id.trim();
+    let ex = run
+        .ledger
+        .get(rid)
+        .ok_or_else(|| format!("request {rid} does not exist"))?;
+    let address = ex
+        .callback
+        .ok_or_else(|| format!("request {rid} carried no callback address"))?;
+    let wait = std::time::Duration::from_secs(i.wait_seconds.unwrap_or(10).min(CALLBACK_WAIT_MAX));
+    let came = callbacks
+        .look(&address.token, wait, &run.ledger, &run.identities)
+        .await;
+    Ok(if came.is_empty() {
+        format!(
+            "no callback for {rid}, sent {} s ago",
+            (chrono::Utc::now() - ex.at).num_seconds()
+        )
+    } else {
+        show_callbacks(run, &came)
+    })
+}
+
+/// Keeps the session of a recorded login, so the account can be used by name.
+fn save_identity(run: &Run, i: SaveIdentityInput) -> Result<String, String> {
+    let rid = i.request_id.trim();
+    let ex = run
+        .ledger
+        .get(rid)
+        .ok_or_else(|| format!("request {rid} does not exist"))?;
+    let wanted = i.name.trim().to_ascii_lowercase();
+    let name = run.identities.save(
+        &ex,
+        crate::identities::Login {
+            name: &i.name,
+            account: &i.account,
+            token: i.token.as_deref(),
+            header: i.header_name.as_deref(),
+            cookie: i.cookie_name.as_deref(),
+            notes: i.notes.as_deref().unwrap_or_default(),
+            markers: i.markers,
+        },
+        |value| run.ledger.issued(value),
+    )?;
+    let note = if name == wanted {
+        String::new()
+    } else {
+        format!(" That account was already saved as {name}, so it keeps that name.")
+    };
+    Ok(format!(
+        "saved the session from {rid} as {name}.{note} Use as_identity {name:?} on your requests. \
+         Accounts now: {}",
+        run.identities.names().join(", ")
+    ))
+}
+
+/// Cache key for a request that only reads: method, URL, the account and every
+/// header, so requests made as different users never share an answer. `None`
+/// when the request must always be sent.
+fn cache_key(call: &HttpCall, identity: Option<&str>) -> Option<String> {
     let method = call.method.trim().to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "HEAD")
         || call.body.as_deref().is_some_and(|b| !b.is_empty())
@@ -755,8 +1094,9 @@ fn cache_key(call: &HttpCall) -> Option<String> {
         .collect();
     headers.sort();
     Some(format!(
-        "{method} {}\n{}",
+        "{method} {} as {}\n{}",
         call.url.trim(),
+        identity.unwrap_or(crate::identities::ANONYMOUS),
         headers.join("\n")
     ))
 }
@@ -785,59 +1125,52 @@ const COMMAND_OUTPUT_MAX: usize = 6_000;
 const COMMAND_STDERR_MAX: usize = 1_500;
 const COMMAND_REQUESTS_LISTED: usize = 25;
 
+async fn open_in_browser(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: OpenInBrowserInput,
+) -> Result<String, String> {
+    let url = i.url.trim().to_string();
+    let changes = i.changes_data;
+    let identity = i.as_identity.clone();
+    let recipe = crate::browser::recipe(i, crate::browser::calculation(&run.id))?;
+    if changes {
+        let host = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .ok_or("url is not valid")?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: open {url} in a browser, with requests that change data"
+            ))
+            .await?;
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    let (id, seen) = crate::browser::open(
+        &run.sender(intent),
+        &url,
+        identity.as_deref(),
+        &recipe,
+        changes,
+    )
+    .await?;
+    let ex = run.ledger.get(&id).ok_or("the visit was not recorded")?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&ex.host, Some(intent));
+    Ok(format!("visit {id}\n{}", run.boundary.wrap(&ex.url, &seen)))
+}
+
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
     let violations = crate::sandbox::command_violations(&i.command);
     if !violations.is_empty() {
         return Err(format!("command refused: {}", violations.join("; ")));
     }
-    let work = crate::sandbox::Work::Command(&i.command);
-    run_in_sandbox(run, intent, work, None, i.timeout_sec.unwrap_or(60.0)).await
-}
-
-async fn run_browser(run: &Arc<Run>, intent: NodeId, i: RunBrowserInput) -> Result<String, String> {
-    let violations = david_browser::violations(&i.steps);
-    if !violations.is_empty() {
-        return Err(format!("steps refused: {}", violations.join("; ")));
-    }
-    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let session = identity.map(|id| id.browser_session());
-    let work = crate::sandbox::Work::Browser {
-        steps: &i.steps,
-        session: session.as_ref(),
-    };
-    run_in_sandbox(
-        run,
-        intent,
-        work,
-        identity,
-        i.timeout_sec.unwrap_or(90.0).max(10.0),
-    )
-    .await
-}
-
-async fn run_in_sandbox(
-    run: &Arc<Run>,
-    intent: NodeId,
-    work: crate::sandbox::Work<'_>,
-    identity: Option<&crate::identities::Identity>,
-    timeout_secs: f64,
-) -> Result<String, String> {
     let sandbox = run
         .sandbox
         .as_ref()
         .ok_or("the sandbox is not configured for this run")?;
-    let (tool, text) = match work {
-        crate::sandbox::Work::Command(c) => ("run_command", c.to_string()),
-        crate::sandbox::Work::Browser { steps, .. } => {
-            let steps: Vec<String> = steps.iter().map(|s| s.label()).collect();
-            ("run_browser", steps.join("; "))
-        }
-    };
-
-    let as_who = identity
-        .map(|i| format!(" as {}", i.name))
-        .unwrap_or_default();
-
     // The host the intent is about, for the write lock and backoff.
     let host = run
         .graph
@@ -854,7 +1187,8 @@ async fn run_in_sandbox(
         WritePolicy::Ask => match run
             .approver
             .approve(format!(
-                "worker n{intent}: {tool}{as_who} may send state-changing requests: {text}"
+                "worker n{intent}: run_command may send state-changing requests: {}",
+                i.command
             ))
             .await
         {
@@ -872,60 +1206,33 @@ async fn run_in_sandbox(
     // tool's requests are counted as they come back recorded.
     run.net.governor().wait_until_clear(&host).await?;
 
-    // The browser gets a workspace, and so a user, of its own: a command of the
-    // same worker cannot read an account's session from it.
-    let suffix = if matches!(work, crate::sandbox::Work::Browser { .. }) {
-        "-browser"
-    } else {
-        ""
-    };
-    let workspace = format!("dv-{}-{intent}{suffix}", run.sandbox_nonce);
+    let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
     let rules = run.scope.sandbox_rules();
     let job = crate::sandbox::Job {
-        work,
+        work: crate::sandbox::Work::Command(&i.command),
         rules: &rules,
         allow_writes,
-        timeout_secs,
+        timeout_secs: i.timeout_sec.unwrap_or(60.0),
         workspace: &workspace,
     };
-    // Values from before and after the run: it may have renewed the session.
-    let mut secrets = run.identities.secrets();
-    let mut res = sandbox.run(&job).await?;
-    let mut report = None;
-    if let crate::sandbox::Work::Browser { session, .. } = work {
-        report = serde_json::from_str::<david_browser::Report>(res.stdout.trim()).ok();
-        let changes = report.as_mut().and_then(|r| r.session.take());
-        if let (Some(id), Some(sent), Some(changes)) = (identity, session, changes) {
-            id.absorb_browser(sent, changes);
-        }
-        if report.is_none() && identity.is_some() && !res.stdout.is_empty() {
-            // It may hold a renewed session that is not known as a secret.
-            res.stdout = "[the browser's report could not be read]".into();
-        }
-    }
-    secrets.extend(run.identities.secrets());
-    secrets.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+    let res = sandbox.run(&job).await?;
+    let secrets = run.identities.secrets();
+    let configured = run.identities.configured_secrets();
 
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
     let mut recorded = Vec::new();
-    for raw in &mut res.exchanges {
-        if let Some(id) = identity {
-            id.label_recorded(raw);
-        }
+    for raw in &res.exchanges {
         let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
             continue;
         };
-        if let Some(id) = identity {
-            ex.identity = Some(id.name.clone());
-            // A repeat adds the account's session itself.
-            if let Some(r) = &mut ex.replay {
-                r.headers.retain(|(k, _)| !id.carries(k));
-            }
-        }
-        ex.replay = ex
-            .replay
-            .and_then(|r| replayable(&secrets, &r.headers, r.body.as_deref()));
+        ex.replay = ex.replay.and_then(|r| {
+            replayable(
+                &configured,
+                &r.headers,
+                r.body.as_deref().map(str::as_bytes),
+            )
+        });
         for part in [
             &mut ex.url,
             &mut ex.request_raw,
@@ -954,10 +1261,7 @@ async fn run_in_sandbox(
 
     let mut out = note;
     out.push_str(&format!(
-        "{}exit code {}{}\n",
-        identity
-            .map(|i| format!("signed in as {}; ", i.name))
-            .unwrap_or_default(),
+        "exit code {}{}\n",
         res.exit_code
             .map(|c| c.to_string())
             .unwrap_or_else(|| "none".into()),
@@ -966,19 +1270,15 @@ async fn run_in_sandbox(
     if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
         out.push_str(&format!("sandbox error: {e}\n"));
     }
-    let mut shown = match report {
-        // Already bounded by the program.
-        Some(r) => r.render(),
-        None => format!(
-            "--- stdout ---\n{}{}",
-            slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX),
-            if res.stdout.len() > COMMAND_OUTPUT_MAX {
-                "\n[stdout truncated]"
-            } else {
-                ""
-            }
-        ),
-    };
+    let mut shown = format!(
+        "--- stdout ---\n{}{}",
+        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX),
+        if res.stdout.len() > COMMAND_OUTPUT_MAX {
+            "\n[stdout truncated]"
+        } else {
+            ""
+        }
+    );
     if !res.stderr.trim().is_empty() {
         shown.push_str(&format!(
             "\n--- stderr ---\n{}",
@@ -1078,7 +1378,9 @@ async fn compare_identities(
     i: CompareIdentitiesInput,
 ) -> Result<String, String> {
     if run.identities.is_empty() {
-        return Err("no test accounts are configured for this run".into());
+        return Err(
+            "no accounts yet: log in or register, then keep each session with save_identity".into(),
+        );
     }
     let names: Vec<String> = i
         .identities
@@ -1110,11 +1412,17 @@ async fn compare_identities(
     }
 
     let (_, host) = run.net.check_url(&i.url)?;
+    let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let crate::forms::Built {
+        headers: base,
+        body,
+        files,
+    } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: {} {} as {}",
+                "worker n{intent}: {} {}{files} as {}",
                 i.method.to_ascii_uppercase(),
                 i.url,
                 names.join(", ")
@@ -1122,31 +1430,34 @@ async fn compare_identities(
             .await?;
     }
 
-    let base: Vec<(String, String)> = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     let secrets = run.identities.secrets();
     // (name, request id, exchange)
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
-    for (name, identity) in &resolved {
+    for (name, identity) in resolved {
         let mut headers = base.clone();
         if identity.is_none() {
             headers.retain(|(k, _)| {
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(&run.identities.secrets(), &headers, i.body.as_deref());
-        if let Some(id) = identity {
+        let replay = replayable(
+            &run.identities.configured_secrets(),
+            &headers,
+            body.as_deref(),
+        );
+        if let Some(id) = &identity {
             id.apply(&mut headers);
         }
         let call = HttpCall {
             method: i.method.clone(),
             url: i.url.clone(),
             headers,
-            body: i.body.clone(),
+            body: body.clone(),
             redact: secrets.clone(),
         };
         let mut ex = run.net.send(&call, Some(intent)).await?;
         ex.replay = replay;
-        if let Some(id) = identity {
+        if let Some(id) = &identity {
             settle_identity(&run.identities, id, &mut ex);
         }
         run.graph
@@ -1154,7 +1465,7 @@ async fn compare_identities(
             .expect("graph poisoned")
             .touch_asset(&ex.host, Some(intent));
         let rid = run.ledger.record(ex.clone());
-        rows.push((name.clone(), rid, ex));
+        rows.push((name, rid, ex));
     }
 
     let (owner_rid, owner_ex) = rows
@@ -1256,11 +1567,17 @@ async fn race_requests(
             crate::race::MAX_COPIES
         ));
     }
+    let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let crate::forms::Built {
+        mut headers,
+        body,
+        files,
+    } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
         run.approver
             .approve(format!(
-                "worker n{intent}: race of {} x {} {}",
+                "worker n{intent}: race of {} x {} {}{files}",
                 i.copies,
                 i.method.to_ascii_uppercase(),
                 i.url
@@ -1271,9 +1588,7 @@ async fn race_requests(
     // burst itself is the point of the test, so it is not spread out.
     let _ticket = run.net.governor().acquire(&host).await?;
     let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    if let Some(id) = identity {
+    if let Some(id) = &identity {
         id.apply(&mut headers);
     }
     let secrets = run.identities.secrets();
@@ -1282,7 +1597,7 @@ async fn race_requests(
         url,
         host: host.clone(),
         headers,
-        body: i.body,
+        body,
         copies: i.copies,
     };
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
@@ -1298,7 +1613,7 @@ async fn race_requests(
             ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
             ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
         }
-        if let Some(id) = identity {
+        if let Some(id) = &identity {
             settle_identity(&run.identities, id, &mut ex);
         }
         gov.record(&host, ex.status, None);
@@ -1429,27 +1744,28 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::new(
+    let plan = david_core::Plan::for_class(
         &run.ledger,
         &i.request_ids,
         &i.quotes,
         i.control_request_id.as_deref(),
-        david_core::dedup::is_access_control(&i.vuln_type),
+        &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
+    for ex in plan.requests().filter(|e| changes_data(e)) {
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
-            ex.id, ex.method, ex.url
+            ex.id,
+            ex.sent_method(),
+            ex.url
         );
         run.approver
             .approve(what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
-    let receipt =
-        crate::prove::check(&run.net, &run.identities, &run.ledger, Some(intent), &plan).await;
+    let receipt = crate::prove::check(&run.sender(intent), &plan).await;
     let mut g = run.graph.lock().expect("graph poisoned");
     for (ex, _) in plan
         .requests()

@@ -221,8 +221,8 @@ fn dom_xss_fires_and_names_its_page() {
     ) else {
         return;
     };
-    assert!(ok, "{}", r.render());
-    assert_eq!(r.dialogs.len(), 1, "{}", r.render());
+    assert!(ok, "{}", r.steps_text());
+    assert_eq!(r.dialogs.len(), 1, "{}", r.steps_text());
     let d = &r.dialogs[0];
     assert_eq!(
         (d.kind.as_str(), d.message.as_str(), d.step),
@@ -252,7 +252,7 @@ fn a_form_is_found_filled_and_sent() {
     ) else {
         return;
     };
-    assert!(ok, "{}", r.render());
+    assert!(ok, "{}", r.steps_text());
     let list = &r.steps[1].result;
     for want in [
         "post http://lab.test/login",
@@ -293,12 +293,16 @@ fn enter_submits_and_popups_are_followed() {
         return;
     };
     // After the new tab closes itself, steps act on the first one again.
-    assert_eq!(r.dialogs[0].message, "from popup", "{}", r.render());
+    assert_eq!(r.dialogs[0].message, "from popup", "{}", r.steps_text());
     assert!(r.dialogs[0].url.ends_with("/popup"));
     assert!(r.steps[1].result.contains("new tab"));
     assert!(seen.lock().unwrap().iter().any(|s| s.1.ends_with("/popup")));
-    assert!(ok, "{}", r.render());
-    assert!(r.steps[7].result.starts_with("user=z&"), "{}", r.render());
+    assert!(ok, "{}", r.steps_text());
+    assert!(
+        r.steps[7].result.starts_with("user=z&"),
+        "{}",
+        r.steps_text()
+    );
 }
 
 #[test]
@@ -342,7 +346,7 @@ fn waits_dialog_loops_errors_and_logins_do_not_hang() {
         (framed.step, framed.message.as_str()),
         (7, "from popup"),
         "{}",
-        r.render()
+        r.steps_text()
     );
     assert!(!r.steps[7].ok && r.steps[7].result.contains("mine"));
     assert_eq!((r.steps.len(), r.not_run), (8, 1));
@@ -378,7 +382,7 @@ fn failures_name_the_cause_and_time_limits_hold() {
         assert!(
             !ok && r.steps[1].result.contains(want),
             "{want}: {}",
-            r.render()
+            r.steps_text()
         );
         assert!(
             start.elapsed().as_secs_f64() < 9.0,
@@ -434,7 +438,7 @@ fn an_account_is_signed_in_from_the_first_request() {
     else {
         return;
     };
-    assert!(ok, "{}", r.render());
+    assert!(ok, "{}", r.steps_text());
     assert_eq!(r.steps[2].result, "signed in");
     // Scripts see the anti-forgery cookie and not the session.
     assert_eq!(r.steps[3].result, "csrf=c5rf");
@@ -513,7 +517,7 @@ fn popups_are_signed_in_too() {
         else {
             return;
         };
-        assert!(ok, "{host} {features}: {}", r.render());
+        assert!(ok, "{host} {features}: {}", r.steps_text());
         assert_eq!(r.steps[3].result, format!("{host} 1 true"), "{features}");
         let page = format!("http://{host}/spa");
         assert_eq!(sent(&seen, &page, "cookie"), ["csrf=c5rf; sid=first"]);

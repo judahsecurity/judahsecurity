@@ -97,6 +97,8 @@ pub struct State {
     pub sandbox_nonce: String,
     pub progress: Progress,
     pub graph: ExplorationGraph,
+    #[serde(default)]
+    pub endpoints: crate::endpoints::EndpointMap,
     pub findings: Vec<Finding>,
     /// Findings that Judah has not accepted yet.
     pub unsent: Vec<NodeId>,
@@ -107,6 +109,10 @@ pub struct State {
     pub steering: Vec<String>,
     /// Names of the run's test accounts. Their session values are not saved.
     pub identities: Vec<String>,
+    /// Accounts the run logged into itself. The traffic log next to this file
+    /// holds the same sessions, in the login responses.
+    #[serde(default)]
+    pub saved_identities: Vec<crate::identities::SavedIdentity>,
     /// Exchanges recorded when this was saved; the log has at least as many.
     requests: usize,
 }
@@ -419,6 +425,15 @@ impl Checkpoint {
         );
         unsent.sort_unstable();
         unsent.dedup();
+        // Copied here, not in the literal below, which would hold each lock
+        // until the whole state is built.
+        let endpoints = run.endpoints.lock().expect("endpoints poisoned").clone();
+        let steering = run
+            .control
+            .steering
+            .lock()
+            .expect("steering poisoned")
+            .clone();
         let requests = run.ledger.len();
         self.traffic
             .lock()
@@ -433,19 +448,16 @@ impl Checkpoint {
             sandbox_nonce: run.sandbox_nonce.clone(),
             progress: self.progress.lock().expect("progress poisoned").clone(),
             graph,
+            endpoints,
             findings,
             unsent,
             tokens_used: run.budget.tokens_used(),
             turns_used: run.budget.turns_used(),
             costs: run.llm.costs.lock().expect("costs poisoned").clone(),
             leases: run.leases.lock().expect("leases poisoned").clone(),
-            steering: run
-                .control
-                .steering
-                .lock()
-                .expect("steering poisoned")
-                .clone(),
-            identities: run.identities.names(),
+            steering,
+            identities: run.identities.configured(),
+            saved_identities: run.identities.saved(),
             requests,
         };
         replace(&self.dir.join(STATE), &serde_json::to_vec(&state)?)
@@ -519,6 +531,9 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: None,
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         };
         serde_json::to_string(&ex).unwrap() + "\n"

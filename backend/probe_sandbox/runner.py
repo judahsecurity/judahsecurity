@@ -136,6 +136,10 @@ def _limits(browser: bool = False, shell: bool = False) -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
         resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
         resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
+        # Its shared memory is files in /tmp (--disable-dev-shm-usage). One past
+        # the limit kills it with SIGXFSZ, which 16 MB did on larger pages; the
+        # size of the /tmp tmpfs bounds the total.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 * 1024,) * 2)
     else:
         if shell:
             # Go programs (ffuf, nuclei, httpx, katana, naabu) reserve more than
@@ -151,7 +155,7 @@ def _limits(browser: bool = False, shell: bool = False) -> None:
         # Threads count, and jobs without a workspace share one uid.
         nproc = 128 if shell else 64
         resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 

@@ -18,7 +18,7 @@ use crate::checkpoint::Held;
 use crate::engine::receipt_line;
 use crate::identities::Identities;
 use crate::net::Net;
-use crate::run::{Approver, is_safe_method};
+use crate::run::{Approver, changes_data};
 
 /// Receipts kept per finding.
 const MAX_RETESTS: usize = 20;
@@ -30,6 +30,10 @@ pub struct Request {
     pub by: String,
     pub identities: Identities,
     pub judah: JudahClient,
+    /// To open pages in a browser again.
+    pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// For findings shown by a callback.
+    pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
 }
 
 fn node_id(text: &str) -> Result<NodeId> {
@@ -70,6 +74,9 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     }
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
+    req.identities.restore(held.state.saved_identities.clone());
+    let callbacks =
+        crate::callbacks::Callbacks::new(req.callbacks.as_ref(), &scope, &TrafficLedger::new());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
     let approver = Approver::new(p.writes);
     let number = (1..)
@@ -84,7 +91,17 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
         if !wanted.is_empty() && !wanted.contains(&f.node) {
             continue;
         }
-        let mut receipt = check(f, &recorded, &sent, &net, &approver, &req.identities).await;
+        let mut receipt = {
+            let sender = crate::prove::Sender {
+                net: &net,
+                identities: &req.identities,
+                ledger: &sent,
+                sandbox: req.sandbox.as_ref(),
+                callbacks: callbacks.as_ref(),
+                intent: f.intent,
+            };
+            check(f, &recorded, &sender, &approver).await
+        };
         receipt.by = Some(by.clone());
         tracing::info!(finding = f.node, "retest: {}", receipt_line(&receipt));
         apply(&mut held.state.findings[i], &receipt);
@@ -132,32 +149,30 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
 async fn check(
     f: &Finding,
     recorded: &TrafficLedger,
-    sent: &TrafficLedger,
-    net: &Net,
+    sender: &crate::prove::Sender<'_>,
     approver: &Approver,
-    identities: &Identities,
 ) -> Receipt {
-    let plan = match Plan::new(
+    let plan = match Plan::for_class(
         recorded,
         &f.request_ids,
         &f.quotes,
         f.control_id.as_deref(),
-        david_core::dedup::is_access_control(&f.vuln_type),
+        &f.vuln_type,
     ) {
         Ok(p) => p,
         Err(why) => return Receipt::inconclusive(why),
     };
     // Without every account the answer is known to be unclear, so nothing is sent.
     for ex in plan.requests() {
-        if let Err(e) = identities.resolve_name(ex.identity.as_deref()) {
+        if let Err(e) = sender.identities.resolve_name(ex.identity.as_deref()) {
             return Receipt::inconclusive(format!("request {} needs its test account: {e}", ex.id));
         }
     }
-    for ex in plan.requests().filter(|e| !is_safe_method(&e.method)) {
-        let what = format!("retest of n{}: {} {}", f.node, ex.method, ex.url);
+    for ex in plan.requests().filter(|e| changes_data(e)) {
+        let what = format!("retest of n{}: {} {}", f.node, ex.sent_method(), ex.url);
         if let Err(e) = approver.approve(what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
         }
     }
-    crate::prove::check(net, identities, sent, f.intent, &plan).await
+    crate::prove::check(sender, &plan).await
 }

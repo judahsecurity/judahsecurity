@@ -18,6 +18,9 @@ use crate::{
 const STEP_WAIT: Duration = Duration::from_secs(15);
 /// Quiet time after an action, for the scripts it started.
 const SETTLE: Duration = Duration::from_millis(400);
+/// How long the page is watched after the last step, for alerts and content
+/// that come late.
+const WATCH: Duration = Duration::from_millis(1_500);
 /// Kept back so the report is printed before the sandbox kills the job.
 const RESERVE: Duration = Duration::from_secs(3);
 const MAX_DIALOGS: usize = 20;
@@ -153,6 +156,8 @@ struct Browser {
     held: Vec<(String, Value)>,
     dialogs: Vec<Dialog>,
     console: Vec<String>,
+    /// Status of the document last loaded in a tab.
+    status: Option<u16>,
     step: usize,
     deadline: Instant,
 }
@@ -194,6 +199,8 @@ pub fn run(job: &Job) -> Report {
         }
     }
     report.not_run = job.steps.len() - report.steps.len();
+    let watch = b.until(WATCH);
+    while matches!(b.pump(watch), Ok(true)) {}
     // A little of the reserve, so a job that ran out of time still names its page.
     b.deadline = b.deadline.max(Instant::now() + Duration::from_secs(1));
     let place = b
@@ -201,6 +208,13 @@ pub fn run(job: &Job) -> Report {
         .unwrap_or_default();
     report.url = place[0].as_str().unwrap_or_default().into();
     report.title = place[1].as_str().unwrap_or_default().into();
+    report.text = b
+        .read(None, false)
+        .map_or_else(|_| String::new(), |t| clip(&t, MAX_RESULT_BYTES));
+    report.elements = b
+        .elements()
+        .map_or_else(|_| String::new(), |t| clip(t.trim(), MAX_RESULT_BYTES));
+    report.status = b.status;
     report.session = b.session_changes();
     report.dialogs = std::mem::take(&mut b.dialogs);
     report.console = std::mem::take(&mut b.console);
@@ -238,6 +252,7 @@ impl Browser {
             held: Vec::new(),
             dialogs: Vec::new(),
             console: Vec::new(),
+            status: None,
             step: 0,
             deadline,
         };
@@ -329,6 +344,14 @@ impl Browser {
                     && p["frameId"].as_str() == Some(page.target.as_str())
                 {
                     page.loading = m == "Page.frameStartedLoading";
+                }
+            }
+            "Network.responseReceived" if p["type"] == "Document" => {
+                let page = self.pages.iter().find(|x| x.session == session);
+                if page.is_some_and(|x| p["frameId"].as_str() == Some(x.target.as_str())) {
+                    self.status = p["response"]["status"]
+                        .as_u64()
+                        .and_then(|s| s.try_into().ok());
                 }
             }
             "Page.javascriptDialogOpening" => {

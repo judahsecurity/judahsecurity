@@ -26,6 +26,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         limits: BudgetLimits::default(),
         out_dir: dir.to_path_buf(),
         sandbox: None,
+        callbacks: None,
         identities: Default::default(),
     }
 }
@@ -177,6 +178,7 @@ async fn a_cut_off_worker_goes_on_without_repeating_its_request() {
         saved,
         "tester",
         None,
+        None,
         Default::default(),
         llm(&mock),
         None,
@@ -283,6 +285,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
         saved,
         "t",
         None,
+        None,
         Default::default(),
         llm(&mock),
         None,
@@ -347,7 +350,18 @@ const SECOND: &str = r"]: Second\nRationale";
 /// on the same directory resumes it, and the finding is delivered then.
 #[tokio::test]
 async fn service_resumes_a_stopped_run_and_resends_its_finding() {
-    let (gone, _) = serve_full(404).await;
+    // Told only when the finding arrives, so the worker that made it is done.
+    let (gone, _) = serve_full_by(
+        |body| {
+            if body.contains(r#""type":"findings""#) {
+                404
+            } else {
+                200
+            }
+        },
+        "{}".into(),
+    )
+    .await;
     let id = "resume-1";
     let out = std::env::temp_dir().join(format!("david-svc-{}", std::process::id()));
     let mock = MockHttpClient::new();
@@ -525,6 +539,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         saved,
         "t",
         None,
+        None,
         Default::default(),
         llm(&mock),
         None,
@@ -585,6 +600,21 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     engine.abort();
     let _ = engine.await;
     assert_eq!(run.ledger.len(), 1);
+    // An account the run logged into itself is kept, unlike the given ones.
+    let mut login = run.ledger.get("r1").unwrap();
+    login.response_body = r#"{"token":"dave-token-xyz-0004","user":"dave"}"#.into();
+    run.identities
+        .save(
+            &login,
+            crate::identities::Login {
+                name: "dave",
+                account: "dave",
+                ..Default::default()
+            },
+            |_| true,
+        )
+        .unwrap();
+    crate::checkpoint::save(&run).await;
     drop(run);
 
     let files = [
@@ -608,6 +638,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
             saved,
             "t",
             None,
+            None,
             accounts(given),
             llm(&mock),
             None,
@@ -626,8 +657,20 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     );
     let (cp, saved) = Checkpoint::open(&dir).unwrap();
     let ids = accounts(&both);
-    let run = setup::resume_run(cp, saved, "t", None, ids, llm(&mock), None, dry(), none());
+    let run = setup::resume_run(
+        cp,
+        saved,
+        "t",
+        None,
+        None,
+        ids,
+        llm(&mock),
+        None,
+        dry(),
+        none(),
+    );
     let run = run.unwrap();
+    assert_eq!(run.identities.names(), ["alice", "bob", "dave"]);
     run_to_end(&run).await;
     let who: Vec<_> = run
         .ledger

@@ -57,8 +57,8 @@ async fn get(
 ) -> Result<(String, david_core::Exchange, String), String> {
     let id = run.identities.resolve_name(identity)?;
     let mut headers = Vec::new();
-    let replay = replayable(&run.identities.secrets(), &headers, None);
-    if let Some(id) = id {
+    let replay = replayable(&run.identities.configured_secrets(), &headers, None);
+    if let Some(id) = &id {
         id.apply(&mut headers);
     }
     let call = HttpCall {
@@ -68,12 +68,12 @@ async fn get(
         body: None,
         redact: run.identities.secrets(),
     };
-    let (mut ex, mut body) = run.net.send_full(&call, Some(intent), FILE_MAX).await?;
+    let mut ex = run.net.send_up_to(&call, Some(intent), FILE_MAX).await?;
     ex.replay = replay;
-    if let Some(id) = id {
+    if let Some(id) = &id {
         settle_identity(&run.identities, id, &mut ex);
-        body = crate::identities::scrub(&body, &run.identities.secrets());
     }
+    let body = crate::net::take_body(&mut ex);
     run.graph
         .lock()
         .expect("graph poisoned")
@@ -263,6 +263,7 @@ pub async fn map_javascript(
         .collect();
     let limit = i.max_files.unwrap_or(FILES_DEFAULT).clamp(1, FILES_MAX);
     let map = collect(run, intent, starts, &signed_in, identity, limit).await;
+    share(run, &map);
     if map.files.iter().all(|f| f.problem.is_some()) {
         return Err(format!(
             "no script or page could be read: {}",
@@ -379,6 +380,41 @@ async fn collect(
     }
     map.left = queue.len();
     map
+}
+
+/// Requests the code makes, for the run's endpoint map.
+pub fn calls(found: &Found) -> Vec<crate::endpoints::Found> {
+    let mut out = Vec::new();
+    for ((kind, path), uses) in &found.endpoints {
+        // Without a slash it is below a base URL that is not known here.
+        if *kind != Kind::Call || !(path.starts_with('/') || path.starts_with("http")) {
+            continue;
+        }
+        let methods = uses.methods.iter().cloned().map(Some);
+        let unknown = uses.methods.is_empty().then_some(None);
+        out.extend(
+            methods
+                .chain(unknown)
+                .map(|method| crate::endpoints::Found {
+                    method,
+                    url: crate::endpoints::with_holes(path),
+                    params: uses.params.clone(),
+                }),
+        );
+    }
+    out
+}
+
+/// Adds what was read to the endpoint map that the planner, `list_endpoints`
+/// and `sweep_endpoints` work from.
+fn share(run: &Run, map: &Map) {
+    let mut known = run.endpoints.lock().expect("endpoints poisoned");
+    for f in map.files.iter().filter(|f| f.problem.is_none()) {
+        known.claim(f.url.as_str());
+        for found in &f.found {
+            known.add(&f.url, calls(found), |h| run.scope.allows(h));
+        }
+    }
 }
 
 /// An endpoint in all files: how it is used, and the request that shows it.

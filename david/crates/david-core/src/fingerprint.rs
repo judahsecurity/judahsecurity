@@ -1001,6 +1001,9 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: None,
+            visit: None,
+            callback: None,
+            received: None,
             at: chrono::Utc::now(),
         }
     }

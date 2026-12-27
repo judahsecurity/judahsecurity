@@ -434,7 +434,11 @@ NEO4J_PASSWORD=your_neo4j_password
 
 David runs as its own service on the internal network. The backend starts its
 runs and receives their events and findings, filed under the user's
-organization. To turn it on, add to `.env`:
+organization.
+
+On the production server, `scripts/update-server.sh` sets all of this up and
+starts him whenever `.env` has a model key (`DEEPSEEK_API_KEY` or
+`ANTHROPIC_API_KEY`). `DAVID_ENABLED=false` keeps him off. By hand, add to `.env`:
 
 ```bash
 DAVID_SERVICE_URL=http://david:8790
@@ -453,6 +457,26 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4).
 See `david/README.md`.
+
+To run David on DeepSeek instead of Claude, set all four:
+
+```bash
+DEEPSEEK_API_KEY=<your key>
+DAVID_LLM_CONFIG=/etc/david/deepseek.json
+DAVID_MODEL=deepseek-v4-pro
+DAVID_DECISION_MODEL=deepseek-flash
+```
+
+To find blind vulnerabilities (SSRF, XXE or command injection that show nothing
+in the response), give David an address targets can contact. nginx passes `/oob/`
+on ports 80 and 443 to it:
+
+```bash
+DAVID_OOB_URL=http://<your domain>/oob
+```
+
+The targets under test must be able to reach that domain, and it must not be in
+a run's scope. DNS callbacks: see "Callback server" in `david/README.md`.
 
 ---
 

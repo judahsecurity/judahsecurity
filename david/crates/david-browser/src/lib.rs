@@ -186,15 +186,24 @@ pub struct Report {
     pub steps: Vec<StepResult>,
     /// Steps not run because an earlier one failed or time ran out.
     pub not_run: usize,
+    /// HTTP status of the last page loaded.
+    #[serde(default)]
+    pub status: Option<u16>,
     pub url: String,
     pub title: String,
+    /// The visible text of the page at the end, also after a failed step.
+    #[serde(default)]
+    pub text: String,
+    /// Its links, buttons and fields, one per line.
+    #[serde(default)]
+    pub elements: String,
     pub dialogs: Vec<Dialog>,
     /// Script errors, console errors and refusals such as CSP.
     pub console: Vec<String>,
     /// Set when the browser itself failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// For David only: holds secrets, and [`Report::render`] leaves it out.
+    /// For David only: holds secrets, and [`Report::steps_text`] leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionChanges>,
 }
@@ -225,6 +234,8 @@ impl Report {
             }
             r.url = clip(&r.url, limit);
             r.title = clip(&r.title, limit);
+            r.text = clip(&r.text, limit);
+            r.elements = clip(&r.elements, limit);
             let json = serde_json::to_string(&r).expect("a report serializes");
             if json.len() <= max {
                 return json;
@@ -235,8 +246,8 @@ impl Report {
         serde_json::to_string(&r).expect("a report serializes")
     }
 
-    /// The report as the worker reads it.
-    pub fn render(&self) -> String {
+    /// What the steps did, as the worker reads it.
+    pub fn steps_text(&self) -> String {
         let mut out = String::new();
         for (n, s) in self.steps.iter().enumerate() {
             let state = if s.ok { "ok" } else { "FAILED" };
@@ -251,19 +262,6 @@ impl Report {
         }
         if let Some(e) = &self.error {
             out.push_str(&format!("browser error: {e}\n"));
-        }
-        out.push_str(&format!("page: {:?} at {}\n", self.title, self.url));
-        if self.dialogs.is_empty() {
-            out.push_str("dialogs: none\n");
-        }
-        for d in &self.dialogs {
-            out.push_str(&format!(
-                "dialog in step {}: {}({:?}) opened by {}\n",
-                d.step, d.kind, d.message, d.url
-            ));
-        }
-        for c in &self.console {
-            out.push_str(&format!("console: {c}\n"));
         }
         out
     }
@@ -365,7 +363,7 @@ mod tests {
                 cookies: [("sid".to_string(), "x".repeat(n))].into(),
                 ..Default::default()
             });
-            assert!(!r.render().contains(&"x".repeat(20)));
+            assert!(!r.steps_text().contains(&"x".repeat(20)));
             let json = r.to_json();
             assert!(json.len() <= MAX_OUTPUT_BYTES, "{}", json.len());
             serde_json::from_str::<Report>(&json).unwrap()

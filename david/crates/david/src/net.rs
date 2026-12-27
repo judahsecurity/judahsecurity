@@ -79,7 +79,7 @@ pub struct HttpCall {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    pub body: Option<Vec<u8>>,
     /// Secret values (an identity's session) and the labels that replace them
     /// in the recorded request and response.
     pub redact: Vec<(String, String)>,
@@ -148,6 +148,10 @@ impl Net {
         self.allow_internal
     }
 
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
     pub fn governor(&self) -> &Governor {
         &self.governor
     }
@@ -155,17 +159,16 @@ impl Net {
     /// Sends the request. Out-of-scope requests return `Err` without any
     /// network traffic; network failures still produce an `Exchange`.
     pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
-        Ok(self.send_full(call, intent, BODY_STORE_MAX).await?.0)
+        self.send_up_to(call, intent, BODY_STORE_MAX).await
     }
 
-    /// Like `send`, but reads up to `max` bytes and returns that body too. The
-    /// exchange keeps no more of it than any other.
-    pub async fn send_full(
+    /// `send`, reading up to `body_max` bytes of the response.
+    pub async fn send_up_to(
         &self,
         call: &HttpCall,
         intent: Option<usize>,
-        max: usize,
-    ) -> Result<(Exchange, String), String> {
+        body_max: usize,
+    ) -> Result<Exchange, String> {
         let (url, host) = self.check_url(&call.url)?;
         let method =
             reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
@@ -191,7 +194,7 @@ impl Net {
         let request_raw = format!(
             "{method} {path} HTTP/1.1\nhost: {}\n{raw_headers}\n{}",
             url.host_str().unwrap_or_default(),
-            call.body.as_deref().unwrap_or("")
+            recorded(call.body.as_deref().unwrap_or_default())
         );
 
         // Waits for the host's rate limit, in-flight cap and any backoff;
@@ -213,6 +216,9 @@ impl Net {
             elapsed_ms: 0,
             identity: None,
             replay: None,
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         };
 
@@ -235,7 +241,7 @@ impl Net {
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
-                            let room = max.saturating_sub(body.len());
+                            let room = body_max.saturating_sub(body.len());
                             if chunk.len() > room {
                                 body.extend_from_slice(&chunk[..room]);
                                 truncated = true;
@@ -267,18 +273,7 @@ impl Net {
             ex.response_head = scrub(&ex.response_head);
             ex.response_body = scrub(&ex.response_body);
         }
-        let full = if max > BODY_STORE_MAX {
-            ex.response_body.clone()
-        } else {
-            String::new()
-        };
-        if ex.response_body.len() > BODY_STORE_MAX && max > BODY_STORE_MAX {
-            let end = ex.response_body.floor_char_boundary(BODY_STORE_MAX);
-            ex.response_body.truncate(end);
-            ex.response_body.shrink_to_fit();
-            ex.body_truncated = true;
-        }
-        Ok((ex, full))
+        Ok(ex)
     }
 
     /// Resolves an in-scope name. Returns every address with a note on the
@@ -294,6 +289,31 @@ impl Net {
         ips.dedup();
         Ok(ips.into_iter().map(|ip| (ip, is_internal(ip))).collect())
     }
+}
+
+/// Takes the body of an exchange read with `send_up_to` and leaves in it what
+/// the ledger keeps of any response.
+pub fn take_body(ex: &mut Exchange) -> String {
+    if ex.response_body.len() <= BODY_STORE_MAX {
+        return ex.response_body.clone();
+    }
+    let end = ex.response_body.floor_char_boundary(BODY_STORE_MAX);
+    let kept = ex.response_body[..end].to_string();
+    ex.body_truncated = true;
+    std::mem::replace(&mut ex.response_body, kept)
+}
+
+/// Bytes of a sent body shown in the record. A repeat uses the whole body.
+const SENT_SHOWN_MAX: usize = 64 * 1024;
+
+/// What was sent, as text for the record.
+pub fn recorded(sent: &[u8]) -> String {
+    let shown = &sent[..sent.len().min(SENT_SHOWN_MAX)];
+    let mut s = String::from_utf8_lossy(shown).into_owned();
+    if shown.len() < sent.len() {
+        s.push_str(&format!("\n[{} more bytes sent]", sent.len() - shown.len()));
+    }
+    s
 }
 
 fn error_chain(e: &dyn std::error::Error) -> String {

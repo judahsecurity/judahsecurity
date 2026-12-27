@@ -12,6 +12,7 @@ publish = false
 anthropic = { version = "0.3", features = ["schemars"] }
 anyhow = "1"
 axum = "0.8"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 rand = "0.10"
@@ -24,7 +25,7 @@ tokio-rustls = "0.26"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal", "net", "fs"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal", "net", "fs", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
