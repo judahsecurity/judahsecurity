@@ -29,8 +29,8 @@ use serde_json::json;
 use url::Url;
 
 /// How Interactsh divides a name: whose it is, then what the owner likes.
-const OWNER_LEN: usize = 20;
-const REST_LEN: usize = 13;
+pub const OWNER_LEN: usize = 20;
+pub const REST_LEN: usize = 13;
 /// Most that one answer of the server may hold.
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
 
@@ -78,6 +78,19 @@ fn given(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// Checks and normalises the domain that callback names are under.
+pub fn callback_domain(domain: &str) -> Result<String> {
+    let d = domain.trim().trim_matches('.').to_ascii_lowercase();
+    let label = |l: &str| {
+        (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    // The names under it must still fit into DNS's 253 characters.
+    if d.len() > 200 || !d.split('.').all(label) || d.parse::<std::net::IpAddr>().is_ok() {
+        bail!("the callback domain must be a domain name, not {domain:?}");
+    }
+    Ok(d)
+}
+
 impl OastConfig {
     /// `None` without a server.
     pub fn optional(
@@ -102,17 +115,8 @@ impl OastConfig {
         let host = url
             .host_str()
             .context("the callback server has no host name")?;
-        let domain = given(domain)
-            .unwrap_or_else(|| host.to_string())
-            .trim_matches('.')
-            .to_ascii_lowercase();
-        let name = !domain.is_empty()
-            && domain
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
-        if !name || domain.parse::<std::net::IpAddr>().is_ok() {
-            bail!("the callback domain must be a domain name, not {domain:?}");
-        }
+        let domain = given(domain).unwrap_or_else(|| host.to_string());
+        let domain = callback_domain(&domain)?;
         Ok(Some(Self {
             server: url,
             domain,

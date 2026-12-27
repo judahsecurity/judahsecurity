@@ -72,11 +72,18 @@ REDIS_PORT=6379
 # do not discard callback correlation or proof artifacts.
 AEGIS_INTERACTSH_RPC_ENABLED=true
 AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=35
-# David's own callback server (Interactsh). Empty: blind bugs by delay only.
-# Use one you run: it sees which targets call back.
+# David's callback server. Empty: blind bugs by delay only. To run your own
+# (david/README.md, "Your own callback server"):
+#   DAVID_OAST_SERVER=http://david-callbacks:8054
+#   DAVID_OAST_DOMAIN: a subdomain delegated to this server, used for nothing else
+#   DAVID_OAST_TOKEN: at least 24 characters, e.g. from `openssl rand -hex 32`
+#   DAVID_OAST_PUBLIC_IP: this server's public address
+#   DAVID_OAST_DNS_BIND: set it if port 53 is in use on the host
 DAVID_OAST_SERVER=
 DAVID_OAST_DOMAIN=
 DAVID_OAST_TOKEN=
+DAVID_OAST_PUBLIC_IP=
+DAVID_OAST_DNS_BIND=0.0.0.0
 AEGIS_EVIDENCE_DIR=/app/data/evidence
 AEGIS_EVIDENCE_RETENTION_SECONDS=86400
 

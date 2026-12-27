@@ -6,6 +6,7 @@
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
 mod blind;
+mod callback_server;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
@@ -64,6 +65,8 @@ enum Command {
     Retest(Box<RetestArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
+    /// Receive callbacks of blind vulnerabilities, for `--oast-server`.
+    CallbackServer(Box<CallbackServerArgs>),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -72,6 +75,30 @@ enum Command {
         exclude: Vec<String>,
         hosts: Vec<String>,
     },
+}
+
+#[derive(Parser)]
+struct CallbackServerArgs {
+    /// Domain whose DNS is delegated to this server, such as cb.example.com.
+    #[arg(long, env = "DAVID_OAST_DOMAIN")]
+    domain: String,
+    /// Address at which targets reach this server.
+    #[arg(long, env = "DAVID_OAST_PUBLIC_IP")]
+    public_ip: std::net::IpAddr,
+    /// Shared secret for the API. At least 24 characters.
+    #[arg(long, env = "DAVID_OAST_TOKEN", hide_env_values = true)]
+    token: String,
+    #[arg(long, default_value = "0.0.0.0:5353")]
+    dns_listen: std::net::SocketAddr,
+    #[arg(long, default_value = "0.0.0.0:8080")]
+    http_listen: std::net::SocketAddr,
+    /// Where David registers and polls. Keep it off the internet.
+    #[arg(long, default_value = "127.0.0.1:8054")]
+    api_listen: std::net::SocketAddr,
+    /// Take the source address of HTTP requests from X-Real-IP. Only when a
+    /// proxy that sets it is the only way in.
+    #[arg(long)]
+    behind_proxy: bool,
 }
 
 #[derive(Parser)]
@@ -302,6 +329,18 @@ async fn main() -> Result<()> {
         Command::Run(args) => run(*args).await,
         Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => retest(*args).await,
+        Command::CallbackServer(args) => {
+            let a = *args;
+            let server = callback_server::CallbackServer::new(callback_server::ServerConfig {
+                domain: a.domain,
+                public_ip: a.public_ip,
+                token: a.token,
+                behind_proxy: a.behind_proxy,
+            })?;
+            let l =
+                callback_server::Listeners::bind(a.dns_listen, a.http_listen, a.api_listen).await?;
+            callback_server::serve(server, l).await
+        }
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());

@@ -105,8 +105,9 @@ confirms both by code, without quotes:
   so a filter that visits every URL it sees does not pass. For server-side
   request forgery a DNS lookup alone is not enough.
 
-Callbacks need an [Interactsh](https://github.com/projectdiscovery/interactsh)
-server. There is no default, and without one David only tests by time:
+Callbacks need a callback server: David's own (below), or an
+[Interactsh](https://github.com/projectdiscovery/interactsh) server. There is no
+default, and without one David only tests by time:
 
 | Setting | Meaning |
 |---|---|
@@ -114,10 +115,9 @@ server. There is no default, and without one David only tests by time:
 | `DAVID_OAST_TOKEN` | Its token, if it was started with one |
 | `DAVID_OAST_DOMAIN` | Domain of the host names, if the server is reached under another name |
 
-Run your own with a domain you control. A public server sees the address of every
-target that calls back and what it sends, which a customer may not have agreed
-to. The target must be able to reach the server, and the server must use
-Interactsh's default id lengths.
+Do not use a public server: it sees the address of every target that calls back
+and what it sends, which a customer may not have agreed to. The target must be
+able to reach the server. An Interactsh server must use its default id lengths.
 
 - A callback that comes after its worker has finished goes to the planner, and is
   listed in the report.
@@ -128,6 +128,55 @@ Interactsh's default id lengths.
   carries, gives a lead but no confirmation.
 - Judah's **Validate** button compares responses, so it cannot check a blind
   finding; use `david retest`.
+
+### Your own callback server
+
+`david callback-server` receives callbacks by DNS and HTTP and speaks
+Interactsh's protocol. Compose runs it as `david-callbacks`:
+
+1. Choose a subdomain used for nothing else, such as `cb.example.com`, and
+   delegate it where `example.com` is managed:
+
+   | Name | Type | Value |
+   |---|---|---|
+   | `cb-ns.example.com` | A | the server's public address |
+   | `cb.example.com` | NS | `cb-ns.example.com` |
+
+2. Open port 53, UDP and TCP, to the internet. Port 80 must be open too, as it is
+   for the certificates.
+3. Set these in `.env`:
+
+   ```
+   DAVID_OAST_SERVER=http://david-callbacks:8054
+   DAVID_OAST_DOMAIN=cb.example.com
+   DAVID_OAST_PUBLIC_IP=203.0.113.10
+   DAVID_OAST_TOKEN=<at least 24 characters, such as from: openssl rand -hex 32>
+   ```
+
+4. Start it. nginx is started again because it passes on the callbacks:
+
+   ```bash
+   docker compose --profile david --profile david-callbacks up -d --build david david-callbacks nginx
+   ```
+
+5. Check from another machine that this prints the public address:
+
+   ```bash
+   dig +short test.cb.example.com
+   ```
+
+If port 53 is in use on the host (systemd-resolved on Ubuntu), set
+`DAVID_OAST_DNS_BIND` to the host's own network address, on EC2 the private one.
+
+- Only names a run handed out are kept, at most 500 contacts a run, in memory.
+  They are encrypted for the run that fetches them. After a restart, callbacks to
+  hosts handed out before it are lost.
+- The API (port 8054) is on the internal network only and needs the token. Do not
+  publish it.
+- It takes DNS and HTTP, not mail, LDAP or FTP; there the DNS lookup of the name
+  is still seen. No certificate covers the names, so of an HTTPS callback from a
+  target that checks certificates, too, only the lookup is seen: use `http://` in
+  payloads.
 
 ## Safety controls
 

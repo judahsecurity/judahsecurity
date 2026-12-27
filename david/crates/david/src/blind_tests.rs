@@ -28,7 +28,7 @@ use david_core::blind::Callbacks;
 use david_core::proof::Verdict;
 
 const DOMAIN: &str = "oast.test";
-const TOKEN: &str = "server-token";
+const TOKEN: &str = "server-token-of-24-characters";
 
 /// A public key, a secret and what waits to be fetched.
 type Registered = (String, String, Vec<Value>);
@@ -363,6 +363,36 @@ impl Drop for Running {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[tokio::test]
+async fn callbacks_through_our_own_server() {
+    use crate::callback_server::{CallbackServer, Listeners, ServerConfig, serve};
+    let any: SocketAddr = ([127, 0, 0, 1], 0).into();
+    let l = Listeners::bind(any, any, any).await.unwrap();
+    let api = l.api.local_addr().unwrap();
+    let reach = Reach {
+        http: l.http.local_addr().unwrap(),
+        dns: Some(l.dns_udp.local_addr().unwrap()),
+    };
+    let server = CallbackServer::new(ServerConfig {
+        domain: DOMAIN.into(),
+        public_ip: [127, 0, 0, 1].into(),
+        token: TOKEN.into(),
+        behind_proxy: false,
+    });
+    tokio::spawn(serve(server.unwrap(), l));
+    callbacks_from_start_to_retest("blind-own", api, reach).await;
+
+    // The open listener has no API, and the API wants the token.
+    let get = async |to: SocketAddr, path: &str| {
+        let r = reqwest::get(format!("http://{to}/{path}")).await.unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    };
+    let poll = "poll?id=a&secret=b";
+    let open = get(reach.http, poll).await;
+    assert_eq!(open, get(reach.http, "").await, "nothing to see");
+    assert_eq!(get(api, poll).await.0, 401);
 }
 
 fn free_port() -> u16 {
