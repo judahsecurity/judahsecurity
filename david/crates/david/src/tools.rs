@@ -458,6 +458,16 @@ pub struct FinishIntentInput {
     pub summary: String,
     /// done if the intent was carried out (whatever the result), failed if it could not be.
     pub status: String,
+    /// What you did not test and somebody should, one line each, such as "the PUT method of
+    /// /api/orders/{id}". Empty if nothing.
+    #[serde(default)]
+    pub left_open: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadPlaybookInput {
+    /// A name from the list, or a vulnerability class.
+    pub name: String,
 }
 
 pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
@@ -550,6 +560,10 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
+        BetaTool::for_type::<ReadPlaybookInput>("read_playbook").description(
+            "Read the short working notes on one vulnerability class or kind of target: where to \
+             look, what to try first, what proves it.",
+        ),
         BetaTool::for_type::<RecordFactInput>("record_fact")
             .description("Record something learned that later intents can build on."),
         BetaTool::for_type::<RecordFindingInput>("record_finding").description(
@@ -658,6 +672,30 @@ pub struct DispatchIntentInput {
     /// Only to retry a dead end: request ids (r12) or fact ids (n7) the dead end did not cite.
     #[serde(default)]
     pub new_evidence: Vec<String>,
+    /// Id of the follow-up this intent takes on, such as chain:n7, if it does.
+    #[serde(default)]
+    pub follow_up: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetObjectivesInput {
+    /// Each a question or result that can be shown, such as "Find out whether one customer can
+    /// read another's orders". They are added to the ones there are.
+    pub objectives: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloseObjectiveInput {
+    /// Its number in the list.
+    pub objective: usize,
+    /// True if it was reached.
+    pub met: bool,
+    /// Facts and findings that show it, such as n7. Needed if met.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// If not met: what was tried and why that is enough.
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -670,6 +708,9 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Only if David lists open work: why it is right to end without it.
+    #[serde(default)]
+    pub leave_open: Option<String>,
 }
 
 /// All that is left to do once the budget is in its reserve.
@@ -691,9 +732,19 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<SetObjectivesInput>("set_objectives").description(
+            "Split the goal into up to 10 objectives the run has to answer. Do it in the first \
+             round; add more when a fact opens something new.",
+        ),
+        BetaTool::for_type::<CloseObjectiveInput>("close_objective").description(
+            "Close an objective: met, citing the facts or findings that show it, or not met, with \
+             the reason. One that asks for an effect on the target needs a confirmed finding.",
+        ),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
-        BetaTool::for_type::<ProveGoalInput>("prove_goal")
-            .description("End the engagement with a final summary."),
+        BetaTool::for_type::<ProveGoalInput>("prove_goal").description(
+            "End the engagement with a final summary. Refused while objectives, follow-ups or \
+                 unrequested endpoints are open, unless leave_open says why.",
+        ),
     ]
 }

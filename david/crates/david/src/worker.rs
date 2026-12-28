@@ -52,6 +52,9 @@ const NEVER_CLEARED: &[&str] = &[
     "save_identity",
 ];
 
+/// Untested parts one worker may name.
+const LEFT_OPEN_MAX: usize = 5;
+
 pub struct WorkerOutcome {
     pub intent: NodeId,
     pub status: IntentStatus,
@@ -197,7 +200,7 @@ pub async fn run_intent(
     saved: Option<WorkerState>,
     resumed: bool,
 ) -> WorkerOutcome {
-    let (title, rationale, asset, acting_as) = {
+    let (title, rationale, asset, acting_as, class, follow_up) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
         (
@@ -205,8 +208,26 @@ pub async fn run_intent(
             n.detail.clone(),
             n.asset.clone(),
             n.target.as_ref().and_then(|t| t.identity.clone()),
+            n.target.as_ref().and_then(|t| t.class.clone()),
+            n.follow_up.clone(),
         )
     };
+    // Each reads other state, so before the graph is locked below.
+    let mut extra = String::new();
+    if let Some(text) = follow_up.and_then(|f| crate::steer::brief(&run, &f)) {
+        extra.push_str(&format!("\n\n{text}"));
+    }
+    if let Some(book) = class.as_deref().and_then(crate::playbooks::of_class) {
+        extra.push_str(&format!("\n\nPLAYBOOK for this class: {}", book.trim_end()));
+    }
+    let trouble = crate::steer::trouble(&run);
+    if !trouble.is_empty() {
+        extra.push_str(&format!(
+            "\n\nNot working at the moment:\n{}",
+            run.boundary
+                .wrap("failures seen in this run", &trouble.join("\n"))
+        ));
+    }
     let verb = if resumed { "resumed" } else { "started" };
     tracing::info!(intent, "worker {verb}: {title}");
     run.control
@@ -225,6 +246,7 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        brief.push_str(&extra);
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {
             // Names and notes were written from what the target showed.
@@ -642,6 +664,7 @@ async fn run_tool(
         .events
         .tool_complete(&who, &call.name, ok, &result);
     guard.record(&call.name, &input, ok);
+    crate::steer::note_tool(run, &call.name, ok, &result);
     let block = if ok {
         call.result(result)
     } else {
@@ -812,8 +835,23 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 Err(e) => (e, false, Step::Continue),
             }
         }
+        "read_playbook" => {
+            let i = input!(ReadPlaybookInput);
+            let r = crate::playbooks::read(&i.name);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "record_fact" => {
             let i = input!(RecordFactInput);
+            if let Some(class) = david_core::claims::overbroad(&i.title) {
+                let why = format!(
+                    "not recorded: \"{}\" rules out {class} for more than was tested, and the \
+                     planner would drop it everywhere. Name the endpoint and parameter in the \
+                     title, or use record_dead_end for each place you tested",
+                    i.title
+                );
+                return (why, false, Step::Continue);
+            }
             let host = i.host.map(|h| h.to_ascii_lowercase());
             let mut g = run.graph.lock().expect("graph poisoned");
             if let Some(h) = &host
@@ -839,13 +877,25 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             } else {
                 IntentStatus::Done
             };
+            let mut summary = i.summary;
+            if let Some(class) = david_core::claims::overbroad(&summary) {
+                summary.push_str(&format!(
+                    "\n[David: this rules out {class} only for what the intent requested.]"
+                ));
+            }
+            let left = i
+                .left_open
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty());
+            let left = left
+                .take(LEFT_OPEN_MAX)
+                .map(|l| l.chars().take(200).collect());
+            run.graph.lock().expect("graph poisoned").nodes[intent].left_open = left.collect();
             (
                 "intent closed".into(),
                 true,
-                Step::Finish {
-                    status,
-                    summary: i.summary,
-                },
+                Step::Finish { status, summary },
             )
         }
         other => (format!("unknown tool {other}"), false, Step::Continue),
@@ -978,6 +1028,17 @@ async fn http_request(
         shown.push_str(&format!(
             "\n[David: this response issued a session. To act as this account, call save_identity \
              with request_id {id}, then use as_identity instead of copying the token.]"
+        ));
+    }
+    let mut watch = david_core::ignored::Watch::new(&ex);
+    run.ledger.each(|e| watch.add(e));
+    if let Some(n) = watch.told() {
+        shown.push_str(&format!(
+            "\n[David: {n} different inputs to this endpoint got exactly the same answer. What you \
+             send does not show here: something in front may answer (a login wall, a filter, a \
+             catch-all page), or the value is not used. Do not try more payloads this way. Send \
+             one plainly valid request: if its answer is the same too, test once for a blind effect \
+             or move on.]"
         ));
     }
     if let Some(note) = crate::mapper::learn(run, intent, &ex, identity.as_deref()).await {
@@ -1852,6 +1913,17 @@ async fn record_finding(
         Err(why) => (david_core::Verification::Unverified(why), None),
     };
 
+    // Code has shown that it repeats. Whether that means what the finding says
+    // is a question of judgement, so a model that did not find it is asked.
+    let doubt = match (&verification, &proof) {
+        (david_core::Verification::Verified, Some(r)) => second_look(run, &i, &host, r).await,
+        _ => None,
+    };
+    let repair = match (&verification, &proof) {
+        (david_core::Verification::Unverified(_), Some(r)) => repair_note(run, &i, r),
+        _ => None,
+    };
+
     // A retry under the same title replaces the earlier attempt. Otherwise the
     // decision model may judge it the same vulnerability as a finding of the
     // same class on the same host, so Judah is not sent a duplicate.
@@ -1961,6 +2033,7 @@ async fn record_finding(
         quotes: i.quotes,
         control_id: i.control_request_id,
         verification: verification.clone(),
+        doubt: doubt.clone(),
         proof,
         retests: Vec::new(),
         at: Utc::now(),
@@ -1976,7 +2049,7 @@ async fn record_finding(
         out.push(finding.clone());
     }
 
-    let msg = match verification {
+    let mut msg = match verification {
         david_core::Verification::Verified => format!(
             "finding n{node} recorded as CONFIRMED: {}{merge_note}",
             finding
@@ -1989,7 +2062,94 @@ async fn record_finding(
             "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."
         ),
     };
+    if let Some(why) = repair {
+        msg.push_str(&format!("\nWhat to fix: {why}."));
+    }
+    if let Some(why) = doubt {
+        msg.push_str(&format!(
+            "\nA second look is not convinced: {why}\nShow what is missing and record it again \
+             with the same title, or correct its class or severity."
+        ));
+    }
     (msg, true, Step::Continue)
+}
+
+/// Why the proof failed on being sent again, if the two answers tell.
+fn repair_note(run: &Run, i: &RecordFindingInput, receipt: &david_core::Receipt) -> Option<String> {
+    receipt
+        .checks
+        .iter()
+        .filter(|c| c.role == david_core::proof::Role::Proof)
+        .find_map(|c| {
+            let original = run.ledger.get(&c.request)?;
+            let repeat = run.ledger.get(c.repeat.as_deref()?)?;
+            // A quote belongs to the cited request that shows it.
+            let quotes: Vec<String> = i
+                .quotes
+                .iter()
+                .filter(|q| original.contains(q))
+                .cloned()
+                .collect();
+            david_core::repair::why_not(&original, &repeat, &quotes)
+        })
+}
+
+/// Asks the decision model whether the evidence shows what a confirmed finding
+/// claims. Returns its doubt. Tests that code judges by an effect, such as a
+/// delay or a callback, need no reader.
+async fn second_look(
+    run: &Run,
+    i: &RecordFindingInput,
+    host: &str,
+    receipt: &david_core::Receipt,
+) -> Option<String> {
+    let decider = run.decider.as_ref()?;
+    let mut shown = String::new();
+    for c in &receipt.checks {
+        let ex = run.ledger.get(c.repeat.as_deref().unwrap_or(&c.request))?;
+        if ex.visit.is_some()
+            || ex.callback.is_some()
+            || ex.received.is_some()
+            || ex.timed.is_some()
+            || ex.probe.is_some()
+            || ex.desync.is_some()
+        {
+            return None;
+        }
+        let text = format!("{}\n{}", ex.response_head, ex.response_body);
+        let at = i.quotes.iter().find_map(|q| text.find(q.as_str()));
+        shown.push_str(&format!(
+            "--- {:?} request, sent as {} ---\n{}\n--- its response ---\n{}\n",
+            c.role,
+            ex.identity.as_deref().unwrap_or("anonymous"),
+            slice_bytes(&ex.request_raw, 0, 900),
+            slice_bytes(&ex.response_head, 0, 400),
+        ));
+        shown.push_str(slice_bytes(
+            &ex.response_body,
+            at.unwrap_or(0).saturating_sub(ex.response_head.len() + 400),
+            1_200,
+        ));
+        shown.push('\n');
+    }
+    let brief = FindingBrief {
+        title: &i.title,
+        vuln_type: &i.vuln_type,
+        host,
+        url: i.url.as_deref(),
+        description: &i.description,
+    };
+    let v = decider
+        .second_look(
+            &run.llm,
+            &run.budget,
+            &brief,
+            &i.severity,
+            &i.quotes,
+            &shown,
+        )
+        .await?;
+    (!v.shown).then(|| v.reason.trim().chars().take(400).collect())
 }
 
 fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String, bool, Step) {

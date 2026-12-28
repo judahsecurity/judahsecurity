@@ -62,6 +62,12 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the follow-up of a finding it takes on; see `follow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<String>,
+    /// For an intent: what the worker says it did not test.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_open: Vec<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -90,6 +96,9 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// The goal, split into what has to be found out.
+    #[serde(default)]
+    pub objectives: crate::objectives::Objectives,
 }
 
 impl ExplorationGraph {
@@ -101,6 +110,7 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            objectives: Default::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -126,6 +136,8 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            follow_up: None,
+            left_open: Vec::new(),
             at: Utc::now(),
         });
         id

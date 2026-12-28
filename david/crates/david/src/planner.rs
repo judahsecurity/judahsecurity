@@ -27,6 +27,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
     let leads = crate::leads::for_planner(run);
+    let steer = crate::steer::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -62,6 +63,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        s.push_str(&format!("\n\n{steer}"));
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
         }
@@ -164,6 +166,23 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             ),
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "set_objectives" => match call.parse_input::<SetObjectivesInput>() {
+                            Ok(i) => {
+                                let mut g = run.graph.lock().expect("graph poisoned");
+                                match g.objectives.add(&i.objectives) {
+                                    Ok(_) => (g.objectives.lines().join("\n"), true),
+                                    Err(e) => (e, false),
+                                }
+                            }
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "close_objective" => match call.parse_input::<CloseObjectiveInput>() {
+                            Ok(i) => match close_objective(run, i) {
+                                Ok(m) => (m, true),
+                                Err(e) => (format!("not closed: {e}"), false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").plan = i.notes;
@@ -172,12 +191,15 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
-                            Ok(i) => {
-                                run.graph.lock().expect("graph poisoned").goal_proved =
-                                    Some(i.summary);
-                                proved = true;
-                                ("engagement concluded".into(), true)
-                            }
+                            Ok(i) => match conclusion(run, i, concluding) {
+                                Ok(summary) => {
+                                    run.graph.lock().expect("graph poisoned").goal_proved =
+                                        Some(summary);
+                                    proved = true;
+                                    ("engagement concluded".into(), true)
+                                }
+                                Err(why) => (why, false),
+                            },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         other => (format!("unknown tool {other}"), false),
@@ -230,6 +252,65 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     })
 }
 
+fn close_objective(run: &Run, i: CloseObjectiveInput) -> Result<String, String> {
+    // Looked up first: it needs the locks taken below.
+    let ids: Vec<String> = i.evidence.iter().map(|e| e.trim().to_string()).collect();
+    let kinds: std::collections::HashMap<String, _> = ids
+        .iter()
+        .filter_map(|id| Some((id.clone(), crate::steer::evidence(run, id)?)))
+        .collect();
+    let mut g = run.graph.lock().expect("graph poisoned");
+    g.objectives.close(i.objective, i.met, ids, &i.note, |id| {
+        kinds.get(id).copied()
+    })?;
+    Ok(g.objectives.lines().join("\n"))
+}
+
+/// Shortest reason that counts for ending with work open.
+const REASON_MIN: usize = 20;
+/// Open points listed when a conclusion is refused.
+const OPEN_LISTED: usize = 15;
+
+/// The final summary, or why the run may not end yet. With the budget in its
+/// reserve no more work can start, so then what is open is only noted.
+fn conclusion(run: &Run, i: ProveGoalInput, last: bool) -> Result<String, String> {
+    let open = crate::steer::open_work(run);
+    if open.is_empty() {
+        return Ok(i.summary);
+    }
+    let reason = i.leave_open.as_deref().map(str::trim).unwrap_or("");
+    if !last && reason.len() < REASON_MIN {
+        let shown: Vec<String> = open
+            .iter()
+            .take(OPEN_LISTED)
+            .map(|o| format!("- {o}"))
+            .collect();
+        let more = match open.len() - shown.len() {
+            0 => String::new(),
+            n => format!("\n- and {n} more"),
+        };
+        return Err(format!(
+            "not concluded: {} point(s) are open:\n{}{more}\nDispatch intents for what is worth \
+             it and close the objectives. To end without the rest, call prove_goal again and say \
+             in leave_open why it is not worth testing.",
+            open.len(),
+            run.boundary.wrap("open work", &shown.join("\n"))
+        ));
+    }
+    let mut summary = i.summary;
+    summary.push_str("\n\n**Left open:**\n");
+    if !reason.is_empty() {
+        summary.push_str(&format!("{reason}\n"));
+    }
+    for o in open.iter().take(OPEN_LISTED) {
+        summary.push_str(&format!("\n- {o}"));
+    }
+    if open.len() > OPEN_LISTED {
+        summary.push_str(&format!("\n- and {} more", open.len() - OPEN_LISTED));
+    }
+    Ok(summary)
+}
+
 /// Titles at least this similar, on the same host, are worth asking the
 /// decision model about when the deterministic rules cannot decide.
 const BORDERLINE_MIN: f64 = 0.5;
@@ -258,6 +339,20 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         &i.title,
     )
     .with_identity(i.identity.as_deref());
+
+    let follow_up = match i.follow_up.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(id) => {
+            let open = crate::steer::open_follow_ups(run);
+            if !open.iter().any(|f| f.id == id) {
+                return Err(format!(
+                    "not queued: {id:?} is not an open follow-up; it was taken on already or never \
+                     existed. Leave follow_up empty for other work"
+                ));
+            }
+            Some(id.to_string())
+        }
+    };
 
     // Borderline cases first, outside the graph lock: the decision model
     // settles what fingerprints and wording cannot.
@@ -323,6 +418,7 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
+    g.nodes[id].follow_up = follow_up;
     let note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);

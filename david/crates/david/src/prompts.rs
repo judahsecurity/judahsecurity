@@ -36,10 +36,15 @@ broad area. Spawn it from the goal (n0) or from the fact that motivates it, so t
 readable. When an intent tests one vulnerability class on one endpoint, give vuln_class, \
 endpoint and parameter: that is how duplicates of queued or running work, and repeats of dead \
 ends, are recognised and refused.
+- set_objectives splits the goal into what the run has to find out; do it in the first round. \
+close_objective closes each with the facts or findings that show it, or with the reason it was \
+not reached. An objective that asks for an effect needs a confirmed finding.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
-- prove_goal ends the engagement with a summary of what was established.
+- prove_goal ends the engagement with a summary of what was established. It is refused while \
+objectives, follow-ups or never requested endpoints are open, unless leave_open says why they \
+are not worth testing.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
 - list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
@@ -49,6 +54,12 @@ anonymous and as an ordinary account if there is one: it tries every untouched r
 one step. The list then shows what each answered. Plan tests from that, first where private data \
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
+
+Each round lists FOLLOW-UPS that code worked out from the findings: prove one that is not \
+confirmed or is doubted, chain a confirmed one to its next step, sweep the endpoints near it for \
+the same mistake. Follow-ups usually pay off more than new ground, so dispatch them first, with \
+their id in follow_up. LEFT UNTESTED lists what workers did not get to. What is listed under NOT \
+WORKING will fail for every worker.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -118,6 +129,9 @@ Send every file upload with the form parameter, not a body you type.
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 
+read_playbook gives short working notes for: {playbooks}. The one for your intent's class, if \
+there is one, is in your first message.
+
 When you request a page, David reads its scripts, and list_endpoints then shows the endpoints, \
 methods and parameters in them. On an app built in JavaScript, map_javascript shows what that \
 leaves out: parts loaded only when needed, GraphQL operations, client-side routes and original \
@@ -141,7 +155,8 @@ may be cleared to keep it short; their request ids still work with read_response
 Record what you learn as you go:
 - record_fact for things worth knowing later (an endpoint, a technology and version, an \
 authentication scheme, a parameter that reflects input). Facts are what the planner builds the \
-next intents from, so make the title specific.
+next intents from, so make the title specific. A claim that something is not vulnerable has to \
+name the place you tested; \"no SQL injection\" for a whole site is refused.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
@@ -156,14 +171,18 @@ tool it stays unverified, so record it once and move on. When you record the fin
 requests and the control are sent again. It is confirmed only if the quotes come back and the \
 control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
-or keep testing. A result that can happen only once, such as a race or a one-time coupon, \
+or keep testing. The answer says what probably went wrong. A confirmed finding is also read by \
+a second pair of eyes; if it doubts the finding, show what is missing. A result that can happen only once, such as a race or a one-time coupon, \
 cannot be confirmed this way: record it anyway and explain it.
+
+In finish_intent, name in left_open what you did not test and somebody should.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.
 
 {boundary}",
         auth = c.authorized_by,
+        playbooks = crate::playbooks::names(),
         target = c.target,
         scope = c.scope,
         writes = c.writes_policy,

@@ -241,6 +241,16 @@ fn counts(run: &Run) -> (usize, usize) {
     (all.len(), all.iter().filter(|(_, used)| !used).count())
 }
 
+/// How many known endpoints nobody requested, not even in a sweep.
+pub fn untouched(run: &Run) -> usize {
+    let sent = requested(run);
+    let map = run.endpoints.lock().expect("endpoints poisoned");
+    let all = map.with_use(&sent);
+    let open =
+        |(e, used): &&(&crate::endpoints::Endpoint, bool)| !used && map.sweep_of(e).is_none();
+    all.iter().filter(open).count()
+}
+
 /// Endpoints listed for the planner each round.
 const PLANNER_LINES: usize = 80;
 /// Endpoints one `list_endpoints` call returns.

@@ -322,13 +322,20 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .as_deref()
             .unwrap_or("The planner did not conclude the engagement."),
     );
+    if !graph.objectives.items.is_empty() {
+        md.push_str("\n\n## Objectives\n\n");
+        md.push_str(&graph.objectives.lines().join("\n"));
+    }
     md.push_str("\n\n## Findings\n\n");
     if findings.is_empty() {
         md.push_str("None.\n");
     }
     for f in &findings {
         let status = match &f.verification {
-            Verification::Verified => "confirmed".to_string(),
+            Verification::Verified => match &f.doubt {
+                Some(why) => format!("confirmed, but a second look doubts it: {why}"),
+                None => "confirmed".to_string(),
+            },
             Verification::Unverified(why) => format!("unverified: {why}"),
         };
         md.push_str(&format!(

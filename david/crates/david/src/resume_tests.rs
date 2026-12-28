@@ -91,7 +91,7 @@ fn conclude(id: &str) -> Reply {
     reply(tool_use(
         id,
         "prove_goal",
-        json!({ "summary": "Concluded." }),
+        json!({ "leave_open": "the rest is not part of this test", "summary": "Concluded." }),
     ))
 }
 
@@ -525,6 +525,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         quotes: vec![],
         control_id: None,
         verification: Verification::Verified,
+        doubt: None,
         proof: None,
         retests: Vec::new(),
         at: chrono::Utc::now(),

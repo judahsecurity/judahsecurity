@@ -251,6 +251,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         leases: Mutex::new(MutationLeases::default()),
         lease_released: Notify::new(),
         get_cache: Mutex::new(Default::default()),
+        trouble: Default::default(),
         js_files: Default::default(),
         sandbox: s.sandbox,
         callbacks: crate::callbacks::Callbacks::new(
@@ -339,7 +340,7 @@ async fn planner_worker_evidence_and_report() {
             reply(tool_use(
                 "p3",
                 "prove_goal",
-                json!({ "summary": "One confirmed SQL injection." }),
+                json!({ "summary": "One confirmed SQL injection.", "leave_open": "the rest is not part of this test" }),
             )),
         ],
         vec![
@@ -422,10 +423,9 @@ async fn planner_worker_evidence_and_report() {
     {
         let g = run.graph.lock().unwrap();
         assert_eq!(g.count_status(IntentStatus::Done), 1);
-        assert_eq!(
-            g.goal_proved.as_deref(),
-            Some("One confirmed SQL injection.")
-        );
+        let summary = g.goal_proved.as_deref().unwrap();
+        assert!(summary.starts_with("One confirmed SQL injection."));
+        assert!(summary.contains("follow-up chain:n2"), "open work is named");
         assert!(g.assets["127.0.0.1"].requests >= 1);
     }
 
@@ -2002,6 +2002,16 @@ fn verdict(id: &str, same: bool, reason: &str) -> Value {
     })
 }
 
+const SECOND_LOOK: &str = "You are the second pair of eyes";
+
+fn look(id: &str, shown: bool, reason: &str) -> Value {
+    let mut v = verdict(id, false, "");
+    v["content"][0]["text"] = json!({ "shown": shown, "reason": reason })
+        .to_string()
+        .into();
+    v
+}
+
 const DECIDER: &str = "You answer one yes/no question";
 
 /// The first profile is overloaded: the turn moves to the second profile,
@@ -2226,6 +2236,14 @@ async fn decision_model_merges_duplicate_findings() {
     script_routes(
         &mock,
         vec![
+            // Each confirmed attempt is read once more before anything else.
+            (
+                SECOND_LOOK,
+                vec![
+                    reply(look("s1", true, "yes")),
+                    reply(look("s2", true, "yes")),
+                ],
+            ),
             (
                 DECIDER,
                 vec![
@@ -2242,7 +2260,11 @@ async fn decision_model_merges_duplicate_findings() {
                         json!({ "from_node": 0, "title": "sqli", "rationale": "", "host": "127.0.0.1" }),
                     )),
                     reply(end_turn("p2", "ok")),
-                    reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+                    reply(tool_use(
+                        "p3",
+                        "prove_goal",
+                        json!({ "summary": "done", "leave_open": "the rest is not part of this test" }),
+                    )),
                 ],
             ),
             (
@@ -2304,7 +2326,7 @@ async fn decision_model_merges_duplicate_findings() {
 
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("## Model usage"));
-    assert!(report.contains("| claude-haiku-5-5 | 2 |"), "{report}");
+    assert!(report.contains("| claude-haiku-5-5 | 4 |"), "{report}");
     assert!(report.contains("| claude-opus-5-5 |"));
     let _ = std::fs::remove_dir_all(out_dir);
 }
@@ -2477,7 +2499,7 @@ async fn service_run_streams_events_to_the_backend() {
             reply(tool_use(
                 "p3",
                 "prove_goal",
-                json!({ "summary": "One confirmed SQL injection." }),
+                json!({ "summary": "One confirmed SQL injection.", "leave_open": "the rest is not part of this test" }),
             )),
         ],
         vec![
@@ -4194,3 +4216,6 @@ mod delay;
 mod http2;
 #[path = "inject_tests.rs"]
 mod inject;
+
+#[path = "steer_tests.rs"]
+mod steer;

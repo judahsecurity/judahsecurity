@@ -50,7 +50,7 @@ API that Aegis Vanguard uses.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
   `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`,
-  `test_injection`, `test_smuggling`, `try_values`, `probe_body`, `dns_lookup`, `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
+  `test_injection`, `test_smuggling`, `try_values`, `probe_body`, `dns_lookup`, `search_graph`, `graph_detail`, `read_playbook`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
   text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
@@ -116,6 +116,25 @@ write policy and the host's write lock.
 Some real vulnerabilities cannot be confirmed this way: a race, a one-time
 coupon, a missing header, a blind bug that shows only in timing. They are
 reported as unverified with the reason, so a person can judge them.
+
+## How a run is steered
+
+The model decides what to try. Code decides what it may not forget or claim:
+
+- **Objectives.** The planner splits the goal; each part is closed with evidence
+  or a reason. One that asks for an effect needs a confirmed finding.
+- **Follow-ups.** Each confirmed finding asks for its next step and for a look at
+  related endpoints; an unconfirmed or doubted one asks for proof.
+- **Conclusion.** The run cannot end while objectives, follow-ups or known
+  endpoints are open, unless the planner says why. The report lists them. When
+  the budget runs low, it may always end.
+- **Second look.** After code has repeated a proof, the decision model reads the
+  evidence and may doubt what the finding claims. That lowers the confidence
+  from confirmed to high; it never removes a finding.
+- **Repair.** When a proof fails, the worker is told what probably went wrong.
+- **Advice.** Inputs that change nothing, hosts and tools that stopped working,
+  hosts that take most requests for few results.
+- **Playbooks.** 25 short notes in `crates/david/playbooks`, one per class.
 
 ## Safety controls
 
@@ -539,7 +558,8 @@ Costs in the report use DeepSeek's peak prices; off-peak is half.
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
 whether a borderline new intent repeats one already in flight, and whether a
 new finding is a duplicate of a recorded one. Its answer is used as a yes or no
-only; on any failure the answer is "not the same".
+only; on any failure the answer is "not the same". It also takes the second look at
+confirmed findings; on any failure there is no doubt.
 
 **Budget and cost.** The budget counts cost-weighted tokens: cache reads count
 a tenth, and the decision model's tokens count at its price relative to the

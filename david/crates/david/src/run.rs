@@ -152,6 +152,8 @@ pub struct Run {
     pub lease_released: tokio::sync::Notify,
     /// Cache key of a read-only request -> (request id, when it was answered).
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    /// Tools that keep failing: the last failure and how often in a row.
+    pub trouble: Mutex<std::collections::BTreeMap<String, (String, u32)>>,
     /// Scripts and pages `map_javascript` has read.
     pub js_files: crate::jsmap::Files,
     pub net: Net,

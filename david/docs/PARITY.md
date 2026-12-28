@@ -18,8 +18,11 @@ Status: **done**, **partial**, or **missing**.
 | Refuse duplicate in-flight intents | Repeated work | **done**: fingerprint (class, host, endpoint with ids collapsed, parameter), else strict title similarity on the same host; `dedup.rs`, `planner.rs` |
 | One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken for a non-read request and held through the worker's next turn; a steady writer gives way after four turns; waiters queue in order and give up after `--lease-wait-secs` |
 | Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
-| Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
-| Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; no gate; `endpoints.rs`, `mapper.rs`, `sweep.rs` |
+| Audit of overbroad negative claims | Closing areas that were not really tested | **done**: a dead end without class, host and endpoint is refused; a fact such as "no SQL injection" that names no place is refused, and a closing summary that says it is marked; workers name what they left untested and the planner sees it each round; `claims.rs`, `steer.rs` |
+| Coverage frontier and discovery gate | Testing blind, missed surface | **done**: endpoints from pages, scripts and API descriptions are matched with the recorded traffic, so the planner sees each round what was never requested; one call sweeps the untouched read endpoints; the run cannot conclude while some were never requested, unless the planner says why; `endpoints.rs`, `mapper.rs`, `sweep.rs`, `planner.rs`. No word-list requirement |
+| Goal split into objectives with proof | Ending on a summary alone | **done**: `set_objectives`, `close_objective`; met needs facts or findings, an effect on the target needs a confirmed finding, not met needs a reason; listed in the report; `objectives.rs` |
+| Chains and variant sweeps from findings | Confirmed bugs not followed up | **done**: code lists the next step of each confirmed class and up to five related endpoints not yet tried for it, and asks for proof of unconfirmed or doubted findings; each has an id until an intent takes it on; its worker gets the finding; `follow.rs`. One step at a time: no search for a path through several findings |
+| Spend per host against results | Effort poured into one host | **done**, by requests, not cost: a host with most requests and few results is pointed out to the planner; `steer.rs` |
 
 ## Context and tokens
 
@@ -40,8 +43,9 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
-| Constant-response detection | Wasted turns | missing |
-| Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
+| Constant-response detection | Wasted turns | **done**, as advice: after five different inputs with one identical answer the worker is told to stop varying them; `ignored.rs` |
+| Stop at environmental failure, remember it per engagement | Fighting a broken tool | **done**: a worker stops after 6 failures; hosts that stopped answering and sandbox tools that keep failing are shown to the planner and every new worker until they work again; `steer.rs`. The list of tools starts empty after a restart |
+| Repair context for a failed proof | Real findings dropped | **done**: the first answer and the repeat are compared and one cause is named (ended session, one-time token, filter, rate limit, changed quote); `repair.rs` |
 | Resume a run and its workers' transcripts; operator steering | Lost work, slow correction | **done**: `checkpoint.rs` saves state, traffic and transcripts per run; `david resume`, `POST /v1/runs/{id}/resume`, automatic after a David restart, button on the page; interrupted tool calls are never re-run on their own; tested in `resume_tests.rs`. Steering reaches the planner only |
 
 ## Network and evidence
@@ -63,9 +67,9 @@ Status: **done**, **partial**, or **missing**.
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Callbacks and delays (`delay.rs`) have a check of their own. Missing: a check for race bugs, which stay unverified |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. The decision model then reads the evidence once; its doubt lowers the confidence to high and asks for a follow-up (`decide.rs`). Missing: a check for race bugs, which stay unverified |
 | Scoped race probe with canaries and readback | missing |
-| Specialists with skill packs and tool allowlists | missing |
+| Specialists with skill packs and tool allowlists | partial: 25 playbooks per class or kind of target, written for David's tools; a worker gets the one for its intent and can read the others (`read_playbook`); `playbooks.rs`. No tool allowlists |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 
 ## Platform integration (run from /agent, tied to the organization)
@@ -82,3 +86,13 @@ Status: **done**, **partial**, or **missing**.
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
 | Multi-account testing (identities) | **done**: accounts with session material and cookie jars, accounts the run logs into itself (`save_identity`), `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. Login from username and password not yet |
 | Retest mode | partial: `david retest` gives reproduced, fixed or inconclusive without a model and adds it to the finding's history in Judah; Validate replays proofs that need no account. Missing: a retest with test accounts started from the page |
+
+## ARTEX: what David does not do
+
+- **Asset graph.** ARTEX links the exploration graph to an inventory of a company's assets. David starts each run from its target and scope, and does not read Judah's inventory yet.
+- **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
+- **CVE lookup** from recognised products and versions.
+- **Login with a username and password**, and a person taking over the browser.
+- **OpenAI and Ollama models.**
+- **Raw requests and variants against filters.**
+- Android, binaries, CTF mode, chat bridges: not planned.
