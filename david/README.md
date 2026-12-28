@@ -50,7 +50,7 @@ API that Aegis Vanguard uses.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
   `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`,
-  `test_injection`, `try_values`, `probe_body`, `dns_lookup`, `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
+  `test_injection`, `test_smuggling`, `try_values`, `probe_body`, `dns_lookup`, `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
   text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
@@ -128,7 +128,7 @@ reported as unverified with the reason, so a person can judge them.
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
 | JavaScript map | `map_javascript` reads an app's scripts, including the ones loaded only when needed (webpack, Vite, Next.js), and lists requests with methods and parameters, GraphQL operations, WebSockets, client-side routes, base URLs and exposed source maps, each with the id of the request that shows it. It only downloads scripts and their declared source maps, through the same scope check, pacing and ledger; the code is read, never run. Up to 100 files of 16 MB a call. A test account's session goes only to the hosts named in the call. |
 | API fingerprint | `fingerprint_api` reads the run's own recorded traffic, from every worker, tool and browser run, and sends nothing. It lists products and versions with the header, cookie name or error text that shows each, API styles, sign-in schemes, error shapes, path prefixes that may be different backends, endpoints with the status each account got, OpenAPI operations nobody has requested, and what is still unknown. Text that a request itself contained does not count as a sign. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` sends 2 to 20 copies: every copy is primed, then the ends are released together, in one packet over HTTP/2 where an https server takes it, else as last bytes over HTTP/1.1. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -384,6 +384,26 @@ lead goes away once an intent is about it.
 
 Not covered: NoSQL, LDAP and XPath injection, second-order injection, and ways
 round a filter. A refused payload is reported as untested.
+
+## Request smuggling
+
+`test_smuggling` asks whether a proxy or CDN and the server behind it disagree
+about where a request ends. It tries HTTP/2 requests whose headers contradict
+the end of the stream (H2.CL, H2.TE, and line breaks in header values and
+names), and CL.TE and TE.CL over HTTP/1.1 with seven ways to write
+`Transfer-Encoding` so that one server misses it.
+
+- Each probe has a control that differs in one place. If the two servers
+  disagree, the one behind waits for bytes that never come; the control is
+  answered at once. A site counts only if all three probes wait and all three
+  controls do not. The proof check and a retest run the test again.
+- No second request is ever hidden in the first. The finding shows that the
+  servers disagree, not what an attacker reaches with it.
+- On a vulnerable site a probe can still break a single request of another
+  visitor, so the test needs write permission and the host's lock. TE.CL is not
+  tried once a CL.TE probe has waited, because it would leave a byte behind.
+- Connections go directly to the target, not through an HTTP proxy. A back end
+  that gives up in under five seconds is missed.
 
 ## Multi-account testing
 

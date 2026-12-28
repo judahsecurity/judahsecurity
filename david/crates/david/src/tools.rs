@@ -110,6 +110,31 @@ pub struct TestDelayInput {
     pub as_identity: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+pub enum HttpVersion {
+    /// HTTP/2 where an https server takes it, else 1.1.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "1.1")]
+    One,
+    /// Also on an http URL whose server speaks it without TLS.
+    #[serde(rename = "2")]
+    Two,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TestSmugglingInput {
+    /// Absolute http or https URL on an in-scope host. A path that takes POST and answers fast,
+    /// such as the start page.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// Leave out to test both HTTP/2 and HTTP/1.1 on https, and HTTP/1.1 on http.
+    #[serde(default)]
+    pub http: HttpVersion,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum InjectionKind {
@@ -251,6 +276,9 @@ pub struct RaceRequestsInput {
     pub form: Vec<FormPartInput>,
     /// Copies to send at the same moment, 2 to 20.
     pub copies: usize,
+    /// Leave out to use HTTP/2 where an https server takes it.
+    #[serde(default)]
+    pub http: HttpVersion,
     /// Send every copy as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
@@ -392,12 +420,12 @@ pub struct RecordFindingInput {
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
-    /// Empty for an injection shown by test_delay, or by conditions in test_injection.
+    /// Empty for what test_delay, test_smuggling or conditions in test_injection showed.
     #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
-    /// the content. For test_delay and test_injection, the request they name. For something exposed to everyone, a path next to it that does not exist.
+    /// the content. For test_delay, test_injection and test_smuggling, the request they name. For something exposed to everyone, a path next to it that does not exist.
     /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
@@ -441,10 +469,19 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
             "Test a race condition: send identical copies of one request so they reach the server \
-             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
+             at the same moment, in one packet over HTTP/2 or else by last-byte synchronisation \
+             over HTTP/1.1. Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<TestSmugglingInput>("test_smuggling").description(
+            "Test whether a proxy or CDN and the server behind it disagree about where a request \
+             ends (request smuggling): HTTP/2 turned into HTTP/1.1 (H2.CL, H2.TE, line breaks in \
+             headers), CL.TE and TE.CL with seven ways to hide Transfer-Encoding. Code decides by \
+             which requests are left waiting next to a control that is not. No request is \
+             smuggled. Needs write permission. Use it once per host that has something in front \
+             of it, and again for paths that go to another backend; it takes up to two minutes.",
         ),
         BetaTool::for_type::<TestDelayInput>("test_delay").description(
             "Test a blind injection by time. Write the request once with {{seconds}} where the \

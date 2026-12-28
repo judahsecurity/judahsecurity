@@ -60,6 +60,9 @@ pub struct Exchange {
     /// Set when this asked a condition or its normal value in an injection test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<Box<crate::probe::Probe>>,
+    /// Set when this was sent by a smuggling test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desync: Option<Box<crate::desync::Desync>>,
     pub at: DateTime<Utc>,
 }
 
@@ -420,6 +423,7 @@ mod tests {
             callback: None,
             timed: None,
             probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         }

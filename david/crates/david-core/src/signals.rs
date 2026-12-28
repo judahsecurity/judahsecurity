@@ -228,7 +228,12 @@ impl Reader {
         };
         // Visits and callbacks are not answers of an endpoint. The requests of
         // an injection or delay test have been judged already.
-        if ex.visit.is_some() || ex.received.is_some() || ex.probe.is_some() || ex.timed.is_some() {
+        if ex.desync.is_some()
+            || ex.visit.is_some()
+            || ex.received.is_some()
+            || ex.probe.is_some()
+            || ex.timed.is_some()
+        {
             return;
         }
         let Ok(url) = url::Url::parse(&ex.url) else {

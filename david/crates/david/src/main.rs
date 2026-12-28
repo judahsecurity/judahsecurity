@@ -18,6 +18,7 @@ mod events;
 mod fingerprint;
 mod forms;
 mod governor;
+mod h2;
 mod identities;
 mod inject;
 mod jsmap;
@@ -37,8 +38,10 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod smuggle;
 mod sweep;
 mod tools;
+mod wire;
 mod worker;
 
 use std::path::PathBuf;

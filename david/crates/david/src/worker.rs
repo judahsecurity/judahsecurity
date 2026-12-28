@@ -717,6 +717,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "test_smuggling" => {
+            let i = input!(TestSmugglingInput);
+            let r = crate::smuggle::test_smuggling(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "map_javascript" => {
             let i = input!(MapJavascriptInput);
             let r = crate::jsmap::map_javascript(run, intent, i).await;
@@ -1627,6 +1633,7 @@ async fn race_requests(
         headers,
         body,
         copies: i.copies,
+        http: i.http,
     };
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
     let gov = run.net.governor();
@@ -1671,11 +1678,11 @@ async fn race_requests(
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        "race: {} copies of {} {} released {}; {} distinct outcome(s):\n",
         groups.iter().map(|g| g.2.len()).sum::<usize>(),
         spec.method.to_ascii_uppercase(),
         spec.url,
-        out.release_spread.as_micros(),
+        out.how,
         groups.len()
     );
     for (status, _, ids) in &groups {

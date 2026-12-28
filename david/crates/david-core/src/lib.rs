@@ -10,6 +10,7 @@ pub mod budget;
 pub mod callback;
 pub mod dedup;
 pub mod delay;
+pub mod desync;
 pub mod evidence;
 pub mod finding;
 pub mod fingerprint;

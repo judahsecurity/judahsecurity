@@ -109,6 +109,10 @@ For a suspected race condition, use race_requests rather than sending requests o
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
+When a proxy, CDN or load balancer stands in front of a host, test_smuggling checks in one call \
+whether it and the server behind it end requests in different places. Do not send smuggled \
+requests by hand: they can end up in other visitors' sessions.
+
 Send every file upload with the form parameter, not a body you type.
 
 Turns are limited. When requests do not depend on each other's answers, send them as several \

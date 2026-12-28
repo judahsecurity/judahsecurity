@@ -282,6 +282,7 @@ mod tests {
             callback: None,
             timed: None,
             probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         }

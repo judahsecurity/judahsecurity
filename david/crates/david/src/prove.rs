@@ -268,6 +268,7 @@ pub async fn check(sender: &Sender<'_>, plan: &AnyPlan) -> Receipt {
             let identity = p.proof.identity.as_deref();
             p.judge(&time(sender, &p.proof.method, identity, &p.timed).await)
         }
+        AnyPlan::Desync(p) => p.judge(&crate::smuggle::full(sender, &p.proof.url, &p.desync).await),
         AnyPlan::Condition(p) => {
             let identity = p.proof.identity.as_deref();
             p.judge(&ask(sender, &p.proof.method, identity, &p.probe).await)
