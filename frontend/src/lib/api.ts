@@ -1339,6 +1339,36 @@ class ApiClient {
   }
 
   // Findings (Vulnerabilities)
+  async getVulnerabilityWorklist(params?: {
+    queue?: 'work' | 'exposure' | 'refuted' | 'closed' | 'all';
+    severity?: string;
+    origin?: string;
+    status?: string;
+    search?: string;
+    skip?: number;
+    limit?: number;
+  }): Promise<{
+    counts: Record<'work' | 'exposure' | 'refuted' | 'closed', number>;
+    origins: string[];
+    total: number;
+    items: Array<{
+      id: number;
+      title: string;
+      asset: string;
+      severity: string;
+      origin: string | null;
+      status: string;
+      proof_state: string;
+      proof_basis: string;
+      queue: string;
+      last_detected: string | null;
+      tickets: Array<{ system: string; key: string; url: string | null; status: string | null }>;
+    }>;
+  }> {
+    const response = await this.client.get('/vulnerabilities/worklist', { params });
+    return response.data;
+  }
+
   async getFindings(params?: { 
     organization_id?: number; 
     asset_id?: number;
