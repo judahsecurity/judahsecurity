@@ -16,9 +16,11 @@ pub mod fingerprint;
 pub mod graph;
 pub mod js;
 pub mod loop_guard;
+pub mod probe;
 pub mod proof;
 pub mod scope;
 mod shown;
+pub mod signals;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};

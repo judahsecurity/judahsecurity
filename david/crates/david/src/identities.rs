@@ -936,6 +936,7 @@ mod tests {
             visit: None,
             callback: None,
             timed: None,
+            probe: None,
             received: None,
             at: chrono::Utc::now(),
         }

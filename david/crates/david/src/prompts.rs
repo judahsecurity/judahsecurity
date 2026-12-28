@@ -121,6 +121,10 @@ source in source maps. An endpoint in the code is a lead, not a finding. Once a 
 recorded, fingerprint_api reads what the API is built with and which endpoints and accounts are \
 untested, without sending anything.
 
+For a parameter that looks something up, test_injection checks SQL, template and command \
+injection in one call, and try_values shows how one place answers up to 25 values. They cost one \
+turn where http_request costs one per value. A NO from test_injection covers that one place only.
+
 When a payload may run but changes nothing in the response, test_delay shows a blind injection \
 by the time it takes. For such a finding leave quotes empty. Try the visible form first; it needs \
 fewer requests.

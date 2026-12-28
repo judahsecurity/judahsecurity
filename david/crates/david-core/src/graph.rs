@@ -187,6 +187,19 @@ impl ExplorationGraph {
             .map(|n| n.id)
     }
 
+    /// Whether any intent, in whatever state, or a dead end is about exactly
+    /// this class, host, endpoint and parameter.
+    pub fn worked_on(&self, target: &Target) -> bool {
+        let Some(print) = target.fingerprint() else {
+            return false;
+        };
+        let same = |t: &Target| t.fingerprint().as_ref() == Some(&print);
+        self.nodes
+            .iter()
+            .any(|n| n.target.as_ref().is_some_and(same))
+            || self.dead_ends.matching(target).is_some()
+    }
+
     /// Queued or running intents on the same host whose titles are similar
     /// (at least `min`) but not similar enough for the deterministic rule,
     /// and that cannot be compared by fingerprint. These are the cases worth

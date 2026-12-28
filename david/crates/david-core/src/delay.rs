@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dedup::{is_access_control, normalize_class};
 use crate::evidence::{Exchange, TrafficLedger};
+use crate::probe::ProbePlan;
 use crate::proof::{Check, Outcome, Plan, Receipt, Role, Verdict, code};
 
 pub const SECONDS: &str = "{{seconds}}";
@@ -114,6 +115,7 @@ fn json_has(v: &serde_json::Value, plain: &impl Fn(&str) -> bool) -> bool {
 pub enum AnyPlan {
     Response(Box<Plan>),
     Delay(Box<DelayPlan>),
+    Condition(Box<ProbePlan>),
 }
 
 #[derive(Debug, Clone)]
@@ -133,20 +135,25 @@ impl AnyPlan {
         vuln_type: &str,
     ) -> Result<Self, String> {
         let cited: Vec<Exchange> = request_ids.iter().filter_map(|id| ledger.get(id)).collect();
-        let timed = cited.iter().any(|e| e.timed.is_some());
+        let asked = |e: &Exchange| e.probe.as_ref().is_some_and(|p| p.truth.is_some());
+        let conditions = cited.iter().any(asked);
+        let timed = conditions || cited.iter().any(|e| e.timed.is_some());
         if !timed || quotes.iter().any(|q| !q.trim().is_empty()) {
             return Plan::for_class(ledger, request_ids, quotes, control, vuln_type)
                 .map(|p| Self::Response(Box::new(p)))
                 .map_err(|why| match timed {
                     true => {
-                        format!("{why}. For a vulnerability shown by a delay, leave quotes empty")
+                        format!(
+                            "{why}. For a vulnerability shown by a \
+                                      delay or by conditions, leave quotes empty"
+                        )
                     }
                     false => why,
                 });
         }
         let xss = normalize_class(vuln_type).as_deref() == Some("xss");
         if xss || is_access_control(vuln_type) {
-            return Err(format!("a delay does not show {vuln_type}"));
+            return Err(format!("this test does not show {vuln_type}"));
         }
         if let Some(id) = request_ids.iter().find(|id| ledger.get(id).is_none()) {
             return Err(format!("request {id} does not exist"));
@@ -159,6 +166,9 @@ impl AnyPlan {
             ),
             None => None,
         };
+        if conditions {
+            return ProbePlan::new(&cited, control).map(|p| Self::Condition(Box::new(p)));
+        }
         DelayPlan::new(&cited, control).map(|p| Self::Delay(Box::new(p)))
     }
 
@@ -167,6 +177,7 @@ impl AnyPlan {
         match self {
             Self::Response(p) => p.requests().collect(),
             Self::Delay(p) => vec![&p.proof],
+            Self::Condition(p) => vec![&p.proof],
         }
     }
 }

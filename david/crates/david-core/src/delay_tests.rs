@@ -33,6 +33,7 @@ fn ex(url: &str, seconds: u32, status: Option<u16>, ms: u64) -> Exchange {
         callback: None,
         received: None,
         timed: Some(t),
+        probe: None,
         at: Utc::now(),
     }
 }

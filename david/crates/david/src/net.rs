@@ -219,6 +219,7 @@ impl Net {
             visit: None,
             callback: None,
             timed: None,
+            probe: None,
             received: None,
             at: Utc::now(),
         };

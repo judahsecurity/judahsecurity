@@ -699,6 +699,24 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "test_injection" => {
+            let i = input!(TestInjectionInput);
+            let r = crate::inject::test_injection(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "try_values" => {
+            let i = input!(TryValuesInput);
+            let r = crate::inject::try_values(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "probe_body" => {
+            let i = input!(ProbeBodyInput);
+            let r = crate::inject::probe_body(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "map_javascript" => {
             let i = input!(MapJavascriptInput);
             let r = crate::jsmap::map_javascript(run, intent, i).await;

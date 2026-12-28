@@ -110,6 +110,84 @@ pub struct TestDelayInput {
     pub as_identity: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InjectionKind {
+    Sql,
+    Template,
+    Command,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TestInjectionInput {
+    /// HTTP method, such as GET or POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host. Put {{value}} once in the URL, a header or
+    /// the body, in place of the whole value to test.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A value that works there and finds something, such as an id that exists.
+    pub normal: String,
+    /// What to test for. Default sql only.
+    #[serde(default)]
+    pub kinds: Vec<InjectionKind>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TryValuesInput {
+    /// HTTP method, such as GET or POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host. Put {{value}} once in the URL, a header or
+    /// the body.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A value that works there; the others are compared with its answer.
+    pub normal: String,
+    /// 1 to 25 values. They are encoded for their place.
+    pub values: Vec<String>,
+    /// Put the values in exactly as given, when you have encoded them yourself.
+    #[serde(default)]
+    pub raw: bool,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProbeBodyInput {
+    /// HTTP method, such as POST, PUT or PATCH.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// A JSON object that the endpoint accepts.
+    pub body: String,
+    /// Fields the client never sends, to see whether the server takes them, such as role or
+    /// is_admin.
+    #[serde(default)]
+    pub extra: Vec<ExtraField>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExtraField {
+    pub name: String,
+    /// The value as JSON, such as true, 1 or "admin".
+    pub value: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MapJavascriptInput {
     /// 1 to 10 absolute URLs on in-scope hosts: pages of the app, or scripts.
@@ -314,12 +392,12 @@ pub struct RecordFindingInput {
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
-    /// Empty for a blind injection shown by test_delay.
+    /// Empty for an injection shown by test_delay, or by conditions in test_injection.
     #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
-    /// the content. For a delay, the request of test_delay that asked for 0 seconds. For something exposed to everyone, a path next to it that does not exist.
+    /// the content. For test_delay and test_injection, the request they name. For something exposed to everyone, a path next to it that does not exist.
     /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
@@ -376,6 +454,29 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              WAITFOR DELAY '0:0:{{seconds}}' (SQL Server), sleep in a shell or template. The \
              payload must sleep once, not once per row: use (SELECT 1 FROM (SELECT \
              SLEEP({{seconds}}))x), not OR SLEEP({{seconds}}).",
+        ),
+        BetaTool::for_type::<TestInjectionInput>("test_injection").description(
+            "Test one value of a request for SQL, template or command injection. Write the \
+             request once with {{value}}; code sends the payloads and decides. SQL: conditions \
+             that are true and false in turn, in eight kinds of context, never with OR; template \
+             and command: a calculation whose result must appear. Up to 34 requests for sql and \
+             10 for each of the others. Use it on parameters that look up or filter something, \
+             before writing payloads by hand. It cannot see second-order or purely blind \
+             injection; for those use test_delay.",
+        ),
+        BetaTool::for_type::<TryValuesInput>("try_values").description(
+            "Send one request with up to 25 different values in one place and get a table: \
+             status, size, how many words differ from the answer to a normal value, new words, \
+             and whether the value came back as sent or escaped. One call replaces 25 turns. Use \
+             it to see what a parameter accepts or filters: special characters, file paths, \
+             other ids, operators.",
+        ),
+        BetaTool::for_type::<ProbeBodyInput>("probe_body").description(
+            "Find out what a JSON endpoint checks: each field of a working body is left out, \
+             sent as null and sent as another type, and fields the client never sends are added \
+             one at a time (mass assignment). Up to 40 requests, any of which the endpoint may \
+             carry out, so use objects of your own test account. An extra field that is echoed \
+             was not necessarily saved: read the object back.",
         ),
         BetaTool::for_type::<MapJavascriptInput>("map_javascript").description(
             "Read a web app's JavaScript and list what it talks to: API requests with their \

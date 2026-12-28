@@ -4190,3 +4190,5 @@ mod callback;
 
 #[path = "delay_tests.rs"]
 mod delay;
+#[path = "inject_tests.rs"]
+mod inject;

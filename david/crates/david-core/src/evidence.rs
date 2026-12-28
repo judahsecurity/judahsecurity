@@ -57,6 +57,9 @@ pub struct Exchange {
     /// Set when this is one request of a timing test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timed: Option<crate::delay::Timed>,
+    /// Set when this asked a condition or its normal value in an injection test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<Box<crate::probe::Probe>>,
     pub at: DateTime<Utc>,
 }
 
@@ -416,6 +419,7 @@ mod tests {
             visit: None,
             callback: None,
             timed: None,
+            probe: None,
             received: None,
             at: Utc::now(),
         }

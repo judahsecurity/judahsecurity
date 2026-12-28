@@ -299,6 +299,7 @@ pub async fn race(
             visit: None,
             callback: None,
             timed: None,
+            probe: None,
             received: None,
             at: sent_at,
         };

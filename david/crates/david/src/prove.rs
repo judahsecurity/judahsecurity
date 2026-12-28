@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use david_core::delay::{AnyPlan, FIRST_DELAY, SCHEDULE, Sample, Timed, judge_delay};
+use david_core::probe::{Asked, Filled, Probe, ROUNDS, condition, unusable};
 use david_core::proof::{Outcome, Plan};
 use david_core::{Exchange, NodeId, Receipt, Replayable, TrafficLedger};
 
@@ -165,7 +166,73 @@ async fn send_timed(
     identity: Option<&str>,
     timed: Timed,
 ) -> Result<Exchange, String> {
-    let (url, mut headers, body) = timed.filled();
+    let filled = timed.filled();
+    send_filled(s, method, identity, filled, |ex| ex.timed = Some(timed)).await
+}
+
+/// Asks all conditions of a test with new numbers. Stops when a request gets
+/// no usable answer, since the test then decides nothing.
+pub async fn ask(
+    s: &Sender<'_>,
+    method: &str,
+    identity: Option<&str>,
+    probe: &Probe,
+) -> Vec<Asked> {
+    let mut asked = Vec::new();
+    for truth in ROUNDS {
+        let a = ask_one(s, method, identity, probe, truth).await;
+        let failed = !a.repeat.as_ref().is_ok_and(|r| unusable(r).is_none());
+        asked.push(a);
+        if failed {
+            break;
+        }
+    }
+    asked
+}
+
+/// Sends the normal value, with a condition behind it if `truth` is given.
+pub async fn ask_one(
+    s: &Sender<'_>,
+    method: &str,
+    identity: Option<&str>,
+    probe: &Probe,
+    truth: Option<bool>,
+) -> Asked {
+    let value = match truth {
+        None => Some(probe.normal.clone()),
+        Some(t) => condition(&probe.normal, &probe.context, t, rand::random()),
+    };
+    let Some(value) = value else {
+        return Asked {
+            truth,
+            value: String::new(),
+            repeat: Err(format!("unknown kind of injection {:?}", probe.context)),
+        };
+    };
+    let probe = Box::new(Probe {
+        truth,
+        ..probe.clone()
+    });
+    let repeat = match probe.template.fill(&value) {
+        Ok(filled) => send_filled(s, method, identity, filled, |ex| ex.probe = Some(probe)).await,
+        Err(e) => Err(e),
+    };
+    Asked {
+        truth,
+        value,
+        repeat,
+    }
+}
+
+/// Sends a request that was filled in, and records it. `mark` notes on the
+/// record what it was for.
+pub async fn send_filled(
+    s: &Sender<'_>,
+    method: &str,
+    identity: Option<&str>,
+    (url, mut headers, body): Filled,
+    mark: impl FnOnce(&mut Exchange),
+) -> Result<Exchange, String> {
     let body = body.map(String::into_bytes);
     let replay = replayable(
         &s.identities.configured_secrets(),
@@ -188,7 +255,7 @@ async fn send_timed(
         settle_identity(s.identities, id, &mut ex);
     }
     ex.replay = replay;
-    ex.timed = Some(timed);
+    mark(&mut ex);
     ex.id = s.ledger.record(ex.clone());
     Ok(ex)
 }
@@ -200,6 +267,10 @@ pub async fn check(sender: &Sender<'_>, plan: &AnyPlan) -> Receipt {
         AnyPlan::Delay(p) => {
             let identity = p.proof.identity.as_deref();
             p.judge(&time(sender, &p.proof.method, identity, &p.timed).await)
+        }
+        AnyPlan::Condition(p) => {
+            let identity = p.proof.identity.as_deref();
+            p.judge(&ask(sender, &p.proof.method, identity, &p.probe).await)
         }
     }
 }

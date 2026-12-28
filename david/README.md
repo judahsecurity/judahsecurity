@@ -49,8 +49,8 @@ API that Aegis Vanguard uses.
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`, `dns_lookup`, `search_graph`,
-  `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
+  `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`,
+  `test_injection`, `try_values`, `probe_body`, `dns_lookup`, `search_graph`, `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
   text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
@@ -356,6 +356,34 @@ A finding cites one delayed request, leaves the quotes empty, and gives the requ
 that asked for 0 seconds as control. Recording it, and `david retest`, run the whole
 test again. Judah's Validate gets no requests for such a finding, because it compares
 responses, which look the same with and without the delay.
+
+## Injection checks and leads
+
+Three worker tools send a bounded set of requests and compare the answers in
+code, so the model does not judge pages by eye:
+
+- `test_injection` tests one place, marked `{{value}}`. For SQL it adds a
+  condition to a value that works. It counts only if every true condition gives
+  the normal page and every false one gives the same other page, several times
+  with new numbers. Conditions are added with AND, never OR, which could match
+  every row of an UPDATE or DELETE. For templates and shells it sends a
+  calculation and looks for the result. A finding by conditions cites the
+  requests the tool names, with no quote; the test then runs again.
+- `try_values` sends up to 25 values in one place and lists how each answer
+  differs from the normal one.
+- `probe_body` leaves out, empties and retypes each field of a JSON body, and
+  adds fields the client never sends (mass assignment).
+
+Methods that can change data need the same approval and turn as any other write.
+
+The planner also gets leads each round, read by code from the recorded traffic
+without sending anything: parameters that come back in the page or hold an
+address, a file name or a serialised object, database errors, secret fields in
+answers, values that break the server, and objects only one account asked for. A
+lead goes away once an intent is about it.
+
+Not covered: NoSQL, LDAP and XPath injection, second-order injection, and ways
+round a filter. A refused payload is reported as untested.
 
 ## Multi-account testing
 
