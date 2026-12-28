@@ -35,7 +35,7 @@ services:
 
   # Downloads the model once (skips when the file is already there), then exits.
   triage-model-fetch:
-    image: curlimages/curl:8.11.1
+    image: curlimages/curl:8.24.0
     user: "0:0"
     restart: "no"
     environment:
