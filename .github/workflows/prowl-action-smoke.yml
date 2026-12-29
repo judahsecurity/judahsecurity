@@ -1,0 +1,44 @@
+name: prowl action smoke
+
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - backend/scripts/prowl_pr.py
+      - backend/app/services/agent/source_leads.py
+      - backend/tests/test_source_leads.py
+      - .github/workflows/prowl-action-smoke.yml
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./
+        id: prowl
+        with:
+          base: origin/${{ github.base_ref || 'main' }}
+          mode: advisory
+      - name: Check artifacts and result
+        shell: bash
+        run: |
+          test -s "${{ steps.prowl.outputs.sarif-path }}"
+          test -s "${{ steps.prowl.outputs.json-path }}"
+          case "${{ steps.prowl.outputs.exit-code }}" in
+            0|2) ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('prowl.sarif') != '' }}
+        with:
+          name: prowl-source-leads
+          path: |
+            prowl.sarif
+            prowl-leads.json
