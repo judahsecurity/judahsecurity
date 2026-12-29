@@ -1,7 +1,7 @@
 use super::*;
 use chrono::Utc;
 
-fn finding(node: NodeId, class: &str, url: &str, verification: Verification) -> Finding {
+fn finding(node: crate::NodeId, class: &str, url: &str, verification: Verification) -> Finding {
     Finding {
         node,
         intent: None,

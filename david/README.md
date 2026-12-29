@@ -481,11 +481,28 @@ workers stop there and the run still ends with a conclusion. A worker is told to
 record what it has when 5 of its `--intent-turns` (40) are left, or when its or
 the run's tokens are nearly gone.
 
+## Black box and pentest
+
+A run is **black box** by default: David knows its target and scope and finds
+out everything else, like an attacker from outside.
+
+A **pentest** also gets an inventory of what is known about the hosts in scope:
+products and versions, open ports, endpoints, login pages and earlier findings.
+Its hosts and endpoints are on the map from the start, and each open finding of
+medium severity or higher (the 20 most severe) becomes a follow-up, to be proved
+or disproved before the run may conclude. The inventory never widens the scope,
+and it is no evidence: a finding still needs this run's own requests. It is
+saved with the run, so a resumed run keeps it.
+
+On the page, pick **Pentest** next to the target; Judah then sends the
+organization's own records. On the command line, give a JSON file with
+`--inventory` (its fields are in `crates/david/src/inventory.rs`).
+
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.
-Pick **David** in the agent menu on `/agent`, enter the target host, and
-optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
+Pick **David** in the agent menu on `/agent`, enter the target host, choose
+**Black box** or **Pentest**, and optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
 sent).
 
 - The backend owns the user, organization and session. It starts a run with

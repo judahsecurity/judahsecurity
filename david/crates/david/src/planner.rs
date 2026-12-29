@@ -28,6 +28,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     let endpoints = crate::mapper::for_planner(run);
     let leads = crate::leads::for_planner(run);
     let steer = crate::steer::for_planner(run);
+    let known = crate::inventory::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -63,6 +64,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        if let Some(known) = known {
+            s.push_str(&format!("\n\n{known}"));
+        }
         s.push_str(&format!("\n\n{steer}"));
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));

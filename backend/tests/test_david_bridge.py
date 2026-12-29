@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import agent as agent_routes
 from app.api.routes import david as david_routes
-from app.services import david_bridge
+from app.services import david_bridge, david_inventory
 from app.services.agent.run_control import clear_stop, unregister_run
 
 
@@ -181,8 +181,9 @@ def test_callback_route_returns_404_for_bad_token_and_forwards_good_ones(monkeyp
     assert sent == [("route-1", {"type": "thinking", "thought": "hi"})]
 
 
+@pytest.mark.parametrize("engagement", [None, "blackbox", "pentest"])
 @pytest.mark.asyncio
-async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
+async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch, engagement):
     session_id = str(uuid4())
     started = asyncio.Event()
     calls = {}
@@ -237,6 +238,13 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
     async def send(sid, msg):
         messages.append(msg)
 
+    known = {"hosts": [{"host": "app.example.com", "endpoints": [], "findings": [{"id": 1}]}]}
+
+    def fake_load(*args):
+        calls["load"] = args
+        return known
+
+    monkeypatch.setattr(david_inventory, "load", fake_load)
     monkeypatch.setattr(david_bridge, "start", fake_start)
     monkeypatch.setattr(david_bridge, "steer", fake_steer)
     monkeypatch.setattr(david_bridge, "stop", fake_stop)
@@ -268,6 +276,7 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         {"type": "init", "token": "t"},
         {"type": "query", "question": "Find auth bugs", "mode": "david",
          "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow",
+         **({"engagement": engagement} if engagement else {}),
          "identities": [{"name": "Alice", "headers": {"Authorization": "Bearer secret-alice-123"},
                          "markers": ["alice@example.com"]}]},
         steer_once_started,
@@ -281,6 +290,12 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         assert start["scope"] == ["api.example.com"]
         assert start["writes"] == "allow"
         assert start["goal"] == "Find auth bugs"
+        said = " ".join(str(m.get("thought")) for m in messages)
+        if engagement == "pentest":
+            assert calls["load"] == (3, "https://app.example.com/", ["api.example.com"])
+            assert start["inventory"] == known and "1 earlier finding(s)" in said
+        else:
+            assert "load" not in calls and start["inventory"] is None and "Black box" in said
         assert start["identities"] == [{
             "name": "alice", "headers": {"Authorization": "Bearer secret-alice-123"},
             "cookies": {}, "notes": "", "markers": ["alice@example.com"],
@@ -336,6 +351,13 @@ async def test_websocket_refuses_david_without_target_or_config(monkeypatch):
     query = {"type": "query", "question": "go", "mode": "david"}
     await agent_routes.agent_websocket(FakeSocket([{"type": "init", "token": "t"}, query]), str(uuid4()))
     assert any(m.get("message") == "David needs a target host" for m in messages)
+
+    messages.clear()
+    await agent_routes.agent_websocket(
+        FakeSocket([{"type": "init", "token": "t"}, {**query, "target": "a.com", "engagement": "greybox"}]),
+        str(uuid4()),
+    )
+    assert any("engagement must be" in str(m.get("message")) for m in messages)
 
     messages.clear()
     monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_URL", "")

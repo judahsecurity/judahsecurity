@@ -89,7 +89,7 @@ Status: **done**, **partial**, or **missing**.
 
 ## ARTEX: what David does not do
 
-- **Asset graph.** ARTEX links the exploration graph to an inventory of a company's assets. David starts each run from its target and scope, and does not read Judah's inventory yet.
+- **Asset graph.** A pentest starts from Judah's assets, endpoints and known findings (`inventory.rs`, `david_inventory.py`); a black-box run on purpose does not. What a run discovers besides findings (new hosts, endpoints, products) is not written back to the inventory yet.
 - **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
 - **CVE lookup** from recognised products and versions.
 - **Login with a username and password**, and a person taking over the browser.

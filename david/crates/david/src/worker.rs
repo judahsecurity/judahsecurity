@@ -217,6 +217,12 @@ pub async fn run_intent(
     if let Some(text) = follow_up.and_then(|f| crate::steer::brief(&run, &f)) {
         extra.push_str(&format!("\n\n{text}"));
     }
+    if let Some(known) = asset
+        .as_deref()
+        .and_then(|h| crate::inventory::for_worker(&run, h))
+    {
+        extra.push_str(&format!("\n\n{known}"));
+    }
     if let Some(book) = class.as_deref().and_then(crate::playbooks::of_class) {
         extra.push_str(&format!("\n\nPLAYBOOK for this class: {}", book.trim_end()));
     }

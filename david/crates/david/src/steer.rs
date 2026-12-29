@@ -64,7 +64,9 @@ pub fn open_follow_ups(run: &Run) -> Vec<FollowUp> {
     let places = places(run);
     let findings = run.findings.lock().expect("findings poisoned").clone();
     let g = run.graph.lock().expect("graph poisoned");
-    follow_ups(&findings, &g, &places)
+    let mut all = follow_ups(&findings, &g, &places);
+    all.extend(run.inventory.iter().flat_map(|i| i.follow_ups(&g)));
+    all
 }
 
 /// What an id cited for an objective is.
@@ -202,10 +204,10 @@ pub fn for_planner(run: &Run) -> String {
             n => format!("\n{n} more come up as these are taken on."),
         };
         parts.push(format!(
-            "FOLLOW-UPS that the findings ask for, worked out by code, most severe first. Take one \
+            "FOLLOW-UPS that the findings ask for, worked out by code, most urgent first. Take one \
              on by giving its id as follow_up when you dispatch an intent; the worker then gets \
              the finding:\n{}{more}",
-            run.boundary.wrap("findings of this run", &lines.join("\n"))
+            run.boundary.wrap("follow-ups", &lines.join("\n"))
         ));
     }
 
@@ -251,7 +253,7 @@ pub fn open_work(run: &Run) -> Vec<String> {
     let untouched = crate::mapper::untouched(run);
     if untouched > 0 {
         out.push(format!(
-            "{untouched} endpoints named in the site's code were never requested, not even in a sweep"
+            "{untouched} endpoints known were never requested, not even in a sweep"
         ));
     }
     out
@@ -259,6 +261,9 @@ pub fn open_work(run: &Run) -> Vec<String> {
 
 /// The finding an intent follows up, for its worker.
 pub fn brief(run: &Run, follow_up: &str) -> Option<String> {
+    if let Some(known) = crate::inventory::brief(run, follow_up) {
+        return Some(known);
+    }
     let node: NodeId = follow_up.split_once(":n")?.1.parse().ok()?;
     let findings = run.findings.lock().expect("findings poisoned");
     let f = findings.iter().find(|f| f.node == node)?;

@@ -163,6 +163,7 @@ async def start(
     scope: Optional[List[str]] = None,
     writes: str = "deny",
     identities: Any = None,
+    inventory: Optional[Dict[str, Any]] = None,
     client: Optional[httpx.AsyncClient] = None,
 ) -> DavidRun:
     if not enabled():
@@ -196,6 +197,8 @@ async def start(
     if accounts:
         body["identities"] = accounts
         run.identities = accounts
+    if inventory and inventory.get("hosts"):
+        body["inventory"] = {"hosts": inventory["hosts"]}
     own_client = client is None
     c = client or httpx.AsyncClient(timeout=30)
     try:

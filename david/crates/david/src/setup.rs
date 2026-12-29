@@ -31,6 +31,9 @@ pub struct RunParams {
     pub exclude: Vec<String>,
     pub authorized_by: String,
     pub goal: Option<String>,
+    /// What Judah knew when the run started. `None` for a black-box run.
+    #[serde(default)]
+    pub inventory: Option<crate::inventory::Inventory>,
     pub writes: WritePolicy,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
@@ -55,14 +58,14 @@ pub struct RunParams {
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
 pub async fn build_run(
-    p: RunParams,
+    mut p: RunParams,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
     let scope = check(&p)?;
-    let checkpoint = Checkpoint::create(&p)?;
+    let mut endpoints = crate::endpoints::EndpointMap::default();
     let goal = p
         .goal
         .clone()
@@ -75,13 +78,19 @@ pub async fn build_run(
         });
     let mut graph = ExplorationGraph::new(&goal);
     graph.discover_asset(&p.target.trim().to_ascii_lowercase());
+    p.inventory = p.inventory.take().map(|i| {
+        let mut known = i.checked(&scope);
+        known.seed(&mut graph, &mut endpoints, &scope);
+        known
+    });
+    let checkpoint = Checkpoint::create(&p)?;
     let start = Start {
         boundary: Boundary::new(),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         budget: Budget::new(p.limits),
         ledger: TrafficLedger::journaled(Vec::new(), checkpoint.journal()),
         graph,
-        endpoints: Default::default(),
+        endpoints,
         findings: Vec::new(),
         outbox: Vec::new(),
         leases: MutationLeases::default(),
@@ -248,6 +257,7 @@ fn assemble(
         decider,
         sandbox: p.sandbox,
         identities: p.identities,
+        inventory: p.inventory,
         sandbox_nonce: start.sandbox_nonce,
         judah,
         approver: Approver::new(p.writes),

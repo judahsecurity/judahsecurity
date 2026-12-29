@@ -808,6 +808,17 @@ impl EndpointMap {
 
     /// Adds what a file at `base` named. `in_scope` decides about other hosts.
     pub fn add(&mut self, base: &Url, found: Vec<Found>, in_scope: impl Fn(&str) -> bool) {
+        self.add_from(base, found, in_scope, base.path());
+    }
+
+    /// `add` for endpoints that something else than a file named.
+    pub fn add_from(
+        &mut self,
+        base: &Url,
+        found: Vec<Found>,
+        in_scope: impl Fn(&str) -> bool,
+        source: &str,
+    ) {
         for f in found {
             // The placeholder is not URL syntax, so it is kept out of `join`.
             let (origin, path) = if f.url.starts_with("http") || f.url.starts_with("//") {
@@ -851,7 +862,7 @@ impl EndpointMap {
                     method: f.method,
                     path,
                     params,
-                    source: base.path().to_string(),
+                    source: source.to_string(),
                 });
             }
         }

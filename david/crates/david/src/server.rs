@@ -79,7 +79,10 @@ pub fn router(cfg: ServiceConfig) -> Router {
     }));
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/v1/runs", post(start_run))
+        .route(
+            "/v1/runs",
+            post(start_run).layer(axum::extract::DefaultBodyLimit::max(START_BYTES)),
+        )
         .route("/v1/runs/{id}", get(run_status))
         .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
@@ -149,6 +152,9 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Largest start request: an inventory of many hosts takes some room.
+const START_BYTES: usize = 8 * 1024 * 1024;
+
 async fn healthz(State(state): State<AppState>) -> Json<serde_json::Value> {
     let active = state.0.runs.lock().expect("runs poisoned").len();
     Json(json!({ "ok": true, "active_runs": active }))
@@ -185,6 +191,9 @@ pub struct StartRun {
     /// references are refused over the network.
     #[serde(default)]
     pub identities: Vec<crate::identities::IdentitySpec>,
+    /// What Judah knows about the hosts. Without it the run is black box.
+    #[serde(default)]
+    pub inventory: Option<crate::inventory::Inventory>,
 }
 
 async fn start_run(
@@ -253,6 +262,7 @@ async fn start_run(
         exclude: req.exclude,
         authorized_by: req.authorized_by,
         goal: req.goal,
+        inventory: req.inventory,
         writes,
         noise,
         allow_internal: false,

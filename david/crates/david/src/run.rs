@@ -169,6 +169,8 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
+    /// What Judah knew before the run. `None` in a black-box run.
+    pub inventory: Option<crate::inventory::Inventory>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
@@ -266,6 +268,7 @@ impl Run {
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
+            informed: self.inventory.is_some(),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

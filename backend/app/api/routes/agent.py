@@ -1956,7 +1956,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 if mode == "david":
                     # David, the Rust agent, runs as a separate service; the
                     # session, organization and findings stay here.
-                    from app.services import david_bridge
+                    from app.services import david_bridge, david_inventory
 
                     if not david_bridge.enabled():
                         await websocket.send_json({"type": "error", "message": "David is not configured on this server"})
@@ -1971,6 +1971,12 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     writes = data.get("writes") or "deny"
                     if writes not in ("deny", "allow"):
                         await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                        continue
+                    # Black box: David gets the target and scope only. Pentest:
+                    # also what Judah knows about the hosts in scope.
+                    engagement = data.get("engagement") or "blackbox"
+                    if engagement not in ("blackbox", "pentest"):
+                        await websocket.send_json({"type": "error", "message": "engagement must be 'blackbox' or 'pentest'"})
                         continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
@@ -1995,9 +2001,12 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
-                        accts=accounts,
+                        accts=accounts, pentest=engagement == "pentest",
                     ):
                         try:
+                            known = await asyncio.to_thread(
+                                david_inventory.load, org_id, tgt, hosts[:david_bridge.MAX_SCOPE_HOSTS],
+                            ) if pentest else None
                             await david_bridge.start(
                                 session_id=session_id,
                                 organization_id=org_id,
@@ -2008,11 +2017,13 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 scope=hosts,
                                 writes=w,
                                 identities=accts,
+                                inventory=known,
                             )
                             await ws_manager.send_message(session_id, {
                                 "type": "thinking",
                                 "phase": "planning",
-                                "thought": f"David started on {david_bridge.target_host(tgt)}",
+                                "thought": f"David started on {david_bridge.target_host(tgt)}. "
+                                           f"{david_inventory.summary(known) if pentest else 'Black box: it knows only the target and scope'}",
                             })
                             await finish_david()
                         except asyncio.CancelledError:

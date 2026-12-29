@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dedup::{Target, normalize_class, normalize_endpoint};
 use crate::finding::{Finding, Severity, Verification};
-use crate::graph::{ExplorationGraph, IntentStatus, NodeId};
+use crate::graph::{ExplorationGraph, IntentStatus};
 
 /// Failed intents after which a follow-up is given up.
 const TRIES: usize = 2;
@@ -28,9 +28,8 @@ pub struct Place {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowUp {
-    /// `prove:n7`, `chain:n7` or `sweep:n7`.
+    /// `prove:n7`, `chain:n7` or `sweep:n7`, or an id of the caller's own.
     pub id: String,
-    pub finding: NodeId,
     pub text: String,
 }
 
@@ -202,7 +201,7 @@ fn tried(g: &ExplorationGraph, class: &str, place: &Place) -> bool {
 }
 
 /// Whether an intent took a follow-up on, or enough of them failed at it.
-fn taken(g: &ExplorationGraph, id: &str) -> bool {
+pub fn taken(g: &ExplorationGraph, id: &str) -> bool {
     let of = g
         .nodes
         .iter()
@@ -220,11 +219,7 @@ pub fn follow_ups(findings: &[Finding], g: &ExplorationGraph, places: &[Place]) 
     let mut add = |kind: &str, f: &Finding, text: String| {
         let id = format!("{kind}:n{}", f.node);
         if !taken(g, &id) {
-            out.push(FollowUp {
-                id,
-                finding: f.node,
-                text,
-            });
+            out.push(FollowUp { id, text });
         }
     };
 

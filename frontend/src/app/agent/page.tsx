@@ -733,6 +733,9 @@ function AgentPageContent() {
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
   const [davidWrites, setDavidWrites] = useState(false);
+  // David only: black box knows just the target; pentest also gets Judah's
+  // assets and known vulnerabilities for the hosts in scope.
+  const [davidEngagement, setDavidEngagement] = useState<'blackbox' | 'pentest'>('blackbox');
   // Session whose David run was cut off or stopped and can be resumed.
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
@@ -1476,6 +1479,7 @@ function AgentPageContent() {
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
           wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          wsMsg.engagement = davidEngagement;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -2511,6 +2515,22 @@ function AgentPageContent() {
             disabled={loading || agentAvailable === false}
             className="h-7 text-xs w-40 border-dashed bg-transparent"
           />
+        )}
+
+        {mode === 'david' && (
+          <Select value={davidEngagement} onValueChange={(v) => setDavidEngagement(v as 'blackbox' | 'pentest')} disabled={loading}>
+            <SelectTrigger
+              className="h-7 w-28 text-xs"
+              aria-label="What David knows at the start"
+              title="Black box: David knows only the target, like an outside attacker. Pentest: David also gets Judah's assets and known vulnerabilities for the hosts in scope"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="blackbox">Black box</SelectItem>
+              <SelectItem value="pentest">Pentest</SelectItem>
+            </SelectContent>
+          </Select>
         )}
 
         {mode === 'david' && (

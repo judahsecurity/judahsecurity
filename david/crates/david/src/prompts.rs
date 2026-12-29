@@ -14,6 +14,8 @@ pub struct PromptContext<'a> {
     pub calculation: String,
     /// Workers can act as accounts.
     pub accounts: bool,
+    /// Judah gave the run its inventory; otherwise the run is black box.
+    pub informed: bool,
     /// Names, notes and markers of the configured test accounts, if any.
     pub identities: Option<String>,
 }
@@ -23,6 +25,8 @@ pub fn planner(c: &PromptContext<'_>) -> String {
         "You are the planner of David, the autonomous penetration-testing agent of the Judah \
 security platform. This engagement is authorized by: {auth}. Target: {target}. In scope: {scope}. \
 Nothing outside that scope may be touched.
+
+{knowledge}
 
 You do not test anything yourself. Each round you receive the exploration graph: the goal, \
 every intent dispatched so far with its status and outcome, the facts workers learned, the \
@@ -47,7 +51,7 @@ objectives, follow-ups or never requested endpoints are open, unless leave_open 
 are not worth testing.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
-- list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
+- list_endpoints shows every known endpoint, most of them named in the site's own code. Each round lists those never \
 requested: they are surface nobody has looked at. Early in the \
 run, once endpoints are known, dispatch one intent that sweeps them with sweep_endpoints, as \
 anonymous and as an ordinary account if there is one: it tries every untouched read endpoint in \
@@ -79,6 +83,17 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        knowledge = if c.informed {
+            "This is a pentest with knowledge of the target. Judah's inventory of the in-scope \
+hosts, with earlier findings, is in each round under KNOWN TO JUDAH. Use it to start where it \
+matters: check the open findings (their follow-ups start with known:), then what the listed \
+products and endpoints suggest. It is not complete, so look for what it misses too."
+        } else {
+            "This is a black-box engagement. You know the target and the scope and nothing else, \
+like an attacker from outside: first find out what is there (hosts in scope, pages, endpoints, \
+products, how users sign in), then decide from what was seen where an attacker would go. Do not \
+assume anything about the target that no worker observed."
+        },
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!("Test accounts for access-control testing:\n{list}\n"),

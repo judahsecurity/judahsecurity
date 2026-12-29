@@ -21,6 +21,7 @@ mod governor;
 mod h2;
 mod identities;
 mod inject;
+mod inventory;
 mod jsmap;
 mod leads;
 mod llm;
@@ -135,6 +136,10 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// JSON file with what is already known about in-scope hosts. Without it
+    /// the run is black box.
+    #[arg(long)]
+    inventory: Option<PathBuf>,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -353,6 +358,15 @@ async fn run(args: RunArgs) -> Result<()> {
         identities,
     } = connect(args.services, &out_dir).await?;
 
+    let inventory = match &args.inventory {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading the inventory {}", path.display()))?;
+            Some(serde_json::from_str(&text).context("the inventory is not valid")?)
+        }
+        None => None,
+    };
+
     let run = setup::build_run(
         setup::RunParams {
             id: run_id,
@@ -361,6 +375,7 @@ async fn run(args: RunArgs) -> Result<()> {
             exclude: args.exclude,
             authorized_by: args.authorized_by,
             goal: args.goal,
+            inventory,
             writes: args.writes,
             noise: args.noise,
             allow_internal: args.allow_internal,

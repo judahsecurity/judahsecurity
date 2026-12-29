@@ -272,6 +272,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         decider: s
             .decider
             .then(|| crate::decide::Decider::new("claude-haiku-5-5")),
+        inventory: None,
         judah: JudahClient::new(JudahConfig {
             api_key: s.judah_url.as_ref().map(|_| "tfasm_test".into()),
             base_url: s.judah_url,
@@ -2890,6 +2891,15 @@ async fn service_refuses_bad_requests() {
             .unwrap()
             .status(),
         400
+    );
+    let mut b = start_body("ok-id", "app.example.com");
+    b["scope"] = json!(["other.example.com"]);
+    b["inventory"] =
+        json!({ "hosts": [{ "host": "app.example.com", "title": "t".repeat(3 << 20) }] });
+    assert_eq!(
+        post(b).await.unwrap().status(),
+        400,
+        "a large inventory is read, then the scope is refused"
     );
     let mut b = start_body("ok-id", "app.example.com");
     b["allow_internal"] = json!(true);

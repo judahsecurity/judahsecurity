@@ -13,6 +13,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         exclude: vec![],
         authorized_by: "unit test".into(),
         goal: Some("Test the shop".into()),
+        inventory: None,
         writes,
         noise: crate::governor::NoiseProfile::Aggressive,
         allow_internal: true,
@@ -682,4 +683,103 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
     assert_eq!(who, [Some("alice".into()), Some("bob".into())]);
     drop(run);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A pentest: the inventory reaches the planner and the worker, holds the
+/// conclusion, and is still there after a restart. A black-box run says so
+/// and shows none of it.
+#[tokio::test]
+async fn an_inventory_guides_a_pentest_and_survives_a_restart() {
+    let dir = fresh_dir("inventory");
+    let mock = MockHttpClient::new();
+    let take = reply(tool_use(
+        "p2",
+        "dispatch_intent",
+        json!({ "from_node": 0, "title": "Check the known injection", "rationale": "r",
+                "host": "127.0.0.1", "follow_up": "known:j7" }),
+    ));
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "prove_goal",
+                json!({ "summary": "nothing to do" }),
+            )),
+            take,
+            reply(end_turn("p3", "waiting")),
+            conclude("p4"),
+        ],
+        vec![finish_worker("w1")],
+    );
+    let mut p = params("inventory", &dir, WritePolicy::Deny);
+    p.inventory = Some(
+        serde_json::from_value(json!({ "hosts": [
+            { "host": "127.0.0.1",
+              "technologies": [{ "name": "nginx", "version": "1.18.0" }],
+              "ports": [{ "port": 8080, "protocol": "tcp", "service": "http" }],
+              "endpoints": [{ "method": "GET", "url": "http://127.0.0.1:8080/item", "params": ["id"] }],
+              "findings": [{ "id": 7, "title": "SQL injection in id", "severity": "high",
+                             "cve": "CVE-2024-1", "status": "open", "confirmed": false }] },
+            { "host": "elsewhere.net", "title": "not ours" }
+        ]}))
+        .unwrap(),
+    );
+    let run = build_run(p, llm(&mock), None, dry(), Default::default())
+        .await
+        .unwrap();
+    checkpoint::save(&run).await;
+    drop(run);
+    let (cp, saved) = Checkpoint::open(&dir).unwrap();
+    let run = setup::resume_run(
+        cp,
+        saved,
+        "tester",
+        None,
+        None,
+        Default::default(),
+        llm(&mock),
+        None,
+        dry(),
+        crate::events::Events::none(),
+    )
+    .unwrap();
+    run_to_end(&run).await;
+
+    let planner = requests_of(&mock, "You are the planner");
+    let first = planner[0].to_string();
+    assert!(first.contains("pentest with knowledge of the target"));
+    for part in [
+        "KNOWN TO JUDAH",
+        "nginx 1.18.0",
+        "8080/tcp http",
+        "[high] SQL injection in id (CVE-2024-1); open, not proved",
+        "[known:j7]",
+        "/item (id)",
+    ] {
+        assert!(first.contains(part), "{part} is missing: {first}");
+    }
+    assert!(!first.contains("elsewhere.net"));
+    let refused = planner[1].to_string();
+    assert!(refused.contains("follow-up known:j7"), "{refused}");
+    let worker = requests_of(&mock, "You are a worker")[0].to_string();
+    assert!(worker.contains("checks a finding Judah already has"));
+    assert!(worker.contains("Known to Judah about 127.0.0.1"));
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(state.contains("SQL injection in id") && !state.contains("elsewhere.net"));
+}
+
+#[tokio::test]
+async fn a_run_without_an_inventory_is_black_box() {
+    let dir = fresh_dir("black-box");
+    let mock = MockHttpClient::new();
+    script(&mock, vec![conclude("p1")], vec![]);
+    let p = params("black-box", &dir, WritePolicy::Deny);
+    let run = build_run(p, llm(&mock), None, dry(), Default::default())
+        .await
+        .unwrap();
+    run_to_end(&run).await;
+    let first = requests_of(&mock, "You are the planner")[0].to_string();
+    assert!(first.contains("This is a black-box engagement"));
+    assert!(!first.contains("KNOWN TO JUDAH") && !first.contains("known:"));
 }

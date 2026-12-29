@@ -258,8 +258,7 @@ const LIST_LINES: usize = 200;
 
 fn shown(run: &Run, lines: &[String]) -> String {
     // The names were written by the target.
-    run.boundary
-        .wrap("endpoints in the site's code", &lines.join("\n"))
+    run.boundary.wrap("known endpoints", &lines.join("\n"))
 }
 
 /// ` [sweep: alice 200 r12, anonymous 401 r11]`, or nothing.
@@ -293,7 +292,12 @@ pub fn for_planner(run: &Run) -> Option<String> {
         .filter(|(e, used)| !used && map.sweep_of(e).is_some())
         .count();
     let mut s = format!(
-        "ENDPOINTS named in the site's own pages and scripts: {}, of which {} were never requested",
+        "ENDPOINTS known{}: {}, of which {} were never requested",
+        if run.inventory.is_some() {
+            " from the site's own pages and scripts and from Judah's inventory"
+        } else {
+            " from the site's own pages and scripts"
+        },
         all.len(),
         unused.len()
     );
@@ -345,7 +349,7 @@ pub fn list(run: &Run, filter: Option<&str>, never_requested: bool) -> String {
     }
     let first = &lines[..lines.len().min(LIST_LINES)];
     let mut s = format!(
-        "{} endpoint(s), read from the site's code, so one may not exist or need other \
+        "{} endpoint(s), read from the site's code or, where noted, Judah's inventory, so one may not exist or need other \
          parameters. ? means the method is not known.\n{}",
         lines.len(),
         shown(run, first)
