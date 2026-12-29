@@ -23,7 +23,7 @@ implementation.
 | `AGENT_RISK_TAINT_TTL_SECONDS` | `1800` | How long a prompt-injection taint escalates a run's later calls |
 | `AGENT_RISK_INDICATORS` | `""` | Comma-separated IOC substrings or hosts. A match adds a signal. |
 | `AGENT_RISKY_ACTION_APPROVAL` | `shadow` | `off` / `shadow` / `enforce`. In `enforce`, calls in the risky classes below need one human approval. |
-| `AGENT_APPROVAL_CLASSES` | all five classes | The classes that `AGENT_RISKY_ACTION_APPROVAL=enforce` gates |
+| `AGENT_APPROVAL_CLASSES` | the first five classes below | The classes that `AGENT_RISKY_ACTION_APPROVAL=enforce` gates. `agent_host_risk` is recorded but not gated until you add it here. |
 | `AGENT_NONPRODUCTION_HOST_PATTERNS` | `""` | Hostname globs to treat as non-production |
 | `AGENT_APPROVAL_SEPARATE_APPROVER` | `false` | When on, the approver must be a different user from the run's initiator |
 | `AGENT_APPROVAL_REQUIRE_REASON` | `true` | A governed approval must give a reason |
@@ -53,6 +53,26 @@ The risky classes are computed by `risk_scorer.assess`:
   or a callback tool.
 - `high_risk_score`: a verdict at or above the threshold, built from at least
   two signals.
+- `agent_host_risk` (opt-in): the call would harm the worker rather than the
+  target. It fetches third-party code (GitHub raw/gist/archive URLs, exploit-db
+  downloads, `git clone`), installs packages (`pip`, `npm`/`npx`, `go install`,
+  `apt-get` and similar), pipes downloaded content into a shell or interpreter,
+  or loads an artifact the target could have planted (`pickle`/`marshal`/`dill`
+  loads, `joblib.load`, `torch.load` without `weights_only=True`, unsafe YAML,
+  `.pyc` execution, `git-dumper`, `base64 -d | sh`). It is not in the default
+  `AGENT_APPROVAL_CLASSES`: review the recorded hits first, then add it. See
+  `PROWL_ARTEX_ARSENAL_KIT_GAPS.md`, item 1.
+
+Reading the platform's own secrets is not a class: the tool guard blocks it
+outright (rule `platform-secrets`, `tool_guard.py`). The rule matches local
+reads only: `os.environ[...]`/`getenv`/`process.env`/`$NAME` for any
+secret-named setting in `Settings`, whole-environment dumps (`printenv`, `env |`,
+`print(os.environ)`), and `/proc/<pid>/environ` opened by a local reader. A
+traversal payload such as `?file=../../proc/self/environ` aimed at the target is
+not matched. A target payload that calls `getenv('SECRET_KEY')` is matched; prove
+such issues with a harmless marker instead. The rule stays on when
+`AGENT_TOOL_GUARD_DEFAULT_RULES` is off and is disabled only with the whole guard
+(`AGENT_TOOL_GUARD_ENABLED=false`).
 
 The existing confirmation flow is reused. When a call needs approval,
 `confirmation_service.gate` treats it like `request_delete_approval`:
@@ -155,6 +175,11 @@ a title, a level, a weight and evidence:
 - **IOC and rule hits:** `AGENT_RISK_INDICATORS`.
 - **Payload class:** RCE or deserialization, SQLi, XSS, traversal, cloud
   metadata or loopback SSRF.
+- **Harm to the worker:** third-party code, package installs, remote content
+  piped to a shell, loading target-supplied artifacts (class `agent_host_risk`).
+  Each is a single `high` signal at +0.45, so alone it stays at medium. With a
+  high-impact tool (`run_poc_python`, `run_custom_probe`) it crosses the
+  threshold.
 - **Tool family:** high-impact, credential or OOB tools.
 - **Taint:** `untrusted_followup`.
 

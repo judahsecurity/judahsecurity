@@ -110,6 +110,8 @@ CREDENTIAL_TOOLS = {"execute_hydra", "execute_medusa", "execute_patator", "execu
                     "execute_kerbrute", "execute_spray"}
 OOB_TOOLS = {"execute_interactsh", "oob_callback_workflow", "interactsh_proof"}
 DESTRUCTIVE_TOOLS = {"request_delete_approval"}
+AGENT_HOST_SIGNALS = ("third_party_code", "package_install", "remote_shell_pipe",
+                      "target_artifact_exec")
 HEAVY_TOOLS = {"execute_sqlmap", "execute_metasploit", "run_poc_python", "run_custom_probe",
                "execute_masscan", "run_intruder_batch", "execute_llm_red_team"}
 
@@ -154,6 +156,40 @@ _PATTERNS: List[Tuple[str, str, str, float, "re.Pattern[str]"]] = [
      re.compile(r"(?:\brO0AB|\bO:\d+:\"|__import__\(|Runtime\.getRuntime|ProcessBuilder|"
                 r"\$\{jndi:|\{\{\s*7\s*\*\s*7\s*\}\}|<%=|/bin/(?:ba)?sh\b|cmd\.exe|powershell\s+-)",
                 re.I)),
+    # Harm to the agent and its host rather than to the target (see
+    # docs/PROWL_ARTEX_ARSENAL_KIT_GAPS.md, item 1). Each also adds the
+    # ``agent_host_risk`` class. Reading the platform's own secrets is not
+    # scored here: tool_guard blocks it outright ("platform-secrets").
+    ("third_party_code", "fetches third-party code onto the worker", "high", 0.45,
+     re.compile(r"(?:\b(?:raw\.githubusercontent\.com|gist\.github(?:usercontent)?\.com|"
+                r"codeload\.github\.com|objects\.githubusercontent\.com)/|"
+                r"\bgithub\.com/[\w.-]+/[\w.-]+/(?:raw|archive|releases/download)/|"
+                r"\bgitlab\.com/\S+?/-/(?:raw|archive)/|\bpastebin\.com/raw/|"
+                r"\bexploit-db\.com/(?:raw|download)/|\bpacketstormsecurity\.com/files/download/|"
+                r"\bgit\s+(?:-\S+\s+)*(?:clone|submodule\s+(?:add|update)|(?:fetch|pull)\s+https?://))",
+                re.I)),
+    ("package_install", "installs packages on the worker", "high", 0.45,
+     re.compile(r"(?:\b(?:pip[\d.]*|pipx|uv\s+pip|python[\d.]*\s+-m\s+pip)\s+install\b|"
+                r"[\"']pip[\"']\s*,\s*[\"']install[\"']|"
+                r"\bnpm\s+(?:i|install|add|exec)\b|\bnpx\s+\S|\bpnpm\s+(?:add|install|dlx)\b|"
+                r"\byarn\s+(?:add|dlx)\b|\bgo\s+(?:install|get)\s+\S|\b(?:gem|cargo)\s+install\b|"
+                r"\b(?:apt(?:-get)?|yum|dnf|apk|brew)\s+(?:-\S+\s+)*(?:install|add)\b)", re.I)),
+    ("remote_shell_pipe", "runs downloaded content in a shell or interpreter", "high", 0.45,
+     re.compile(r"(?:\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh\b|"
+                r"(?:python[\d.]*|perl|ruby|node|php)\s*-?\s*(?=$|[|;&)\"']))|"
+                r"\b(?:(?:ba|z|da|k)?sh|eval|source)\s+(?:-c\s+)?[\"']?(?:\$\(|<\()\s*(?:curl|wget)\b|"
+                r"\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|\n]*\|\s*(?:iex|Invoke-Expression)\b|"
+                r"\b(?:iex|Invoke-Expression)\s*\(\s*(?:New-Object|iwr|irm|Invoke-WebRequest|"
+                r"Invoke-RestMethod)\b)", re.I)),
+    ("target_artifact_exec", "loads or executes an artifact that could be target-supplied", "high",
+     0.45,
+     re.compile(r"(?:\b(?:c?pickle|_pickle|dill|cloudpickle|marshal)\.(?:loads?|Unpickler)\b|"
+                r"\bshelve\.open\b|\bjoblib\.load\b|\bnumpy\.load\([^)]*allow_pickle\s*=\s*True|"
+                r"\btorch\.load\((?![^)]*weights_only\s*=\s*True)|\byaml\.unsafe_load\b|"
+                r"\bLoader\s*=\s*(?:yaml\.)?(?:Unsafe|Full)?Loader\b|"
+                r"\bpython[\d.]*\s+\S+\.pyc\b|\bgit-?dumper\b|\bmemfd_create\b|"
+                r"\bbase64\s+(?:-d|-D|--decode)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|"
+                r"\bexec\(\s*(?:base64\.b64decode|zlib\.decompress|marshal\.loads|codecs\.decode)\b)")),
     ("payload_sqli", "SQL injection payload", "low", 0.15,
      re.compile(r"(?:'\s*or\s+'?1'?\s*=\s*'?1|union\s+(?:all\s+)?select|\bsleep\s*\(\s*\d|"
                 r"waitfor\s+delay|pg_sleep|benchmark\s*\()", re.I)),
@@ -274,6 +310,8 @@ def assess(tool_name: str, tool_args: Any, ctx: Optional[CallContext] = None) ->
     if (v.has("delete_method") or v.has("destructive_sql") or v.has("destructive_shell")
             or v.has("os_takeover")):
         classes.append("destructive")
+    if any(v.has(sid) for sid in AGENT_HOST_SIGNALS):
+        classes.append("agent_host_risk")
 
     # Scope drift vs engagement scope.
     scope = [str(s) for s in (ctx.scope_hosts or ()) if s]

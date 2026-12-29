@@ -655,6 +655,8 @@ class Settings(BaseSettings):
     AGENT_RISK_INDICATORS: str = ""
     # Risky action classes needing one human approval: off | shadow | enforce.
     AGENT_RISKY_ACTION_APPROVAL: str = "shadow"
+    # agent_host_risk (third-party code, package installs, remote shell pipes,
+    # target-supplied artifacts) is recorded but not gated until added here.
     AGENT_APPROVAL_CLASSES: str = (
         "state_change_production,credential_testing,destructive,oob_callback,high_risk_score"
     )
