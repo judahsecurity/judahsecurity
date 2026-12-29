@@ -51,6 +51,8 @@ pub struct RunParams {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     #[serde(skip)]
     pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    #[serde(skip)]
+    pub cves: Option<Arc<crate::cves::CveSource>>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -108,6 +110,7 @@ pub fn resume_run(
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
     callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    cves: Option<Arc<crate::cves::CveSource>>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -121,6 +124,7 @@ pub fn resume_run(
     let mut p = state.params;
     p.sandbox = sandbox;
     p.callbacks = callbacks;
+    p.cves = cves;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.configured());
@@ -258,6 +262,8 @@ fn assemble(
         sandbox: p.sandbox,
         identities: p.identities,
         inventory: p.inventory,
+        cves: p.cves,
+        exposures: Default::default(),
         sandbox_nonce: start.sandbox_nonce,
         judah,
         approver: Approver::new(p.writes),

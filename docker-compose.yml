@@ -593,6 +593,10 @@ services:
       - DAVID_OOB_URL=${DAVID_OOB_URL:-}
       - DAVID_OOB_DOMAIN=${DAVID_OOB_DOMAIN:-}
       - DAVID_OOB_IP=${DAVID_OOB_IP:-}
+      # Published vulnerabilities are looked up at NVD by product name; "off"
+      # turns it off. NVD_API_KEY (optional) raises NVD's request limit.
+      - DAVID_CVE_URL=${DAVID_CVE_URL:-}
+      - NVD_API_KEY=${NVD_API_KEY:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}

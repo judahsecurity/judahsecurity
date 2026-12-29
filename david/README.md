@@ -404,6 +404,28 @@ lead goes away once an intent is about it.
 Not covered: NoSQL, LDAP and XPath injection, second-order injection, and ways
 round a filter. A refused payload is reported as untested.
 
+## Published vulnerabilities (CVEs)
+
+David reads product versions from recorded traffic: response headers, generator
+tags, error pages and the script libraries a page loads. In a pentest it also
+takes those in Judah's inventory. Each round it looks the products up in the US
+National Vulnerability Database (NVD) and code compares the versions.
+
+- The planner sees the CVEs that match, those exploited in attacks (CISA's
+  catalog) first, and which products could not be checked.
+- A server product with a CVE worth testing (exploited in attacks, or CVSS 7 and
+  up over the network) becomes a follow-up, one per product and host. CVEs that
+  only stop a service are never tested. Browser libraries are listed only.
+- `lookup_cve` lets a worker look up any product, such as a plugin, or read one
+  CVE in full.
+- A matching version is a lead, never proof: the affected feature may be off, and
+  Linux distributions fix bugs without raising the version.
+
+NVD gets product names only, never the target or the version David saw; names
+that contain the target's own are refused. Answers are kept for a day.
+`DAVID_CVE_URL` sets another address or `off`; `NVD_API_KEY` is optional. CVEs
+that NVD has not yet tied to product versions are not found.
+
 ## Request smuggling
 
 `test_smuggling` asks whether a proxy or CDN and the server behind it disagree

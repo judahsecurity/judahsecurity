@@ -203,6 +203,7 @@ struct Setup {
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
     callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    cves: Option<Arc<crate::cves::CveSource>>,
     /// Further profiles, after the first.
     more_clients: Vec<Client>,
     decider: bool,
@@ -219,6 +220,7 @@ impl Setup {
             identities: Vec::new(),
             sandbox: None,
             callbacks: None,
+            cves: None,
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
@@ -273,6 +275,8 @@ fn make_run(s: Setup) -> Arc<Run> {
             .decider
             .then(|| crate::decide::Decider::new("claude-haiku-5-5")),
         inventory: None,
+        cves: s.cves,
+        exposures: Default::default(),
         judah: JudahClient::new(JudahConfig {
             api_key: s.judah_url.as_ref().map(|_| "tfasm_test".into()),
             base_url: s.judah_url,
@@ -386,6 +390,7 @@ async fn planner_worker_evidence_and_report() {
         identities: Vec::new(),
         sandbox: None,
         callbacks: None,
+        cves: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -520,6 +525,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         identities: Vec::new(),
         sandbox: None,
         callbacks: None,
+        cves: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -589,6 +595,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         identities: Vec::new(),
         sandbox: None,
         callbacks: None,
+        cves: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -632,6 +639,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         identities: Vec::new(),
         sandbox: None,
         callbacks: None,
+        cves: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -700,6 +708,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         identities: Vec::new(),
         sandbox: None,
         callbacks: None,
+        cves: None,
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
@@ -2435,6 +2444,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
         callbacks: None,
+        cves: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -4220,6 +4230,8 @@ mod browser;
 #[path = "callback_tests.rs"]
 mod callback;
 
+#[path = "cve_tests.rs"]
+mod cve;
 #[path = "delay_tests.rs"]
 mod delay;
 #[path = "http2_tests.rs"]

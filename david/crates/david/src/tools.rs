@@ -241,6 +241,23 @@ pub struct FingerprintApiInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct LookupCveInput {
+    /// A published product, such as Apache httpd, nginx or Confluence Server. Never a name that
+    /// belongs to the target: this goes to a public service.
+    #[serde(default)]
+    pub product: Option<String>,
+    /// The version seen, such as 2.4.49. It is compared here and not sent.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// One CVE to read in full, such as CVE-2021-41773, instead of a product.
+    #[serde(default)]
+    pub cve_id: Option<String>,
+    /// Show only CVEs whose text contains this, such as a module name.
+    #[serde(default)]
+    pub find: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CompareIdentitiesInput {
     /// HTTP method; GET unless writes are allowed.
     pub method: String,
@@ -541,6 +558,12 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              got, operations an OpenAPI document declares that nobody has requested, and what is \
              still unknown. Use it after some traffic exists, to choose tests that fit the \
              technology, and again when more has been recorded.",
+        ),
+        BetaTool::for_type::<LookupCveInput>("lookup_cve").description(
+            "List published vulnerabilities (CVEs) of a product and version from NVD, with score, \
+             whether they are exploited in attacks, and which versions they affect; or read one CVE \
+             in full. Sends nothing to the target. Use it when you see a product with its version, \
+             plugins and libraries included.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \

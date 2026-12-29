@@ -171,6 +171,11 @@ pub struct Run {
     pub identities: crate::identities::Identities,
     /// What Judah knew before the run. `None` in a black-box run.
     pub inventory: Option<crate::inventory::Inventory>,
+    /// Published vulnerabilities; `None` turns the lookup off.
+    pub cves: Option<Arc<crate::cves::CveSource>>,
+    /// Recognised products with the CVEs of their versions, as of the last
+    /// planner round.
+    pub exposures: Mutex<Vec<crate::cves::Exposure>>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,

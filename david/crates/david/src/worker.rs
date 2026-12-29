@@ -764,6 +764,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "lookup_cve" => {
+            let i = input!(LookupCveInput);
+            let r = crate::cves::lookup(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "save_identity" => {
             let i = input!(SaveIdentityInput);
             let r = save_identity(run, i);

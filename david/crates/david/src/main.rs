@@ -8,6 +8,7 @@
 mod browser;
 mod callbacks;
 mod checkpoint;
+mod cves;
 mod decide;
 mod delay;
 #[cfg(test)]
@@ -117,6 +118,8 @@ struct ServeArgs {
     no_decision_model: bool,
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
+    #[command(flatten)]
+    cves: cves::CveArgs,
 }
 
 #[derive(Parser)]
@@ -224,6 +227,9 @@ struct ServiceArgs {
 
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
+
+    #[command(flatten)]
+    cves: cves::CveArgs,
 
     #[command(flatten)]
     judah: JudahArgs,
@@ -335,6 +341,7 @@ async fn main() -> Result<()> {
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
                     callbacks,
+                    cves: args.cves.source()?,
                 },
             )
             .await
@@ -355,6 +362,7 @@ async fn run(args: RunArgs) -> Result<()> {
         judah,
         sandbox,
         callbacks,
+        cves,
         identities,
     } = connect(args.services, &out_dir).await?;
 
@@ -396,6 +404,7 @@ async fn run(args: RunArgs) -> Result<()> {
             out_dir: out_dir.clone(),
             sandbox,
             callbacks,
+            cves,
             identities,
         },
         llm,
@@ -418,6 +427,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         &args.resumed_by,
         services.sandbox,
         services.callbacks,
+        services.cves,
         services.identities,
         services.llm,
         services.decider,
@@ -433,6 +443,7 @@ struct Services {
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
     callbacks: Option<Arc<callbacks::CallbackServer>>,
+    cves: Option<Arc<cves::CveSource>>,
     identities: identities::Identities,
 }
 
@@ -448,6 +459,7 @@ async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Service
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
         callbacks: args.callbacks.start().await?,
+        cves: args.cves.source()?,
         identities: load_identities(args.identities)?,
     })
 }

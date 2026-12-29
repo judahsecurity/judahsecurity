@@ -23,12 +23,16 @@ pub struct RoundResult {
 pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Decided once: the round either plans or concludes.
     let concluding = run.budget.in_reserve();
+    if !concluding {
+        crate::cves::refresh(run).await;
+    }
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
     let leads = crate::leads::for_planner(run);
     let steer = crate::steer::for_planner(run);
     let known = crate::inventory::for_planner(run);
+    let cves = crate::cves::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -73,6 +77,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         if let Some(leads) = leads {
             s.push_str(&format!("\n\n{leads}"));
+        }
+        if let Some(cves) = cves {
+            s.push_str(&format!("\n\n{cves}"));
         }
         if let Some(late) = late.filter(|l| !l.is_empty()) {
             let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();

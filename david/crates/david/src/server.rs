@@ -56,6 +56,8 @@ pub struct ServiceConfig {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Shared by all runs.
     pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    /// Shared by all runs, so an answer is asked for once.
+    pub cves: Option<Arc<crate::cves::CveSource>>,
 }
 
 struct Inner {
@@ -280,6 +282,7 @@ async fn start_run(
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
         callbacks: state.0.cfg.callbacks.clone(),
+        cves: state.0.cfg.cves.clone(),
         identities,
     };
     let events = parts.stream.events.clone();
@@ -507,6 +510,7 @@ async fn resume_run(
         &req.resumed_by,
         state.0.cfg.sandbox.clone(),
         state.0.cfg.callbacks.clone(),
+        state.0.cfg.cves.clone(),
         identities,
         parts.llm,
         parts.decider,

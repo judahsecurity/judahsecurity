@@ -249,6 +249,22 @@ impl Inventory {
         }
     }
 
+    /// Products with a version: host, name, version.
+    pub fn versions(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.hosts.iter().flat_map(|h| {
+            let tech = h
+                .technologies
+                .iter()
+                .map(|t| (Some(&t.name), t.version.as_ref()));
+            let ports = h
+                .ports
+                .iter()
+                .map(|p| (p.product.as_ref(), p.version.as_ref()));
+            tech.chain(ports)
+                .filter_map(|(n, v)| Some((h.host.as_str(), n?.as_str(), v?.as_str())))
+        })
+    }
+
     fn findings(&self) -> impl Iterator<Item = (&KnownHost, &KnownFinding)> {
         self.hosts
             .iter()

@@ -152,7 +152,9 @@ methods and parameters in them. On an app built in JavaScript, map_javascript sh
 leaves out: parts loaded only when needed, GraphQL operations, client-side routes and original \
 source in source maps. An endpoint in the code is a lead, not a finding. Once a few requests are \
 recorded, fingerprint_api reads what the API is built with and which endpoints and accounts are \
-untested, without sending anything.
+untested, without sending anything. lookup_cve lists published vulnerabilities (CVEs) of a \
+product and version. A matching version is a lead: find out whether the affected feature is there \
+and show it harmlessly. An old version alone is an info finding at most.
 
 For a parameter that looks something up, test_injection checks SQL, template and command \
 injection in one call, and try_values shows how one place answers up to 25 values. They cost one \

@@ -9,6 +9,7 @@ pub mod boundary;
 pub mod budget;
 pub mod callback;
 pub mod claims;
+pub mod cve;
 pub mod dedup;
 pub mod delay;
 pub mod desync;

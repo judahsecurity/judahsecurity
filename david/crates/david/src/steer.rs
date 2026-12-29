@@ -65,6 +65,7 @@ pub fn open_follow_ups(run: &Run) -> Vec<FollowUp> {
     let findings = run.findings.lock().expect("findings poisoned").clone();
     let g = run.graph.lock().expect("graph poisoned");
     let mut all = follow_ups(&findings, &g, &places);
+    all.extend(crate::cves::follow_ups(run, &g));
     all.extend(run.inventory.iter().flat_map(|i| i.follow_ups(&g)));
     all
 }
@@ -263,6 +264,9 @@ pub fn open_work(run: &Run) -> Vec<String> {
 pub fn brief(run: &Run, follow_up: &str) -> Option<String> {
     if let Some(known) = crate::inventory::brief(run, follow_up) {
         return Some(known);
+    }
+    if let Some(cves) = crate::cves::brief(run, follow_up) {
+        return Some(cves);
     }
     let node: NodeId = follow_up.split_once(":n")?.1.parse().ok()?;
     let findings = run.findings.lock().expect("findings poisoned");
