@@ -47,10 +47,25 @@ vulnerability database is downloaded on first use.
 | `not_reachable` | Imported, but no listed function is referenced |
 | `not_applicable` | A dependency the lockfile marks direct that application code never imports |
 
+**Transitive dependencies.** trivy's dependency graph (`DependsOn`) gives
+every direct dependency that pulls the package in, with the shortest chain
+(`express@4.17.1 > body-parser@1.19.0 > qs@6.7.0`). A transitive package only
+loads through those direct dependencies, so:
+
+- if none of them is imported (under the same trust rules as a direct
+  dependency), the package is `not_applicable`;
+- if one is imported, there is no verdict yet: whether that dependency
+  reaches the vulnerable code needs a trace through its own code (phase 2).
+  The finding still records `introduced_by` and `dependency_path`, and the
+  patch break point says which direct dependency to upgrade, or how to force
+  the fixed version in that ecosystem (npm `overrides`, yarn `resolutions`,
+  `pnpm.overrides`, Maven `<dependencyManagement>`, Gradle constraints,
+  `go get`, `cargo update --precise` and so on).
+
 No verdict is given where absence cannot be trusted:
 
-- **Transitive dependencies:** the parent package's code is not in the
-  checkout. Tracing through it is phase 2.
+- **Transitive dependencies without a graph:** some lockfiles (for example
+  `go.mod` without a module cache) give trivy no `DependsOn`.
 - **Unknown direct/transitive status:** for example a pinned
   `requirements.txt`, which `pip freeze` fills with transitive packages.
 - **Ruby:** Bundler requires gems without an import line.
@@ -84,7 +99,8 @@ the verdict is removed on the next run.
 
 ## Phase 2
 
-- Trace through the parent package for transitive dependencies.
+- Trace through the imported direct dependency for transitive packages it
+  pulls in.
 - Find the affected functions when the advisory lists none (advisory text,
   fix commit), with a Prowl source-to-sink trace that turns `called` into
   reachable or not, and Strix-style evidence rules.
