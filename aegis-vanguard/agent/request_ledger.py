@@ -169,7 +169,7 @@ def classify_response(request: Dict[str, Any], response: Dict[str, Any]) -> List
         classes.append("authentication_required")
     if status == 403:
         classes.append("access_denied")
-    if status == 429:
+    if status == 429 or response.get("throttled"):
         classes.append("rate_limited")
     if isinstance(status, int) and 300 <= status < 400:
         classes.append("redirect")
@@ -204,6 +204,13 @@ def adaptive_hints(classes: List[str]) -> List[str]:
         hints.append("Establish an identity, then replay the same request with its session state preserved.")
     if "input_reflected" in classes:
         hints.append("Classify the physical reflection context before selecting the next payload family.")
+    if "rate_limited" in classes:
+        hints.append(
+            "Host is throttling (429/503); this response is INCONCLUSIVE, not "
+            "evidence of safety. Do not mark the input clean and do not run "
+            "time-based checks against this host until it recovers; the "
+            "governor is already backing off, so do not retry in a loop."
+        )
     if "server_error" in classes:
         hints.append("Diff against baseline; treat a 5xx alone as a parser clue, not proof.")
     return hints

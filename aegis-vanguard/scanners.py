@@ -25,6 +25,24 @@ from asm_bridge import ASMBridge, Finding
 logger = logging.getLogger("asm_scanners")
 
 
+def _governed_httpx_client(**kwargs):
+    """httpx.Client routed through the per-host governor (target traffic)."""
+    from agent.host_governor import governed_httpx_client
+    return governed_httpx_client(**kwargs)
+
+
+def _tool_rate_flags(tool: str, target: Optional[str] = None,
+                     rps: Optional[float] = None,
+                     threads: Optional[int] = None) -> List[str]:
+    """Noise-profile rate/thread flags for an external scanner. Waits out any
+    active 429/503 cooldown on ``target``'s host before the tool starts."""
+    from agent.host_governor import get_governor, tool_rate_flags
+    if target:
+        url = target if "://" in target else f"http://{target}"
+        get_governor().wait_for_cooldown(url)
+    return tool_rate_flags(tool, rps=rps, threads=threads)
+
+
 def _run(cmd: List[str], timeout: int = 600) -> subprocess.CompletedProcess:
     logger.info(f"Running: {' '.join(cmd)}")
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -940,7 +958,8 @@ def run_nuclei(target: str, bridge: ASMBridge, templates: Optional[str] = None,
     if not _tool_available("nuclei"):
         logger.error("nuclei not installed"); return []
     cmd = ["nuclei", "-target", target, "-json", "-silent",
-           "-severity", severity, "-rate-limit", str(rate_limit)]
+           "-severity", severity]
+    cmd += _tool_rate_flags("nuclei", target, rps=rate_limit)
     if templates:
         cmd.extend(["-t", templates])
     result = _run(cmd, timeout=timeout)
@@ -979,6 +998,7 @@ def run_nikto(target: str, bridge: ASMBridge, timeout: int = 600) -> List[dict]:
     if not _tool_available("nikto"):
         logger.error("nikto not installed"); return []
     cmd = ["nikto", "-h", target, "-Format", "json", "-output", "-"]
+    cmd += _tool_rate_flags("nikto", target)
     result = _run(cmd, timeout=timeout)
     findings = []
     try:
@@ -1059,8 +1079,8 @@ def run_sqlmap(
         f"--output-dir={out_dir}",
         "--forms",
         "--technique=BEUSTQ",
-        "--threads=2",
     ]
+    cmd += _tool_rate_flags("sqlmap", target_url, threads=2)
     if data:
         cmd += ["--data", data]
     if param:
@@ -1184,6 +1204,7 @@ def run_httpx(hosts: List[str], bridge: ASMBridge, timeout: int = 300) -> List[d
     try:
         cmd = ["httpx", "-l", hosts_file, "-silent", "-json",
                "-title", "-tech-detect", "-status-code"]
+        cmd += _tool_rate_flags("httpx")
         result = _run(cmd, timeout=timeout)
         live_hosts = []
         for line in result.stdout.strip().splitlines():
@@ -1342,7 +1363,7 @@ def run_gitlab_fingerprint(
     is_gitlab = False
 
     try:
-        with httpx.Client(
+        with _governed_httpx_client(
             timeout=timeout,
             follow_redirects=True,
             verify=False,
@@ -1536,6 +1557,7 @@ def run_katana(target: str, bridge: ASMBridge, depth: int = 5,
         "-jc", "-fx",
         "-ef", _KATANA_EF_PIPELINE,
     ]
+    cmd += _tool_rate_flags("katana", target)
     result = _run(cmd, timeout=timeout)
     urls = []
     for line in result.stdout.strip().splitlines():
@@ -1590,6 +1612,7 @@ def run_ffuf(target_url: str, bridge: ASMBridge, wordlist: str = "/usr/share/wor
     fuzz_url = target_url.rstrip("/") + "/FUZZ"
     cmd = ["ffuf", "-u", fuzz_url, "-w", wordlist, "-o", "-", "-of", "json",
            "-mc", "200,201,301,302,403", "-s"]
+    cmd += _tool_rate_flags("ffuf", target_url)
     result = _run(cmd, timeout=timeout)
     findings = []
     try:
@@ -1618,6 +1641,7 @@ def run_arjun(target_url: str, bridge: ASMBridge, timeout: int = 60) -> dict:
                 "inconclusive": True, "parameters": [], "count": 0}
     timeout = max(1, min(int(timeout or 60), 60))
     cmd = ["arjun", "-u", target_url, "--stable", "-T", "5", "-oJ", "-"]
+    cmd += _tool_rate_flags("arjun", target_url)
     try:
         result = _run(cmd, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -2125,7 +2149,7 @@ def run_js_url_secret_scan(
         os.makedirs(files_dir, exist_ok=True)
         name_to_url: Dict[str, str] = {}
 
-        with httpx.Client(headers={"User-Agent": "Aegis-Vanguard-JS-Secrets/1.0"}) as client:
+        with _governed_httpx_client(headers={"User-Agent": "Aegis-Vanguard-JS-Secrets/1.0"}) as client:
             for url in parsed:
                 try:
                     with client.stream("GET", url, follow_redirects=True, timeout=fetch_timeout) as resp:
@@ -2277,7 +2301,7 @@ def run_jsluice(js_urls: List[str], bridge: ASMBridge,
     with tempfile.TemporaryDirectory(prefix="jsluice_") as tmp:
         name_to_url: Dict[str, str] = {}
 
-        with httpx.Client(
+        with _governed_httpx_client(
             headers={"User-Agent": "Mozilla/5.0 (compatible; AegisVanguard/1.0)"},
             follow_redirects=True,
             timeout=fetch_timeout,
@@ -2408,6 +2432,7 @@ def run_wpscan(target: str, bridge: ASMBridge, timeout: int = 600) -> List[dict]
     if not _tool_available("wpscan"):
         logger.error("wpscan not installed"); return []
     cmd = ["wpscan", "--url", target, "--format", "json", "--no-banner"]
+    cmd += _tool_rate_flags("wpscan", target)
     result = _run(cmd, timeout=timeout)
     findings = []
     try:
@@ -2655,10 +2680,12 @@ def run_subdomain_takeover(
         if matched_fingerprint:
             try:
                 import urllib.request
+                from agent.host_governor import get_governor
                 req = urllib.request.Request(f"http://{host}", method="GET")
                 req.add_header("User-Agent", "Mozilla/5.0")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    body = resp.read(8192).decode("utf-8", errors="ignore")
+                with get_governor().slot(req.full_url):
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        body = resp.read(8192).decode("utf-8", errors="ignore")
                 if matched_fingerprint.lower() in body.lower():
                     status = "confirmed"
             except Exception:
@@ -3762,81 +3789,134 @@ def run_send_http_request(
             logger.debug("request ledger record failed: %s", exc)
             return result
 
-    if not _tool_available("curl"):
-        # Fallback to httpx if available
-        try:
-            import httpx
-        except ImportError:
-            return _finish({"error": "neither curl nor httpx is available"})
-        try:
-            with httpx.Client(timeout=timeout, follow_redirects=follow_redirects, max_redirects=5) as client:
-                resp = client.request(
-                    method.upper(),
-                    url,
-                    headers=headers,
-                    content=body.encode() if body else None,
-                )
-            return _finish({
-                "status": resp.status_code,
-                "headers": dict(resp.headers),
-                "body": resp.text[:8000],
-                "elapsed_ms": round(resp.elapsed.total_seconds() * 1000) if resp.elapsed else None,
-                "redirect_history": [str(r.url) for r in resp.history],
-                "url": url,
-            })
-        except Exception as e:
-            return _finish({"error": str(e), "url": url})
+    def _send_once() -> dict:
+        """One attempt. Timing starts here, after any governor wait, so pacing
+        and backoff never show up as server-side delay in ``elapsed_ms``."""
+        if not _tool_available("curl"):
+            # Fallback to httpx if available
+            try:
+                import httpx
+            except ImportError:
+                return {"error": "neither curl nor httpx is available"}
+            try:
+                with httpx.Client(timeout=timeout, follow_redirects=follow_redirects, max_redirects=5) as client:
+                    resp = client.request(
+                        method.upper(),
+                        url,
+                        headers=headers,
+                        content=body.encode() if body else None,
+                    )
+                return {
+                    "status": resp.status_code,
+                    "headers": dict(resp.headers),
+                    "body": resp.text[:8000],
+                    "elapsed_ms": round(resp.elapsed.total_seconds() * 1000) if resp.elapsed else None,
+                    "redirect_history": [str(r.url) for r in resp.history],
+                    "url": url,
+                }
+            except Exception as e:
+                return {"error": str(e), "url": url}
 
-    # Build curl command
-    t0 = time.time()
-    cmd = ["curl", "-s", "-i", "-X", method.upper(), "--max-time", str(timeout)]
-    if not follow_redirects:
-        cmd.append("--no-location")
-    else:
-        cmd += ["-L", "--max-redirs", "5"]
-    for k, v in headers.items():
-        cmd += ["-H", f"{k}: {v}"]
-    if body:
-        cmd += ["-d", body]
-    cmd.append(url)
+        # Build curl command
+        t0 = time.time()
+        cmd = ["curl", "-s", "-i", "-X", method.upper(), "--max-time", str(timeout)]
+        if not follow_redirects:
+            cmd.append("--no-location")
+        else:
+            cmd += ["-L", "--max-redirs", "5"]
+        for k, v in headers.items():
+            cmd += ["-H", f"{k}: {v}"]
+        if body:
+            cmd += ["-d", body]
+        cmd.append(url)
 
-    raw_result = _run(cmd, timeout=timeout + 5)
-    elapsed_ms = round((time.time() - t0) * 1000)
-    raw = raw_result.stdout if hasattr(raw_result, "stdout") else (raw_result or "")
-    if not raw:
-        return _finish({"error": "empty response from curl", "elapsed_ms": elapsed_ms, "url": url})
+        raw_result = _run(cmd, timeout=timeout + 5)
+        elapsed_ms = round((time.time() - t0) * 1000)
+        raw = raw_result.stdout if hasattr(raw_result, "stdout") else (raw_result or "")
+        if not raw:
+            return {"error": "empty response from curl", "elapsed_ms": elapsed_ms, "url": url}
 
-    # curl -i -L emits one header block per redirect. Use the final block so
-    # baseline/candidate diffs compare the application response rather than the
-    # first 30x hop (or an HTTP CONNECT preface).
-    header_blocks = list(_re.finditer(
-        r"(?m)^HTTP/\S+\s+\d{3}[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n",
-        raw,
-    ))
-    status = None
-    raw_headers = ""
-    resp_body = ""
-    if header_blocks:
-        final_headers = header_blocks[-1]
-        raw_headers = final_headers.group(0).rstrip("\r\n")
-        try:
-            status = int(raw_headers.splitlines()[0].split()[1])
-        except (IndexError, ValueError):
-            pass
-        resp_body = raw[final_headers.end():][:8000]
-    else:
-        separator = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
-        parts = raw.split(separator, 1)
-        raw_headers = parts[0] if parts else ""
-        resp_body = parts[1][:8000] if len(parts) > 1 else ""
+        # curl -i -L emits one header block per redirect. Use the final block so
+        # baseline/candidate diffs compare the application response rather than the
+        # first 30x hop (or an HTTP CONNECT preface).
+        header_blocks = list(_re.finditer(
+            r"(?m)^HTTP/\S+\s+\d{3}[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n",
+            raw,
+        ))
+        status = None
+        raw_headers = ""
+        resp_body = ""
+        if header_blocks:
+            final_headers = header_blocks[-1]
+            raw_headers = final_headers.group(0).rstrip("\r\n")
+            try:
+                status = int(raw_headers.splitlines()[0].split()[1])
+            except (IndexError, ValueError):
+                pass
+            resp_body = raw[final_headers.end():][:8000]
+        else:
+            separator = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+            parts = raw.split(separator, 1)
+            raw_headers = parts[0] if parts else ""
+            resp_body = parts[1][:8000] if len(parts) > 1 else ""
 
-    return _finish({
-        "status": status,
-        "raw_headers": raw_headers,
-        "body": resp_body,
-        "url": url,
-        "elapsed_ms": elapsed_ms,
-    })
+        return {
+            "status": status,
+            "raw_headers": raw_headers,
+            "body": resp_body,
+            "url": url,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    # Shared per-host governor: pacing, in-flight cap and 429/503 backoff
+    # across every hunter thread (agent/host_governor.py, AEGIS_NOISE_PROFILE).
+    from agent.host_governor import THROTTLE_STATUSES, get_governor
+
+    governor = get_governor()
+    retries = 0
+    backoff_total = 0.0
+    while True:
+        with governor.slot(url):
+            result = _send_once()
+        status = result.get("status")
+        retry_after = _response_retry_after(result)
+        backoff_total += governor.report(url, status, retry_after)
+        if status not in THROTTLE_STATUSES:
+            break
+        # 429 means the request was refused, so any method may be retried.
+        # A 503 may have been processed: retry only safe methods.
+        retryable = status == 429 or method.upper() in ("GET", "HEAD", "OPTIONS")
+        if not retryable or retries >= governor.profile.max_retries:
+            # A 503 without Retry-After may be the probe's own effect (a
+            # server error), so only flag it as throttling with a hint.
+            if status == 429 or retry_after:
+                result["throttled"] = True
+            break
+        retries += 1
+    if retries:
+        result["throttle_retries"] = retries
+    if backoff_total:
+        result["backoff_s"] = round(backoff_total, 2)
+    return _finish(result)
+
+
+_RETRY_AFTER_RE = re.compile(r"(?im)^retry-after:[ \t]*([^\r\n]+?)[ \t]*\r?$")
+
+
+def _response_retry_after(result: dict) -> Optional[str]:
+    """Retry-After from either the httpx (``headers``) or curl
+    (``raw_headers``) result shape of ``run_send_http_request``."""
+    headers = result.get("headers")
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).lower() == "retry-after":
+                return str(value)
+    raw = result.get("raw_headers")
+    if raw:
+        m = _RETRY_AFTER_RE.search(str(raw))
+        if m:
+            return m.group(1)
+    return None
 
 
 # =============================================================================
@@ -4690,7 +4770,7 @@ def run_cors_test(target_url: str, bridge, timeout: int = 60) -> dict:
     issues = []
     try:
         import httpx
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        with _governed_httpx_client(timeout=timeout, follow_redirects=True) as client:
             for origin in test_origins:
                 try:
                     resp = client.get(target_url, headers={"Origin": origin})
@@ -4767,6 +4847,12 @@ def run_race_condition_test(
     import json as _json
 
     num_concurrent = min(int(num_concurrent or 10), 20)
+    # The burst must stay concurrent, so it does not take governor slots
+    # (pacing would serialise it). It does wait out an active 429/503
+    # cooldown first, and reports throttling back afterwards.
+    from agent.host_governor import THROTTLE_STATUSES, get_governor
+    governor = get_governor()
+    governor.wait_for_cooldown(url)
     results = []
     errors = []
     lock = threading.Lock()
@@ -4791,6 +4877,7 @@ def run_race_condition_test(
                         "status": resp.status_code,
                         "elapsed_ms": round(elapsed * 1000),
                         "body_sample": resp.text[:300],
+                        "retry_after": resp.headers.get("retry-after"),
                     })
         except Exception as e:
             with lock:
@@ -4802,13 +4889,22 @@ def run_race_condition_test(
     for t in threads:
         t.join(timeout=timeout + 10)
 
-    statuses = [r["status"] for r in results]
-    bodies = [r["body_sample"] for r in results]
-    unique_statuses = list(set(statuses))
+    throttled = [r for r in results if r["status"] in THROTTLE_STATUSES]
+    for r in throttled:
+        governor.report(url, r["status"], r.get("retry_after"))
+    for r in results:
+        r.pop("retry_after", None)
+
+    # A mix of 200s and 429/503s is the rate limiter, not a race: judge only
+    # the responses the application actually processed.
+    judged = [r for r in results if r["status"] not in THROTTLE_STATUSES]
+    statuses = [r["status"] for r in judged]
+    bodies = [r["body_sample"] for r in judged]
+    unique_statuses = sorted(set(r["status"] for r in results))
     unique_bodies = len(set(bodies))
 
     potential_race = (
-        len(unique_statuses) > 1
+        len(set(statuses)) > 1
         or unique_bodies > 1
         or (statuses.count(200) > 1 and "already" not in " ".join(bodies).lower())
     )
@@ -4821,6 +4917,8 @@ def run_race_condition_test(
         "unique_status_codes": unique_statuses,
         "unique_body_variants": unique_bodies,
         "potential_race_condition": potential_race,
+        "throttled_responses": len(throttled),
+        "inconclusive": bool(throttled),
         "responses": results,
         "errors": errors[:5],
         "note": "Potential race if multiple 200s with different bodies or multiple accepted states",
@@ -4866,7 +4964,7 @@ def run_file_upload_test(upload_url: str, bridge, timeout: int = 120) -> dict:
 
     try:
         import httpx
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        with _governed_httpx_client(timeout=timeout, follow_redirects=True) as client:
             for filename, content, content_type, test_name in test_cases:
                 try:
                     files = {"file": (filename, _io.BytesIO(content), content_type)}
@@ -5328,7 +5426,7 @@ def run_swagger_spec_discovery(
             pass
         return None
 
-    with httpx.Client(headers=headers, verify=False) as client:
+    with _governed_httpx_client(headers=headers, verify=False) as client:
         # Phase 1: Direct spec URL if target looks like a spec file
         lower_path = parsed_target.path.lower()
         if any(lower_path.endswith(ext) for ext in (".json", ".yaml", ".yml")):
@@ -5552,7 +5650,7 @@ def run_autoswagger(
     if risk:
         http_methods_to_test += ["POST", "PUT", "PATCH", "DELETE"]
 
-    with httpx.Client(
+    with _governed_httpx_client(
         headers={"User-Agent": "AegisVanguard-AutoSwagger/1.0"},
         verify=False,
         timeout=15,
