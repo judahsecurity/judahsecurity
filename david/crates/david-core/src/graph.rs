@@ -68,6 +68,10 @@ pub struct Node {
     /// For an intent: what the worker says it did not test.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_open: Vec<String>,
+    /// For an intent: its worker ran out of budget or lost the model before it
+    /// could conclude.
+    #[serde(default)]
+    pub cut_off: bool,
     pub at: DateTime<Utc>,
 }
 
@@ -138,6 +142,7 @@ impl ExplorationGraph {
             target: None,
             follow_up: None,
             left_open: Vec::new(),
+            cut_off: false,
             at: Utc::now(),
         });
         id

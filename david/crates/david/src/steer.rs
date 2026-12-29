@@ -67,6 +67,7 @@ pub fn open_follow_ups(run: &Run) -> Vec<FollowUp> {
     let mut all = follow_ups(&findings, &g, &places);
     all.extend(crate::cves::follow_ups(run, &g));
     all.extend(run.inventory.iter().flat_map(|i| i.follow_ups(&g)));
+    all.extend(crate::approach::follow_ups(run, &g));
     all
 }
 
@@ -205,9 +206,9 @@ pub fn for_planner(run: &Run) -> String {
             n => format!("\n{n} more come up as these are taken on."),
         };
         parts.push(format!(
-            "FOLLOW-UPS that the findings ask for, worked out by code, most urgent first. Take one \
+            "FOLLOW-UPS that the run so far asks for, worked out by code, most urgent first. Take one \
              on by giving its id as follow_up when you dispatch an intent; the worker then gets \
-             the finding:\n{}{more}",
+             what is known about it:\n{}{more}",
             run.boundary.wrap("follow-ups", &lines.join("\n"))
         ));
     }
@@ -267,6 +268,9 @@ pub fn brief(run: &Run, follow_up: &str) -> Option<String> {
     }
     if let Some(cves) = crate::cves::brief(run, follow_up) {
         return Some(cves);
+    }
+    if let Some(rest) = crate::approach::brief(run, follow_up) {
+        return Some(rest);
     }
     let node: NodeId = follow_up.split_once(":n")?.1.parse().ok()?;
     let findings = run.findings.lock().expect("findings poisoned");

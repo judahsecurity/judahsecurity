@@ -18,6 +18,11 @@ const SCAN: usize = 64 * 1024;
 /// Answers read in full per endpoint; more of the same say little.
 const PER_ENDPOINT: usize = 60;
 const MAX_LEADS: usize = 2_000;
+/// Refused endpoints named at once; a sweep covers many of the same.
+const REFUSED_MAX: usize = 5;
+/// An answer this slow is worth a look next to so many quick ones.
+const SLOW_MS: u64 = 3_000;
+const SLOW_NEXT_TO: usize = 3;
 
 /// Place to test, and what the traffic shows about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +44,8 @@ type Place = (String, String, String, String);
 
 #[derive(Default)]
 struct Used {
-    /// Value to status and request.
-    values: BTreeMap<String, (u16, String)>,
+    /// Value to status, time taken in ms and request.
+    values: BTreeMap<String, (u16, u64, String)>,
 }
 
 #[derive(Default)]
@@ -50,6 +55,29 @@ pub struct Reader {
     params: BTreeMap<Place, Used>,
     /// A path with an id in it: who got an answer, and who asked at all.
     objects: BTreeMap<(String, String), Object>,
+    /// Reads refused without a session, by host and endpoint.
+    refused: BTreeMap<(String, String), (u16, String)>,
+    /// Reads that some account asked for.
+    as_account: BTreeSet<(String, String)>,
+    /// Numbers in an answer as last read, by account and URL.
+    numbers: BTreeMap<(String, String), Snapshot>,
+    /// The last request of an account to a host that may have changed something.
+    changed: BTreeMap<(String, String), Change>,
+    order: usize,
+}
+
+struct Snapshot {
+    order: usize,
+    id: String,
+    values: BTreeMap<String, f64>,
+}
+
+#[derive(Clone)]
+struct Change {
+    order: usize,
+    method: String,
+    endpoint: String,
+    id: String,
 }
 
 #[derive(Default)]
@@ -192,6 +220,36 @@ fn secret_fields(v: &Value, out: &mut BTreeSet<String>, depth: usize) {
     }
 }
 
+/// Words in a field name whose number says nothing about a limit: it changes
+/// by itself, or names something.
+const IDLE_NUMBERS: &[&str] = &[
+    "time", "date", "stamp", "expir", "ttl", "iat", "nonce", "version", "page", "visit", "view",
+    "uptime", "random", "seed", "latency", "duration",
+];
+
+/// Numbers by field name, such as a balance, a stock or uses left.
+fn numbers(v: &Value, at: &str, out: &mut BTreeMap<String, f64>, depth: usize) {
+    let Value::Object(o) = v else { return };
+    for (k, v) in o {
+        let low = k.to_ascii_lowercase();
+        let idle = low == "id"
+            || low.ends_with("_id")
+            || k.ends_with("Id")
+            || IDLE_NUMBERS.iter().any(|w| low.contains(w));
+        let name = match at {
+            "" => k.clone(),
+            _ => format!("{at}.{k}"),
+        };
+        match v {
+            Value::Number(n) if !idle && out.len() < 50 => {
+                out.extend(n.as_f64().map(|n| (name, n)));
+            }
+            Value::Object(_) if depth < 4 => numbers(v, &name, out, depth + 1),
+            _ => {}
+        }
+    }
+}
+
 impl Reader {
     fn lead(
         &mut self,
@@ -244,6 +302,8 @@ impl Reader {
         };
         let method = ex.sent_method().to_ascii_uppercase();
         self.object(ex, &url, &method, status);
+        self.refusal(ex, &endpoint, &method, status);
+        self.effect(ex, &endpoint, &method, status);
         let n = self
             .seen
             .entry((ex.host.clone(), method.clone(), endpoint.clone()))
@@ -361,17 +421,118 @@ impl Reader {
         if used.values.len() < 200 {
             used.values
                 .entry(value.to_string())
-                .or_insert((status, ex.id.clone()));
+                .or_insert((status, ex.elapsed_ms, ex.id.clone()));
         }
-        let ok = used.values.iter().find(|(_, (s, _))| *s < 400);
-        let bad = used.values.iter().find(|(_, (s, _))| *s == 500);
-        if let (Some((_, (_, good_id))), Some((v, (_, bad_id)))) = (ok, bad) {
+        let mut times: Vec<_> = used
+            .values
+            .iter()
+            .map(|(v, (_, ms, id))| (*ms, v, id))
+            .collect();
+        times.sort();
+        let slow = match times.as_slice() {
+            [quick @ .., (ms, v, id)] if quick.len() >= SLOW_NEXT_TO && *ms >= SLOW_MS => {
+                let next = quick[quick.len() - 1];
+                (next.0 * 5 <= *ms).then(|| {
+                    let why = format!(
+                        "{} took {ms} ms, every other value {} ms at most",
+                        clip(v),
+                        next.0
+                    );
+                    (why, vec![next.2.clone(), (*id).clone()])
+                })
+            }
+            _ => None,
+        };
+        let ok = used.values.iter().find(|(_, (s, ..))| *s < 400);
+        let bad = used.values.iter().find(|(_, (s, ..))| *s == 500);
+        if let (Some((_, (_, _, good_id))), Some((v, (_, _, bad_id)))) = (ok, bad) {
             let why = format!(
                 "{} makes the server answer 500, another value works",
                 clip(v)
             );
             let requests = vec![good_id.clone(), bad_id.clone()];
             self.lead(4, "injection", at, why, requests);
+        }
+        if let Some((why, requests)) = slow {
+            self.lead(3, "injection", at, why, requests);
+        }
+    }
+
+    /// `/admin/users` answered 401 without a session: somebody with one should
+    /// ask again.
+    fn refusal(&mut self, ex: &Exchange, endpoint: &str, method: &str, status: u16) {
+        if method != "GET" {
+            return;
+        }
+        let at = (ex.host.clone(), endpoint.to_string());
+        match ex.party() {
+            Some("anonymous") if matches!(status, 401 | 403) => {
+                self.refused.entry(at).or_insert((status, ex.id.clone()));
+            }
+            Some("anonymous") => {}
+            _ => {
+                self.as_account.insert(at);
+            }
+        }
+    }
+
+    /// A number that is lower or higher after a request: what the server keeps
+    /// count of may be overdrawn by sending that request several times at once.
+    fn effect(&mut self, ex: &Exchange, endpoint: &str, method: &str, status: u16) {
+        self.order += 1;
+        let order = self.order;
+        let Some(who) = ex.party().map(str::to_string) else {
+            return;
+        };
+        if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+            if status < 400 {
+                let change = Change {
+                    order,
+                    method: method.to_string(),
+                    endpoint: endpoint.to_string(),
+                    id: ex.id.clone(),
+                };
+                self.changed.insert((ex.host.clone(), who), change);
+            }
+            return;
+        }
+        if method != "GET" || status >= 300 || self.numbers.len() >= MAX_LEADS {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(head(&ex.response_body)) else {
+            return;
+        };
+        let mut values = BTreeMap::new();
+        numbers(&v, "", &mut values, 0);
+        let now = Snapshot {
+            order,
+            id: ex.id.clone(),
+            values,
+        };
+        let Some(before) = self.numbers.insert((who.clone(), ex.url.clone()), now) else {
+            return;
+        };
+        let now = &self.numbers[&(who.clone(), ex.url.clone())];
+        let Some(change) = self.changed.get(&(ex.host.clone(), who)).cloned() else {
+            return;
+        };
+        let moved = before.values.iter().find_map(|(k, was)| {
+            let is = now.values.get(k)?;
+            (is != was).then(|| format!("{k} went from {was} to {is}"))
+        });
+        if change.order < before.order {
+            return;
+        }
+        if let Some(moved) = moved {
+            let why = format!("{moved} after it; sent several times at once, a limit may not hold");
+            let at = (
+                ex.host.clone(),
+                change.method,
+                change.endpoint,
+                String::new(),
+            );
+            let requests = vec![before.id, change.id, ex.id.clone()];
+            self.lead(3, "race", &at, why, requests);
         }
     }
 
@@ -411,6 +572,16 @@ impl Reader {
                 let at = (host, "GET".to_string(), o.template, String::new());
                 let why = format!("{} was only requested as {who}", clip(&path));
                 self.lead(3, "idor", &at, why, vec![id.clone()]);
+            }
+            let open: Vec<_> = std::mem::take(&mut self.refused)
+                .into_iter()
+                .filter(|(at, _)| !self.as_account.contains(at))
+                .take(REFUSED_MAX)
+                .collect();
+            for ((host, endpoint), (status, id)) in open {
+                let at = (host, "GET".to_string(), endpoint, String::new());
+                let why = format!("answers {status} without a session, and no account asked yet");
+                self.lead(3, "access-control", &at, why, vec![id]);
             }
         }
         let mut all: Vec<Lead> = self.leads.into_values().collect();
@@ -506,6 +677,67 @@ mod tests {
             assert!(got.contains(&w.to_string()), "{w}: {got:?}");
         }
         assert_eq!(got[0], want[0], "best first");
+    }
+
+    #[test]
+    fn a_number_that_moves_after_a_write_is_a_race_lead() {
+        let read_at = |id: &str, body: &str| ex(id, &format!("{H}/me"), 200, "", body);
+        let mut write = ex("r2", &format!("{H}/coupon"), 200, "", "ok");
+        write.method = "POST".into();
+        let a = read_at("r1", r#"{"user":{"id":4,"credit":10,"lastTime":5}}"#);
+        let b = read_at("r3", r#"{"user":{"id":4,"credit":15,"lastTime":9}}"#);
+        let mut r = Reader::default();
+        [&a, &write, &b].into_iter().for_each(|e| r.add(e));
+        let leads = r.finish(0);
+        assert_eq!(leads.len(), 1, "{leads:?}");
+        assert_eq!((leads[0].class, &*leads[0].endpoint), ("race", "/coupon"));
+        assert!(leads[0].why.contains("user.credit went from 10 to 15"));
+        assert_eq!(leads[0].requests, ["r1", "r2", "r3"]);
+
+        assert!(read(&[a.clone(), b.clone()], 0).is_empty(), "no write");
+        assert!(
+            read(&[write.clone(), a.clone(), b.clone()], 0).is_empty(),
+            "written before"
+        );
+        let same = read_at("r3", r#"{"user":{"id":5,"credit":10,"lastTime":9}}"#);
+        assert!(read(&[a.clone(), write.clone(), same], 0).is_empty());
+        let mut other = b.clone();
+        other.identity = Some("bob".into());
+        assert!(read(&[a, write, other], 0).is_empty(), "another account");
+    }
+
+    #[test]
+    fn one_slow_value_among_quick_ones_is_a_lead() {
+        let at = |id: &str, v: &str, ms: u64| {
+            let mut e = ex(id, &format!("{H}/i?id={v}"), 200, "", "");
+            e.elapsed_ms = ms;
+            e
+        };
+        let quick = [at("r1", "1", 80), at("r2", "2", 90), at("r3", "3", 700)];
+        let with = |e: Exchange| [quick.to_vec(), vec![e]].concat();
+        assert_eq!(read(&with(at("r4", "4", 5_000)), 0), ["injection /i id"]);
+        assert!(read(&with(at("r4", "4", 2_000)), 0).is_empty());
+        assert!(
+            read(&with(at("r4", "4", 3_100)), 0).is_empty(),
+            "not far off"
+        );
+        assert!(read(&[at("r1", "1", 80), at("r4", "4", 5_000)], 0).is_empty());
+    }
+
+    #[test]
+    fn what_refused_a_visitor_is_offered_to_an_account() {
+        let shut = ex("r1", &format!("{H}/admin/users"), 401, "", "");
+        assert!(
+            read(std::slice::from_ref(&shut), 0).is_empty(),
+            "no account yet"
+        );
+        assert_eq!(
+            read(std::slice::from_ref(&shut), 1),
+            ["access-control /admin/users -"]
+        );
+        let mut asked = ex("r2", &format!("{H}/admin/users"), 403, "", "");
+        asked.identity = Some("bob".into());
+        assert!(read(&[shut, asked], 1).is_empty());
     }
 
     #[test]

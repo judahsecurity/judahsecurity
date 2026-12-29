@@ -56,6 +56,12 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                  now with your final summary: what was established, and what was left untested.\n",
             );
         }
+        if !concluding && run.budget.late() {
+            s.push_str(
+                "\nLATE: three quarters of the budget are used. Open no new ground. Dispatch only \
+                 what proves a finding, finishes a chain or closes an objective.\n",
+            );
+        }
         let steering = run.control.steering.lock().expect("steering poisoned");
         if !steering.is_empty() {
             s.push_str(

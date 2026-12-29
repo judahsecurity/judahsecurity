@@ -322,18 +322,16 @@ pub async fn run_intent(
     for turn in first_turn..limits.intent_turns {
         // The reserve is the planner's, for the conclusion.
         if run.budget.in_reserve() {
-            return finish(
+            return cut_off(
                 &run,
                 intent,
-                IntentStatus::Failed,
                 format!("stopped after {turn} turns: the run's budget is nearly used up"),
             );
         }
         if spent >= limits.intent_tokens {
-            return finish(
+            return cut_off(
                 &run,
                 intent,
-                IntentStatus::Failed,
                 format!(
                     "intent token budget ({}) used up after {turn} turns",
                     limits.intent_tokens
@@ -343,12 +341,7 @@ pub async fn run_intent(
         let (reply, tokens) = match run.llm.turn(&params, &run.budget, &mut affinity).await {
             Ok(r) => r,
             Err(e) => {
-                return finish(
-                    &run,
-                    intent,
-                    IntentStatus::Failed,
-                    format!("model call failed: {e}"),
-                );
+                return cut_off(&run, intent, format!("model call failed: {e}"));
             }
         };
         spent += tokens;
@@ -436,10 +429,9 @@ pub async fn run_intent(
                 params = after_cut_reply(params);
             }
             Some(BetaStopReason::MaxTokens) => {
-                return finish(
+                return cut_off(
                     &run,
                     intent,
-                    IntentStatus::Failed,
                     format!("{} replies in a row hit the length limit", cut + 1),
                 );
             }
@@ -453,10 +445,9 @@ pub async fn run_intent(
             }
         }
     }
-    finish(
+    cut_off(
         &run,
         intent,
-        IntentStatus::Failed,
         format!("no conclusion after {} turns", limits.intent_turns),
     )
 }
@@ -606,6 +597,13 @@ fn lease_news(run: &Run, intent: NodeId) -> Option<String> {
         "[David: intent n{by} could change state on {host} since your last write there. Check \
          again anything you rely on from before.]"
     ))
+}
+
+/// Ends an intent whose worker could not get to a conclusion, so that another
+/// one is offered the rest; see `approach`.
+fn cut_off(run: &Run, intent: NodeId, why: String) -> WorkerOutcome {
+    run.graph.lock().expect("graph poisoned").nodes[intent].cut_off = true;
+    finish(run, intent, IntentStatus::Failed, why)
 }
 
 fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {

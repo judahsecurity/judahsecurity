@@ -124,7 +124,13 @@ The model decides what to try. Code decides what it may not forget or claim:
 - **Objectives.** The planner splits the goal; each part is closed with evidence
   or a reason. One that asks for an effect needs a confirmed finding.
 - **Follow-ups.** Each confirmed finding asks for its next step and for a look at
-  related endpoints; an unconfirmed or doubted one asks for proof.
+  related endpoints; an unconfirmed or doubted one asks for proof. An intent
+  whose worker ran out of budget or lost the model is offered again, and the
+  next worker gets what was done. With the sandbox, each host that answers has
+  to be searched once for paths that no page or script names (admin areas,
+  backups).
+- **Late in the budget.** Once three quarters are used, the planner is told to
+  open no new ground and only prove, finish and close.
 - **Conclusion.** The run cannot end while objectives, follow-ups or known
   endpoints are open, unless the planner says why. The report lists them. When
   the budget runs low, it may always end.
@@ -398,7 +404,9 @@ Methods that can change data need the same approval and turn as any other write.
 The planner also gets leads each round, read by code from the recorded traffic
 without sending anything: parameters that come back in the page or hold an
 address, a file name or a serialised object, database errors, secret fields in
-answers, values that break the server, and objects only one account asked for. A
+answers, values that break the server or make it slow, objects only one account
+asked for, pages that refused a visitor and that no account tried, and requests
+after which a number such as a balance changes (a race may break its limit). A
 lead goes away once an intent is about it.
 
 Not covered: NoSQL, LDAP and XPath injection, second-order injection, and ways

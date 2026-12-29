@@ -4230,6 +4230,8 @@ mod browser;
 #[path = "callback_tests.rs"]
 mod callback;
 
+#[path = "approach_tests.rs"]
+mod approach;
 #[path = "cve_tests.rs"]
 mod cve;
 #[path = "delay_tests.rs"]
