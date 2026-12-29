@@ -264,3 +264,147 @@ def test_analyst_view_names_the_call_site_and_unused_dependency():
         "verdict": "not_applicable", "package": "qs", "manifest": "package-lock.json", "reason": "never imported"}})
     assert break_points([], None, unused, {"state": "unknown"})[0]["action"] == (
         "Remove qs from package-lock.json: application code never imports it")
+
+
+# ── Transitive dependencies (phase 2a) ──────────────────────────────────────
+
+def graph_result(vulns):
+    packages = [
+        {"ID": "express@4.17.1", "Name": "express", "Version": "4.17.1", "Relationship": "direct",
+         "DependsOn": ["body-parser@1.19.0", "qs@6.7.0"]},
+        {"ID": "request@2.88.0", "Name": "request", "Version": "2.88.0", "Relationship": "direct",
+         "DependsOn": ["tough-cookie@2.4.3"]},
+        {"ID": "body-parser@1.19.0", "Name": "body-parser", "Version": "1.19.0", "Relationship": "indirect",
+         "DependsOn": ["qs@6.7.0", "express@4.17.1"]},  # a cycle must not loop
+        {"ID": "qs@6.7.0", "Name": "qs", "Version": "6.7.0", "Relationship": "indirect"},
+        {"ID": "tough-cookie@2.4.3", "Name": "tough-cookie", "Version": "2.4.3", "Relationship": "indirect"},
+    ]
+    return {"Results": [{"Target": "package-lock.json", "Type": "npm", "Packages": packages,
+                         "Vulnerabilities": [{"VulnerabilityID": c, "PkgName": n, "InstalledVersion": v,
+                                              "PkgID": f"{n}@{v}", "FixedVersion": f} for c, n, v, f in vulns]}]}
+
+
+def test_shortest_chain_from_each_direct_dependency():
+    pkgs = graph_result([])["Results"][0]["Packages"]
+    assert cr.introducing_chains(pkgs, "qs@6.7.0") == [("express", ["express@4.17.1", "qs@6.7.0"])]
+    assert cr.introducing_chains(pkgs, "tough-cookie@2.4.3") == [
+        ("request", ["request@2.88.0", "tough-cookie@2.4.3"])]
+
+
+def test_transitive_package_of_an_unimported_dependency_is_not_applicable(tmp_path):
+    write(tmp_path, {"src/app.js": "const express = require('express');\n"})
+    out = run(tmp_path, graph_result([("CVE-2023-26136", "tough-cookie", "2.4.3", "4.1.3")]))
+    [r] = out["CVE-2023-26136"]
+    assert r["verdict"] == "not_applicable" and r["reason"].startswith("Only pulled in by request")
+    assert (r["introduced_by"], r["dependency_path"]) == (["request"], "request@2.88.0 > tough-cookie@2.4.3")
+
+
+def test_transitive_package_of_an_imported_dependency_waits_for_a_trace(tmp_path):
+    write(tmp_path, {"src/app.js": "const express = require('express');\n"})
+    out = run(tmp_path, graph_result([("CVE-2022-24999", "qs", "6.7.0", "6.7.3")]))
+    [r] = out["CVE-2022-24999"]
+    assert r["verdict"] is None and "Pulled in by express, which application code imports" in r["reason"]
+    assert r["evidence"][0]["file"] == "src/app.js" and r["dependency_path"] == "express@4.17.1 > qs@6.7.0"
+    # No verdict, but the dependency path is kept for remediation.
+    assert cr.combine([r]) is r
+
+
+def test_transitive_patch_names_the_direct_dependency_and_the_override():
+    from app.services.analyst_view import break_points
+
+    vuln = SimpleNamespace(cve_id="CVE-2022-24999", title="qs", metadata_={
+        "oracle": {"recommendation_text": "Upgrade qs"},
+        "code_reachability": {"verdict": None, "package": "qs", "ecosystem": "npm", "direct": False,
+                              "fixed_version": "6.7.3", "introduced_by": ["express"],
+                              "dependency_path": "express@4.17.1 > qs@6.7.0"}})
+    patch = break_points([], None, vuln, {"state": "available", "package": "qs", "versions": ["6.7.3"]})[-1]
+    assert patch["action"] == ('Upgrade express to a release that resolves qs 6.7.3 or later, '
+                               'or force it with an npm "overrides" entry')
+    assert patch["evidence"] == "Dependency path: express@4.17.1 > qs@6.7.0" and patch["certain"] is True
+
+
+def test_dependency_info_without_a_verdict_is_not_sent_to_oracle():
+    from app.services import oracle_enrichment_service as oes
+
+    vuln = SimpleNamespace(asset=SimpleNamespace(), cve_id="CVE-1", metadata_={"code_reachability": {
+        "verdict": None, "cve_id": "CVE-1", "introduced_by": ["express"]}})
+    original = oes._build_oracle_asset
+    try:
+        oes._build_oracle_asset = lambda asset: {"asset_id": "1", "signals": {}}
+        assert "code_reachability" not in oes._oracle_asset_for(vuln)["signals"]
+    finally:
+        oes._build_oracle_asset = original
+
+
+# ── Names derived from prose, fix commits and Oracle (phase 2b) ─────────────
+
+def test_import_bindings_follow_the_files_own_aliases():
+    js = ("const _ = require('lodash');\nconst { template, merge: deepMerge } = require('lodash');\n"
+          "import lo from 'lodash';\nimport * as L from 'lodash/fp';\nimport { zipObjectDeep as z } from 'lodash';\n")
+    assert cr.import_bindings("js", js, "lodash") == ({"_", "lo", "L"}, {"template", "deepMerge", "z"})
+    py = "import yaml\nimport yaml as y\nfrom yaml import load, full_load as fl\nimport json\n"
+    assert cr.import_bindings("py", py, "PyYAML") == ({"yaml", "y"}, {"load", "fl"})
+
+
+def test_another_modules_function_of_the_same_name_is_not_a_call(tmp_path):
+    write(tmp_path, {"app/cfg.py": "import yaml\nimport json\n\ndef read(f):\n    return json.load(f)\n"})
+    hits = trivy(result("poetry.lock", "poetry", [("PyYAML", "5.3", "direct")],
+                        [("CVE-2020-14343", "PyYAML", "5.3", "5.4")]))
+    derived = [{"name": "pyyaml", "symbols": [{"symbols": ["load"], "source": "advisory_text"}]}]
+    [r] = run(tmp_path, hits, {"CVE-2020-14343": derived})["CVE-2020-14343"]
+    assert r["verdict"] == "imported"  # json.load is not yaml.load
+
+
+def test_a_fix_commit_name_can_prove_a_call(tmp_path):
+    write(tmp_path, {"src/render.js": "const _ = require('lodash');\nmodule.exports = (q) => _.template(q.t)({});\n"})
+    hits = trivy(result("package-lock.json", "npm", [("lodash", "4.17.15", "direct")],
+                        [("CVE-2021-23337", "lodash", "4.17.15", "4.17.21")]))
+    commit = "https://github.com/lodash/lodash/commit/3469357cff396a26c363f8c1b5a91dde28ba4b1c"
+    derived = [{"name": "lodash", "symbols": [{"symbols": ["_.template"], "source": "fix_commit", "reference": commit}]}]
+    [r] = run(tmp_path, hits, {"CVE-2021-23337": derived})["CVE-2021-23337"]
+    assert (r["verdict"], r["symbols_source"], r["symbols_reference"]) == ("called", ["fix_commit"], [commit])
+    assert r["evidence"][0]["line"] == 2 and r["reason"] == "Application code calls a function named in the fix commit"
+
+
+def test_derived_names_never_rule_a_call_out(tmp_path):
+    write(tmp_path, {"src/a.js": "const _ = require('lodash');\n_.map([1], String);\n"})
+    hits = trivy(result("package-lock.json", "npm", [("lodash", "4.17.15", "direct")],
+                        [("CVE-2021-23337", "lodash", "4.17.15", "4.17.21")]))
+    derived = [{"name": "lodash", "symbols": [{"symbols": ["_.template"], "source": "advisory_text"}]}]
+    [r] = run(tmp_path, hits, {"CVE-2021-23337": derived})["CVE-2021-23337"]
+    assert r["verdict"] == "imported" and "does not rule a call out" in r["reason"]
+
+
+def test_a_curated_list_takes_precedence_over_derived_names(tmp_path):
+    write(tmp_path, {"cmd/api/main.go": GO_MAIN})
+    curated_and_prose = [{**GO_SYMBOLS[0], "symbols": GO_SYMBOLS[0]["symbols"] + [
+        {"symbols": ["language.Make"], "source": "advisory_text"}]}]
+    [r] = run(tmp_path, go_vuln(), {"CVE-2022-32149": curated_and_prose})["CVE-2022-32149"]
+    assert r["verdict"] == "called" and r["symbols"] == ["MatchStrings", "ParseAcceptLanguage"]
+
+
+def test_names_from_text_matches_oracles_rules():
+    assert cr.names_from_text("Command injection via `_.template`'s `variable` option; `yaml.load()` and "
+                              "`FullLoader`; call safe_load() instead.") == ["_.template", "yaml.load", "FullLoader",
+                                                                             "safe_load"]
+    assert cr.names_from_text("through the full_load method, from any callback function") == ["full_load"]
+
+
+def test_oracles_affected_component_becomes_a_hint(db, tmp_path, monkeypatch):
+    import app.services.fix_status as fs
+
+    monkeypatch.setattr(fs, "load_affected", lambda db, cve: None)
+    vuln, _, repo, _ = seed(db, tmp_path)
+    vuln.cve_id = "CVE-2020-14343"
+    vuln.metadata_ = {"oracle": {"affected_component": "the `full_load` method of PyYAML (FullLoader)"}}
+    write(tmp_path / "api", {"app/cfg.py": "import yaml\n\ndef read(f):\n    return yaml.full_load(f)\n"})
+    db.commit()
+    hits = trivy(result("poetry.lock", "poetry", [("PyYAML", "5.3", "direct")],
+                        [("CVE-2020-14343", "PyYAML", "5.3", "5.4")]))
+
+    cr.analyze_repository(db, repo, trivy_json=hits)
+
+    code = vuln.metadata_["code_reachability"]
+    assert (code["verdict"], code["symbols_source"]) == ("called", ["oracle_analysis"])
+    assert code["evidence"][0] == {"file": "app/cfg.py", "line": 4, "kind": "call",
+                                   "snippet": "return yaml.full_load(f)"}

@@ -37,6 +37,26 @@ vulnerability database is downloaded on first use.
    records the lists from OSV (`oracle.cves.affected_packages[].symbols`). The
    Go vulnerability database lists them for nearly every entry and RustSec for
    many; most other databases do not.
+   When the database lists none, names are derived instead
+   (`aegis-oracle/internal/modules/ingest/derived_symbols.go` and
+   `names_from_text`), with their source kept:
+   - **advisory text**: names in backticks that look like code
+     (`` `_.template` ``, `` `FullLoader` ``), `name()` mentions, and prose
+     such as "the full_load method";
+   - **fix commit**: GitHub commits and pull requests the advisory links (up
+     to three): names in the commit message, and functions defined on
+     changed lines or named in hunk headers, test files excluded;
+   - **Oracle's analysis**: names in its `affected_component` for the finding.
+
+   Derived names can be incomplete (a fix may change an internal helper; prose
+   may name one entry point). They can prove a call, never rule one out: a
+   match gives `called`, no match leaves `imported` with a note of what was
+   searched. A curated list, when there is one, is used alone.
+
+   In JavaScript and Python a call only counts through the file's own import
+   of the package: `_.template(` after `const _ = require('lodash')`, or
+   `template(` after `import { template } from 'lodash'`. `json.load` in a
+   file that also imports yaml is not a call of yaml's `load`.
 4. **Evidence check.** Every `file:line` is re-read from the checkout and must
    contain the recorded snippet, or it is dropped.
 
@@ -47,10 +67,25 @@ vulnerability database is downloaded on first use.
 | `not_reachable` | Imported, but no listed function is referenced |
 | `not_applicable` | A dependency the lockfile marks direct that application code never imports |
 
+**Transitive dependencies.** trivy's dependency graph (`DependsOn`) gives
+every direct dependency that pulls the package in, with the shortest chain
+(`express@4.17.1 > body-parser@1.19.0 > qs@6.7.0`). A transitive package only
+loads through those direct dependencies, so:
+
+- if none of them is imported (under the same trust rules as a direct
+  dependency), the package is `not_applicable`;
+- if one is imported, there is no verdict yet: whether that dependency
+  reaches the vulnerable code needs a trace through its own code (phase 2).
+  The finding still records `introduced_by` and `dependency_path`, and the
+  patch break point says which direct dependency to upgrade, or how to force
+  the fixed version in that ecosystem (npm `overrides`, yarn `resolutions`,
+  `pnpm.overrides`, Maven `<dependencyManagement>`, Gradle constraints,
+  `go get`, `cargo update --precise` and so on).
+
 No verdict is given where absence cannot be trusted:
 
-- **Transitive dependencies:** the parent package's code is not in the
-  checkout. Tracing through it is phase 2.
+- **Transitive dependencies without a graph:** some lockfiles (for example
+  `go.mod` without a module cache) give trivy no `DependsOn`.
 - **Unknown direct/transitive status:** for example a pinned
   `requirements.txt`, which `pip freeze` fills with transitive packages.
 - **Ruby:** Bundler requires gems without an import line.
@@ -84,8 +119,9 @@ the verdict is removed on the next run.
 
 ## Phase 2
 
-- Trace through the parent package for transitive dependencies.
-- Find the affected functions when the advisory lists none (advisory text,
-  fix commit), with a Prowl source-to-sink trace that turns `called` into
-  reachable or not, and Strix-style evidence rules.
+- Trace through the imported direct dependency for transitive packages it
+  pulls in.
+- A Prowl source-to-sink trace that turns `called` into reachable or not,
+  with Strix-style evidence rules, and that finds affected functions where
+  neither the advisory nor its fix names them.
 - Run govulncheck for Go modules, for a real call graph.

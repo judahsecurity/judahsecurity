@@ -190,7 +190,38 @@ def _input_guard(vuln: Any) -> dict[str, Any] | None:
     }
 
 
+# How to force a transitive package to a fixed version, per trivy ecosystem.
+_OVERRIDE = {
+    "npm": "an npm \"overrides\" entry", "yarn": "a yarn \"resolutions\" entry",
+    "pnpm": "a \"pnpm.overrides\" entry", "bun": "an \"overrides\" entry",
+    "gomod": "go get <module>@<version> (adds a direct require)",
+    "pip": "a pip constraints file", "pipenv": "a pin in the Pipfile", "poetry": "a direct pin in pyproject.toml",
+    "uv": "a uv constraint", "cargo": "cargo update -p <crate> --precise <version>",
+    "pom": "a <dependencyManagement> entry", "gradle": "a Gradle dependency constraint",
+    "bundler": "bundle update <gem>", "composer": "a composer constraint",
+}
+
+
+def _transitive_patch(vuln: Any, patch: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Reword the patch for a transitive package: upgrade the direct dependency, or force the version."""
+    meta = getattr(vuln, "metadata_", None) or {}
+    code = meta.get("code_reachability") if isinstance(meta, dict) else None
+    if not patch or not isinstance(code, dict) or code.get("direct") is not False or not code.get("introduced_by"):
+        return patch
+    direct = code["introduced_by"][0]
+    fixed = code.get("fixed_version")
+    target = f"{code.get('package')} {fixed} or later" if fixed else f"a fixed {code.get('package')}"
+    how = _OVERRIDE.get(str(code.get("ecosystem") or ""), "your package manager's override mechanism")
+    return {**patch,
+            "action": (f"Upgrade {direct} to a release that resolves {target}, or force it with {how}")[:300],
+            "evidence": f"Dependency path: {code.get('dependency_path')}"[:300] if code.get("dependency_path") else None}
+
+
 def _patch(vuln: Any, fix: dict[str, Any] | None) -> dict[str, Any] | None:
+    return _transitive_patch(vuln, _patch_by_fix(vuln, fix))
+
+
+def _patch_by_fix(vuln: Any, fix: dict[str, Any] | None) -> dict[str, Any] | None:
     """The patch break point, worded by what is known about a fixed release."""
     fix = fix or {"state": "unknown"}
     state = fix.get("state")
