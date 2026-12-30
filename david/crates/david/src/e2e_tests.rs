@@ -3234,6 +3234,7 @@ async fn browser_acts_as_a_test_account_without_showing_its_session() {
         .into(),
         cookies: [("sid".to_string(), "alice-session-1".to_string())].into(),
         local_storage: [("jwt".to_string(), "stored-token-123456789".to_string())].into(),
+        login: None,
         notes: String::new(),
         markers: vec!["alice@example.com".into()],
     }];
@@ -3531,6 +3532,7 @@ fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
         headers: [("Authorization".to_string(), format!("Bearer {token}"))].into(),
         cookies: Default::default(),
         local_storage: Default::default(),
+        login: None,
         notes: format!("{name}, a normal customer"),
         markers: vec![format!("{name}@example.com")],
     }
@@ -3928,6 +3930,7 @@ async fn unknown_identity_and_bad_specs_are_refused() {
                 .into(),
                 cookies: Default::default(),
                 local_storage: Default::default(),
+                login: None,
                 notes: String::new(),
                 markers: vec![],
             }],
@@ -4243,3 +4246,6 @@ mod inject;
 
 #[path = "steer_tests.rs"]
 mod steer;
+
+#[path = "login_tests.rs"]
+mod login_tests;

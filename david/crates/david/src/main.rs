@@ -27,6 +27,7 @@ mod inventory;
 mod jsmap;
 mod leads;
 mod llm;
+mod logins;
 mod mapper;
 mod net;
 mod planner;

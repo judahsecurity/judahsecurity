@@ -45,6 +45,11 @@ fn page(url: &str, body: &str) -> (&'static str, String) {
             "<title>Csp</title><meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">
              <img src=x onerror=alert(1)>"
         }
+        "/sign-in" => {
+            "<title>In</title><input id=who name=q><input id=pw type=password><script>
+             pw.onkeydown = e => { if (e.key === 'Enter') { localStorage.auth = 'token-' + pw.value;
+               document.cookie = 'plain=by-script'; document.body.textContent = 'hello'; } }</script>"
+        }
         "/spa" => {
             "<title>Spa</title><p id=who>signed out</p><script>
              if (localStorage.token) {
@@ -406,6 +411,7 @@ fn session(local_storage: &[(&str, &str)]) -> Session {
             ("__Host-x", "https-only"),
         ]),
         local_storage: pairs(local_storage),
+        signing_in: false,
     }
 }
 
@@ -494,6 +500,40 @@ fn renewed_and_ended_sessions_are_reported() {
     let (r, seen, _) = go(&["/logout", "/dom"]).unwrap();
     assert_eq!(sent(&seen, page, "cookie"), ["csrf=c5rf"]);
     assert_eq!(r.session.unwrap().removed, ["sid"]);
+}
+
+/// A run that signs an account in reports all that the site stored, and types
+/// the password into password fields only.
+#[test]
+fn signing_in_reports_the_new_session() {
+    let fresh = Session {
+        signing_in: true,
+        ..Session::default()
+    };
+    let go = |selector: &str| {
+        run_as(
+            json!([
+                { "action": "open", "url": "http://lab.test/sign-in" },
+                { "action": "fill", "selector": format!(":is({selector})[type=password]"), "text": "x1" },
+                { "action": "press", "key": "Enter" },
+            ]),
+            20.0,
+            Some(fresh.clone()),
+        )
+    };
+    let Some((r, _, _)) = go("#pw, #who") else {
+        return;
+    };
+    assert_eq!(r.text, "hello");
+    let session = r.session.unwrap();
+    assert_eq!(
+        session.local_storage,
+        [("auth".into(), "token-x1".into())].into()
+    );
+    assert_eq!(session.cookies["plain"], "by-script");
+
+    let (r, _, _) = go("#who").unwrap();
+    assert!(!r.steps[1].ok && r.steps[1].result.contains("no element"));
 }
 
 /// However a tab opens, it has the account's session before its first script.

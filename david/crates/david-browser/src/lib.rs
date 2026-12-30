@@ -139,6 +139,9 @@ pub struct Session {
     /// Put in each site's localStorage before its scripts run.
     #[serde(default)]
     pub local_storage: BTreeMap<String, String>,
+    /// The run signs the account in, so everything the site stored is reported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signing_in: bool,
 }
 
 /// What a run did to its [`Session`], so that the account stays signed in.

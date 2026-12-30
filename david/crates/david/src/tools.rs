@@ -6,10 +6,44 @@ use serde::Deserialize;
 
 // ---------- worker tools ----------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HeaderInput {
     pub name: String,
     pub value: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct LogInInput {
+    /// Name of the test account.
+    pub identity: String,
+    /// Page with the sign-in form, or the address of the API that signs in. Leave out to repeat
+    /// what worked before.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// For an API: the body, with {{username}} and {{password}} where the values belong, such as
+    /// {"email":"{{username}}","password":"{{password}}"}. David puts them in.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// For an API: POST if left out.
+    #[serde(default)]
+    pub method: Option<String>,
+    /// For an API: further headers. Content-Type follows from the body if left out.
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// For an API: the field of the answer that holds the token, if David did not find it.
+    #[serde(default)]
+    pub token_field: Option<String>,
+    /// For an API: header that carries the token, if not `Authorization: Bearer <token>`.
+    #[serde(default)]
+    pub token_header: Option<String>,
+    /// For an API: cookie that must carry the token as well.
+    #[serde(default)]
+    pub token_cookie: Option<String>,
+    /// For the browser: steps after opening url, with {{username}} and {{password}} as the text of
+    /// fill steps. Only needed where the usual ones fail, such as when the password is asked for on
+    /// a second page.
+    #[serde(default)]
+    pub steps: Vec<david_browser::Step>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -487,7 +521,7 @@ pub struct ReadPlaybookInput {
     pub name: String,
 }
 
-pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, accounts: bool, logins: bool, callbacks: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -602,6 +636,14 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
+    if logins {
+        tools.push(BetaTool::for_type::<LogInInput>("log_in").description(
+            "Sign in a test account that has a password, or again once its session has expired. \
+             With only url, David fills in the page's sign-in form, in a browser if script builds \
+             it. For an API give url and body. You never see the password: write {{password}}. \
+             Code decides whether it worked. After three refusals the account is left alone.",
+        ));
+    }
     if accounts {
         tools.push(BetaTool::for_type::<SaveIdentityInput>("save_identity").description(
             "Keep the session a login or registration response issued, under a name that you and \

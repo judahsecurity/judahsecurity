@@ -33,6 +33,13 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         let g = run.graph.lock().expect("graph poisoned");
         g.goal_proved.is_some()
     };
+    if !concluded && !run.control.stopping() {
+        let sender = crate::prove::Sender {
+            intent: None,
+            ..run.sender(0)
+        };
+        crate::logins::at_start(&sender).await;
+    }
     let mut sched =
         Scheduler::resumed(debounce, max_rounds, Instant::now(), rounds_done, concluded);
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();

@@ -60,10 +60,30 @@ class DavidError(Exception):
 MAX_IDENTITIES = 10
 
 
+def _clean_login(name: str, raw: Any) -> Dict[str, str]:
+    if not isinstance(raw, dict):
+        raise DavidError(f"identity {name}: login must be an object")
+    login = {}
+    for key in ("username", "password", "url"):
+        value = raw.get(key)
+        if value in (None, "") and key == "url":
+            continue
+        if not isinstance(value, str) or not value.strip() or len(value) > (2000 if key == "url" else 200):
+            raise DavidError(f"identity {name}: login needs a username and a password")
+        if value.strip().startswith("env:"):
+            raise DavidError(f"identity {name}: env: references are not allowed here")
+        # A password may begin or end with a space.
+        login[key] = value if key == "password" else value.strip()
+    if not login.get("url", "https://").lower().startswith(("http://", "https://")):
+        raise DavidError(f"identity {name}: the login page must be an http or https URL")
+    return login
+
+
 def clean_identities(raw: Any) -> List[Dict[str, Any]]:
     """Validates test accounts sent from the page for David.
 
-    Values are session material (tokens, cookies). They are passed to David
+    Values are session material (tokens, cookies) or a user name and password
+    that David signs in with. They are passed to David
     and never stored or logged here. ``env:`` references are refused: they
     would make David read its own environment.
     """
@@ -91,8 +111,11 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
             # An older David does not know local_storage: named only when given.
             if values or key != "local_storage":
                 clean[key] = {k: v for k, v in values.items()}
-        if not clean["headers"] and not clean["cookies"]:
-            raise DavidError(f"identity {name} has no headers or cookies")
+        # Named only when given, as above.
+        if item.get("login"):
+            clean["login"] = _clean_login(name, item["login"])
+        if not clean["headers"] and not clean["cookies"] and "login" not in clean:
+            raise DavidError(f"identity {name} has no headers, cookies or login")
         notes = item.get("notes") or ""
         markers = item.get("markers") or []
         if not isinstance(notes, str) or not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):

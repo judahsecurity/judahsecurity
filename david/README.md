@@ -465,6 +465,9 @@ read or change what belongs to another.
   `--identities accounts.json` (values may be `env:NAME`); on the /agent
   page, the **Test accounts** box in David mode. Over the service API only
   literal values are accepted.
+- **User name and password.** Instead of a session, an account can have
+  `"login": {"username": "…", "password": "…", "url": "https://…/login"}`.
+  David then signs it in itself; see below.
 - **Secrets stay out of the model.** Workers name an account
   (`as_identity`), and its session is added when the request is sent. Every
   recorded request and response has the values replaced with labels such as
@@ -501,6 +504,37 @@ read or change what belongs to another.
   the target never issued, where the control on the same path got 401 or 403.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
+
+### Signing in with a password
+
+With `url`, David signs the account in when the run starts, and before a retest.
+Without it, or where that fails, a worker finds the place and calls `log_in`.
+
+- **Three ways.** The form of a sign-in page, with its hidden fields, cookies
+  and redirects; a request to an API, whose token is taken from the answer; or
+  the sandbox's browser, for a page that script builds. If a plain request
+  cannot send the form, David uses the browser by itself. A page that asks for
+  the password on a second screen needs steps from the worker.
+- **The model never sees the password.** It writes `{{username}}` and
+  `{{password}}`, and code puts the values in. The password goes to in-scope
+  hosts only, to an address that looks like a place to sign in, and in the
+  browser only into a password field. It is in no prompt, record or state file.
+- **Code decides whether it worked**, from the token or cookie, the form coming
+  back, and whether a visitor gets the same page. A cookie that opens nothing a
+  visitor cannot see is accepted with a note saying so.
+- **Renewal.** If a request as the account gets a 401 or is sent to a sign-in
+  page, David signs in again and repeats it once, at most every five minutes.
+  In the browser the worker sees the sign-in page and calls `log_in`.
+- **No lockout.** After three refusals in a row the password is not sent again
+  in that run, and the run goes on without the account. Resuming the run
+  starts the count again.
+- **Until it is signed in an account cannot be used**, so a visitor's request is
+  never put down to it.
+- Signing in needs no write permission: giving the password is the permission.
+- A second factor or a CAPTCHA is reported, not solved. Sign-in on a host
+  outside the scope (single sign-on) fails; add that host to the scope.
+- A password that is a common word, or shorter than eight characters, is hidden
+  where it stands as a value, not wherever the word appears.
 
 ## Budget
 
@@ -631,8 +665,6 @@ the payload Judah receives.
 `docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
 platform features. In short:
 
-- Logging configured accounts in from a username and password (today an account
-  is given as session material).
 - Blind XSS confirmed by a callback from the victim's browser, and second-stage
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).

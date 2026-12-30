@@ -76,6 +76,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
     req.identities.restore(held.state.saved_identities.clone());
+    req.identities.restore_sign_ins(held.state.sign_ins.clone());
     let callbacks =
         crate::callbacks::Callbacks::new(req.callbacks.as_ref(), &scope, &TrafficLedger::new());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
@@ -85,6 +86,16 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
         .expect("some number is free");
     let recorded = TrafficLedger::from_exchanges(held.exchanges.clone());
     let sent = TrafficLedger::prefixed(&format!("t{number}"));
+
+    crate::logins::at_start(&crate::prove::Sender {
+        net: &net,
+        identities: &req.identities,
+        ledger: &sent,
+        sandbox: req.sandbox.as_ref(),
+        callbacks: None,
+        intent: None,
+    })
+    .await;
 
     let mut done: Vec<(Finding, Receipt)> = Vec::new();
     for i in 0..held.state.findings.len() {

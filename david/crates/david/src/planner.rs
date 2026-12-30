@@ -96,6 +96,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 run.boundary.wrap("callback server", &lines.join("\n"))
             ));
         }
+        let logins = run.identities.sign_ins();
+        if !logins.is_empty() {
+            s.push_str(&format!(
+                "\n\nTest accounts with a password:\n{}",
+                run.boundary.wrap("state of the sign-ins", &logins)
+            ));
+        }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {
             s.push_str(&format!(
@@ -347,7 +354,7 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         }
         None => None,
     };
-    run.identities.resolve_name(i.identity.as_deref())?;
+    run.identities.known(i.identity.as_deref())?;
     let target = Target::new(
         i.vuln_class.as_deref(),
         host.as_deref(),

@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::identities::scrub;
+use std::sync::Arc;
+
+use crate::identities::{Identity, LoginSpec, scrub};
 use crate::prove::{Sender, replayable};
 use crate::sandbox::{Job, Work, to_exchange};
 use crate::tools::OpenInBrowserInput;
@@ -102,6 +104,50 @@ pub async fn open(
     recipe: &Value,
     changes_data: bool,
 ) -> Result<(String, String), String> {
+    let who = s.identities.resolve_name(identity)?;
+    let v = visit(s, url, who, recipe, changes_data, None).await?;
+    Ok((v.id, v.shown))
+}
+
+/// What a visit came to.
+pub struct Visited {
+    pub id: String,
+    pub shown: String,
+    pub error: Option<String>,
+    /// Password fields in the page at the end.
+    pub password_fields: usize,
+    /// Whether the step that fills in the password was reached.
+    pub password_sent: bool,
+}
+
+/// Signs an account in: `steps` hold placeholders for the values of `login`,
+/// and `trial` takes over the session that the site issues.
+pub async fn sign_in(
+    s: &Sender<'_>,
+    page: &str,
+    steps: Vec<Step>,
+    trial: &Arc<Identity>,
+    login: &LoginSpec,
+) -> Result<Visited, String> {
+    let input = OpenInBrowserInput {
+        url: page.to_string(),
+        as_identity: None,
+        steps,
+        local_storage: Vec::new(),
+        changes_data: true,
+    };
+    let recipe = recipe(input, Default::default())?;
+    visit(s, page, Some(trial.clone()), &recipe, true, Some(login)).await
+}
+
+async fn visit(
+    s: &Sender<'_>,
+    url: &str,
+    who: Option<Arc<Identity>>,
+    recipe: &Value,
+    changes_data: bool,
+    login: Option<&LoginSpec>,
+) -> Result<Visited, String> {
     let sandbox = s
         .sandbox
         .ok_or("this needs the browser of the sandbox, which is not configured")?;
@@ -118,11 +164,15 @@ pub async fn open(
         }
     }
 
-    let who = s.identities.resolve_name(identity)?;
     let mut session = who
         .as_ref()
         .map(|id| id.browser_session())
         .unwrap_or_default();
+    session.signing_in = login.is_some();
+    let steps = match login {
+        Some(l) => crate::logins::filled_steps(&todo.steps, l),
+        None => todo.steps.clone(),
+    };
     // Entries that hold the session, which the app may renew.
     let mut own_entries = Vec::new();
     for (name, value) in &todo.local_storage {
@@ -132,7 +182,7 @@ pub async fn open(
                 .as_ref()
                 .and_then(|id| id.token())
                 .ok_or("{token} needs as_identity with an account that has a token")?;
-            value = value.replace("{token}", token);
+            value = value.replace("{token}", &token);
             own_entries.push(name.clone());
         }
         session.local_storage.insert(name.clone(), value);
@@ -155,7 +205,7 @@ pub async fn open(
     let mut res = sandbox
         .run(&Job {
             work: Work::Browser {
-                steps: &todo.steps,
+                steps: &steps,
                 session: (session != Session::default()).then_some(&session),
                 pacing: &pacing,
             },
@@ -169,7 +219,21 @@ pub async fn open(
     if let Some(changes) = seen.as_mut().and_then(|r| r.session.take())
         && let Some(id) = &who
     {
-        id.absorb_browser(&session, changes, &own_entries);
+        match login {
+            Some(_) => id.adopt_browser(changes),
+            None => id.absorb_browser(&session, changes, &own_entries),
+        }
+    }
+    if let (Some(l), Some(id)) = (login, &who) {
+        learn_token(id, &res.exchanges);
+        let own = id.secrets();
+        secrets.extend(own.iter().cloned());
+        configured.extend(own);
+        // A label repeats what was typed.
+        for (done, step) in seen.iter_mut().flat_map(|r| &mut r.steps).zip(&todo.steps) {
+            done.step = step.label();
+            done.result = l.hide(&id.name, &done.result);
+        }
     }
     for (list, new) in [
         (&mut secrets, s.identities.secrets()),
@@ -208,6 +272,13 @@ pub async fn open(
                 r.body.as_deref().map(str::as_bytes),
             )
         });
+        if let (Some(l), Some(id)) = (login, &who) {
+            if ex.method != "GET" {
+                ex.replay = None;
+            }
+            ex.request_raw = l.hide(&id.name, &ex.request_raw);
+            ex.url = l.hide(&id.name, &ex.url);
+        }
         for part in [
             &mut ex.url,
             &mut ex.request_raw,
@@ -345,6 +416,20 @@ pub async fn open(
         ));
     }
 
+    let fills_password =
+        |s: &Step| matches!(s, Step::Fill { text, .. } if text.contains("{{password}}"));
+    let password_sent = login.is_some()
+        && todo
+            .steps
+            .iter()
+            .position(fills_password)
+            .is_some_and(|at| seen.steps.get(at).is_some_and(|s| s.ok));
+    let password_fields = seen
+        .elements
+        .lines()
+        .filter(|l| l.contains("type=password"))
+        .count();
+    let failure = error.clone();
     let id = s.ledger.record(Exchange {
         id: String::new(),
         intent: s.intent,
@@ -373,7 +458,38 @@ pub async fn open(
         received: None,
         at: Utc::now(),
     });
-    Ok((id, shown))
+    Ok(Visited {
+        id,
+        shown,
+        error: failure,
+        password_fields,
+        password_sent,
+    })
+}
+
+/// Finds the token an app got while signing in: the one it sent afterwards, or
+/// else the one in the answer to a request that sent something.
+fn learn_token(id: &Identity, exchanges: &[Value]) {
+    let sent = exchanges.iter().rev().find_map(|raw| {
+        let headers = raw["request"]["headers"].as_object()?;
+        let (_, v) = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))?;
+        v.as_str().filter(|v| v.len() > 12).map(str::to_string)
+    });
+    let issued = || {
+        exchanges.iter().rev().find_map(|raw| {
+            let sends = raw["request"]["method"]
+                .as_str()
+                .is_some_and(|m| m != "GET");
+            let ok = raw["response"]["status"].as_u64().is_some_and(|s| s < 300);
+            let body = raw["response"]["body"].as_str().filter(|_| sends && ok)?;
+            crate::sessions::token_in(body).map(|t| format!("Bearer {t}"))
+        })
+    };
+    if let Some(v) = sent.or_else(issued) {
+        id.set_header("Authorization", v);
+    }
 }
 
 fn is_static(ex: &Exchange) -> bool {

@@ -81,7 +81,7 @@ mod tests {
     /// A playbook may only send a worker to tools that exist.
     #[test]
     fn named_tools_exist() {
-        let tools = crate::tools::worker_tools(true, true, true);
+        let tools = crate::tools::worker_tools(true, true, true, true);
         for (name, text) in BOOKS {
             for word in text.split(|c: char| !(c.is_ascii_lowercase() || c == '_')) {
                 let looks = ["test_", "try_", "list_", "map_", "open_in", "compare_"];

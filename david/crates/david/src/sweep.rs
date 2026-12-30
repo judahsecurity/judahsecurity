@@ -178,7 +178,7 @@ async fn get(run: &Run, intent: NodeId, e: &Endpoint, name: &str) -> Result<Stri
         body: None,
         redact: run.identities.secrets(),
     };
-    let mut ex = run.net.send(&call, Some(intent)).await?;
+    let mut ex = crate::logins::send(&run.sender(intent), identity.as_ref(), call).await?;
     ex.replay = replay;
     if let Some(id) = &identity {
         settle_identity(&run.identities, id, &mut ex);

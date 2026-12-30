@@ -50,6 +50,7 @@ const NEVER_CLEARED: &[&str] = &[
     "finish_intent",
     "graph_detail",
     "save_identity",
+    "log_in",
 ];
 
 /// Untested parts one worker may name.
@@ -253,6 +254,13 @@ pub async fn run_intent(
             g.overview()
         );
         brief.push_str(&extra);
+        let logins = run.identities.sign_ins();
+        if !logins.is_empty() {
+            brief.push_str(&format!(
+                "\n\nAccounts with a password (log_in):\n{}",
+                run.boundary.wrap("state of the sign-ins", &logins)
+            ));
+        }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {
             // Names and notes were written from what the target showed.
@@ -280,6 +288,7 @@ pub async fn run_intent(
             worker_tools(
                 run.sandbox.is_some(),
                 run.accounts(),
+                run.identities.has_logins(),
                 run.callbacks.is_some(),
             ),
             brief,
@@ -768,6 +777,20 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "log_in" => {
+            let i = input!(LogInInput);
+            match crate::logins::log_in(run, intent, i).await {
+                Ok(told) => {
+                    let mut text = told.text;
+                    if !told.seen.is_empty() {
+                        text.push('\n');
+                        text.push_str(&run.boundary.wrap("the page after signing in", &told.seen));
+                    }
+                    (text, told.ok, Step::Continue)
+                }
+                Err(e) => (e, false, Step::Continue),
+            }
+        }
         "save_identity" => {
             let i = input!(SaveIdentityInput);
             let r = save_identity(run, i);
@@ -917,6 +940,12 @@ async fn http_request(
     intent: NodeId,
     mut i: HttpRequestInput,
 ) -> Result<String, String> {
+    if i.body
+        .as_deref()
+        .is_some_and(|b| b.contains("{{password}}"))
+    {
+        return Err("only log_in puts in {{password}}".into());
+    }
     let address = place_address(run, &mut i)?;
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
@@ -984,7 +1013,7 @@ async fn http_request(
         }
     }
 
-    let mut ex = run.net.send(&call, Some(intent)).await?;
+    let mut ex = crate::logins::send(&run.sender(intent), identity.as_ref(), call).await?;
     ex.replay = replay;
     ex.callback = address;
     if let Some(id) = &identity {
@@ -1560,7 +1589,7 @@ async fn compare_identities(
             body: body.clone(),
             redact: secrets.clone(),
         };
-        let mut ex = run.net.send(&call, Some(intent)).await?;
+        let mut ex = crate::logins::send(&run.sender(intent), identity.as_ref(), call).await?;
         ex.replay = replay;
         if let Some(id) = &identity {
             settle_identity(&run.identities, id, &mut ex);

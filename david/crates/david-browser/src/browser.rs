@@ -577,7 +577,11 @@ impl Browser {
         for c in reply["cookies"].as_array().into_iter().flatten() {
             let name = c["name"].as_str().unwrap_or_default();
             // Analytics cookies and the like are not part of a session.
-            if session.cookies.contains_key(name) || c["httpOnly"] == true || is_csrf(name) {
+            if session.signing_in
+                || session.cookies.contains_key(name)
+                || c["httpOnly"] == true
+                || is_csrf(name)
+            {
                 now.entry(name)
                     .or_default()
                     .push(c["value"].as_str().unwrap_or_default());
@@ -594,7 +598,16 @@ impl Browser {
                 out.removed.push(name.clone());
             }
         }
-        if !session.local_storage.is_empty() {
+        if session.signing_in {
+            let v = self
+                .eval_json("Object.entries(localStorage)")
+                .unwrap_or_default();
+            for entry in v.as_array().into_iter().flatten() {
+                if let (Some(k), Some(v)) = (entry[0].as_str(), entry[1].as_str()) {
+                    out.local_storage.insert(k.into(), v.into());
+                }
+            }
+        } else if !session.local_storage.is_empty() {
             let keys = json!(session.local_storage.keys().collect::<Vec<_>>());
             // Fails on a page without storage, which changed nothing.
             let v = self

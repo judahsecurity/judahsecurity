@@ -18,6 +18,11 @@
 //! logged in names the response (`save_identity`), and code takes the session
 //! from it. Two sessions of one account are never two identities, because an
 //! access-control finding rests on there being two.
+//!
+//! An account may come with a user name and password instead of a session. It
+//! cannot be used until `logins` has signed it in, so that no request is ever
+//! put down to an account that was not there. The password is known to code
+//! only: the model writes `{{password}}` where it belongs.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -48,12 +53,51 @@ pub struct IdentitySpec {
     /// their token.
     #[serde(default)]
     pub local_storage: BTreeMap<String, String>,
+    /// For an account that David signs in itself.
+    #[serde(default)]
+    pub login: Option<LoginSpec>,
     /// What the account is, such as "owner of order 1001, normal user".
     #[serde(default)]
     pub notes: String,
     /// Non-secret strings that belong to this account.
     #[serde(default)]
     pub markers: Vec<String>,
+}
+
+/// How to sign an account in.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginSpec {
+    pub username: String,
+    pub password: String,
+    /// The sign-in page, if known. David then signs in when the run starts.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+impl std::fmt::Debug for LoginSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LoginSpec({:?}, password hidden)", self.username)
+    }
+}
+
+/// What is known about signing one account in. Holds no secret.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SignIn {
+    /// What worked last.
+    #[serde(default)]
+    pub how: Option<crate::logins::How>,
+    /// When it was last tried in this process, and how often in a row that did
+    /// not help against a refusal.
+    #[serde(skip)]
+    pub at: Option<std::time::Instant>,
+    #[serde(skip)]
+    pub useless: u32,
+    /// Times in a row the password was sent and brought no session.
+    #[serde(default)]
+    pub failed: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// An account the run logged into itself. It is kept with the run's state,
@@ -84,14 +128,18 @@ pub struct Login<'a> {
     pub markers: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Identity {
     pub name: String,
     /// Set for an account the run logged into itself.
     account: Option<String>,
-    headers: Vec<(String, String)>,
+    headers: Mutex<Vec<(String, String)>>,
     cookies: Mutex<BTreeMap<String, String>>,
     local_storage: Mutex<BTreeMap<String, String>>,
+    pub login: Option<LoginSpec>,
+    pub sign_in: Mutex<SignIn>,
+    /// Held while signing in, so that two workers do not do it at once.
+    pub signing_in: tokio::sync::Mutex<()>,
     pub notes: String,
     pub markers: Vec<String>,
 }
@@ -128,6 +176,98 @@ fn resolve(value: &str, allow_env: bool, what: &str) -> Result<String> {
     Ok(out)
 }
 
+fn checked_login(name: &str, l: LoginSpec, allow_env: bool) -> Result<LoginSpec> {
+    let username = resolve(&l.username, allow_env, &format!("identity {name} username"))?;
+    // Not trimmed: a password may begin or end with a space.
+    let password = match l.password.starts_with("env:") {
+        true => resolve(&l.password, allow_env, &format!("identity {name} password"))?,
+        false => l.password,
+    };
+    if password.is_empty() || password.len() > 200 || username.len() > 200 {
+        bail!("identity {name}: user name and password must have 1 to 200 characters");
+    }
+    if password.contains(char::is_control) {
+        bail!("identity {name}: the password contains a control character");
+    }
+    let url = l
+        .url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    if let Some(u) = &url
+        && !url::Url::parse(u).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+    {
+        bail!("identity {name}: the login page must be an http or https URL");
+    }
+    Ok(LoginSpec {
+        username,
+        password,
+        url,
+    })
+}
+
+impl LoginSpec {
+    /// Whether the password can be told apart from ordinary text. Replacing
+    /// "password" or "demo" everywhere would spoil what the target said.
+    fn distinctive(&self) -> bool {
+        let p = &self.password;
+        let kinds = [
+            p.contains(|c: char| c.is_ascii_lowercase()),
+            p.contains(|c: char| c.is_ascii_uppercase()),
+            p.contains(|c: char| c.is_ascii_digit()),
+            p.contains(|c: char| !c.is_ascii_alphanumeric()),
+        ];
+        p.len() >= 8 && kinds.iter().filter(|k| **k).count() >= 2
+    }
+
+    /// The password as it may be written in a request, longest first.
+    fn password_forms(&self) -> Vec<String> {
+        let p = &self.password;
+        let form: String = url::form_urlencoded::byte_serialize(p.as_bytes()).collect();
+        let json = serde_json::Value::from(p.as_str()).to_string();
+        let mut all = vec![
+            form.replace('+', "%20"),
+            form,
+            json[1..json.len() - 1].to_string(),
+            p.clone(),
+        ];
+        all.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        all.dedup();
+        all
+    }
+
+    /// Replaces the password where it stands as a whole value: in a form, in
+    /// JSON or on a line of its own. This works for any password.
+    pub fn hide(&self, name: &str, text: &str) -> String {
+        let label = format!("[{name}: password]");
+        let mut out = text.to_string();
+        for p in self.password_forms() {
+            let mut from = 0;
+            while let Some(at) = out[from..].find(&p).map(|i| i + from) {
+                let end = at + p.len();
+                let before = out[..at].chars().next_back();
+                let after = &out[end..];
+                let starts =
+                    before.is_none_or(|c| matches!(c, '=' | '"' | '\'' | ':' | ' ' | '\n' | '>'));
+                let ends = after
+                    .chars()
+                    .next()
+                    .is_none_or(|c| matches!(c, '&' | '"' | '\'' | '\r' | '\n' | '<'));
+                // The key in `"password": "password"`.
+                let is_key = after
+                    .strip_prefix(['"', '\''])
+                    .is_some_and(|r| r.trim_start().starts_with(':'));
+                if starts && ends && !is_key {
+                    out.replace_range(at..end, &label);
+                    from = at + label.len();
+                } else {
+                    from = at + out[at..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+        }
+        out
+    }
+}
+
 impl Identities {
     /// Validates and builds the identities. `allow_env` permits `env:NAME`
     /// values (a local file on the operator's machine, never a network request).
@@ -147,8 +287,22 @@ impl Identities {
             if list.iter().any(|i| i.name == name) {
                 bail!("identity {name} is listed twice");
             }
-            if s.headers.is_empty() && s.cookies.is_empty() {
-                bail!("identity {name} has no headers or cookies");
+            if s.headers.is_empty() && s.cookies.is_empty() && s.login.is_none() {
+                bail!("identity {name} has no headers, cookies or login");
+            }
+            let login = match s.login {
+                Some(l) => Some(checked_login(&name, l, allow_env)?),
+                None => None,
+            };
+            let twin = login.as_ref().and_then(|l| {
+                list.iter().find(|i| {
+                    i.login
+                        .as_ref()
+                        .is_some_and(|o| o.username.eq_ignore_ascii_case(&l.username))
+                })
+            });
+            if let Some(twin) = twin {
+                bail!("identities {} and {name} are the same account", twin.name);
             }
             let mut headers = Vec::new();
             for (k, v) in &s.headers {
@@ -196,19 +350,27 @@ impl Identities {
             {
                 bail!("identity {name}: notes up to 500 characters, up to 10 markers of 200");
             }
+            let mut markers: Vec<String> = s
+                .markers
+                .iter()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
+            if let Some(l) = &login
+                && l.username.contains('@')
+                && !markers.contains(&l.username)
+            {
+                markers.push(l.username.clone());
+            }
             list.push(Arc::new(Identity {
                 name,
-                account: None,
-                headers,
+                headers: Mutex::new(headers),
                 cookies: Mutex::new(cookies),
                 local_storage: Mutex::new(local_storage),
+                login,
                 notes: s.notes.trim().to_string(),
-                markers: s
-                    .markers
-                    .iter()
-                    .map(|m| m.trim().to_string())
-                    .filter(|m| !m.is_empty())
-                    .collect(),
+                markers,
+                ..Identity::default()
             }));
         }
         Ok(Self {
@@ -257,7 +419,7 @@ impl Identities {
                 Some(SavedIdentity {
                     name: i.name.clone(),
                     account: i.account.clone()?,
-                    headers: i.headers.clone(),
+                    headers: i.headers.lock().expect("headers poisoned").clone(),
                     cookies: i.cookies.lock().expect("jar poisoned").clone(),
                     notes: i.notes.clone(),
                     markers: i.markers.clone(),
@@ -386,17 +548,17 @@ impl Identities {
         let new = Identity {
             name: name.clone(),
             account: Some(account.to_string()),
-            headers,
+            headers: Mutex::new(headers),
             cookies: Mutex::new(cookies),
-            local_storage: Default::default(),
             notes: login.notes.trim().to_string(),
             markers,
+            ..Identity::default()
         };
         new.absorb_set_cookie(&ex.response_head);
         let usable = {
             let mut jar = new.cookies.lock().expect("jar poisoned");
             jar.retain(|_, v| issued(v));
-            !new.headers.is_empty() || !jar.is_empty()
+            !new.headers.lock().expect("headers poisoned").is_empty() || !jar.is_empty()
         };
         if !usable {
             return Err(format!(
@@ -466,8 +628,9 @@ impl Identities {
             return None;
         }
         self.all().into_iter().find(|i| {
-            !i.headers.is_empty()
-                && i.headers.iter().all(|(k, v)| {
+            let own = i.headers.lock().expect("headers poisoned");
+            !own.is_empty()
+                && own.iter().all(|(k, v)| {
                     headers
                         .iter()
                         .any(|(hk, hv)| hk.eq_ignore_ascii_case(k) && hv.trim() == v)
@@ -475,8 +638,22 @@ impl Identities {
         })
     }
 
-    /// Checks a name given by the model; "anonymous" and empty mean none.
+    /// Checks a name given by the model; "anonymous" and empty mean none. An
+    /// account without a session yet is refused: its requests would be a
+    /// visitor's, put down to the account.
     pub fn resolve_name(&self, name: Option<&str>) -> Result<Option<Arc<Identity>>, String> {
+        let found = self.known(name)?;
+        match &found {
+            Some(i) if !i.signed_in() => Err(format!(
+                "{} is not signed in: call log_in with identity {:?} first",
+                i.name, i.name
+            )),
+            _ => Ok(found),
+        }
+    }
+
+    /// The same, for an account that somebody signs in later.
+    pub fn known(&self, name: Option<&str>) -> Result<Option<Arc<Identity>>, String> {
         match name.map(|n| n.trim().to_ascii_lowercase()) {
             None => Ok(None),
             Some(n) if n.is_empty() || n == ANONYMOUS => Ok(None),
@@ -499,6 +676,79 @@ impl Identities {
         self.describe_where(|i| i.account.is_some())
     }
 
+    /// The accounts with a password and whether they are signed in.
+    pub fn sign_ins(&self) -> String {
+        let mut out = Vec::new();
+        for i in self.all().iter().filter(|i| i.login.is_some()) {
+            let state = i.sign_in.lock().expect("sign-in poisoned");
+            let is = match (i.signed_in(), &state.last_error) {
+                (true, _) => "signed in".to_string(),
+                (false, None) => "not signed in yet".into(),
+                (false, Some(why)) if state.failed >= crate::logins::TRIES => {
+                    format!("not signed in, and no more tries: {why}")
+                }
+                (false, Some(why)) => format!("not signed in: {why}"),
+            };
+            out.push(format!("- {}: {is}", i.name));
+        }
+        out.join("\n")
+    }
+
+    /// Those that code can sign in without being told how.
+    pub fn ready_to_sign_in(&self) -> Vec<Arc<Identity>> {
+        let mut all = self.all();
+        all.retain(|i| {
+            let how = i.sign_in.lock().expect("sign-in poisoned").how.is_some();
+            !i.signed_in() && i.login.as_ref().is_some_and(|l| how || l.url.is_some())
+        });
+        all
+    }
+
+    /// Whether any account comes with a password.
+    pub fn has_logins(&self) -> bool {
+        self.all().iter().any(|i| i.login.is_some())
+    }
+
+    /// How accounts were signed in, for the saved state.
+    pub fn sign_in_state(&self) -> BTreeMap<String, SignIn> {
+        self.all()
+            .iter()
+            .filter(|i| i.login.is_some())
+            .map(|i| {
+                (
+                    i.name.clone(),
+                    i.sign_in.lock().expect("sign-in poisoned").clone(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn restore_sign_ins(&self, saved: BTreeMap<String, SignIn>) {
+        for (name, state) in saved {
+            if let Some(i) = self.get(&name) {
+                // The operator may have corrected the password meanwhile.
+                *i.sign_in.lock().expect("sign-in poisoned") = SignIn {
+                    how: state.how,
+                    ..SignIn::default()
+                };
+            }
+        }
+    }
+
+    /// Gives an account the session that `from` got by signing in, unless that
+    /// is the session of another one.
+    pub fn signed_in_as(&self, id: &Identity, from: &Identity) -> Result<(), String> {
+        let all = self.all();
+        if let Some(other) = all
+            .iter()
+            .find(|i| i.name != id.name && i.same_account(from))
+        {
+            return Err(format!("this is the same account as {}", other.name));
+        }
+        id.take_session(from);
+        Ok(())
+    }
+
     fn describe_where(&self, wanted: impl Fn(&Identity) -> bool) -> String {
         self.all()
             .iter()
@@ -514,7 +764,11 @@ impl Identities {
                 } else {
                     i.notes.clone()
                 };
-                format!("- {}: {notes}{markers}", i.name)
+                let login = match i.login {
+                    Some(_) => " (signs in with a password)",
+                    None => "",
+                };
+                format!("- {}: {notes}{markers}{login}", i.name)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -533,26 +787,8 @@ impl Identities {
     fn secrets_where(&self, wanted: impl Fn(&Identity) -> bool) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for i in self.all().iter().filter(|i| wanted(i)) {
-            for (k, v) in &i.headers {
-                out.push((v.clone(), format!("[{}: {k}]", i.name)));
-                // A bearer token also appears without its scheme.
-                if let Some((_, tok)) = v.split_once(' ') {
-                    out.push((tok.to_string(), format!("[{}: {k}]", i.name)));
-                }
-            }
-            for (k, v) in i.cookies.lock().expect("jar poisoned").iter() {
-                out.push((v.clone(), format!("[{}: cookie {k}]", i.name)));
-            }
-            for (k, v) in i.local_storage.lock().expect("storage poisoned").iter() {
-                let label = format!("[{}: storage {k}]", i.name);
-                // Often JSON around a token, which is used on its own elsewhere.
-                if let Ok(json) = serde_json::from_str(v) {
-                    tokens_in(&json, &mut |t| out.push((t.to_string(), label.clone())));
-                }
-                out.push((v.clone(), label));
-            }
+            out.extend(i.secrets());
         }
-        out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
         out.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
         out.dedup_by(|a, b| a.0 == b.0);
         out
@@ -564,11 +800,11 @@ impl From<SavedIdentity> for Identity {
         Self {
             name: s.name,
             account: Some(s.account),
-            headers: s.headers,
+            headers: Mutex::new(s.headers),
             cookies: Mutex::new(s.cookies),
-            local_storage: Default::default(),
             notes: s.notes,
             markers: s.markers,
+            ..Self::default()
         }
     }
 }
@@ -587,6 +823,8 @@ impl Identity {
         };
         let token = |i: &Identity| -> Vec<String> {
             i.headers
+                .lock()
+                .expect("headers poisoned")
                 .iter()
                 .map(|(_, v)| v.rsplit(' ').next().unwrap_or(v).to_string())
                 .collect()
@@ -606,12 +844,13 @@ impl Identity {
     /// carry a session (Cookie, Authorization, and any the identity sets) are
     /// replaced, so two sessions are never mixed.
     pub fn apply(&self, headers: &mut Vec<(String, String)>) {
+        let own = self.headers.lock().expect("headers poisoned").clone();
         headers.retain(|(k, _)| {
             !k.eq_ignore_ascii_case("cookie")
                 && !k.eq_ignore_ascii_case("authorization")
-                && !self.headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
+                && !own.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
         });
-        headers.extend(self.headers.iter().cloned());
+        headers.extend(own);
         let jar = self.cookies.lock().expect("jar poisoned");
         if !jar.is_empty() {
             let cookie = jar
@@ -630,26 +869,128 @@ impl Identity {
             .any(|h| header.eq_ignore_ascii_case(h))
             || self
                 .headers
+                .lock()
+                .expect("headers poisoned")
                 .iter()
                 .any(|(h, _)| h.eq_ignore_ascii_case(header))
     }
 
     /// The token on its own, for `{token}` in a browser's local storage.
-    pub fn token(&self) -> Option<&str> {
-        let (_, v) = self
-            .headers
+    pub fn token(&self) -> Option<String> {
+        let headers = self.headers.lock().expect("headers poisoned");
+        let (_, v) = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))?;
-        v.rsplit(' ').next()
+        v.rsplit(' ').next().map(str::to_string)
     }
 
     /// The session for the sandbox's browser.
     pub fn browser_session(&self) -> david_browser::Session {
         david_browser::Session {
-            headers: self.headers.clone(),
+            headers: self.headers.lock().expect("headers poisoned").clone(),
             cookies: self.cookies.lock().expect("jar poisoned").clone(),
             local_storage: self.local_storage.lock().expect("storage poisoned").clone(),
+            signing_in: false,
         }
+    }
+
+    /// Whether requests as this account carry a session. Only an account with a
+    /// password can be without one.
+    pub fn signed_in(&self) -> bool {
+        self.login.is_none() || self.has_session()
+    }
+
+    pub fn has_session(&self) -> bool {
+        !self.headers.lock().expect("headers poisoned").is_empty()
+            || !self.cookies.lock().expect("jar poisoned").is_empty()
+    }
+
+    /// This account before it signs in: its name and no session.
+    pub fn visitor(&self) -> Identity {
+        Identity {
+            name: self.name.clone(),
+            markers: self.markers.clone(),
+            login: self.login.clone(),
+            ..Identity::default()
+        }
+    }
+
+    pub fn cookies(&self) -> BTreeMap<String, String> {
+        self.cookies.lock().expect("jar poisoned").clone()
+    }
+
+    pub fn set_header(&self, name: &str, value: String) {
+        let mut headers = self.headers.lock().expect("headers poisoned");
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        headers.push((name.to_string(), value));
+    }
+
+    pub fn set_cookie(&self, name: &str, value: String) {
+        let mut jar = self.cookies.lock().expect("jar poisoned");
+        jar.insert(name.to_string(), value);
+    }
+
+    fn take_session(&self, from: &Identity) {
+        *self.headers.lock().expect("headers poisoned") =
+            from.headers.lock().expect("headers poisoned").clone();
+        *self.cookies.lock().expect("jar poisoned") = from.cookies();
+        *self.local_storage.lock().expect("storage poisoned") =
+            from.local_storage.lock().expect("storage poisoned").clone();
+    }
+
+    /// Everything a browser run that signed in left behind.
+    pub fn adopt_browser(&self, changes: david_browser::SessionChanges) {
+        let clean = |v: &String| !v.is_empty() && !v.contains(['\r', '\n', ';']);
+        let mut size = 0;
+        let mut fits = |k: &str, v: &str| {
+            size += k.len() + v.len();
+            size <= MAX_SESSION_BYTES
+        };
+        let mut jar = self.cookies.lock().expect("jar poisoned");
+        for (k, v) in changes.cookies {
+            if clean(&v) && fits(&k, &v) {
+                jar.insert(k, v);
+            }
+        }
+        let mut storage = self.local_storage.lock().expect("storage poisoned");
+        for (k, v) in changes.local_storage {
+            if fits(&k, &v) {
+                storage.insert(k, v);
+            }
+        }
+    }
+
+    /// This account's secret values with the label that replaces each.
+    pub fn secrets(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (k, v) in self.headers.lock().expect("headers poisoned").iter() {
+            out.push((v.clone(), format!("[{}: {k}]", self.name)));
+            // A bearer token also appears without its scheme.
+            if let Some((_, tok)) = v.split_once(' ') {
+                out.push((tok.to_string(), format!("[{}: {k}]", self.name)));
+            }
+        }
+        for (k, v) in self.cookies.lock().expect("jar poisoned").iter() {
+            out.push((v.clone(), format!("[{}: cookie {k}]", self.name)));
+        }
+        for (k, v) in self.local_storage.lock().expect("storage poisoned").iter() {
+            let label = format!("[{}: storage {k}]", self.name);
+            // Often JSON around a token, which is used on its own elsewhere.
+            if let Ok(json) = serde_json::from_str(v) {
+                tokens_in(&json, &mut |t| out.push((t.to_string(), label.clone())));
+            }
+            // What signing in stored includes settings such as "en-US".
+            if self.login.is_none() || v.len() >= 20 {
+                out.push((v.clone(), label));
+            }
+        }
+        if let Some(l) = self.login.as_ref().filter(|l| l.distinctive()) {
+            let label = format!("[{}: password]", self.name);
+            out.extend(l.password_forms().into_iter().map(|p| (p, label.clone())));
+        }
+        out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
+        out.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+        out
     }
 
     /// Takes over what a browser run that began with `sent` did to the session.
@@ -715,7 +1056,8 @@ impl Identity {
                 continue;
             };
             let (k, v) = (k.trim(), v.trim());
-            if k.is_empty() {
+            // The same value again, already replaced by its label.
+            if k.is_empty() || v.starts_with(&format!("[{}: ", self.name)) {
                 continue;
             }
             let expired = parts.any(|a| {
@@ -787,6 +1129,7 @@ mod tests {
                 .map(|(k, v)| [(k.to_string(), v.to_string())].into())
                 .unwrap_or_default(),
             local_storage: Default::default(),
+            login: None,
             notes: format!("{name}'s account"),
             markers: vec![format!("{name}@example.com")],
         }
@@ -812,6 +1155,7 @@ mod tests {
             headers: Default::default(),
             cookies: Default::default(),
             local_storage: Default::default(),
+            login: None,
             notes: String::new(),
             markers: vec![],
         };

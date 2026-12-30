@@ -376,7 +376,18 @@ def test_identities_are_validated():
     spa = {"name": "a", "headers": {"Authorization": "x"}, "local_storage": {"token": "t=1"}}
     assert david_bridge.clean_identities([spa])[0]["local_storage"] == {"token": "t=1"}
     assert david_bridge.clean_identities(None) == []
+    login = {"username": " a@x.com ", "password": " p;w ", "url": "https://x.com/login"}
+    assert david_bridge.clean_identities([{"name": "a", "login": login}]) == [
+        {"name": "a", "headers": {}, "cookies": {}, "notes": "", "markers": [],
+         "login": {**login, "username": "a@x.com"}}]
+    del login["url"]
+    assert "url" not in david_bridge.clean_identities([{"name": "a", "login": login}])[0]["login"]
     for bad in (
+        [{"name": "a", "login": "alice"}],
+        [{"name": "a", "login": {"username": "a"}}],
+        [{"name": "a", "login": {"username": "a", "password": "env:HOME"}}],
+        [{"name": "a", "login": {"username": "a", "password": 5}}],
+        [{"name": "a", "login": {"username": "a", "password": "p", "url": "file:///etc/passwd"}}],
         "alice",
         [{"name": "anonymous", "headers": {"A": "b"}}],
         [{"name": "a"}],

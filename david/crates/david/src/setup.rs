@@ -143,6 +143,7 @@ pub fn resume_run(
         );
     }
     identities.restore(state.saved_identities);
+    identities.restore_sign_ins(state.sign_ins);
     p.identities = identities;
     let scope = check(&p)?;
     checkpoint

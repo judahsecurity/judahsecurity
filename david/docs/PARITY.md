@@ -84,7 +84,7 @@ Status: **done**, **partial**, or **missing**.
 | Headless browser | **done**: `open_in_browser` runs steps in Chromium through `david-browser` (Rust, over the DevTools protocol) in the sandbox, with its traffic recorded, signed in as a test account when asked, and confirms DOM XSS. Missing: operator take-over |
 | Traffic through Caido | missing |
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
-| Multi-account testing (identities) | **done**: accounts with session material and cookie jars, accounts the run logs into itself (`save_identity`), `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. Login from username and password not yet |
+| Multi-account testing (identities) | **done**: accounts with session material and cookie jars, accounts the run logs into itself (`save_identity`), `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. An account can come with a user name and password: David signs in by form, API or browser (`log_in`), renews the session, and stops after three refusals |
 | Retest mode | partial: `david retest` gives reproduced, fixed or inconclusive without a model and adds it to the finding's history in Judah; Validate replays proofs that need no account. Missing: a retest with test accounts started from the page |
 
 ## ARTEX: what David does not do
@@ -92,7 +92,7 @@ Status: **done**, **partial**, or **missing**.
 - **Asset graph.** A pentest starts from Judah's assets, endpoints and known findings (`inventory.rs`, `david_inventory.py`); a black-box run on purpose does not. What a run discovers besides findings (new hosts, endpoints, products) is not written back to the inventory yet.
 - **CVEs** are looked up at NVD (`cves.rs`); no other source, so those NVD has not tied to versions are missed.
 - **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
-- **Login with a username and password**, and a person taking over the browser.
+- **A person taking over the browser**, for sign-ins with a second factor or a CAPTCHA.
 - **Asking the operator.** An ARTEX worker can ask a person to run a command and wait for the answer. In David a person can steer the planner and approve writes, but no agent asks.
 - **Internal host names.** ARTEX tries names that leak in answers as the Host header. This needs the raw request tool below.
 - **OpenAI and Ollama models.**

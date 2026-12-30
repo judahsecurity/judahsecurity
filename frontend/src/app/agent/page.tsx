@@ -1984,15 +1984,21 @@ function AgentPageContent() {
   };
 
   // Parses David's test accounts: one per line,
-  // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text".
+  // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text", or
+  // "name; user: text; login: URL; password: anything to the end of the line".
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string }[] = [];
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string; login?: { username: string; password: string; url?: string } }[] = [];
     for (const [index, raw] of text.split('\n').entries()) {
-      const line = raw.trim();
+      // The password comes last, because it may hold any character.
+      const secret = raw.match(/;\s*password:[ \t]?([^\n]*)$/i);
+      const password = secret ? secret[1].replace(/\r$/, '') : '';
+      const line = (secret ? raw.slice(0, secret.index) : raw).trim();
       if (!line) continue;
       const [name, ...parts] = line.split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
       const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, local_storage: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      let username = '';
+      let url = '';
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
@@ -2001,14 +2007,21 @@ function AgentPageContent() {
         const lower = key.toLowerCase();
         if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
+        else if (lower === 'user') username = value;
+        else if (lower === 'login') url = value;
         else if (lower === 'cookie' || lower === 'storage') {
           const eq = value.indexOf('=');
           if (eq < 1) throw new Error(`Line ${index + 1}: ${lower} must be name=value`);
           (lower === 'cookie' ? account.cookies : account.local_storage)[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
+      if (username || url || secret) {
+        if (!username || !password) throw new Error(`Line ${index + 1}: give both user and password, with the password last`);
+        accounts.push({ ...account, login: { username, password, ...(url ? { url } : {}) } });
+        continue;
+      }
       if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
-        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+        throw new Error(`Line ${index + 1}: give a session header, a cookie, or a user and password for ${name}`);
       }
       accounts.push(account);
     }
@@ -2562,10 +2575,12 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in.</p>
+              <p>Or let David sign in: <code>name; user: alice@example.com; login: https://app.example.com/login; password: …</code>. Put the password last; everything after it on the line belongs to it. David signs in again when the session ends, and stops after three refusals so the account is not locked. Accounts that need a second factor or a CAPTCHA do not work.</p>
+              <p>Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
-                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
+                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; user: bob@example.com; login: https://app.example.com/login; password: …'}
                 value={davidAccounts}
                 onChange={(event) => setDavidAccounts(event.target.value)}
                 disabled={loading}

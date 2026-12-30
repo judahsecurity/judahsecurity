@@ -73,10 +73,8 @@ async fn repeat(
         return s.ledger.get(&id).ok_or("the visit was not recorded".into());
     }
     let Sender {
-        net,
         identities,
         ledger,
-        intent,
         callbacks,
         ..
     } = *s;
@@ -111,7 +109,7 @@ async fn repeat(
         body: recipe.bytes()?,
         redact: identities.secrets(),
     };
-    let mut ex = net.send(&call, intent).await?;
+    let mut ex = crate::logins::send(s, identity.as_ref(), call).await?;
     if let Some(id) = &identity {
         settle_identity(identities, id, &mut ex);
     }
@@ -250,7 +248,7 @@ pub async fn send_filled(
         body,
         redact: s.identities.secrets(),
     };
-    let mut ex = s.net.send(&call, s.intent).await?;
+    let mut ex = crate::logins::send(s, identity.as_ref(), call).await?;
     if let Some(id) = &identity {
         settle_identity(s.identities, id, &mut ex);
     }

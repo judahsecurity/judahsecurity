@@ -116,7 +116,9 @@ assume anything about the target that no worker observed."
                 None => String::new(),
             };
             format!(
-                "{list}Workers can log in or register accounts and save them by name; those are \
+                "{list}An account that signs in with a password can be used once a worker has called log_in for it. If one \
+is not signed in, have an intent find where users sign in and do that first; test what needs an \
+account after it. Workers can log in or register accounts and save them by name; those are \
 listed in each round. Access-control testing needs two accounts, so if the application has users \
 and there are fewer than two, get an intent to register and save two ordinary ones early. Plan \
 intents that compare what one account can see or do with another's (objects one owns, admin functions a \
@@ -249,7 +251,9 @@ as_identity and its session is added for you, in the browser too):\n{list}\n"
                 None => String::new(),
             };
             format!(
-                "{list}When you log in or register, call save_identity with that request's id and \
+                "{list}An account that signs in with a password needs log_in before you can act as it, and \
+again when its session has expired; the password goes nowhere else. For other accounts, when you \
+log in or register, call save_identity with that request's id and \
 act as the account with as_identity from then on, instead of copying its token into headers. \
 Accounts saved earlier in the run are in your first message: use them rather than logging in \
 again, and if a session has expired, log in and save the account again. Accounts you register are \

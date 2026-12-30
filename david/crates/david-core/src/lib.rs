@@ -20,6 +20,7 @@ pub mod follow;
 pub mod graph;
 pub mod ignored;
 pub mod js;
+pub mod login_form;
 pub mod loop_guard;
 pub mod objectives;
 pub mod probe;
