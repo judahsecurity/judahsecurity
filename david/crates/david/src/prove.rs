@@ -51,7 +51,8 @@ pub struct Sender<'a> {
     pub intent: Option<NodeId>,
 }
 
-/// Sends one recorded request again, or opens the page again. A request that
+/// Sends one recorded request again, opens the page again, or carries out the
+/// probe again. A request that
 /// carried a callback address gets a new one. With `wait`, the result is the
 /// callback that reaches it in that time, one with all of `quotes` if there is.
 async fn repeat(
@@ -70,6 +71,9 @@ async fn repeat(
         )
         .await?;
         return s.ledger.get(&id).ok_or("the visit was not recorded".into());
+    }
+    if let Some(p) = &original.probe {
+        return crate::probes::again(s, p).await;
     }
     let Sender {
         net,

@@ -41,7 +41,11 @@ API that Aegis Vanguard uses.
   facts, the findings, and which assets are still untested. It can dispatch
   intents, keep plan notes across rounds, or end the engagement with
   `prove_goal`. Each round is a new, short conversation, so its context does not
-  grow over a long run.
+  grow over a long run. It is also shown the areas (authentication, access
+  control, injection, ...) that no intent, finding or dead end names on a host.
+  If it concludes while most areas or five or more known endpoints are untested,
+  code lists them and holds the conclusion back, at most twice per run; it can
+  go on testing or say why the rest needs none.
 - **Scheduling.** A free worker slot claims the next queued intent at once,
   including an intent the planner queued a moment ago in a round that is still
   running. The run ends when nothing is running, nothing is queued, and the
@@ -49,12 +53,14 @@ API that Aegis Vanguard uses.
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `dns_lookup`, `search_graph`,
+  `sweep_endpoints`, `graphql_schema`, the probes below, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
   text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
   A reply cut off at the length limit is asked for again, twice in a row at most.
+  When four different requests to one endpoint get the same answer, the worker is
+  told that more values of the kind will not change it.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead
@@ -111,9 +117,46 @@ verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
-Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
-reported as unverified with the reason, so a person can judge them.
+Some real vulnerabilities cannot be confirmed this way: something that happens
+only once and cannot be set up again, or a missing header. They are reported as
+unverified with the reason, so a person can judge them.
+
+### Probes
+
+Some weaknesses show only over several requests. For these the model says where
+to look and what to try; code chooses the requests, compares the answers and
+decides (`david-core/src/probe.rs`, `david/src/probes.rs`).
+
+| Tool | Confirmed when |
+|---|---|
+| `check_condition` | the page follows a true and a false condition over three rounds with different numbers, beyond what it changes by itself, and one side is like the unchanged page. Text that was sent is left out of the comparison. Up to 9 requests |
+| `check_delay` | every delay in the payload made the answer late, against the undelayed requests before and after it, and twice the delay took about twice as long. Up to 11 requests |
+| `check_token` | a JWT with a wrong signature, none, `alg: none`, or a signature made with a common secret gets the account's normal answer, while no token and a nonsense token do not |
+| `check_race` | more copies succeed together than are allowed, while the same copies sent in turn do not. Setup requests make a new chance before each part |
+| `check_smuggling` | the same bytes are answered at once with one length and left waiting with two, three times. It has its own connections and smuggles no request; the lengths differ by one byte |
+
+The other results are *not detected*, *filtered* (a firewall answered) and
+*inconclusive*. A probe is recorded with its own id, its recipe and the requests
+it sent. A finding cites that id and needs no quote or control; recording it, or
+`david retest` later, carries the whole probe out again. A probe only confirms
+its own classes: a delay is no access-control finding. Judah cannot replay a
+probe with Validate; use `david retest`.
+
+### Firewalls and decoys
+
+Recorded answers are read for two signals, without extra requests
+(`david-core/src/signals.rs`):
+
+- **Firewalls.** A block or challenge page of a known product (Cloudflare, AWS
+  WAF, Akamai, Imperva, F5, ModSecurity, Sucuri, Wordfence, Azure, FortiWeb) is
+  marked as not the application's answer. It ends a probe as *filtered*, cannot
+  back a dead end, and makes a retest inconclusive instead of *fixed*. An
+  application's own 403 behind a CDN is not counted. David does not try to get
+  around a firewall.
+- **Decoys.** A header that names a honeypot product or a canary token is enough
+  to call a host a likely decoy; several unrelated products on one site, or
+  changing server software, count only together. The planner is told to spend
+  little there and to name the host in its summary. Nothing is blocked by it.
 
 ## Safety controls
 
@@ -124,7 +167,7 @@ reported as unverified with the reason, so a person can judge them.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` releases 2 to 20 requests together, copies of one or a mix. Over HTTP/2 the last frames of all of them go out in one write on one connection; where the server speaks only HTTP/1.1 (or allows too few streams, or the requests go to different sites), each has its own connection and the last bytes are released together. Each is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -476,7 +519,11 @@ platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
+- Taking over the run's browser by hand, for a second factor or a CAPTCHA.
+- Targets other than web applications: source code, binaries, Android, cloud
+  accounts.
+- Raw HTTP requests of the model's own making; `check_smuggling` sends only its
+  fixed ones.
 
 ## Provenance
 

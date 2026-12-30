@@ -26,6 +26,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
+    let frontier = crate::frontier::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -64,6 +65,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
         }
+        s.push_str(&frontier);
         if let Some(late) = late.filter(|l| !l.is_empty()) {
             let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();
             s.push_str(&format!(
@@ -168,6 +170,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
+                            Ok(i)
+                                if !concluding
+                                    && let Some(why) =
+                                        crate::frontier::hold_back(run, i.left_open.as_deref()) =>
+                            {
+                                (why, false)
+                            }
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").goal_proved =
                                     Some(i.summary);

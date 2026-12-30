@@ -430,7 +430,8 @@ impl DeadEnds {
         }
         if let Some(bad) = evidence.iter().find(|id| !evidence_ok(id, &host)) {
             return Err(DeadEndError::NoEvidence(format!(
-                "request {bad} does not exist, got no response, or did not go to {host}"
+                "request {bad} does not exist, got no response, did not go to {host}, was \
+                 stopped by a firewall, or is a probe that did not rule anything out"
             )));
         }
         let id = self.items.len() + 1;

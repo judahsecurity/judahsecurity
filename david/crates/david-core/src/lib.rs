@@ -8,14 +8,17 @@
 pub mod boundary;
 pub mod budget;
 pub mod callback;
+pub mod coverage;
 pub mod dedup;
 pub mod evidence;
 pub mod finding;
 pub mod graph;
 pub mod loop_guard;
+pub mod probe;
 pub mod proof;
 pub mod scope;
 mod shown;
+pub mod signals;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
@@ -24,5 +27,6 @@ pub use evidence::{Exchange, Replayable, TrafficLedger, VISIT, Visit};
 pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
 pub use loop_guard::{LoopGuard, Verdict};
+pub use probe::{PROBE, Probe, ProbeKind, ProbeVerdict};
 pub use proof::{Plan, Receipt};
 pub use scope::{SandboxRules, Scope};

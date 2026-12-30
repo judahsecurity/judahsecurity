@@ -128,9 +128,104 @@ pub struct RaceRequestsInput {
     /// Parts of a multipart/form-data body, instead of body, as in http_request.
     #[serde(default)]
     pub form: Vec<FormPartInput>,
-    /// Copies to send at the same moment, 2 to 20.
+    /// Copies to send at the same moment. All requests together: 2 to 20.
     pub copies: usize,
+    /// Other requests released at the same moment, once each, for a race between two different
+    /// actions, such as paying a cart while adding to it.
+    #[serde(default)]
+    pub also: Vec<RequestInput>,
     /// Send every copy as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RequestInput {
+    /// HTTP method, such as GET or POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckDelayInput {
+    /// The request, with {{payload}} in place of the value under test, in the url, a header or
+    /// the body.
+    pub request: RequestInput,
+    /// What goes there, with {{delay}} where the seconds go (or {{delay_ms}}), such as
+    /// "1' AND SLEEP({{delay}})-- ". Written plainly: David encodes it for its place.
+    pub payload: String,
+    /// Shortest delay to try, 1 to 5 seconds. Default 2.
+    #[serde(default)]
+    pub delay_seconds: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckConditionInput {
+    /// The request, with {{payload}} in place of the value under test, in the url, a header or
+    /// the body.
+    pub request: RequestInput,
+    /// The ordinary value of the parameter, such as "lamp" or "7". Choose one with a result.
+    pub normal: String,
+    /// What to try, with {{a}} and {{b}} compared in it, such as "lamp' AND {{a}}={{b}}-- ".
+    /// David sends equal numbers and different ones. Written plainly: David encodes it.
+    pub payload: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckTokenInput {
+    /// A request that only a logged-in user may make, such as reading the own profile, as an
+    /// account whose session is a JWT.
+    pub request: RequestInput,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckRaceInput {
+    /// The request that must not succeed too often. {{nonce}} in it, and in setup, becomes a new
+    /// short text for every part of the check.
+    pub request: RequestInput,
+    /// Requests sent in order before every part, that make a new chance to succeed, such as
+    /// creating the coupon {{nonce}} or emptying the cart. At most 3. Without them a one-time
+    /// action is used up by the first part, and nothing can be shown.
+    #[serde(default)]
+    pub setup: Vec<RequestInput>,
+    /// Copies to send together, up to 20. Default 10.
+    #[serde(default)]
+    pub copies: Option<usize>,
+    /// How many copies a correct server lets succeed. Default 1.
+    #[serde(default)]
+    pub allowed: Option<usize>,
+    /// Text that only the response to a copy that succeeded has.
+    #[serde(default)]
+    pub success_text: Option<String>,
+    /// Status that only such a response has.
+    #[serde(default)]
+    pub success_status: Option<u16>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckSmugglingInput {
+    /// A URL behind a proxy, load balancer or CDN; one that accepts POST works best.
+    pub url: String,
+    /// Default POST.
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphqlSchemaInput {
+    /// The GraphQL endpoint, such as https://app.example.com/graphql.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// Send as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
 }
@@ -139,7 +234,13 @@ pub struct RaceRequestsInput {
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
     /// Tools: curl, wget, jq, sqlmap, ffuf, python3, nmap (TCP connect scans via
-    /// `proxychains4 nmap -sT -Pn`), nc. Files persist between your commands.
+    /// `proxychains4 nmap -sT -Pn`), nc, and these, which need the proxy flag shown:
+    /// `httpx -u URL -td -title -sc -http-proxy "$HTTPS_PROXY"` (technologies),
+    /// `katana -u URL -d 2 -proxy "$HTTPS_PROXY"` (crawl),
+    /// `nuclei -u URL -duc -ni -ud /opt/nuclei-templates -tags TAG -proxy "$HTTPS_PROXY"` (known
+    /// issues; name the product's tag, never run all templates). ffuf takes `-x "$HTTPS_PROXY"`.
+    /// Word lists are in /opt/wordlists. One command may send 300 requests. What a scanner
+    /// reports is a lead: check it yourself. Files persist between your commands.
     pub command: String,
     /// Seconds before the command is killed, 3 to 120. Default 60.
     #[serde(default)]
@@ -285,15 +386,18 @@ pub struct RecordFindingInput {
     pub reproduction: String,
     #[serde(default)]
     pub remediation: Option<String>,
-    /// Ids of the requests whose responses prove the finding, such as ["r4", "r5"].
+    /// Ids of the requests whose responses prove the finding, such as ["r4", "r5"], or of the one
+    /// probe that does.
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
+    /// Empty for a probe.
+    #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
     /// the content. For something exposed to everyone, a path next to it that does not exist.
-    /// Without it a finding stays unverified.
+    /// Without it a finding stays unverified. Not needed for a probe.
     #[serde(default)]
     pub control_request_id: Option<String>,
 }
@@ -336,10 +440,47 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
             "Test a race condition: send identical copies of one request so they reach the server \
-             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
-             with its own request id. Use it where a server checks then acts (single-use codes, \
-             balances, limits, one-time votes); compare the copies' outcomes against what a \
-             correct server allows.",
+             at the same moment (in one packet over HTTP/2, or by their last bytes over HTTP/1.1), \
+             with other requests among them if you give any. Each is recorded with its own request \
+             id. Use it to explore where a server checks then acts (single-use codes, balances, \
+             limits, one-time votes); check_race then proves what you found.",
+        ),
+        BetaTool::for_type::<CheckRaceInput>("check_race").description(
+            "Decide a race condition in one call: sends the copies one after another, then \
+             together, each after your setup requests, and counts those that succeeded. Confirmed \
+             if more succeed together than a correct server allows, while in turn they do not. \
+             The result is a probe that a finding can cite.",
+        ),
+        BetaTool::for_type::<CheckDelayInput>("check_delay").description(
+            "Decide blind injection by time in one call: sends your payload with no delay, a delay \
+             and twice the delay in turn, up to 11 requests, and compares the times. Confirmed \
+             only if every delay ran and the time grew with it. For SQL, command, template or \
+             NoSQL injection where the page shows nothing. The result is a probe that a finding \
+             can cite. Measuring by hand with http_request does not count as proof.",
+        ),
+        BetaTool::for_type::<CheckConditionInput>("check_condition").description(
+            "Decide blind injection by content in one call: sends the ordinary value and your \
+             payload with a true and with a false condition, up to 9 requests, and compares the \
+             pages, leaving out what was sent and what changes by itself. Confirmed only if the \
+             page follows the condition. Faster than check_delay, so try it first. The result is a \
+             probe that a finding can cite.",
+        ),
+        BetaTool::for_type::<CheckTokenInput>("check_token").description(
+            "Decide in one call whether an application checks the signature of its JWTs: sends the \
+             request with the account's token, without one, and with tokens that have a wrong \
+             signature, none, the algorithm none, or one made with a common secret. The result is \
+             a probe that a finding (jwt or auth-bypass) can cite.",
+        ),
+        BetaTool::for_type::<CheckSmugglingInput>("check_smuggling").description(
+            "Decide whether two servers in a row disagree about where a request ends (HTTP request \
+             smuggling), from requests whose two lengths differ by one digit and how long the \
+             answer takes. It smuggles nothing to other users. Once per host with a proxy in front \
+             is enough. The result is a probe that a finding can cite.",
+        ),
+        BetaTool::for_type::<GraphqlSchemaInput>("graphql_schema").description(
+            "Ask a GraphQL endpoint for its schema and list its queries, mutations and types with \
+             their arguments. That it answers is minor by itself; use the list to test access \
+             control and injection on what it names.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
@@ -462,6 +603,9 @@ pub struct UpdatePlanInput {
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Why the endpoints and areas still open need no test, if David held a conclusion back.
+    #[serde(default)]
+    pub left_open: Option<String>,
 }
 
 /// All that is left to do once the budget is in its reserve.

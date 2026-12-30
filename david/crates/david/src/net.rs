@@ -217,6 +217,7 @@ impl Net {
             identity: None,
             replay: None,
             visit: None,
+            probe: None,
             callback: None,
             received: None,
             at: Utc::now(),

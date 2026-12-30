@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::dedup::{is_access_control, normalize_class};
 use crate::evidence::{Exchange, TrafficLedger};
 use crate::finding::Verification;
+use crate::probe::ProbeVerdict;
 use crate::shown::{class_is_shown, control_says_nothing};
+use crate::signals;
 
 /// Requests of one finding that are sent again. Each one costs the target a
 /// request, and a proof that needs more is not a specific one.
@@ -109,7 +111,8 @@ pub struct Proof {
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub proofs: Vec<Proof>,
-    pub control: Exchange,
+    /// `None` for a probe, which holds its own control.
+    pub control: Option<Exchange>,
     /// An access-control finding: the exposure is that two identities get the
     /// same thing, so the owner still getting it is not the vulnerability.
     pub two_identities: bool,
@@ -157,7 +160,7 @@ fn same_request(a: &Exchange, b: &Exchange) -> bool {
 }
 
 const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, or it was \
-                              not recorded exactly as sent)";
+                              not recorded exactly as sent). For a race, cite a check_race probe";
 
 impl Plan {
     /// The check for a finding of this vulnerability class.
@@ -168,6 +171,25 @@ impl Plan {
         control: Option<&str>,
         vuln_type: &str,
     ) -> Result<Self, String> {
+        // A probe carries its own comparison. Requests cited next to it are
+        // there for the reader.
+        let probe = request_ids
+            .iter()
+            .filter_map(|id| ledger.get(id))
+            .find(|e| e.probe.is_some());
+        if let Some(original) = probe {
+            if let Some(p) = &original.probe {
+                p.proves(vuln_type)?;
+            }
+            return Ok(Self {
+                proofs: vec![Proof {
+                    original,
+                    quotes: Vec::new(),
+                }],
+                control: None,
+                two_identities: false,
+            });
+        }
         let bypass = normalize_class(vuln_type).as_deref() == Some("auth-bypass")
             && ledger.shows_auth_bypass(request_ids, control);
         let two_identities = is_access_control(vuln_type) && !bypass;
@@ -277,23 +299,23 @@ impl Plan {
         }
         Ok(Self {
             proofs,
-            control,
+            control: Some(control),
             two_identities,
         })
     }
 
     /// Every request to send, in order: the proofs, then the control.
     pub fn requests(&self) -> impl Iterator<Item = &Exchange> {
-        self.proofs
-            .iter()
-            .map(|p| &p.original)
-            .chain([&self.control])
+        self.proofs.iter().map(|p| &p.original).chain(&self.control)
     }
 
     /// Judges the responses. `repeats` holds, in the order of `requests`, the
     /// recorded repeat, or why it could not be sent.
     pub fn judge(&self, repeats: &[Result<Exchange, String>]) -> Receipt {
-        assert_eq!(repeats.len(), self.proofs.len() + 1, "one repeat each");
+        assert_eq!(repeats.len(), self.requests().count(), "one repeat each");
+        let Some(original) = &self.control else {
+            return self.judge_probe(&repeats[0]);
+        };
         let (proof_repeats, control_repeat) = repeats.split_at(self.proofs.len());
         let mut checks: Vec<Check> = self
             .proofs
@@ -309,8 +331,8 @@ impl Plan {
             let judged = r
                 .as_ref()
                 .map_err(String::clone)
-                .map(|r| self.judge_control(r));
-            check(Role::Control, &self.control, r, judged)
+                .map(|r| self.judge_control(original, r));
+            check(Role::Control, original, r, judged)
         };
         let (verdict, reason) = self.conclude(&checks, &control);
         checks.push(control);
@@ -323,7 +345,36 @@ impl Plan {
         }
     }
 
-    fn judge_control(&self, repeat: &Exchange) -> (Outcome, String) {
+    /// A probe judged itself when it was carried out again.
+    fn judge_probe(&self, repeat: &Result<Exchange, String>) -> Receipt {
+        let judged = repeat.as_ref().map_err(String::clone).and_then(|r| {
+            let p = r.probe.as_ref().ok_or("the probe was not carried out")?;
+            let outcome = match p.verdict {
+                ProbeVerdict::Confirmed => Outcome::Shown,
+                ProbeVerdict::NotDetected => Outcome::Absent,
+                ProbeVerdict::Filtered | ProbeVerdict::Inconclusive => Outcome::Unclear,
+            };
+            Ok((outcome, p.reason.clone()))
+        });
+        let c = check(Role::Proof, &self.proofs[0].original, repeat, judged);
+        let (verdict, how) = match c.outcome {
+            Outcome::Shown => (
+                Verdict::Reproduced,
+                "carried out again, gave the same result",
+            ),
+            Outcome::Absent => (Verdict::Fixed, "no longer gives the result"),
+            Outcome::Unclear => (Verdict::Inconclusive, "could not tell this time"),
+        };
+        Receipt {
+            verdict,
+            reason: format!("probe {} {how}: {}", c.request, c.note),
+            checks: vec![c],
+            by: None,
+            at: Utc::now(),
+        }
+    }
+
+    fn judge_control(&self, control: &Exchange, repeat: &Exchange) -> (Outcome, String) {
         if self.proofs.iter().any(|p| shows(p, repeat)) {
             return (
                 Outcome::Shown,
@@ -336,16 +387,16 @@ impl Plan {
                 "the harmless request led to a callback too".into(),
             );
         }
-        if let Some(why) = unusable(repeat, self.control.status) {
+        if let Some(why) = unusable(repeat, control.status) {
             return (Outcome::Unclear, why);
         }
-        if repeat.status != self.control.status {
+        if repeat.status != control.status {
             return (
                 Outcome::Unclear,
                 format!(
                     "answered {}, and {} when it was recorded",
                     code(repeat.status),
-                    code(self.control.status)
+                    code(control.status)
                 ),
             );
         }
@@ -462,6 +513,12 @@ fn unusable(repeat: &Exchange, recorded: Option<u16>) -> Option<String> {
     if let Some(e) = &repeat.error {
         return Some(e.clone());
     }
+    if let Some(w) = signals::waf(repeat) {
+        return Some(format!(
+            "{}, so this is not the application's answer",
+            w.describe()
+        ));
+    }
     if status == 429 || (status >= 500 && Some(status) != recorded) {
         return Some(format!("the server answered {status}"));
     }
@@ -562,6 +619,7 @@ mod tests {
             identity: identity.map(str::to_string),
             replay: Some(Replayable::default()),
             visit: None,
+            probe: None,
             callback: None,
             received: None,
             at: Utc::now(),

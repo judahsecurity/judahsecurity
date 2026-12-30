@@ -212,12 +212,31 @@ pub fn requested(run: &Run) -> Vec<Requested> {
     run.ledger
         .map(|e| {
             e.status
-                .filter(|_| e.visit.is_none() && e.received.is_none() && !skip.contains(&e.id))
+                .filter(|_| {
+                    e.visit.is_none()
+                        && e.probe.is_none()
+                        && e.received.is_none()
+                        && !skip.contains(&e.id)
+                })
                 .and_then(|_| Requested::new(&e.method, &e.url))
         })
         .into_iter()
         .flatten()
         .collect()
+}
+
+/// How many endpoints are known, and those no test requested, as lines.
+pub fn untouched(run: &Run) -> (usize, Vec<String>) {
+    let sent = requested(run);
+    let map = run.endpoints.lock().expect("endpoints poisoned");
+    let all = map.with_use(&sent);
+    let unused = all
+        .iter()
+        // A sweep got an answer that the planner has seen.
+        .filter(|(e, used)| !used && map.sweep_of(e).is_none())
+        .map(|(e, _)| line(e, true))
+        .collect();
+    (all.len(), unused)
 }
 
 fn counts(run: &Run) -> (usize, usize) {

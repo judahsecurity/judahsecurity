@@ -3703,3 +3703,6 @@ mod browser;
 
 #[path = "callback_tests.rs"]
 mod callback;
+
+#[path = "probe_tests.rs"]
+mod probe;

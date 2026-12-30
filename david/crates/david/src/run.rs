@@ -46,9 +46,10 @@ impl WritePolicy {
 
 /// Whether repeating a recorded exchange may change data on the target.
 pub fn changes_data(ex: &david_core::Exchange) -> bool {
-    match &ex.visit {
-        Some(v) => v.changes_data,
-        None => !is_safe_method(ex.sent_method()),
+    match (&ex.visit, &ex.probe) {
+        (Some(v), _) => v.changes_data,
+        (_, Some(p)) => p.changes_data,
+        _ => !is_safe_method(ex.sent_method()),
     }
 }
 
@@ -182,6 +183,8 @@ pub struct Control {
     pub steering: Mutex<Vec<String>>,
     /// Signalled when the planner should look again now (a steer).
     pub wake_planner: tokio::sync::Notify,
+    /// How often the planner was told that it is too early to conclude.
+    pub held_back: std::sync::atomic::AtomicU32,
     stopping: std::sync::atomic::AtomicBool,
     stop: tokio::sync::Notify,
 }

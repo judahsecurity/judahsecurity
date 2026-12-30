@@ -19,7 +19,7 @@ Status: **done**, **partial**, or **missing**.
 | One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken for a non-read request and held through the worker's next turn; a steady writer gives way after four turns; waiters queue in order and give up after `--lease-wait-secs` |
 | Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
 | Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
-| Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; no gate; `endpoints.rs`, `mapper.rs`, `sweep.rs` |
+| Coverage frontier and discovery gate | Testing blind, missed surface | **done**: endpoints are read from pages, scripts and API descriptions and matched with the recorded traffic; the planner sees what was never requested and which of nine areas nobody tested per host, and code holds back a conclusion (at most twice) while much is open; `endpoints.rs`, `mapper.rs`, `sweep.rs`, `coverage.rs`, `frontier.rs` |
 
 ## Context and tokens
 
@@ -40,7 +40,7 @@ Status: **done**, **partial**, or **missing**.
 | Mechanism | What it saves | Status |
 |---|---|---|
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
-| Constant-response detection | Wasted turns | missing |
+| Constant-response detection | Wasted turns | **done**: four different requests to one endpoint with the same answer, what was sent left out, tell the worker to move on; `frontier.rs` |
 | Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
 | Resume a run and its workers' transcripts; operator steering | Lost work, slow correction | **done**: `checkpoint.rs` saves state, traffic and transcripts per run; `david resume`, `POST /v1/runs/{id}/resume`, automatic after a David restart, button on the page; interrupted tool calls are never re-run on their own; tested in `resume_tests.rs`. Steering reaches the planner only |
 
@@ -53,15 +53,17 @@ Status: **done**, **partial**, or **missing**.
 | Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
 | Browser for DOM XSS and JavaScript apps | Real vulnerabilities stay unverified | **done**: `open_in_browser` uses the probe sandbox's Chromium; code decides from a calculation whether injected script ran, and the proof check opens the page again; `browser.rs`, `browse.py` |
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
-| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`); passive signals and blind diffs missing |
-| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
+| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done** for firewalls and decoys (`signals.rs`), blind diffs (`check_condition`) and identity diffs (`compare_identities`). No passive list of missing headers or secrets in responses |
+| Code-decided checks for injection, timing, JWT and GraphQL | Unverified findings | **done**: `check_condition`, `check_delay`, `check_token`, `graphql_schema`; `probe.rs`, `probes.rs`; confirmed by carrying them out again |
+| Request smuggling | Missed protocol bugs | partial: `check_smuggling` decides CL.TE and TE.CL from hangs, with three spellings of the header; no HTTP/2 downgrade, no free-form raw requests |
+| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` releases copies or a mix in one packet over HTTP/2, else by last byte over HTTP/1.1; `check_race` compares with the same copies in turn and is repeated as proof |
 
 ## Prowl features to carry over
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
-| Scoped race probe with canaries and readback | missing |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Blind, timing, token, race and smuggling bugs are confirmed through probes, which `david retest` repeats and Validate cannot |
+| Scoped race probe with canaries and readback | partial: `check_race` with a new name per part and setup requests; success is read from the answers, not from a separate readback |
 | Specialists with skill packs and tool allowlists | missing |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 

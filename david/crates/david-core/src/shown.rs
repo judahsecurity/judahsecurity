@@ -279,6 +279,7 @@ mod tests {
             identity: None,
             replay: Some(Replayable::default()),
             visit: None,
+            probe: None,
             callback: None,
             received: None,
             at: Utc::now(),

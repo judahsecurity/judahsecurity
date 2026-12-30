@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::callback::{Address, Received};
 use crate::finding::Verification;
 use crate::graph::NodeId;
+use crate::probe::Probe;
 
 /// Shortest quote that counts as evidence. Shorter strings match too easily.
 pub const MIN_QUOTE_LEN: usize = 8;
@@ -46,6 +47,9 @@ pub struct Exchange {
     /// Set when this is a page opened in a browser and not one request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visit: Option<Visit>,
+    /// Set when this is a check made of several requests and not one request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<Probe>,
     /// The callback address this request carried. On a recorded callback, the
     /// address that was contacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +266,13 @@ impl TrafficLedger {
         v.iter().map(f).collect()
     }
 
+    /// Walks the exchanges from the newest back while `f` returns true.
+    pub fn recent(&self, f: impl FnMut(&Exchange) -> bool) {
+        let v = self.inner.lock().expect("ledger poisoned");
+        let mut f = f;
+        let _ = v.iter().rev().all(&mut f);
+    }
+
     /// For an access-control finding: the cited requests must have been made
     /// as at least two different identities (anonymous counts as one), since
     /// one account's view alone cannot show that another's data is exposed.
@@ -406,6 +417,7 @@ mod tests {
             identity: None,
             replay: None,
             visit: None,
+            probe: None,
             callback: None,
             received: None,
             at: Utc::now(),

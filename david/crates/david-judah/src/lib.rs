@@ -418,6 +418,7 @@ mod tests {
             identity: None,
             replay: Some(david_core::Replayable::default()),
             visit: None,
+            probe: None,
             callback: None,
             received: None,
             at: Utc::now(),
@@ -489,6 +490,7 @@ mod tests {
                 ..Default::default()
             }),
             visit: None,
+            probe: None,
             callback: None,
             received: None,
             at: Utc::now(),

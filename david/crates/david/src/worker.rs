@@ -19,7 +19,9 @@ use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
+use crate::probes::{Recipe, Template};
 use crate::prove::{replayable, settle_identity};
+use crate::race::RaceSpec;
 use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
@@ -657,7 +659,16 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     // Only http_request fills in an address; elsewhere the text would be sent.
     if matches!(
         call.name.as_str(),
-        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+        "race_requests"
+            | "compare_identities"
+            | "run_command"
+            | "open_in_browser"
+            | "check_delay"
+            | "check_condition"
+            | "check_token"
+            | "check_race"
+            | "check_smuggling"
+            | "graphql_schema"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -703,6 +714,66 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "race_requests" => {
             let i = input!(RaceRequestsInput);
             let r = race_requests(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_delay" | "check_condition" | "check_token" | "check_race" | "check_smuggling" => {
+            let recipe = match call.name.as_str() {
+                "check_delay" => {
+                    let i = input!(CheckDelayInput);
+                    Recipe::Timing {
+                        request: i.request.into(),
+                        payload: i.payload,
+                        delay_ms: i.delay_seconds.unwrap_or(2).saturating_mul(1000),
+                    }
+                }
+                "check_condition" => {
+                    let i = input!(CheckConditionInput);
+                    Recipe::Condition {
+                        request: i.request.into(),
+                        normal: i.normal,
+                        payload: i.payload,
+                    }
+                }
+                "check_token" => {
+                    let i = input!(CheckTokenInput);
+                    Recipe::Token {
+                        request: i.request.into(),
+                        change: None,
+                    }
+                }
+                "check_race" => {
+                    let i = input!(CheckRaceInput);
+                    Recipe::Race {
+                        request: i.request.into(),
+                        setup: i.setup.into_iter().map(Template::from).collect(),
+                        copies: i.copies.unwrap_or(10),
+                        allowed: i.allowed.unwrap_or(1),
+                        success_text: i.success_text.filter(|t| !t.trim().is_empty()),
+                        success_status: i.success_status,
+                    }
+                }
+                _ => {
+                    let i = input!(CheckSmugglingInput);
+                    Recipe::Desync {
+                        request: Template {
+                            method: i.method.unwrap_or("POST".into()),
+                            url: i.url,
+                            headers: Vec::new(),
+                            body: None,
+                            identity: None,
+                        },
+                        way: None,
+                    }
+                }
+            };
+            let r = probe(run, intent, recipe).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "graphql_schema" => {
+            let i = input!(GraphqlSchemaInput);
+            let r = graphql_schema(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -929,6 +1000,9 @@ async fn http_request(
              with request_id {id}, then use as_identity instead of copying the token.]"
         ));
     }
+    if let Some(note) = crate::frontier::same_answer(run, &ex) {
+        shown.push_str(&format!("\n{note}"));
+    }
     if let Some(note) = crate::mapper::learn(run, intent, &ex, identity.as_deref()).await {
         shown.push_str(&format!("\n{note}"));
     }
@@ -1100,7 +1174,11 @@ fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String
     if ex.body_truncated {
         shown.push_str("\n[the response was longer than the recorder keeps]");
     }
-    format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown))
+    let mut out = format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown));
+    if let Some(note) = crate::frontier::firewall(ex) {
+        out.push_str(&format!("\n{note}"));
+    }
+    out
 }
 
 /// Lines of command output and recorded requests shown to the model.
@@ -1507,113 +1585,219 @@ async fn compare_identities(
     Ok(out)
 }
 
+impl From<RequestInput> for Template {
+    fn from(r: RequestInput) -> Self {
+        Self {
+            method: r.method,
+            url: r.url,
+            headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: r.body,
+            identity: r.as_identity,
+        }
+    }
+}
+
+/// Carries out a probe for a worker, with the leave its requests need.
+async fn probe(run: &Arc<Run>, intent: NodeId, recipe: Recipe) -> Result<String, String> {
+    let sender = run.sender(intent);
+    recipe.check(&sender)?;
+    let request = recipe.request();
+    let host = run
+        .net
+        .check_url(&request.url.replace("{{payload}}", "1"))?
+        .1;
+    if recipe.changes_data() {
+        acquire_mutation_lease(run, intent, &host).await?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: {:?} probe of {} {}, which sends it several times",
+                recipe.kind(),
+                request.method.to_ascii_uppercase(),
+                request.url
+            ))
+            .await?;
+    }
+    let ex = crate::probes::carry_out(&sender, &recipe).await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&host, Some(intent));
+    Ok(crate::probes::show(&ex))
+}
+
+/// Sends and records one request, with the leave it needs.
+async fn send_request(
+    run: &Arc<Run>,
+    intent: NodeId,
+    t: Template,
+) -> Result<david_core::Exchange, String> {
+    let (_, host) = run.net.check_url(&t.url)?;
+    if !is_safe_method(&t.method) {
+        acquire_mutation_lease(run, intent, &host).await?;
+        run.approver
+            .approve(format!("worker n{intent}: {} {}", t.method, t.url))
+            .await?;
+    }
+    let ex = crate::probes::send_one(&run.sender(intent), &t).await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&host, Some(intent));
+    Ok(ex)
+}
+
+async fn graphql_schema(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: GraphqlSchemaInput,
+) -> Result<String, String> {
+    let base = Template {
+        method: "GET".into(),
+        url: i.url,
+        headers: i.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        body: None,
+        identity: i.as_identity,
+    };
+    let mut seen = Vec::new();
+    // A GET changes nothing, so it needs no turn on the host.
+    for method in ["GET", "POST"] {
+        if method == "POST" && run.approver.policy() == WritePolicy::Deny {
+            seen.push("POST was not tried: this run only reads".into());
+            continue;
+        }
+        let t = crate::graphql::request(&base, method)?;
+        let ex = send_request(run, intent, t).await?;
+        if let Some(schema) = crate::graphql::describe(&ex) {
+            return Ok(format!(
+                "request {}: the schema, asked for with {method}\n{}",
+                ex.id,
+                run.boundary.wrap(&base.url, &schema)
+            ));
+        }
+        seen.push(format!(
+            "{} {method}: {}\n{}",
+            ex.id,
+            ex.status.map_or("no answer".into(), |s: u16| s.to_string()),
+            run.boundary
+                .wrap(&base.url, slice_bytes(&ex.response_body, 0, 500))
+        ));
+    }
+    Ok(format!(
+        "no schema. The error for a wrong field name often suggests real ones.\n{}",
+        seen.join("\n")
+    ))
+}
+
 async fn race_requests(
     run: &Arc<Run>,
     intent: NodeId,
     i: RaceRequestsInput,
 ) -> Result<String, String> {
-    let (url, host) = run.net.check_url(&i.url)?;
-    if !(2..=crate::race::MAX_COPIES).contains(&i.copies) {
-        return Err(format!(
-            "copies must be between 2 and {}",
-            crate::race::MAX_COPIES
-        ));
+    let max = crate::race::MAX_COPIES;
+    if i.copies == 0 || !(2..=max).contains(&i.copies.saturating_add(i.also.len())) {
+        return Err(format!("between 2 and {max} requests can be sent together"));
     }
     let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     let crate::forms::Built {
-        mut headers,
+        headers,
         body,
         files,
     } = crate::forms::request(headers, i.body, &i.form)?;
-    if !is_safe_method(&i.method) {
-        acquire_mutation_lease(run, intent, &host).await?;
+    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
+    let (url, host) = run.net.check_url(&i.url)?;
+    let main = RaceSpec {
+        method: i.method,
+        url,
+        host,
+        headers,
+        body,
+    };
+    let title = format!("{} {}", main.method.to_ascii_uppercase(), main.url);
+    let mut requests = vec![(main, identity); i.copies];
+    for other in i.also {
+        let t = Template::from(other);
+        let (url, host) = run.net.check_url(&t.url)?;
+        let spec = RaceSpec {
+            method: t.method,
+            url,
+            host,
+            headers: t.headers,
+            body: t.body.map(String::into_bytes),
+        };
+        requests.push((spec, run.identities.resolve_name(t.identity.as_deref())?));
+    }
+    let writes: std::collections::BTreeSet<String> = requests
+        .iter()
+        .filter(|(r, _)| !is_safe_method(&r.method))
+        .map(|(r, _)| r.host.clone())
+        .collect();
+    for host in &writes {
+        acquire_mutation_lease(run, intent, host).await?;
+    }
+    let others = requests.len() - i.copies;
+    let mixed = match others {
+        0 => String::new(),
+        n => format!(" with {n} other request(s)"),
+    };
+    if !writes.is_empty() {
         run.approver
             .approve(format!(
-                "worker n{intent}: race of {} x {} {}{files}",
-                i.copies,
-                i.method.to_ascii_uppercase(),
-                i.url
+                "worker n{intent}: race of {} x {title}{files}{mixed}",
+                i.copies
             ))
             .await?;
     }
-    // One ticket for the burst: it waits out any backoff on the host. The
-    // burst itself is the point of the test, so it is not spread out.
-    let _ticket = run.net.governor().acquire(&host).await?;
-    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    if let Some(id) = &identity {
-        id.apply(&mut headers);
-    }
-    let secrets = run.identities.secrets();
-    let spec = crate::race::RaceSpec {
-        method: i.method,
-        url,
-        host: host.clone(),
-        headers,
-        body,
-        copies: i.copies,
-    };
-    let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
-    let gov = run.net.governor();
-    gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
+    let out = crate::race::burst(&run.sender(intent), requests).await?;
 
-    // Record every copy, then group identical outcomes.
-    let mut groups: Vec<(Option<u16>, String, Vec<String>)> = Vec::new();
-    let mut previews: Vec<(String, String)> = Vec::new();
-    for mut ex in out.exchanges {
-        if !secrets.is_empty() {
-            ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
-            ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
-            ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
-        }
-        if let Some(id) = &identity {
-            settle_identity(&run.identities, id, &mut ex);
-        }
-        gov.record(&host, ex.status, None);
+    // Group identical outcomes of the same request.
+    let mut groups: Vec<(&david_core::Exchange, Vec<&str>)> = Vec::new();
+    for ex in &out.exchanges {
         run.graph
             .lock()
             .expect("graph poisoned")
-            .touch_asset(&host, Some(intent));
-        let key = ex.error.clone().unwrap_or_else(|| ex.response_body.clone());
-        let id = run.ledger.record(ex.clone());
-        match groups
-            .iter_mut()
-            .find(|(st, k, _)| *st == ex.status && *k == key)
-        {
-            Some(g) => g.2.push(id),
-            None => {
-                let preview = match &ex.error {
-                    Some(e) => format!("error: {e}"),
-                    None => format!(
-                        "{}\n{}",
-                        ex.response_head.lines().next().unwrap_or(""),
-                        slice_bytes(&ex.response_body, 0, 600)
-                    ),
-                };
-                previews.push((id.clone(), preview));
-                groups.push((ex.status, key, vec![id]));
-            }
+            .touch_asset(&ex.host, Some(intent));
+        let same = |g: &david_core::Exchange| {
+            (&g.method, &g.url, g.status, &g.error, &g.response_body)
+                == (&ex.method, &ex.url, ex.status, &ex.error, &ex.response_body)
+        };
+        match groups.iter_mut().find(|(g, _)| same(g)) {
+            Some((_, ids)) => ids.push(&ex.id),
+            None => groups.push((ex, vec![&ex.id])),
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
-        groups.iter().map(|g| g.2.len()).sum::<usize>(),
-        spec.method.to_ascii_uppercase(),
-        spec.url,
-        out.release_spread.as_micros(),
+        "race: {} copies of {title}{mixed}, released {}; {} distinct outcome(s):\n",
+        i.copies,
+        out.how,
         groups.len()
     );
-    for (status, _, ids) in &groups {
-        let st = status
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "no response".into());
-        s.push_str(&format!("- {} x {st}: {}\n", ids.len(), ids.join(", ")));
+    let mut shown = String::new();
+    for (ex, ids) in &groups {
+        let st = ex
+            .status
+            .map_or("no response".into(), |s: u16| s.to_string());
+        let which = if others > 0 {
+            format!(" {} {}", ex.method, ex.url)
+        } else {
+            String::new()
+        };
+        s.push_str(&format!(
+            "- {} x {st}{which}: {}\n",
+            ids.len(),
+            ids.join(", ")
+        ));
+        let preview = match &ex.error {
+            Some(e) => format!("error: {e}"),
+            None => format!(
+                "{}\n{}",
+                ex.response_head.lines().next().unwrap_or(""),
+                slice_bytes(&ex.response_body, 0, 600)
+            ),
+        };
+        shown.push_str(&format!("--- {} ---\n{preview}\n", ids[0]));
     }
-    let shown: String = previews
-        .iter()
-        .map(|(id, p)| format!("--- {id} ---\n{p}\n"))
-        .collect();
-    s.push_str(&run.boundary.wrap(spec.url.as_str(), &shown));
-    s.push_str("\nread_response reads any copy in full.");
+    s.push_str(&run.boundary.wrap(&i.url, &shown));
+    s.push_str("\nread_response reads any of them in full. check_race proves a race.");
     Ok(s)
 }
 
@@ -1928,9 +2112,15 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
     )
     .with_identity(i.identity.as_deref());
     let evidence_ok = |id: &str, host: &str| {
-        run.ledger
-            .get(id)
-            .is_some_and(|e| e.status.is_some() && e.host == host)
+        run.ledger.get(id).is_some_and(|e| {
+            // A block says nothing about the application behind it.
+            let blocked = david_core::signals::waf(&e).is_some();
+            let undecided = e
+                .probe
+                .as_ref()
+                .is_some_and(|p| p.verdict != david_core::ProbeVerdict::NotDetected);
+            e.status.is_some() && e.host == host && !blocked && !undecided
+        })
     };
     let mut g = run.graph.lock().expect("graph poisoned");
     match g.dead_ends.record(

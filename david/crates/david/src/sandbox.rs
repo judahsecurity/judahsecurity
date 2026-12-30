@@ -36,6 +36,7 @@ const DENY: &[&str] = &[
     r"--risk[ =]?3\b",
     r"\bhydra\b|\bmedusa\b|\bpatator\b",
     r"--script[ =][^\s]*(?:brute|dos|exploit|intrusive|fuzzer|malware)",
+    r"\bnuclei\b[^|;&]*\s--?(?:tags|itags|include-tags)[ =][^\s]*(?:brute|dos|intrusive|fuzz)",
 ];
 
 /// Work that cannot leave the sandbox (no raw sockets), with what to use instead.
@@ -336,6 +337,7 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         identity: None,
         replay,
         visit: None,
+        probe: None,
         callback: None,
         received: None,
         at: Utc::now(),
@@ -419,6 +421,8 @@ mod tests {
         assert!(!command_violations("nmap --script=http-brute a.com").is_empty());
         assert!(command_violations("nmap -sS a.com")[0].contains("-sT"));
         assert!(command_violations("masscan -p1-65535 a.com")[0].contains("unavailable"));
+        assert!(!command_violations("nuclei -u http://a.com -tags cve,dos").is_empty());
+        assert!(command_violations("nuclei -u http://a.com -duc -ni -tags jenkins").is_empty());
         assert_eq!(command_violations("  "), vec!["command is empty"]);
         assert!(command_violations(&"a".repeat(MAX_COMMAND_BYTES + 1))[0].contains("exceeds"));
     }
