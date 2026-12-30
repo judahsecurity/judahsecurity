@@ -69,6 +69,8 @@ pub struct IdentitySpec {
 #[serde(deny_unknown_fields)]
 pub struct LoginSpec {
     pub username: String,
+    /// Empty if only a person signs this account in, by hand.
+    #[serde(default)]
     pub password: String,
     /// The sign-in page, if known. David then signs in when the run starts.
     #[serde(default)]
@@ -183,8 +185,8 @@ fn checked_login(name: &str, l: LoginSpec, allow_env: bool) -> Result<LoginSpec>
         true => resolve(&l.password, allow_env, &format!("identity {name} password"))?,
         false => l.password,
     };
-    if password.is_empty() || password.len() > 200 || username.len() > 200 {
-        bail!("identity {name}: user name and password must have 1 to 200 characters");
+    if password.len() > 200 || username.len() > 200 {
+        bail!("identity {name}: user name and password may have at most 200 characters");
     }
     if password.contains(char::is_control) {
         bail!("identity {name}: the password contains a control character");
@@ -197,6 +199,9 @@ fn checked_login(name: &str, l: LoginSpec, allow_env: bool) -> Result<LoginSpec>
         && !url::Url::parse(u).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
     {
         bail!("identity {name}: the login page must be an http or https URL");
+    }
+    if password.is_empty() && url.is_none() {
+        bail!("identity {name}: without a password, give the sign-in page");
     }
     Ok(LoginSpec {
         username,
@@ -222,6 +227,9 @@ impl LoginSpec {
     /// The password as it may be written in a request, longest first.
     fn password_forms(&self) -> Vec<String> {
         let p = &self.password;
+        if p.is_empty() {
+            return Vec::new();
+        }
         let form: String = url::form_urlencoded::byte_serialize(p.as_bytes()).collect();
         let json = serde_json::Value::from(p.as_str()).to_string();
         let mut all = vec![
@@ -683,6 +691,9 @@ impl Identities {
             let state = i.sign_in.lock().expect("sign-in poisoned");
             let is = match (i.signed_in(), &state.last_error) {
                 (true, _) => "signed in".to_string(),
+                (false, None) if i.by_hand() => {
+                    "not signed in: only a person can do it (ask_to_sign_in)".into()
+                }
                 (false, None) => "not signed in yet".into(),
                 (false, Some(why)) if state.failed >= crate::logins::TRIES => {
                     format!("not signed in, and no more tries: {why}")
@@ -699,8 +710,16 @@ impl Identities {
         let mut all = self.all();
         all.retain(|i| {
             let how = i.sign_in.lock().expect("sign-in poisoned").how.is_some();
-            !i.signed_in() && i.login.as_ref().is_some_and(|l| how || l.url.is_some())
+            let known = |l: &LoginSpec| !l.password.is_empty() && (how || l.url.is_some());
+            !i.signed_in() && i.login.as_ref().is_some_and(known)
         });
+        all
+    }
+
+    /// Accounts that nobody signed in yet.
+    pub fn unsigned(&self) -> Vec<Arc<Identity>> {
+        let mut all = self.all();
+        all.retain(|i| !i.signed_in());
         all
     }
 
@@ -898,6 +917,16 @@ impl Identity {
     /// password can be without one.
     pub fn signed_in(&self) -> bool {
         self.login.is_none() || self.has_session()
+    }
+
+    /// Has a sign-in page and no password.
+    pub fn by_hand(&self) -> bool {
+        self.login.as_ref().is_some_and(|l| l.password.is_empty())
+    }
+
+    /// Given by the operator, not made by the run.
+    pub fn is_configured(&self) -> bool {
+        self.account.is_none()
     }
 
     pub fn has_session(&self) -> bool {

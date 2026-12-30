@@ -44,7 +44,9 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 # Events the page renders directly.
-PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "david_takeover"}
+BROWSER_ACTIONS = {"status", "open", "act", "close", "decline"}
+MAX_BROWSER_INPUTS = 200
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
 # How often ``wait`` asks David whether the run is still in progress, and how
@@ -66,10 +68,11 @@ def _clean_login(name: str, raw: Any) -> Dict[str, str]:
     login = {}
     for key in ("username", "password", "url"):
         value = raw.get(key)
-        if value in (None, "") and key == "url":
+        # Without a password a person signs the account in, by hand.
+        if value in (None, "") and (key == "url" or (key == "password" and raw.get("url"))):
             continue
         if not isinstance(value, str) or not value.strip() or len(value) > (2000 if key == "url" else 200):
-            raise DavidError(f"identity {name}: login needs a username and a password")
+            raise DavidError(f"identity {name}: login needs a username, and a password or a url")
         if value.strip().startswith("env:"):
             raise DavidError(f"identity {name}: env: references are not allowed here")
         # A password may begin or end with a space.
@@ -394,6 +397,42 @@ async def steer(session_id: str, message: str) -> bool:
     if not is_active(session_id):
         return False
     return await _post(f"/v1/runs/{session_id}/steer", {"message": message})
+
+
+async def browser(session_id: str, user_id: int, by: str, request: Dict[str, Any]) -> Dict[str, Any]:
+    """Passes on what a person does to sign a test account in by hand, and
+    returns David's answer with a picture of the page. Only for the user who
+    started the run. What is typed here can be a password: it is not logged."""
+    run = _runs.get(session_id)
+    if run is None or run.finished.is_set() or run.user_id != user_id:
+        raise DavidError("No David run of yours is in progress for this session")
+    action = request.get("action")
+    if action not in BROWSER_ACTIONS:
+        raise DavidError("unknown browser action")
+    body: Dict[str, Any] = {"action": action}
+    if action in ("open", "decline"):
+        body["identity"] = str(request.get("identity") or "")
+    if action == "open":
+        body["by"] = by
+        if request.get("url"):
+            body["url"] = str(request["url"])[:2000]
+    elif action == "act":
+        inputs = request.get("inputs") or []
+        if not isinstance(inputs, list) or len(inputs) > MAX_BROWSER_INPUTS:
+            raise DavidError("too many inputs at once")
+        body["inputs"] = inputs
+    elif action == "close":
+        body["keep"] = request.get("keep") is True
+    try:
+        async with httpx.AsyncClient(timeout=45) as c:
+            r = await c.post(_service_url(f"/v1/runs/{session_id}/browser"), json=body, headers=_headers())
+        answer = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DavidError(f"David service unreachable: {type(exc).__name__}") from exc
+    if r.status_code != 200 or not isinstance(answer, dict):
+        detail = answer.get("error") if isinstance(answer, dict) else None
+        raise DavidError(str(detail or f"David did not do this ({r.status_code})"))
+    return answer
 
 
 def _ingest_findings(run: DavidRun, findings: List[dict]) -> int:

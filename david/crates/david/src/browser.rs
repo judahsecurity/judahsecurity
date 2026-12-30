@@ -105,7 +105,7 @@ pub async fn open(
     changes_data: bool,
 ) -> Result<(String, String), String> {
     let who = s.identities.resolve_name(identity)?;
-    let v = visit(s, url, who, recipe, changes_data, None).await?;
+    let v = visit(s, url, who, recipe, changes_data, By::Steps).await?;
     Ok((v.id, v.shown))
 }
 
@@ -118,6 +118,8 @@ pub struct Visited {
     pub password_fields: usize,
     /// Whether the step that fills in the password was reached.
     pub password_sent: bool,
+    /// Why a person's visit ended, unless they ended it.
+    pub left: Option<String>,
 }
 
 /// Signs an account in: `steps` hold placeholders for the values of `login`,
@@ -137,7 +139,135 @@ pub async fn sign_in(
         changes_data: true,
     };
     let recipe = recipe(input, Default::default())?;
-    visit(s, page, Some(trial.clone()), &recipe, true, Some(login)).await
+    let by = By::Password(login);
+    visit(s, page, Some(trial.clone()), &recipe, true, by).await
+}
+
+/// Who acts in a visit.
+#[derive(Clone, Copy)]
+enum By<'a> {
+    Steps,
+    /// The steps sign the account in with this.
+    Password(&'a LoginSpec),
+    /// A person signs it in, in the browser of this secret name.
+    Person(&'a str),
+}
+
+/// Lets a person drive the browser; `trial` takes over the session.
+pub async fn by_person(
+    s: &Sender<'_>,
+    page: &str,
+    trial: &Arc<Identity>,
+    live: &str,
+) -> Result<Visited, String> {
+    let input = OpenInBrowserInput {
+        url: page.to_string(),
+        as_identity: None,
+        steps: Vec::new(),
+        local_storage: Vec::new(),
+        changes_data: true,
+    };
+    let recipe = recipe(input, Default::default())?;
+    visit(
+        s,
+        page,
+        Some(trial.clone()),
+        &recipe,
+        true,
+        By::Person(live),
+    )
+    .await
+}
+
+/// An address without the values a sign-in passes on in it.
+fn plain_address(text: &str, base: Option<&Url>) -> Option<String> {
+    const SECRET: &[&str] = &[
+        "pass", "pwd", "otp", "code", "token", "secret", "ticket", "saml", "state", "sid",
+    ];
+    let mut url = match base {
+        Some(b) => b.join(text).ok()?,
+        None => Url::parse(text).ok()?,
+    };
+    // Some sign-ins hand over the token there.
+    if url.fragment().is_some_and(|f| f.contains('=')) {
+        url.set_fragment(None);
+    }
+    if url.query().is_some() {
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| {
+                let low = k.to_ascii_lowercase();
+                let hide = SECRET.iter().any(|s| low.contains(s));
+                let v = if hide {
+                    "hidden".into()
+                } else {
+                    v.into_owned()
+                };
+                (k.into_owned(), v)
+            })
+            .collect();
+        url.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    Some(url.into())
+}
+
+/// Takes what a person typed out of a recorded request, and what may be a
+/// session out of its answer.
+fn hide_typed(raw: &mut Value) {
+    let at = raw["request"]["url"]
+        .as_str()
+        .and_then(|u| Url::parse(u).ok());
+    if let Some(u) = at.as_ref().and_then(|u| plain_address(u.as_str(), None)) {
+        raw["request"]["url"] = json!(u);
+    }
+    for side in ["request", "response"] {
+        for (k, v) in raw[side]["headers"].as_object_mut().into_iter().flatten() {
+            let address = ["location", "referer"]
+                .iter()
+                .any(|h| k.eq_ignore_ascii_case(h));
+            if address && let Some(u) = v.as_str().and_then(|t| plain_address(t, at.as_ref())) {
+                *v = json!(u);
+            }
+        }
+    }
+    if raw["request"]["method"] == "GET" {
+        return;
+    }
+    if let Some(body) = raw["request"]["body"].as_str().filter(|b| !b.is_empty()) {
+        raw["request"]["body"] = json!(without_values(body));
+    }
+    if let Some(body) = raw["response"]["body"].as_str() {
+        raw["response"]["body"] = json!(crate::logins::masked(body));
+    }
+}
+
+/// The names in a body; only their values are what somebody typed.
+fn without_values(body: &str) -> String {
+    fn clear(v: &mut Value) {
+        match v {
+            Value::Object(m) => m.values_mut().for_each(clear),
+            Value::Array(a) => a.iter_mut().for_each(clear),
+            other => *other = json!("[hidden]"),
+        }
+    }
+    if let Ok(mut v) = serde_json::from_str::<Value>(body)
+        && (v.is_object() || v.is_array())
+    {
+        clear(&mut v);
+        return v.to_string();
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-.[]%$:".contains(c);
+    let names: Option<Vec<&str>> = body
+        .split('&')
+        .map(|p| Some(p.split_once('=')?.0).filter(|k| !k.is_empty() && k.chars().all(plain)))
+        .collect();
+    match names {
+        Some(names) => {
+            let pairs: Vec<String> = names.iter().map(|n| format!("{n}=[hidden]")).collect();
+            pairs.join("&")
+        }
+        None => format!("[hidden: {} bytes]", body.len()),
+    }
 }
 
 async fn visit(
@@ -146,8 +276,15 @@ async fn visit(
     who: Option<Arc<Identity>>,
     recipe: &Value,
     changes_data: bool,
-    login: Option<&LoginSpec>,
+    by: By<'_>,
 ) -> Result<Visited, String> {
+    let signing = !matches!(by, By::Steps);
+    // What is known of the account's password is hidden either way.
+    let login = who
+        .as_ref()
+        .filter(|_| signing)
+        .and_then(|i| i.login.clone());
+    let hide = |t: &str, name: &str| login.as_ref().map_or(t.to_string(), |l| l.hide(name, t));
     let sandbox = s
         .sandbox
         .ok_or("this needs the browser of the sandbox, which is not configured")?;
@@ -168,10 +305,10 @@ async fn visit(
         .as_ref()
         .map(|id| id.browser_session())
         .unwrap_or_default();
-    session.signing_in = login.is_some();
-    let steps = match login {
-        Some(l) => crate::logins::filled_steps(&todo.steps, l),
-        None => todo.steps.clone(),
+    session.signing_in = signing;
+    let steps = match by {
+        By::Password(l) => crate::logins::filled_steps(&todo.steps, l),
+        _ => todo.steps.clone(),
     };
     // Entries that hold the session, which the app may renew.
     let mut own_entries = Vec::new();
@@ -208,10 +345,17 @@ async fn visit(
                 steps: &steps,
                 session: (session != Session::default()).then_some(&session),
                 pacing: &pacing,
+                live: match by {
+                    By::Person(live) => Some(live),
+                    _ => None,
+                },
             },
             rules: &s.net.scope().sandbox_rules(),
             allow_writes: changes_data,
-            timeout_secs: TIMEOUT_SECS,
+            timeout_secs: match by {
+                By::Person(_) => crate::takeover::SECONDS,
+                _ => TIMEOUT_SECS,
+            },
             workspace: &sandbox.visits,
         })
         .await?;
@@ -219,12 +363,12 @@ async fn visit(
     if let Some(changes) = seen.as_mut().and_then(|r| r.session.take())
         && let Some(id) = &who
     {
-        match login {
-            Some(_) => id.adopt_browser(changes),
-            None => id.absorb_browser(&session, changes, &own_entries),
+        match signing {
+            true => id.adopt_browser(changes),
+            false => id.absorb_browser(&session, changes, &own_entries),
         }
     }
-    if let (Some(l), Some(id)) = (login, &who) {
+    if let Some(id) = who.as_ref().filter(|_| signing) {
         learn_token(id, &res.exchanges);
         let own = id.secrets();
         secrets.extend(own.iter().cloned());
@@ -232,7 +376,7 @@ async fn visit(
         // A label repeats what was typed.
         for (done, step) in seen.iter_mut().flat_map(|r| &mut r.steps).zip(&todo.steps) {
             done.step = step.label();
-            done.result = l.hide(&id.name, &done.result);
+            done.result = hide(&done.result, &id.name);
         }
     }
     for (list, new) in [
@@ -248,6 +392,9 @@ async fn visit(
     for raw in &mut res.exchanges {
         if let Some(id) = &who {
             id.label_recorded(raw);
+        }
+        if matches!(by, By::Person(_)) {
+            hide_typed(raw);
         }
         let Some(mut ex) = to_exchange(raw, s.intent) else {
             continue;
@@ -272,12 +419,12 @@ async fn visit(
                 r.body.as_deref().map(str::as_bytes),
             )
         });
-        if let (Some(l), Some(id)) = (login, &who) {
-            if ex.method != "GET" {
+        if let Some(id) = who.as_ref().filter(|_| signing) {
+            if ex.method != "GET" || matches!(by, By::Person(_)) {
                 ex.replay = None;
             }
-            ex.request_raw = l.hide(&id.name, &ex.request_raw);
-            ex.url = l.hide(&id.name, &ex.url);
+            ex.request_raw = hide(&ex.request_raw, &id.name);
+            ex.url = hide(&ex.url, &id.name);
         }
         for part in [
             &mut ex.url,
@@ -308,6 +455,10 @@ async fn visit(
         return Err(format!("the browser did not work: {}", scrub(e, &secrets)));
     }
 
+    let mut seen = seen;
+    if matches!(by, By::Person(_)) {
+        seen.url = plain_address(&seen.url, None).unwrap_or_default();
+    }
     let evaluated = todo.steps.iter().any(|s| matches!(s, Step::Eval { .. }));
     let in_scope = |u: &str| page_url(u).is_ok_and(|u| s.net.scope().allows(&host_of(&u)));
     let shows_result: Vec<_> = seen
@@ -418,7 +569,7 @@ async fn visit(
 
     let fills_password =
         |s: &Step| matches!(s, Step::Fill { text, .. } if text.contains("{{password}}"));
-    let password_sent = login.is_some()
+    let password_sent = matches!(by, By::Password(_))
         && todo
             .steps
             .iter()
@@ -464,6 +615,7 @@ async fn visit(
         error: failure,
         password_fields,
         password_sent,
+        left: seen.left,
     })
 }
 

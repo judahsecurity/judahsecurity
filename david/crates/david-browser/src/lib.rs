@@ -7,8 +7,10 @@
 
 mod browser;
 mod cdp;
+mod live;
 
 pub use browser::run;
+pub use live::{Ask, Frame, Input};
 
 use std::collections::BTreeMap;
 
@@ -164,6 +166,9 @@ pub struct Job {
     pub session: Option<Session>,
     /// Seconds before the sandbox kills the program.
     pub timeout_sec: f64,
+    /// After the steps a person drives the browser: see [`Ask`].
+    #[serde(default)]
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -209,6 +214,9 @@ pub struct Report {
     /// For David only: holds secrets, and [`Report::steps_text`] leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionChanges>,
+    /// Why a live run ended other than by the person ending it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
 }
 
 impl Report {

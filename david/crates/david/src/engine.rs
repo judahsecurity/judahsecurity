@@ -39,6 +39,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             ..run.sender(0)
         };
         crate::logins::at_start(&sender).await;
+        crate::takeover::offer_missing(&run);
     }
     let mut sched =
         Scheduler::resumed(debounce, max_rounds, Instant::now(), rounds_done, concluded);

@@ -12,6 +12,7 @@
 //! - `POST /v1/runs/{id}/resume` goes on with a run that was cut off or stopped
 //! - `POST /v1/runs/{id}/stop` stops it
 //! - `POST /v1/runs/{id}/steer` adds an operator note for the planner
+//! - `POST /v1/runs/{id}/browser` lets a person sign an account in by hand
 //! - `GET /v1/runs/{id}` reports its status, from the saved state if it is not
 //!   in progress
 //! - `GET /healthz`
@@ -89,6 +90,7 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/runs/{id}/browser", post(browser))
         .with_state(state)
 }
 
@@ -586,6 +588,24 @@ async fn steer_run(
                 .into_response()
         }
         None => err(StatusCode::NOT_FOUND, "no such run in progress"),
+    }
+}
+
+async fn browser(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<crate::takeover::Request>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    let Some(run) = find(&state, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such run in progress");
+    };
+    match crate::takeover::handle(&run, req).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, e),
     }
 }
 

@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ pub struct Cdp {
     child: Child,
     to: PipeWriter,
     from: Receiver<Value>,
+    tx: Sender<Value>,
     next_id: u64,
 }
 
@@ -55,6 +56,7 @@ impl Cdp {
         // The child holds its own ends; ours must close so that its exit is seen.
         drop((child_reads, child_writes));
         let (tx, rx) = channel();
+        let others = tx.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(from);
             let mut buf = Vec::new();
@@ -62,7 +64,11 @@ impl Cdp {
                 buf.clear();
                 match reader.read_until(0, &mut buf) {
                     Ok(n) if n > 0 => {}
-                    _ => return,
+                    // Stands for the end: other senders keep the channel open.
+                    _ => {
+                        let _ = tx.send(Value::Null);
+                        return;
+                    }
                 }
                 if buf.last() == Some(&0) {
                     buf.pop();
@@ -78,6 +84,7 @@ impl Cdp {
             child,
             to,
             from: rx,
+            tx: others,
             next_id: 0,
         })
     }
@@ -97,13 +104,18 @@ impl Cdp {
         Ok(self.next_id)
     }
 
+    /// Puts messages of another source among Chromium's.
+    pub fn sender(&self) -> Sender<Value> {
+        self.tx.clone()
+    }
+
     /// The next message, or `None` once `until` has passed.
     pub fn next(&mut self, until: Instant) -> Result<Option<Value>, String> {
         let left = until.saturating_duration_since(Instant::now());
         match self.from.recv_timeout(left) {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) if !v.is_null() => Ok(Some(v)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => {
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => {
                 let status = self.child.try_wait().ok().flatten();
                 Err(match status {
                     Some(s) => format!("Chromium exited ({s})"),

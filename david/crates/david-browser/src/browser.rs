@@ -1,6 +1,6 @@
 //! Launches Chromium behind the job's proxy and runs the steps.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -137,9 +137,9 @@ struct Page {
     shares_opener: bool,
 }
 
-struct Browser {
+pub(crate) struct Browser {
     // Declared before the profile so that Chromium is stopped first.
-    cdp: Cdp,
+    pub(crate) cdp: Cdp,
     _profile: Profile,
     proxy: Option<Proxy>,
     /// Open tabs, the current one last.
@@ -159,7 +159,9 @@ struct Browser {
     /// Status of the document last loaded in a tab.
     status: Option<u16>,
     step: usize,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
+    /// What a person asked for in a live run and was not done yet.
+    pub(crate) asks: VecDeque<Value>,
 }
 
 /// Runs a job. Never panics on what a page does; failures are in the report.
@@ -199,6 +201,10 @@ pub fn run(job: &Job) -> Report {
         }
     }
     report.not_run = job.steps.len() - report.steps.len();
+    if job.live {
+        // Also when the page did not open: the person sees that and may try another.
+        report.left = b.live().err();
+    }
     let watch = b.until(WATCH);
     while matches!(b.pump(watch), Ok(true)) {}
     // A little of the reserve, so a job that ran out of time still names its page.
@@ -255,6 +261,7 @@ impl Browser {
             status: None,
             step: 0,
             deadline,
+            asks: VecDeque::new(),
         };
         // Every tab, popups included, is held until its session is set up, so
         // no request or dialog of its first script is missed.
@@ -276,11 +283,15 @@ impl Browser {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    fn until(&self, wait: Duration) -> Instant {
+    pub(crate) fn tabs(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub(crate) fn until(&self, wait: Duration) -> Instant {
         (Instant::now() + wait).min(self.deadline)
     }
 
-    fn session(&self) -> Result<String, String> {
+    pub(crate) fn session(&self) -> Result<String, String> {
         self.pages
             .last()
             .map(|p| p.session.clone())
@@ -288,7 +299,7 @@ impl Browser {
     }
 
     /// Handles one message that is not a reply. False once `until` has passed.
-    fn pump(&mut self, until: Instant) -> Result<bool, String> {
+    pub(crate) fn pump(&mut self, until: Instant) -> Result<bool, String> {
         match self.cdp.next(until)? {
             Some(msg) => self.event(&msg).map(|()| true),
             None => Ok(false),
@@ -297,7 +308,12 @@ impl Browser {
 
     /// Sends a command and waits for its reply, handling events meanwhile: an
     /// alert blocks the page's reply until it is answered.
-    fn call(&mut self, session: &str, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) fn call(
+        &mut self,
+        session: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         let id = self.cdp.send(session, method, params)?;
         let until = self.until(STEP_WAIT);
         loop {
@@ -320,6 +336,10 @@ impl Browser {
     }
 
     fn event(&mut self, msg: &Value) -> Result<(), String> {
+        if let Some(ask) = msg.get(crate::live::ASK) {
+            self.asks.push_back(ask.clone());
+            return Ok(());
+        }
         if let Some(id) = msg["id"].as_u64() {
             if let Some(page) = self.pages.iter_mut().find(|p| p.setup.contains(&id)) {
                 page.setup.remove(&id);
@@ -705,7 +725,7 @@ impl Browser {
         Ok(r["result"].take())
     }
 
-    fn eval_json(&mut self, expression: &str) -> Result<Value, String> {
+    pub(crate) fn eval_json(&mut self, expression: &str) -> Result<Value, String> {
         Ok(self.eval(expression)?["value"].take())
     }
 
@@ -750,7 +770,7 @@ impl Browser {
         Ok(out.trim().to_string())
     }
 
-    fn open(&mut self, url: &str) -> Result<String, String> {
+    pub(crate) fn open(&mut self, url: &str) -> Result<String, String> {
         let session = self.session()?;
         let r = self.call(&session, "Page.navigate", json!({ "url": url }))?;
         if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
@@ -859,7 +879,10 @@ impl Browser {
     }
 
     fn press(&mut self, key: &str) -> Result<String, String> {
-        let base = key_event(key).ok_or_else(|| format!("unknown key {key:?}"))?;
+        self.send_key(key_event(key).ok_or_else(|| format!("unknown key {key:?}"))?)
+    }
+
+    pub(crate) fn send_key(&mut self, base: Value) -> Result<String, String> {
         let session = self.session()?;
         for kind in ["keyDown", "keyUp"] {
             let mut ev = base.clone();
@@ -971,6 +994,24 @@ const ELEMENTS_JS: &str = r#"(() => {
   if (all.length > 80) lines.push(`... and ${all.length - 80} more`);
   return lines.join('\n');
 })()"#;
+
+/// A key a person may press.
+pub(crate) fn live_key(key: &str) -> Option<Value> {
+    let vk = match key {
+        "Backspace" => 8,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Delete" => 46,
+        _ => return key_event(key),
+    };
+    Some(json!({ "key": key, "code": key, "windowsVirtualKeyCode": vk }))
+}
 
 pub(crate) fn key_event(key: &str) -> Option<Value> {
     let named = |code: &str, vk: u32, text: &str| {

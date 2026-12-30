@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use david_browser::Step;
 use david_core::Exchange;
-use david_core::login_form::{asks_code, asks_password, login_form, says_refused};
+use david_core::login_form::{asks_captcha, asks_code, asks_password, login_form, says_refused};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -102,7 +102,7 @@ pub struct Told {
 }
 
 /// A JSON answer without the values that may be a session.
-fn masked(body: &str) -> String {
+pub fn masked(body: &str) -> String {
     fn mask(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::String(s)
@@ -374,6 +374,11 @@ impl Attempt<'_> {
         // `None`: a browser may still manage.
         let form = login_form(&shown.response_body)
             .ok_or("the page has no sign-in form that a plain request can send")?;
+        if asks_captcha(&shown.response_body) {
+            return Ok(Err(Failed::before(
+                "the page has a CAPTCHA, which David does not solve",
+            )));
+        }
         let at = Url::parse(&shown.url).map_err(|e| e.to_string())?;
         let to = at
             .join(form.action.as_deref().unwrap_or_default())
@@ -495,7 +500,7 @@ impl Attempt<'_> {
         if asks_code(page) {
             return Err(Failed::refused(
                 "the password was accepted, but the target asks for a second factor, which David \
-                 cannot give; ask the operator for an account without one",
+                 cannot give",
                 &landed,
             ));
         }
@@ -675,6 +680,16 @@ async fn sign_in_locked(s: &Sender<'_>, id: &Arc<Identity>, told: Option<How>) -
             seen: String::new(),
         };
     };
+    if login.password.is_empty() {
+        return Told {
+            ok: false,
+            text: format!(
+                "{} has no password: only a person can sign it in (ask_to_sign_in)",
+                id.name
+            ),
+            seen: String::new(),
+        };
+    }
     let (known, failed) = {
         let state = id.sign_in.lock().expect("sign-in poisoned");
         (state.how.clone(), state.failed)
@@ -781,11 +796,19 @@ pub async fn log_in(run: &Run, intent: david_core::NodeId, i: LogInInput) -> Res
         .identities
         .known(Some(&i.identity))?
         .ok_or("identity must name a test account")?;
+    let url = i.url.clone();
     let told = match &id.login {
-        Some(l) => how(i, l)?,
-        None => None,
+        Some(l) if !l.password.is_empty() => how(i, l)?,
+        _ => None,
     };
-    Ok(sign_in(&run.sender(intent), &id, told).await)
+    let mut done = sign_in(&run.sender(intent), &id, told).await;
+    let page = url.or_else(|| id.login.as_ref()?.url.clone());
+    if let Some(page) = page.filter(|_| !done.ok && crate::takeover::possible(run)) {
+        crate::takeover::offer(run, &id, &page, &done.text);
+        done.text
+            .push_str(" A person can sign it in by hand: ask_to_sign_in waits for that.");
+    }
+    Ok(done)
 }
 
 /// Signs in every account whose sign-in page or earlier way is known.

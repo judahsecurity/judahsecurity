@@ -12,9 +12,9 @@ import os
 import time
 import uuid
 from datetime import datetime
-from typing import Optional, Literal, List
+from typing import Any, Dict, Optional, Literal, List
 from urllib.parse import urlsplit
-from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, Response
 from pydantic import BaseModel, field_validator, model_validator, Field
 
 from sqlalchemy.orm import Session
@@ -855,6 +855,27 @@ async def steer_agent_run(
         "queued": True,
         "run_in_progress": in_flight or has_running_task(session_id),
     }
+
+
+@router.post("/sessions/{session_id}/david-browser")
+async def drive_david_browser(
+    session_id: str,
+    request: Dict[str, Any] = Body(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lets the user who started a David run sign a test account in by hand, in
+    the sandbox's browser. The body may hold a password: never log it."""
+    org_id = _require_session_org(db, current_user, session_id)
+    by = f"user {current_user.id}, organization {org_id}"
+    # The lookup's connection must not be held while the browser answers.
+    db.close()
+    from app.services import david_bridge
+
+    try:
+        return await david_bridge.browser(session_id, current_user.id, by, request)
+    except david_bridge.DavidError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.get("/sessions/{session_id}/outcome")

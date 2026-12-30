@@ -13,19 +13,19 @@ use axum::routing::{get, post};
 use crate::identities::{IdentitySpec, LoginSpec};
 use crate::tools::LogInInput;
 
-const USER: &str = "alice@example.com";
+pub(super) const USER: &str = "alice@example.com";
 /// Needs escaping in a form and in JSON.
-const PASS: &str = "p&s\"w=rd 1;{{x}}+é";
+pub(super) const PASS: &str = "p&s\"w=rd 1;{{x}}+é";
 
 #[derive(Default)]
-struct State {
-    issued: usize,
-    valid: BTreeSet<String>,
+pub(super) struct State {
+    pub(super) issued: usize,
+    pub(super) valid: BTreeSet<String>,
     /// Bodies sent to a place to sign in.
-    logins: Vec<String>,
+    pub(super) logins: Vec<String>,
 }
 
-type Site = Arc<Mutex<State>>;
+pub(super) type Site = Arc<Mutex<State>>;
 
 fn issue(s: &Site) -> String {
     let mut s = s.lock().unwrap();
@@ -49,11 +49,11 @@ fn html(body: &str) -> Response {
 const FORM: &str = "<form method=post action='?go=1'><input type=hidden name=csrf value='t&amp;1'>\
                     <input name=email><input name=pw type=password><button>Sign in</button></form>";
 
-async fn site() -> (String, Site) {
+pub(super) async fn site() -> (String, Site) {
     site_with("<div id=app></div>").await
 }
 
-async fn site_with(app_page: &'static str) -> (String, Site) {
+pub(super) async fn site_with(app_page: &'static str) -> (String, Site) {
     let state: Site = Default::default();
     let (a, b, c, d) = (state.clone(), state.clone(), state.clone(), state.clone());
     let app = Router::new()
@@ -141,7 +141,7 @@ async fn site_with(app_page: &'static str) -> (String, Site) {
     (url, state)
 }
 
-fn alice(password: &str, url: Option<String>) -> IdentitySpec {
+pub(super) fn alice(password: &str, url: Option<String>) -> IdentitySpec {
     IdentitySpec {
         name: "alice".into(),
         headers: Default::default(),
@@ -173,7 +173,7 @@ fn api(url: &str) -> LogInInput {
 }
 
 /// Everything the run keeps or could show.
-fn kept(run: &Run) -> String {
+pub(super) fn kept(run: &Run) -> String {
     let all = serde_json::to_string(&run.ledger.all()).unwrap();
     let ids = &run.identities;
     format!(
@@ -184,13 +184,13 @@ fn kept(run: &Run) -> String {
     )
 }
 
-fn holds_no_secret(text: &str) {
+pub(super) fn holds_no_secret(text: &str) {
     for secret in ["w=rd", "p%26s", "w%3Drd", "p&s", "session-value-"] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
 }
 
-async fn visit_as_alice(run: &Run, url: String) -> david_core::Exchange {
+pub(super) async fn visit_as_alice(run: &Run, url: String) -> david_core::Exchange {
     let id = run.identities.resolve_name(Some("alice")).unwrap().unwrap();
     let mut headers = Vec::new();
     id.apply(&mut headers);

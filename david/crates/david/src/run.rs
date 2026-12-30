@@ -183,6 +183,7 @@ pub struct Run {
     pub checkpoint: Option<crate::checkpoint::Checkpoint>,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
+    pub takeovers: crate::takeover::Takeovers,
 }
 
 /// How a run is watched and steered while it runs.

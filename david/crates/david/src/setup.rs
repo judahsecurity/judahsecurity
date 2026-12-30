@@ -280,6 +280,7 @@ fn assemble(
         },
         checkpoint: Some(checkpoint),
         control,
+        takeovers: Default::default(),
         scope,
     }))
 }

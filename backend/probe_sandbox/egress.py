@@ -67,6 +67,8 @@ MAX_SCRIPT_BYTES = 200_000
 RUNNER_RETRY_DELAY = float(os.environ.get("PROBE_RUNNER_RETRY_DELAY", "3"))
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
+# A person may drive David's browser for this long (one job).
+MAX_LIVE_TIMEOUT = 900.0
 MAX_HEAD_BYTES = 64 * 1024
 MAX_MESSAGE_BODY = 32 * 1024 * 1024       # relayed in full up to this size
 MAX_RECORDED_BODY = 256 * 1024             # stored per request or response body
@@ -1198,13 +1200,15 @@ class RelayHandler(BaseHTTPRequestHandler):
             # "scope_rules" before sending a job: an older relay ignores the
             # field and would match every allowed host's subdomains.
             # "browser_steps": jobs for the david-browser program;
-            # "browser_session": those jobs can start signed in.
-            self._json(200, {"ok": True, "features": ["scope_rules", "browser_steps", "browser_session"]})
+            # "browser_session": those jobs can start signed in;
+            # "browser_live": a person can drive one, through /live.
+            self._json(200, {"ok": True, "features": ["scope_rules", "browser_steps", "browser_session",
+                                                      "browser_live"]})
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path != "/run":
+        if self.path not in ("/run", "/live"):
             self._json(404, {"error": "not found"})
             return
         supplied = self.headers.get("Authorization", "")
@@ -1212,6 +1216,17 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorized"})
             return
         length = int(self.headers.get("Content-Length") or 0)
+        if self.path == "/live":
+            if length <= 0 or length > 64 * 1024:
+                self._json(413, {"error": "bad request size"})
+                return
+            code, body = _live_on_runner(self.rfile.read(length))
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # Room for the script plus a full replay cache (base64 grows it 4/3).
         if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000 + MAX_REPLAY_BYTES * 3 // 2:
             self._json(413, {"error": "bad request size"})
@@ -1226,6 +1241,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             session = req.get("browser_session") if steps is not None else None
             if session is not None and not isinstance(session, dict):
                 raise ValueError("browser_session must be an object")
+            # A person drives this one; the runner checks the id.
+            live = str(req.get("browser_live") or "") if steps is not None else ""
             script = "" if command or steps is not None else str(req["script"])
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
@@ -1234,7 +1251,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
             scanner = bool(req.get("scanner")) and bool(command)
-            per_job = MAX_SCANNER_REQUESTS if scanner else MAX_REQUESTS_PER_JOB
+            per_job = MAX_SCANNER_REQUESTS if scanner or live else MAX_REQUESTS_PER_JOB
             max_requests = req.get("max_requests")
             max_requests = (per_job if max_requests is None
                             else max(0, min(int(max_requests), per_job)))
@@ -1245,7 +1262,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             pacer = parse_pacing(req.get("egress_pacing"))
             replay = parse_replay_cache(req.get("replay_cache"))
             browser = (bool(req.get("browser")) or steps is not None) and not command
-            ceiling = (MAX_SCANNER_TIMEOUT if scanner
+            ceiling = (MAX_LIVE_TIMEOUT if live else MAX_SCANNER_TIMEOUT if scanner
                        else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
@@ -1268,7 +1285,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
                 workspace=workspace, browser=browser, scanner=scanner, browser_steps=steps,
-                browser_session=session,
+                browser_session=session, browser_live=live,
             ), job)
         finally:
             with _jobs_lock:
@@ -1308,13 +1325,14 @@ def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
                    browser: bool = False, scanner: bool = False,
                    browser_steps: list | None = None,
-                   browser_session: dict | None = None) -> dict:
+                   browser_session: dict | None = None, browser_live: str = "") -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
                           "workspace": workspace, "browser": browser,
                           "scanner": scanner,
                           **({"browser_steps": browser_steps} if browser_steps is not None else {}),
                           **({"browser_session": browser_session} if browser_session is not None else {}),
+                          **({"browser_live": browser_live} if browser_live else {}),
                           }).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
@@ -1333,6 +1351,23 @@ def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                          "the runner may have run out of memory"}
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return {"ok": False, "error": f"runner failed: {type(exc).__name__}"}
+
+
+def _live_on_runner(body: bytes) -> tuple:
+    """Passes what a person does in a live browser on to the runner, and the
+    picture back. (status, JSON bytes)"""
+    request = urllib.request.Request(
+        f"{RUNNER_URL}/live", data=body, method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=35) as response:
+            return response.status, response.read(8 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(4096)
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        return 502, json.dumps({"error": f"runner failed: {type(exc).__name__}"}).encode()
 
 
 def main() -> None:

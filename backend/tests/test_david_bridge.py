@@ -382,9 +382,12 @@ def test_identities_are_validated():
          "login": {**login, "username": "a@x.com"}}]
     del login["url"]
     assert "url" not in david_bridge.clean_identities([{"name": "a", "login": login}])[0]["login"]
+    by_hand = {"username": "a@x.com", "url": "https://x.com/login"}
+    assert david_bridge.clean_identities([{"name": "a", "login": by_hand}])[0]["login"] == by_hand
     for bad in (
         [{"name": "a", "login": "alice"}],
         [{"name": "a", "login": {"username": "a"}}],
+        [{"name": "a", "login": {"password": "p", "url": "https://x.com/"}}],
         [{"name": "a", "login": {"username": "a", "password": "env:HOME"}}],
         [{"name": "a", "login": {"username": "a", "password": 5}}],
         [{"name": "a", "login": {"username": "a", "password": "p", "url": "file:///etc/passwd"}}],
@@ -595,3 +598,41 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
     finally:
         unregister_run(session_id)
         clear_stop(session_id)
+
+
+@pytest.mark.asyncio
+async def test_only_the_user_of_a_run_drives_its_browser(monkeypatch):
+    sent = []
+
+    def handler(request: httpx.Request):
+        sent.append((request.url.path, json.loads(request.content)))
+        if sent[-1][1]["action"] == "close":
+            return httpx.Response(409, json={"error": "the site stored no session"})
+        return httpx.Response(200, json={"state": "open", "frame": "/9j/"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(david_bridge.httpx, "AsyncClient",
+                        lambda **_k: real(transport=httpx.MockTransport(handler)))
+    run = david_bridge.DavidRun(session_id="b1", organization_id=1, user_id=7, token="t" * 20)
+    monkeypatch.setitem(david_bridge._runs, "b1", run)
+
+    async def ask(user=7, session="b1", **request):
+        return await david_bridge.browser(session, user, f"user {user}", request)
+
+    # The page cannot say who it is, nor add fields of its own.
+    await ask(action="open", identity="alice", url="https://x.com/login", by="someone", live="x")
+    assert sent == [("/v1/runs/b1/browser", {
+        "action": "open", "identity": "alice", "by": "user 7", "url": "https://x.com/login"})]
+    inputs = [{"do": "text", "text": "hunter2"}]
+    assert (await ask(action="act", inputs=inputs))["frame"] == "/9j/"
+    assert sent[1][1] == {"action": "act", "inputs": inputs}
+    with pytest.raises(david_bridge.DavidError, match="no session"):
+        await ask(action="close", keep=True)
+    for bad in ({"user": 8, "action": "status"}, {"session": "b2", "action": "status"},
+                {"action": "eval"}, {"action": "act", "inputs": [{}] * 201}):
+        with pytest.raises(david_bridge.DavidError):
+            await ask(**bad)
+    run.finished.set()
+    with pytest.raises(david_bridge.DavidError):
+        await ask(action="status")
+    assert len(sent) == 3

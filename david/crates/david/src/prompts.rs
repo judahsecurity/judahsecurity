@@ -252,7 +252,8 @@ as_identity and its session is added for you, in the browser too):\n{list}\n"
             };
             format!(
                 "{list}An account that signs in with a password needs log_in before you can act as it, and \
-again when its session has expired; the password goes nowhere else. For other accounts, when you \
+again when its session has expired; the password goes nowhere else. If log_in cannot do it because \
+of a second factor or a CAPTCHA, or there is no password, and you have ask_to_sign_in, call that once. For other accounts, when you \
 log in or register, call save_identity with that request's id and \
 act as the account with as_identity from then on, instead of copying its token into headers. \
 Accounts saved earlier in the run are in your first message: use them rather than logging in \

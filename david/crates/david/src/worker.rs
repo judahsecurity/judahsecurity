@@ -289,6 +289,7 @@ pub async fn run_intent(
                 run.sandbox.is_some(),
                 run.accounts(),
                 run.identities.has_logins(),
+                crate::takeover::possible(&run) && !run.identities.configured().is_empty(),
                 run.callbacks.is_some(),
             ),
             brief,
@@ -790,6 +791,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 }
                 Err(e) => (e, false, Step::Continue),
             }
+        }
+        "ask_to_sign_in" => {
+            let i = input!(AskToSignInInput);
+            let r = crate::takeover::ask_to_sign_in(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
         "save_identity" => {
             let i = input!(SaveIdentityInput);

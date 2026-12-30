@@ -200,6 +200,7 @@ fn requests_of(mock: &MockHttpClient, role_marker: &str) -> Vec<Value> {
 
 struct Setup {
     client: Client,
+    events: crate::events::Events,
     identities: Vec<crate::identities::IdentitySpec>,
     sandbox: Option<crate::sandbox::SandboxClient>,
     callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
@@ -217,6 +218,7 @@ impl Setup {
     fn new(client: Client) -> Self {
         Self {
             client,
+            events: crate::events::Events::none(),
             identities: Vec::new(),
             sandbox: None,
             callbacks: None,
@@ -286,7 +288,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         .unwrap(),
         approver: Approver::new(s.writes),
         checkpoint: None,
-        control: crate::run::Control::default(),
+        control: crate::run::Control::with_events(s.events),
+        takeovers: Default::default(),
         cfg: RunConfig {
             max_workers: s.max_workers,
             max_planner_rounds: 5,
@@ -386,6 +389,7 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        events: Default::default(),
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -521,6 +525,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        events: Default::default(),
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -591,6 +596,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        events: Default::default(),
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -635,6 +641,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         ))],
     );
     let mut run = make_run(Setup {
+        events: Default::default(),
         client: real_timer_client(&mock),
         identities: Vec::new(),
         sandbox: None,
@@ -704,6 +711,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        events: Default::default(),
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -4249,3 +4257,6 @@ mod steer;
 
 #[path = "login_tests.rs"]
 mod login_tests;
+
+#[path = "takeover_tests.rs"]
+mod takeover_tests;

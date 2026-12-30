@@ -2,12 +2,12 @@
 //! sandbox's proxy that demands the job's credentials. Needs DAVID_CHROMIUM;
 //! without it these tests say so and pass, except in CI, where it is required.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use david_browser::{Job, Report, Session, Step};
+use david_browser::{Frame, Job, Report, Session, Step};
 use serde_json::json;
 
 /// (method, URL, body, head) of every request that carried the credentials.
@@ -46,7 +46,8 @@ fn page(url: &str, body: &str) -> (&'static str, String) {
              <img src=x onerror=alert(1)>"
         }
         "/sign-in" => {
-            "<title>In</title><input id=who name=q><input id=pw type=password><script>
+            "<title>In</title><input id=who name=q><input id=pw type=password
+              style='position:fixed;top:50%;left:0;width:100%;height:50%'><script>
              pw.onkeydown = e => { if (e.key === 'Enter') { localStorage.auth = 'token-' + pw.value;
                document.cookie = 'plain=by-script'; document.body.textContent = 'hello'; } }</script>"
         }
@@ -145,6 +146,18 @@ fn run_as(
     timeout_sec: f64,
     session: Option<Session>,
 ) -> Option<(Report, Seen, bool)> {
+    run_with(steps, timeout_sec, session, None)
+}
+
+/// What a person does in a live run, given the program's two ends.
+type Person = fn(&mut dyn FnMut(serde_json::Value) -> Option<Frame>);
+
+fn run_with(
+    steps: serde_json::Value,
+    timeout_sec: f64,
+    session: Option<Session>,
+    person: Option<Person>,
+) -> Option<(Report, Seen, bool)> {
     let chromium = std::env::var("DAVID_CHROMIUM").unwrap_or_default();
     if chromium.is_empty() {
         assert!(std::env::var("CI").is_err(), "CI must set DAVID_CHROMIUM");
@@ -173,11 +186,12 @@ fn run_as(
             steps,
             session,
             timeout_sec,
+            live: person.is_some(),
         })
         .unwrap(),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_david-browser"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_david-browser"))
         .arg(&job)
         .env(
             "HTTPS_PROXY",
@@ -185,8 +199,27 @@ fn run_as(
         )
         .env("TMPDIR", &dir)
         .env("HOME", &dir)
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    if let Some(person) = person {
+        let mut to = child.stdin.take().unwrap();
+        let mut from = BufReader::new(child.stdout.as_mut().unwrap());
+        person(&mut |ask| {
+            writeln!(to, "{ask}").unwrap();
+            if ask["end"] == true {
+                return None;
+            }
+            let mut line = String::new();
+            from.read_line(&mut line).unwrap();
+            assert!(line.starts_with("{\"frame\""), "{line}");
+            Some(serde_json::from_str(&line).unwrap())
+        });
+        assert!(from.buffer().is_empty());
+    }
+    let out = child.wait_with_output().unwrap();
     std::fs::remove_file(&job).unwrap();
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -534,6 +567,55 @@ fn signing_in_reports_the_new_session() {
 
     let (r, _, _) = go("#who").unwrap();
     assert!(!r.steps[1].ok && r.steps[1].result.contains("no element"));
+}
+
+/// A person signs in with mouse and keyboard, and sees pictures.
+#[test]
+fn a_person_drives_the_browser() {
+    let person: Person = |ask| {
+        let first = ask(json!({})).unwrap();
+        assert!(first.frame.starts_with("/9j/"), "a JPEG");
+        assert_eq!((&*first.title, first.tabs), ("In", 1));
+        assert!(first.seconds_left > 5 && first.problem.is_none());
+        // The password field fills the lower half of the page.
+        let at = json!([
+            { "do": "move", "x": 0.4, "y": 0.7 },
+            { "do": "down", "x": 0.5, "y": 0.75 }, { "do": "up", "x": 0.5, "y": 0.75 },
+            { "do": "text", "text": "x12" }, { "do": "key", "key": "Backspace" },
+            { "do": "scroll", "x": 0.5, "y": 0.5, "dy": 100.0 },
+        ]);
+        let typed = ask(json!({ "inputs": at })).unwrap();
+        assert_eq!(typed.problem, None);
+        assert_ne!(typed.frame, first.frame);
+        let odd = json!({ "inputs": [{ "do": "key", "key": "F13" }] });
+        assert!(ask(odd).unwrap().problem.is_some());
+        assert!(ask(json!({ "what": 1 })).unwrap().problem.is_some());
+        let open = json!({ "inputs": [{ "do": "open", "url": "file:///etc/passwd" }] });
+        assert!(ask(open).unwrap().problem.unwrap().contains("http"));
+        ask(json!({ "inputs": [{ "do": "key", "key": "Enter" }] })).unwrap();
+        ask(json!({ "end": true }));
+    };
+    let fresh = Session {
+        signing_in: true,
+        ..Session::default()
+    };
+    let steps = json!([{ "action": "open", "url": "http://lab.test/sign-in" }]);
+    let Some((r, _, ok)) = run_with(steps.clone(), 30.0, Some(fresh.clone()), Some(person)) else {
+        return;
+    };
+    assert!(ok && r.left.is_none());
+    let session = r.session.unwrap();
+    assert_eq!(
+        session.local_storage,
+        [("auth".into(), "token-x1".into())].into()
+    );
+
+    // Somebody who goes away ends it.
+    let away: Person = |ask| {
+        ask(json!({}));
+    };
+    let (r, _, _) = run_with(steps, 30.0, Some(fresh), Some(away)).unwrap();
+    assert!(r.left.unwrap().contains("closed"));
 }
 
 /// However a tab opens, it has the account's session before its first script.

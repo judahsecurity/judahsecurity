@@ -964,6 +964,77 @@ def test_relay_passes_browser_steps_to_the_runner(monkeypatch):
     assert sent[2]["browser_session"] == session
 
 
+def test_a_person_can_drive_the_browser(monkeypatch, tmp_path):
+    """Asks go to the program's input, its frames come back, and the job
+    returns only the report."""
+    import tempfile
+    import threading
+    import time
+
+    runner = _load_runner(monkeypatch, tmp_path)
+    folder = tempfile.TemporaryDirectory()
+    os.chmod(folder.name, 0o755)
+    program = Path(folder.name) / "david-browser"
+    program.write_text(
+        "#!/bin/sh\n"
+        "while read -r ask; do\n"
+        '  case "$ask" in *end*) break;; esac\n'
+        '  echo "{\\"frame\\": \\"abc\\"}"\n'
+        "done\n"
+        'cat "$1"\n'
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(runner, "DAVID_BROWSER", str(program))
+    live = "l" * 32
+    assert runner.ask_live(live, {})[0] == 404
+    done = {}
+    job = threading.Thread(target=lambda: done.update(runner.run_script(
+        "", 20, "http://127.0.0.1:1", browser=True, browser_steps=[], browser_live=live)))
+    job.start()
+    deadline = time.time() + 10
+    while live not in runner._live and time.time() < deadline:
+        time.sleep(0.02)
+    for _ in range(3):
+        code, body = runner.ask_live(live, {"inputs": []})
+        assert code == 200 and json.loads(body) == {"frame": "abc"}
+    assert runner.ask_live("m" * 32, {})[0] == 404
+    assert runner.ask_live(live, {"end": True}) == (200, b'{"ended": true}')
+    job.join(timeout=10)
+    folder.cleanup()
+    assert done["ok"], done
+    assert json.loads(done["stdout"]) == {"steps": [], "timeout_sec": 20, "live": True}
+    assert runner.ask_live(live, {})[0] == 404
+
+
+def test_live_asks_need_the_relay_token(monkeypatch):
+    import threading
+    import urllib.error
+    import urllib.request as _request
+
+    monkeypatch.setattr(egress, "RELAY_TOKEN", "r" * 24)
+    passed = []
+    monkeypatch.setattr(egress, "_live_on_runner", lambda body: (passed.append(body), (200, b"{}"))[1])
+    server = egress.ThreadingHTTPServer(("127.0.0.1", 0), egress.RelayHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    opener = _request.build_opener(_request.ProxyHandler({}))
+
+    def ask(token, body=b'{"live": "x"}'):
+        request = _request.Request(f"http://127.0.0.1:{server.server_port}/live", data=body,
+                                   headers={"Authorization": f"Bearer {token}"}, method="POST")
+        try:
+            return opener.open(request, timeout=5).status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    try:
+        assert ask("wrong") == 401
+        assert ask("r" * 24, b"x" * 70_000) == 413
+        assert not passed
+        assert ask("r" * 24) == 200 and passed == [b'{"live": "x"}']
+    finally:
+        server.shutdown()
+
+
 def test_shell_jobs_can_start_go_tools(monkeypatch, tmp_path):
     """Go reserves more than 512 MB of address space at startup, so an
     RLIMIT_AS that size killed ffuf, nuclei, httpx and katana before main()."""

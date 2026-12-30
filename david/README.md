@@ -531,10 +531,38 @@ Without it, or where that fails, a worker finds the place and calls `log_in`.
 - **Until it is signed in an account cannot be used**, so a visitor's request is
   never put down to it.
 - Signing in needs no write permission: giving the password is the permission.
-- A second factor or a CAPTCHA is reported, not solved. Sign-in on a host
+- David does not solve a second factor or a CAPTCHA; a person can, see below. A
+  page with a CAPTCHA is recognized before the password is sent. Sign-in on a host
   outside the scope (single sign-on) fails; add that host to the scope.
 - A password that is a common word, or shorter than eight characters, is hidden
   where it stands as a value, not wherever the word appears.
+
+### Signing in by hand
+
+For a second factor, a CAPTCHA, or a password you keep to yourself, a person signs
+the account in, in the sandbox's browser, from the /agent page. Give the account
+`"login": {"username": "…", "url": "https://…/login"}` without a password; David
+also asks for a person when it could not sign an account in itself.
+
+- **On the page**, a notice says which account needs you and why. **Open browser**
+  shows the page as pictures and passes on mouse, keyboard and paste. **Done,
+  signed in** hands the session to David; **Skip** goes on without the account.
+- **While David waits.** The run does not stop. A worker that needs the account
+  calls `ask_to_sign_in` and waits up to five minutes, once for each account. If
+  you come later, the planner is told then.
+- **What is kept.** The session, as for a password sign-in. What you type is in no
+  prompt, event or record: requests from this browser are recorded with the names
+  of their fields only, pictures are not stored, and the model sees neither.
+- **Code decides whether it worked**: the site must have stored a cookie or token,
+  and the page must not still ask for the password.
+- **Who.** Only the user who started the run can open the browser, and the run's
+  log says who did. The browser reaches in-scope hosts only, but your clicks can
+  change data there, whatever the run's write setting.
+- **Limits.** Ten minutes, or three without input. The sandbox runs one browser at
+  a time, so workers' visits wait meanwhile. If the session ends later, David
+  cannot renew it. Only the newest tab is shown. A CAPTCHA that loads from a host
+  outside the scope does not appear until that host is added.
+- Rebuild `probe-egress` and `probe-runner` first; David says so if they are old.
 
 ## Budget
 
@@ -591,7 +619,7 @@ sent).
 
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
 $DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/resume`,
-`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
+`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/browser`, `GET /v1/runs/{id}`, `GET /healthz`.
 
 Turning it on is described in `ENV_EXAMPLE.md` ("David (Rust agent) on the
 /agent page").

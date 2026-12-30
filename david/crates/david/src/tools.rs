@@ -47,6 +47,17 @@ pub struct LogInInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct AskToSignInInput {
+    /// Name of the test account.
+    pub identity: String,
+    /// The sign-in page, if not the one given with the account.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Why a person is needed, in one sentence, such as "it asks for a code from an app".
+    pub why: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct HttpRequestInput {
     /// HTTP method, such as GET or POST.
     pub method: String,
@@ -521,7 +532,13 @@ pub struct ReadPlaybookInput {
     pub name: String,
 }
 
-pub fn worker_tools(sandbox: bool, accounts: bool, logins: bool, callbacks: bool) -> Vec<BetaTool> {
+pub fn worker_tools(
+    sandbox: bool,
+    accounts: bool,
+    logins: bool,
+    person: bool,
+    callbacks: bool,
+) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -642,6 +659,14 @@ pub fn worker_tools(sandbox: bool, accounts: bool, logins: bool, callbacks: bool
              With only url, David fills in the page's sign-in form, in a browser if script builds \
              it. For an API give url and body. You never see the password: write {{password}}. \
              Code decides whether it worked. After three refusals the account is left alone.",
+        ));
+    }
+    if person {
+        tools.push(BetaTool::for_type::<AskToSignInInput>("ask_to_sign_in").description(
+            "Ask a person to sign a test account in by hand, in a browser on their page, and wait \
+             up to some minutes. For a sign-in that log_in cannot do: a second factor, a CAPTCHA, \
+             an account without a password. Works once for each account; if nobody comes, go on \
+             without it.",
         ));
     }
     if accounts {

@@ -81,7 +81,7 @@ Status: **done**, **partial**, or **missing**.
 | Tool execution through `probe-runner` / `probe-egress` | **done**: `run_command` (nuclei, httpx, katana, ffuf, sqlmap, nmap -sT, curl, python3...) with exact scope rules the relay enforces, write policy, refused flags, per-worker workspaces, and every exchange recorded as evidence |
 | JavaScript analysis: lazy chunks, endpoints, source maps | **done**: `map_javascript` (`david-core/src/js.rs`, `jsmap.rs`) works out webpack, Vite and Next.js file names and lists the API the code uses. Missing: tracing user input to dangerous sinks |
 | API fingerprinting | **done**, passive: `fingerprint_api` (`david-core/src/fingerprint.rs`) over the traffic ledger. Not covered: header order, malformed requests, favicon hashes, outside sources such as Shodan |
-| Headless browser | **done**: `open_in_browser` runs steps in Chromium through `david-browser` (Rust, over the DevTools protocol) in the sandbox, with its traffic recorded, signed in as a test account when asked, and confirms DOM XSS. Missing: operator take-over |
+| Headless browser | **done**: `open_in_browser` runs steps in Chromium through `david-browser` (Rust, over the DevTools protocol) in the sandbox, with its traffic recorded, signed in as a test account when asked, and confirms DOM XSS. A person can take it over to sign an account in (`takeover.rs`, `ask_to_sign_in`) |
 | Traffic through Caido | missing |
 | Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
 | Multi-account testing (identities) | **done**: accounts with session material and cookie jars, accounts the run logs into itself (`save_identity`), `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. An account can come with a user name and password: David signs in by form, API or browser (`log_in`), renews the session, and stops after three refusals |
@@ -92,8 +92,7 @@ Status: **done**, **partial**, or **missing**.
 - **Asset graph.** A pentest starts from Judah's assets, endpoints and known findings (`inventory.rs`, `david_inventory.py`); a black-box run on purpose does not. What a run discovers besides findings (new hosts, endpoints, products) is not written back to the inventory yet.
 - **CVEs** are looked up at NVD (`cves.rs`); no other source, so those NVD has not tied to versions are missed.
 - **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
-- **A person taking over the browser**, for sign-ins with a second factor or a CAPTCHA.
-- **Asking the operator.** An ARTEX worker can ask a person to run a command and wait for the answer. In David a person can steer the planner and approve writes, but no agent asks.
+- **Asking the operator.** An ARTEX worker can ask a person to run a command and wait for the answer. In David a person can steer the planner and approve writes, and a worker can ask for a sign-in, but for nothing else.
 - **Internal host names.** ARTEX tries names that leak in answers as the Host header. This needs the raw request tool below.
 - **OpenAI and Ollama models.**
 - **Raw requests and variants against filters.**

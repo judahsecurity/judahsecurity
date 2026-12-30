@@ -31,6 +31,8 @@ pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
+/// The same for a browser that a person drives for minutes.
+const LIVE_REQUESTS: u32 = 3_000;
 
 /// Flags and tools refused outright: destructive or noisy, never needed to
 /// prove a finding. Mirrors the backend's list for Prowl.
@@ -143,6 +145,8 @@ pub enum Work<'a> {
         /// The test account to browse as.
         session: Option<&'a Session>,
         pacing: &'a Value,
+        /// A secret name, if a person drives it after the steps.
+        live: Option<&'a str>,
     },
 }
 
@@ -275,6 +279,46 @@ impl SandboxClient {
         Ok(self.features.get_or_init(|| features))
     }
 
+    /// Whether a person can drive the sandbox's browser.
+    pub async fn can_be_driven(&self) -> Result<(), String> {
+        match self.features().await?.iter().any(|f| f == "browser_live") {
+            true => Ok(()),
+            false => Err(
+                "the sandbox cannot show its browser to a person yet; rebuild probe-egress and \
+                 probe-runner from this repository"
+                    .into(),
+            ),
+        }
+    }
+
+    /// Passes on what a person does and returns the page. `None` if no such
+    /// browser runs: not yet, or no longer.
+    pub async fn drive(
+        &self,
+        live: &str,
+        ask: &david_browser::Ask,
+    ) -> Result<Option<david_browser::Frame>, String> {
+        let resp = self
+            .http
+            .post(format!("{}/live", self.url))
+            .bearer_auth(&self.token)
+            .json(&json!({ "live": live, "ask": ask }))
+            .timeout(Duration::from_secs(40))
+            .send()
+            .await
+            .map_err(|e| format!("sandbox unreachable: {e}"))?;
+        match resp.status().as_u16() {
+            404 => Ok(None),
+            200 if ask.end => Ok(Some(Default::default())),
+            200 => resp
+                .json()
+                .await
+                .map(Some)
+                .map_err(|e| format!("the sandbox's picture was not understood: {e}")),
+            s => Err(format!("the sandbox did not pass this on ({s})")),
+        }
+    }
+
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         let features = self.features().await?;
         if matches!(job.work, Work::Browser { .. })
@@ -306,7 +350,11 @@ impl SandboxClient {
             ),
             Work::Command(_) => None,
         };
-        let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
+        let longest = match job.work {
+            Work::Browser { live: Some(_), .. } => crate::takeover::SECONDS,
+            _ => MAX_TIMEOUT_SECS,
+        };
+        let timeout = job.timeout_secs.clamp(3.0, longest);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
         } else {
@@ -327,11 +375,16 @@ impl SandboxClient {
                 steps,
                 session,
                 pacing,
+                live,
             } => {
                 body["browser_steps"] = json!(steps);
                 body["egress_pacing"] = pacing.clone();
                 if let Some(s) = session {
                     body["browser_session"] = json!(s);
+                }
+                if let Some(live) = live {
+                    body["browser_live"] = json!(live);
+                    body["max_requests"] = json!(LIVE_REQUESTS);
                 }
             }
         }

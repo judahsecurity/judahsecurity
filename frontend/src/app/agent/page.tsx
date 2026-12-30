@@ -37,6 +37,7 @@ import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPane
 import { RunGoalsPanel } from '@/components/agent/RunGoalsPanel';
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
+import { DavidBrowserPanel } from '@/components/agent/DavidBrowserPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { SessionArtifactsPanel } from '@/components/agent/SessionArtifactsPanel';
 import {
@@ -737,6 +738,7 @@ function AgentPageContent() {
   // assets and known vulnerabilities for the hosts in scope.
   const [davidEngagement, setDavidEngagement] = useState<'blackbox' | 'pentest'>('blackbox');
   // Session whose David run was cut off or stopped and can be resumed.
+  const [davidTakeover, setDavidTakeover] = useState<Record<string, unknown> | null>(null);
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
@@ -1140,6 +1142,8 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'david_takeover') {
+      setDavidTakeover(data);
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
@@ -1986,8 +1990,9 @@ function AgentPageContent() {
   // Parses David's test accounts: one per line,
   // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text", or
   // "name; user: text; login: URL; password: anything to the end of the line".
+  // Without the password the operator signs the account in by hand.
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string; login?: { username: string; password: string; url?: string } }[] = [];
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string; login?: { username: string; password?: string; url?: string } }[] = [];
     for (const [index, raw] of text.split('\n').entries()) {
       // The password comes last, because it may hold any character.
       const secret = raw.match(/;\s*password:[ \t]?([^\n]*)$/i);
@@ -2016,8 +2021,8 @@ function AgentPageContent() {
         } else account.headers[key] = value;
       }
       if (username || url || secret) {
-        if (!username || !password) throw new Error(`Line ${index + 1}: give both user and password, with the password last`);
-        accounts.push({ ...account, login: { username, password, ...(url ? { url } : {}) } });
+        if (!username || (secret ? !password : !url)) throw new Error(`Line ${index + 1}: give a user with a password (last on the line), or with a login page where you sign in by hand`);
+        accounts.push({ ...account, login: { username, ...(password ? { password } : {}), ...(url ? { url } : {}) } });
         continue;
       }
       if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
@@ -2437,6 +2442,7 @@ function AgentPageContent() {
       {loading && (
         <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
       )}
+      {loading && mode === 'david' && sessionId && <DavidBrowserPanel sessionId={sessionId} event={davidTakeover} />}
                     <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring">
                       <div className="flex gap-2">
       <Textarea
@@ -2576,7 +2582,8 @@ function AgentPageContent() {
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
               <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in.</p>
-              <p>Or let David sign in: <code>name; user: alice@example.com; login: https://app.example.com/login; password: …</code>. Put the password last; everything after it on the line belongs to it. David signs in again when the session ends, and stops after three refusals so the account is not locked. Accounts that need a second factor or a CAPTCHA do not work.</p>
+              <p>Or let David sign in: <code>name; user: alice@example.com; login: https://app.example.com/login; password: …</code>. Put the password last; everything after it on the line belongs to it. David signs in again when the session ends, and stops after three refusals so the account is not locked.</p>
+              <p>For a second factor, a CAPTCHA, or a password you want to keep to yourself, leave <code>password</code> out: David shows you its browser during the run, and you sign in there.</p>
               <p>Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"

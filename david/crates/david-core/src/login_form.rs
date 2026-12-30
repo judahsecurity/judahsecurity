@@ -265,6 +265,20 @@ pub fn asks_code(html: &str) -> bool {
             .any(|i| i.kind != "hidden" && HINTS.iter().any(|h| i.hint.contains(h)))
 }
 
+/// Whether the page has one of the usual CAPTCHAs.
+pub fn asks_captcha(html: &str) -> bool {
+    let low = html[..html.floor_char_boundary(SCAN)].to_ascii_lowercase();
+    [
+        "g-recaptcha",
+        "h-captcha",
+        "cf-turnstile",
+        "frc-captcha",
+        "geetest",
+    ]
+    .iter()
+    .any(|c| low.contains(c))
+}
+
 /// Whether a text says that signing in failed.
 pub fn says_refused(text: &str) -> bool {
     let low = text[..text.floor_char_boundary(SCAN)].to_ascii_lowercase();
@@ -356,6 +370,8 @@ mod tests {
             "<form><input name=code autocomplete=one-time-code></form>"
         ));
         assert!(!asks_code("<input name=promo_code>"));
+        assert!(asks_captcha("<div class='G-Recaptcha' data-sitekey=x>"));
+        assert!(!asks_captcha("<p>no captcha here</p>"));
         for no in [
             "<p>Invalid user name or password.</p>",
             r#"{"error":"Login failed"}"#,
