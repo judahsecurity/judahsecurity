@@ -14,6 +14,8 @@ use crate::{
     clip,
 };
 
+/// How long Chromium may take to start; from a cold disk it takes a while.
+const START_WAIT: Duration = Duration::from_secs(45);
 /// How long one step waits for a page or element.
 const STEP_WAIT: Duration = Duration::from_secs(15);
 /// Quiet time after an action, for the scripts it started.
@@ -265,11 +267,14 @@ impl Browser {
         };
         // Every tab, popups included, is held until its session is set up, so
         // no request or dialog of its first script is missed.
-        b.call(
+        let until = b.until(START_WAIT);
+        b.call_until(
+            until,
             "",
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
-        )?;
+        )?
+        .ok_or("Chromium did not start in time")?;
         let until = b.until(STEP_WAIT);
         while b.pages.last().is_none_or(|p| !p.setup.is_empty()) {
             if !b.pump(until)? {
@@ -314,11 +319,22 @@ impl Browser {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        self.call_until(self.until(STEP_WAIT), session, method, params)?
+            .ok_or_else(|| "the page did not answer in time".into())
+    }
+
+    /// The same with its own time limit; `None` once it has passed.
+    fn call_until(
+        &mut self,
+        until: Instant,
+        session: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>, String> {
         let id = self.cdp.send(session, method, params)?;
-        let until = self.until(STEP_WAIT);
         loop {
             let Some(mut msg) = self.cdp.next(until)? else {
-                return Err("the page did not answer in time".into());
+                return Ok(None);
             };
             if msg["id"].as_u64() != Some(id) {
                 self.event(&msg)?;
@@ -331,7 +347,7 @@ impl Browser {
             if let Some(e) = msg["error"]["message"].as_str() {
                 return Err(clip(e, 300));
             }
-            return Ok(msg["result"].take());
+            return Ok(Some(msg["result"].take()));
         }
     }
 

@@ -149,6 +149,44 @@ fn run_as(
     run_with(steps, timeout_sec, session, None)
 }
 
+/// Starts a browser and does one step.
+fn start_with(chromium: &str) -> Report {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dbs-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let job = dir.join("job.json");
+    let steps = json!([{ "action": "eval", "expression": "6 * 7" }]);
+    std::fs::write(
+        &job,
+        json!({ "steps": steps, "timeout_sec": 60 }).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_david-browser"))
+        .arg(&job)
+        .env("TMPDIR", &dir)
+        .env("HOME", &dir)
+        .env("REAL_CHROMIUM", std::env::var("DAVID_CHROMIUM").unwrap())
+        .env("DAVID_CHROMIUM", chromium)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// Starting may take longer than any one step.
+#[test]
+fn a_browser_that_starts_late_still_runs() {
+    if std::env::var("DAVID_CHROMIUM").is_ok_and(|c| !c.is_empty()) {
+        let r = start_with(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/slow-chromium.sh"
+        ));
+        assert_eq!(r.error, None);
+        assert_eq!(r.steps[0].result, "42");
+    }
+}
+
 /// What a person does in a live run, given the program's two ends.
 type Person = fn(&mut dyn FnMut(serde_json::Value) -> Option<Frame>);
 
@@ -164,6 +202,12 @@ fn run_with(
         eprintln!("skipped: set DAVID_CHROMIUM to a Chromium binary");
         return None;
     }
+    // Once by itself, so that the tests' browsers do not all start from a cold disk.
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        let r = start_with(&chromium);
+        assert_eq!(r.error, None);
+    });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Seen::default();
