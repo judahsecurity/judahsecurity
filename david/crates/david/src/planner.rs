@@ -26,6 +26,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
+    let honeypots = run.honeypot_lines();
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -63,6 +64,14 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
+        }
+        if let Some(hosts) = honeypots {
+            s.push_str(&format!(
+                "\n\nPOSSIBLE HONEYPOTS, judged by David's code from the recorded traffic. A trap \
+                 may be built to waste the run or to attack whoever tests it: spend little more \
+                 on these hosts, prefer other hosts in scope, tell a worker you send there not \
+                 to run files or code taken from them, and name them in your conclusion.\n{hosts}"
+            ));
         }
         if let Some(late) = late.filter(|l| !l.is_empty()) {
             let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();

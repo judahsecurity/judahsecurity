@@ -125,6 +125,7 @@ interface Asset {
   country?: string;
   city?: string;
   has_login_portal?: boolean;
+  honeypot?: { level: 'possible' | 'likely'; signals: Array<{ title: string }> } | null;
   login_portals?: Array<{ url: string; type: string; status?: number; title?: string }>;
 }
 
@@ -883,6 +884,15 @@ export default function AssetsPage() {
                                   </a>
                                 );
                               })()}
+                              {asset.honeypot && (
+                                <Badge
+                                  variant="outline"
+                                  className="ml-2 text-xs text-amber-500 border-amber-500/40"
+                                  title={asset.honeypot.signals.map((s) => s.title).join('\n')}
+                                >
+                                  {asset.honeypot.level === 'likely' ? 'Likely honeypot' : 'Possible honeypot'}
+                                </Badge>
+                              )}
                             </div>
                           </TableCell>
                         )}

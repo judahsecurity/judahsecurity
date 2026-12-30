@@ -12,6 +12,7 @@ pub mod dedup;
 pub mod evidence;
 pub mod finding;
 pub mod graph;
+pub mod honeypot;
 pub mod loop_guard;
 pub mod proof;
 pub mod scope;

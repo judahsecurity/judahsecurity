@@ -165,20 +165,41 @@ def build_context(executor: Any, tool_name: str) -> CallContext:
     )
 
 
-def score(executor: Any, tool_name: str, tool_args: Any) -> Optional[RiskVerdict]:
+def score(executor: Any, tool_name: str, tool_args: Any,
+          honeypots: Optional[Dict[str, str]] = None) -> Optional[RiskVerdict]:
     """Score a call (no side effects). None when both governance flags are off."""
     if mode("AGENT_RISK_SCORER") == "off" and mode("AGENT_RISKY_ACTION_APPROVAL") == "off":
         return None
     try:
-        return assess(tool_name, tool_args, build_context(executor, tool_name))
+        context = build_context(executor, tool_name)
+        context.honeypots = honeypots or {}
+        return assess(tool_name, tool_args, context)
     except Exception:
         logger.exception("Risk scorer failed for %s", tool_name)
         return None
 
 
+def _honeypots(tool_args: Any) -> Dict[str, str]:
+    """Hosts this call names that Judah's scans suggest are honeypots."""
+    from app.services import honeypot_service
+    from app.services.agent.governance.risk_scorer import hosts_in
+
+    hosts = hosts_in(tool_args)
+    if not hosts:
+        return {}
+    flagged = honeypot_service.lookup(_context_ids()["organization_id"], hosts)
+    return {host: honeypot_service.reasons(v) for host, v in flagged.items()}
+
+
 async def pre_tool_call(executor: Any, tool_name: str, tool_args: Any) -> Optional[RiskVerdict]:
     """Score the call, keep the verdict for the gate, record it. Never raises."""
-    verdict = score(executor, tool_name, tool_args)
+    honeypots: Dict[str, str] = {}
+    if mode("AGENT_RISK_SCORER") != "off":
+        try:
+            honeypots = await asyncio.to_thread(_honeypots, tool_args)
+        except Exception:
+            logger.warning("honeypot lookup failed for %s", tool_name, exc_info=True)
+    verdict = score(executor, tool_name, tool_args, honeypots)
     if verdict is None:
         current_verdict.set(None)
         return None
