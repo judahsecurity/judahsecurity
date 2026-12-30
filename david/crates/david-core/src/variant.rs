@@ -401,7 +401,9 @@ mod tests {
         assert_eq!(decoded(&sent(&form, EVERY, "1' é").2), want);
         let (_, kind, body) = sent(&form, MULTIPART, "1'");
         assert!(kind.ends_with(BOUNDARY) && body.contains("name=\"id\"\r\n\r\n1'\r\n--"));
-        assert_eq!(sent(&form, AS_JSON, "1'").2, r#"{"id":"1'","n":"a b"}"#);
+        // The order of JSON fields depends on how serde_json was built.
+        let body: Value = serde_json::from_str(&sent(&form, AS_JSON, "1'").2).unwrap();
+        assert_eq!(body, serde_json::json!({ "id": "1'", "n": "a b" }));
         let (_, kind, body) = sent(&form, EBCDIC, "1'");
         assert_eq!(kind, "application/x-www-form-urlencoded; charset=ibm037");
         assert_eq!(body, "%95=%81%40%82&%89%84=%F1%7D");
@@ -429,7 +431,8 @@ mod tests {
             }
             assert!(!sent(&json, JSON_U, value).2.contains('\''));
             assert!(sent(&json, FIRST, "7").2.starts_with(r#"{"id":"7","#));
-            assert_eq!(decoded(&sent(&json, AS_FORM, value).2)[0].1, value);
+            let pair = ("id".to_string(), value.to_string());
+            assert!(decoded(&sent(&json, AS_FORM, value).2).contains(&pair));
             let (_, _, body) = fill(&json, UTF16, value).unwrap();
             assert_eq!(body.unwrap()[..4], [0xff, 0xfe, b'{', 0]);
         }
