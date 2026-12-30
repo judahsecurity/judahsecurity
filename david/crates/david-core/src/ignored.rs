@@ -25,7 +25,8 @@ fn key(ex: &Exchange) -> Option<Key> {
         && ex.received.is_none()
         && ex.timed.is_none()
         && ex.probe.is_none()
-        && ex.desync.is_none();
+        && ex.desync.is_none()
+        && !ex.is_raw();
     Some(Key {
         host: ex.host.clone(),
         method: ex.method.clone(),

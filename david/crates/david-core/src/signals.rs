@@ -5,6 +5,8 @@
 //! Nothing is sent and no model reads the answers. A lead says where to test,
 //! never that something is wrong.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -50,6 +52,10 @@ struct Used {
 
 #[derive(Default)]
 pub struct Reader {
+    /// Names of inner machines, by the host that gave them away.
+    inner: BTreeMap<String, BTreeMap<String, String>>,
+    /// Names some request asked for.
+    asked_names: BTreeSet<String>,
     leads: BTreeMap<(&'static str, Place), Lead>,
     seen: BTreeMap<(String, String, String), usize>,
     params: BTreeMap<Place, Used>,
@@ -292,6 +298,22 @@ impl Reader {
             || ex.probe.is_some()
             || ex.timed.is_some()
         {
+            return;
+        }
+        for name in crate::rawhttp::inner_names(ex) {
+            self.inner
+                .entry(ex.host.clone())
+                .or_default()
+                .entry(name)
+                .or_insert(ex.id.clone());
+        }
+        if let Some(wire) = ex.replay.as_ref().and_then(|r| r.wire.as_ref()) {
+            let names = STANDARD
+                .decode(wire)
+                .ok()
+                .and_then(|w| crate::rawhttp::read(&w).ok())
+                .map(|r| r.names);
+            self.asked_names.extend(names.unwrap_or_default());
             return;
         }
         let Ok(url) = url::Url::parse(&ex.url) else {
@@ -583,6 +605,23 @@ impl Reader {
                 let why = format!("answers {status} without a session, and no account asked yet");
                 self.lead(3, "access-control", &at, why, vec![id]);
             }
+        }
+        for (host, names) in std::mem::take(&mut self.inner) {
+            let open: Vec<(String, String)> = names
+                .into_iter()
+                .filter(|(n, _)| !self.asked_names.contains(n))
+                .take(REFUSED_MAX)
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            let (names, ids): (Vec<String>, Vec<String>) = open.into_iter().unzip();
+            let why = format!(
+                "answers name inner hosts: {}. test_hosts asks this server for them",
+                names.join(", ")
+            );
+            let at = (host, "GET".to_string(), "/".to_string(), String::new());
+            self.lead(3, "host-header", &at, why, ids);
         }
         let mut all: Vec<Lead> = self.leads.into_values().collect();
         all.sort_by_key(|l| std::cmp::Reverse(l.weight));

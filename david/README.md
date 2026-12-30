@@ -50,7 +50,8 @@ API that Aegis Vanguard uses.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
   `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`,
-  `test_injection`, `test_smuggling`, `try_values`, `probe_body`, `dns_lookup`, `search_graph`, `graph_detail`, `read_playbook`, `record_fact`, `record_dead_end`, `record_finding` and
+  `test_injection`, `test_smuggling`, `try_values`, `probe_body`,
+  `try_variants`, `raw_request`, `test_hosts`, `test_refused_path`, `dns_lookup`, `search_graph`, `graph_detail`, `read_playbook`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
   text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
@@ -409,8 +410,42 @@ asked for, pages that refused a visitor and that no account tried, and requests
 after which a number such as a balance changes (a race may break its limit). A
 lead goes away once an intent is about it.
 
-Not covered: NoSQL, LDAP and XPath injection, second-order injection, and ways
-round a filter. A refused payload is reported as untested.
+Not covered: NoSQL, LDAP and XPath injection, and second-order injection. A
+refused payload is reported as untested; the next section is about those.
+
+## Filters, refused pages and raw requests
+
+- **`try_variants`** looks for a way of writing a request that a filter does not
+  read and the application does: other encodings and character sets, the parameter
+  given twice, padding, a form as multipart or JSON, small chunks, headers of an
+  inside address. A variant counts only if the refused value passes and two harmless
+  values still get their own answers through it. `test_injection` and `try_values`
+  then send through it (`through`), and so do the proof check and a retest. Getting
+  past a filter is no finding by itself.
+- **`test_refused_path`** asks for a refused page in up to 23 other spellings
+  (`//`, `/./`, `;x=1`, encoded letters, `X-Original-URL` and more), with GET only.
+  Each page that opens is compared with the same spelling of a path that does not
+  exist.
+- **`test_hosts`** asks a server for other sites by the Host header: the inner names
+  its answers gave away (`admin.corp`, `db.internal`) and names a worker gives. The
+  planner gets a lead when an answer names one.
+- **`raw_request`** sends one HTTP/1.1 request as it is written, for paths and
+  headers an HTTP library cleans up.
+
+What raw requests may not do:
+
+- They connect to the in-scope host of `url` only, whatever the bytes say.
+- A Host or address in them must be in scope, internal, or a name nobody has on the
+  internet: a shared server could pass a foreign name on to its owner. An account's
+  session is never sent with a name that is not in scope.
+- They must be one request that ends in the same place for every server. Two lengths,
+  odd `Transfer-Encoding` headers and requests hidden in a body are refused;
+  `test_smuggling` looks for that without harm to other visitors.
+- Other methods than GET, HEAD and OPTIONS, also in a method-override header, need
+  write permission.
+
+They go directly to the target, not through an HTTP proxy, and use HTTP/1.1. Judah's
+Validate cannot repeat a finding made with one; `david retest` can.
 
 ## Published vulnerabilities (CVEs)
 

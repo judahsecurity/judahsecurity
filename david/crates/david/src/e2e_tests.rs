@@ -4258,5 +4258,7 @@ mod steer;
 #[path = "login_tests.rs"]
 mod login_tests;
 
+#[path = "raw_tests.rs"]
+mod raw_tests;
 #[path = "takeover_tests.rs"]
 mod takeover_tests;

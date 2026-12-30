@@ -204,6 +204,9 @@ pub struct TestInjectionInput {
     /// What to test for. Default sql only.
     #[serde(default)]
     pub kinds: Vec<InjectionKind>,
+    /// Write the request in this way, one that try_variants says works.
+    #[serde(default)]
+    pub through: Option<String>,
     /// Send as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
@@ -227,6 +230,67 @@ pub struct TryValuesInput {
     /// Put the values in exactly as given, when you have encoded them yourself.
     #[serde(default)]
     pub raw: bool,
+    /// Write the request in this way, one that try_variants says works.
+    #[serde(default)]
+    pub through: Option<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TryVariantsInput {
+    /// HTTP method, such as GET or POST.
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host. Put {{value}} once in the URL, a header or
+    /// the body, in place of the whole value.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A harmless value that works there.
+    pub normal: String,
+    /// Another harmless value that gets a different answer, such as another id.
+    pub other: String,
+    /// The value that the filter refuses.
+    pub refused: String,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RawRequestInput {
+    /// Absolute http or https URL on an in-scope host. Only says where to connect.
+    pub url: String,
+    /// The whole request as text: first line, headers, an empty line, body. The path and the
+    /// headers, Host included, are sent as they stand here.
+    pub request: String,
+    /// Bytes to add to the body, if it is not text.
+    #[serde(default)]
+    pub body_base64: Option<String>,
+    /// Change nothing. Otherwise header lines end with CRLF and a missing Content-Length is added.
+    #[serde(default)]
+    pub exact: bool,
+    /// Add the session of this test account.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TestHostsInput {
+    /// Absolute http or https URL on an in-scope host, such as its start page.
+    pub url: String,
+    /// Names to ask for besides the inner names seen in answers, such as admin.internal.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TestRefusedPathInput {
+    /// Absolute http or https URL of a page that is refused with GET.
+    pub url: String,
     /// Send as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
@@ -585,6 +649,32 @@ pub fn worker_tools(
              and whether the value came back as sent or escaped. One call replaces 25 turns. Use \
              it to see what a parameter accepts or filters: special characters, file paths, \
              other ids, operators.",
+        ),
+        BetaTool::for_type::<TryVariantsInput>("try_variants").description(
+            "When a filter or firewall refuses a value, find a way of writing the request that it \
+             does not read and the application does: other encodings and character sets, the \
+             parameter given twice, padding, a form as multipart or JSON, small chunks, headers \
+             of an inside address. Code checks both sides with two harmless values, in up to 50 \
+             requests. Then give the name of one that works as through to test_injection or \
+             try_values.",
+        ),
+        BetaTool::for_type::<RawRequestInput>("raw_request").description(
+            "Send one HTTP/1.1 request exactly as you write it, for what http_request cleans up \
+             or refuses: paths such as /a/..;/b, another Host, repeated or odd headers, a whole \
+             address in the first line. It connects to the host of url only. The request must end \
+             in the same place for every server, and a Host outside the scope must be one nobody \
+             has on the internet, such as admin.internal or a made-up name ending in .invalid.",
+        ),
+        BetaTool::for_type::<TestHostsInput>("test_hosts").description(
+            "Ask a server for other sites by the Host header: the inner host names that answers \
+             gave away, plus the names you give. Code compares each answer with the usual site \
+             and with a made-up name, and says if the server repeats the Host it is given.",
+        ),
+        BetaTool::for_type::<TestRefusedPathInput>("test_refused_path").description(
+            "Ask for a page that answers 401, 403, 404 or a redirect in some 23 other ways: \
+             encoded, doubled or added slashes and dots, path parameters, X-Original-URL, headers \
+             of an inside address. Code tells a page that opens from one the site shows for any \
+             path.",
         ),
         BetaTool::for_type::<ProbeBodyInput>("probe_body").description(
             "Find out what a JSON endpoint checks: each field of a working body is left out, \

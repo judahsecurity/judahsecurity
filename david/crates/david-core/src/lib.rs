@@ -25,10 +25,12 @@ pub mod loop_guard;
 pub mod objectives;
 pub mod probe;
 pub mod proof;
+pub mod rawhttp;
 pub mod repair;
 pub mod scope;
 mod shown;
 pub mod signals;
+pub mod variant;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};

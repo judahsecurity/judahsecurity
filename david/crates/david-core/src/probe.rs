@@ -31,11 +31,21 @@ pub struct Template {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// Another way to write it, one of `variant::names`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
 }
 
-pub type Filled = (String, Vec<(String, String)>, Option<String>);
+type Text = (String, Vec<(String, String)>, Option<String>);
+/// URL, headers and body to send.
+pub type Bytes = (String, Vec<(String, String)>, Option<Vec<u8>>);
+pub type Filled = Bytes;
 
-fn percent(text: &str) -> String {
+fn bytes((url, headers, body): Text) -> Bytes {
+    (url, headers, body.map(String::into_bytes))
+}
+
+pub(crate) fn percent(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -46,13 +56,13 @@ fn percent(text: &str) -> String {
         .collect()
 }
 
-fn put(text: &str, value: &str) -> String {
+pub(crate) fn put(text: &str, value: &str) -> String {
     ENCODED
         .iter()
         .fold(text.replace(VALUE, value), |t, m| t.replace(m, value))
 }
 
-fn has(text: &str) -> bool {
+pub(crate) fn has(text: &str) -> bool {
     text.contains(VALUE) || ENCODED.iter().any(|m| text.contains(m))
 }
 
@@ -79,10 +89,10 @@ impl Template {
             return Err("a header value cannot hold a line break".into());
         }
         let body = self.body.as_deref().map(|b| put(b, value));
-        Ok((put(&self.url, value), headers, body))
+        Ok(bytes((put(&self.url, value), headers, body)))
     }
 
-    fn header(&self, name: &str) -> &str {
+    pub(crate) fn header(&self, name: &str) -> &str {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -91,6 +101,13 @@ impl Template {
 
     /// The request with `value` in it, encoded for each place.
     pub fn fill(&self, value: &str) -> Result<Filled, String> {
+        match &self.through {
+            Some(how) => crate::variant::fill(self, how, value),
+            None => self.fill_plain(value).map(bytes),
+        }
+    }
+
+    pub(crate) fn fill_plain(&self, value: &str) -> Result<Text, String> {
         let mut headers = Vec::new();
         for (k, v) in &self.headers {
             let v = match (has(v), k.eq_ignore_ascii_case("cookie")) {

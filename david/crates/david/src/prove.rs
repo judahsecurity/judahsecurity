@@ -82,6 +82,9 @@ async fn repeat(
         .replay
         .clone()
         .ok_or("the request was not recorded in a form that can be sent again")?;
+    if let Some(wire) = &recipe.wire {
+        return crate::raw::again(s, original, wire).await;
+    }
     let mut url = original.url.clone();
     let mut address = None;
     if wait.is_some() && callbacks.is_none() {
@@ -164,7 +167,8 @@ async fn send_timed(
     identity: Option<&str>,
     timed: Timed,
 ) -> Result<Exchange, String> {
-    let filled = timed.filled();
+    let (url, headers, body) = timed.filled();
+    let filled = (url, headers, body.map(String::into_bytes));
     send_filled(s, method, identity, filled, |ex| ex.timed = Some(timed)).await
 }
 
@@ -231,7 +235,6 @@ pub async fn send_filled(
     (url, mut headers, body): Filled,
     mark: impl FnOnce(&mut Exchange),
 ) -> Result<Exchange, String> {
-    let body = body.map(String::into_bytes);
     let replay = replayable(
         &s.identities.configured_secrets(),
         &headers,

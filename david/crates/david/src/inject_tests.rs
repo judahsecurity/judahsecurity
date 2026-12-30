@@ -68,7 +68,7 @@ async fn target(fixed: Arc<AtomicBool>) -> String {
     url
 }
 
-fn dispatch(id: &str, title: &str) -> Reply {
+pub(super) fn dispatch(id: &str, title: &str) -> Reply {
     reply(tool_use(
         id,
         "dispatch_intent",

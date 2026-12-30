@@ -94,6 +94,10 @@ pub struct Replayable {
     /// The body instead, when it is not text, such as an uploaded image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_base64: Option<String>,
+    /// The whole request in base64, if it was written byte by byte. The other
+    /// fields then only describe it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<String>,
 }
 
 impl Replayable {
@@ -106,6 +110,7 @@ impl Replayable {
                 Some(Err(_)) => body.map(|b| STANDARD.encode(b)),
                 _ => None,
             },
+            wire: None,
         }
     }
 
@@ -178,6 +183,11 @@ impl Exchange {
     /// Whether this is a visit in which injected script ran.
     pub fn script_ran(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())
+    }
+
+    /// Written byte by byte, so it says little about the endpoint in `url`.
+    pub fn is_raw(&self) -> bool {
+        self.replay.as_ref().is_some_and(|r| r.wire.is_some())
     }
 
     /// Method of the request that a repeat of this sends.

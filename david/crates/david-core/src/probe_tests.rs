@@ -8,6 +8,7 @@ fn template(url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Template
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
         body: body.map(str::to_string),
+        through: None,
     }
 }
 
@@ -55,7 +56,7 @@ fn a_value_is_encoded_for_its_place() {
 
     let body = |kind: &str, body: &str, value: &str| {
         let t = template("https://a/", &[("Content-Type", kind)], Some(body));
-        t.fill(value).unwrap().2.unwrap()
+        String::from_utf8(t.fill(value).unwrap().2.unwrap()).unwrap()
     };
     let json = "application/json";
     let quoted = body(json, r#"{"id":"x-{{value}}"}"#, odd);

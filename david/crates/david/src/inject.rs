@@ -24,18 +24,18 @@ const SQL_REQUESTS: usize = 4 + 2 * CONTEXTS.len() + 2 * ROUNDS.len();
 const RUN_REQUESTS: usize = 10;
 
 /// A request that has been cleared to be sent, with different values in it.
-struct Ready<'a> {
+pub struct Ready<'a> {
     run: &'a Arc<Run>,
     intent: NodeId,
     method: String,
     identity: Option<String>,
-    template: Template,
+    pub template: Template,
 }
 
 impl<'a> Ready<'a> {
     /// Checks everything before the first request is sent.
     #[allow(clippy::too_many_arguments)]
-    async fn new(
+    pub async fn new(
         run: &'a Arc<Run>,
         intent: NodeId,
         method: String,
@@ -44,9 +44,15 @@ impl<'a> Ready<'a> {
         body: Option<String>,
         as_identity: Option<&str>,
         (sample, count, what): (&str, usize, &str),
+        through: Option<String>,
     ) -> Result<Self, String> {
         let headers = headers.into_iter().map(|h| (h.name, h.value)).collect();
-        let template = Template { url, headers, body };
+        let template = Template {
+            url,
+            headers,
+            body,
+            through,
+        };
         let (url, headers, body) = template.fill(sample)?;
         let (_, host) = run.net.check_url(&url)?;
         let texts = [&template.url].into_iter().chain(&template.body);
@@ -56,7 +62,7 @@ impl<'a> Ready<'a> {
         }
         let identity = run.identities.resolve_name(as_identity)?;
         let secrets = run.identities.configured_secrets();
-        if replayable(&secrets, &headers, body.as_deref().map(str::as_bytes)).is_none()
+        if replayable(&secrets, &headers, body.as_deref()).is_none()
             || crate::identities::scrub(&url, &secrets) != url
         {
             return Err("the request contains a test account's session; use as_identity".into());
@@ -83,7 +89,7 @@ impl<'a> Ready<'a> {
         })
     }
 
-    async fn send(&self, filled: Filled) -> Result<Exchange, String> {
+    pub async fn send(&self, filled: Filled) -> Result<Exchange, String> {
         if self.run.control.stopping() {
             return Err("the run is stopping".into());
         }
@@ -93,7 +99,7 @@ impl<'a> Ready<'a> {
     }
 
     /// Sends a value and refuses answers that say nothing about it.
-    async fn send_value(&self, value: &str) -> Result<Exchange, String> {
+    pub async fn send_value(&self, value: &str) -> Result<Exchange, String> {
         let ex = self.send(self.template.fill(value)?).await?;
         match unusable(&ex) {
             Some(why) => Err(format!("{}: {why}", ex.id)),
@@ -102,11 +108,11 @@ impl<'a> Ready<'a> {
     }
 }
 
-fn status(ex: &Exchange) -> String {
+pub fn status(ex: &Exchange) -> String {
     ex.status.map_or("no response".into(), |s| s.to_string())
 }
 
-fn one_marker(url: &str, headers: &[HeaderInput], body: Option<&str>) -> Result<(), String> {
+pub fn one_marker(url: &str, headers: &[HeaderInput], body: Option<&str>) -> Result<(), String> {
     let t = Template {
         url: url.into(),
         headers: headers
@@ -114,6 +120,7 @@ fn one_marker(url: &str, headers: &[HeaderInput], body: Option<&str>) -> Result<
             .map(|h| (h.name.clone(), h.value.clone()))
             .collect(),
         body: body.map(str::to_string),
+        through: None,
     };
     match t.marks() {
         1 => Ok(()),
@@ -154,6 +161,7 @@ pub async fn test_injection(
         i.body,
         i.as_identity.as_deref(),
         (&i.normal, count, "with injected values"),
+        i.through,
     )
     .await?;
     let mut out = String::new();
@@ -180,6 +188,13 @@ pub async fn test_injection(
 
 async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
     let first = r.send_value(normal).await?;
+    if matches!(first.status, Some(400 | 401 | 403 | 406)) {
+        return Err(format!(
+            "the normal value itself is refused ({}) [{}], so nothing reaches the application",
+            status(&first),
+            first.id
+        ));
+    }
     let second = r.send_value(normal).await?;
     let shapes = [&first, &second].map(|e| Shape::of(e, normal, normal));
     // Only a guide for which contexts to try; the full test compares again.
@@ -267,7 +282,8 @@ async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
     if unclear.is_empty() && refused > 0 {
         out.push_str(&format!(
             "UNCLEAR: {refused} of {} conditions were refused, so a filter may stand in front and \
-             this is not a NO. try_values shows which characters it lets through.",
+             this is not a NO. try_variants looks for a way of writing the request that the filter \
+             does not read; give it a refused value from above.",
             CONTEXTS.len()
         ));
     } else if unclear.is_empty() {
@@ -352,6 +368,9 @@ pub async fn try_values(
     if i.values.is_empty() || i.values.len() > VALUES_MAX {
         return Err(format!("give 1 to {VALUES_MAX} values"));
     }
+    if i.raw && i.through.is_some() {
+        return Err("give raw or through, not both".into());
+    }
     let r = Ready::new(
         run,
         intent,
@@ -365,6 +384,7 @@ pub async fn try_values(
             i.values.len() + 2,
             &format!("with values such as {:?}", i.values[0]),
         ),
+        i.through,
     )
     .await?;
     // The marker alone decides where a value goes, so each is checked itself.
@@ -519,11 +539,12 @@ pub async fn probe_body(
         Some(i.body.clone()),
         i.as_identity.as_deref(),
         ("", todo.len() + 2, "with changed fields in the body"),
+        None,
     )
     .await?;
     let send = |body: String| {
         let (url, headers) = (r.template.url.clone(), r.template.headers.clone());
-        r.send((url, headers, Some(body)))
+        r.send((url, headers, Some(body.into_bytes())))
     };
     let first = send(i.body.clone()).await?;
     if let Some(why) = unusable(&first) {

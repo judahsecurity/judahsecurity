@@ -74,6 +74,30 @@ impl Resolve for GuardedResolver {
     }
 }
 
+/// A body sent in chunks: small ones first, where a filter looks.
+struct Pieces(std::collections::VecDeque<bytes::Bytes>);
+
+impl Pieces {
+    fn of(body: &[u8]) -> Self {
+        let (first, rest) = body.split_at(body.len().min(1024));
+        let parts = first.chunks(3).chain(rest.chunks(16 * 1024));
+        Self(parts.map(bytes::Bytes::copy_from_slice).collect())
+    }
+}
+
+impl http_body::Body for Pieces {
+    type Data = bytes::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let next = self.0.pop_front();
+        std::task::Poll::Ready(next.map(|b| Ok(http_body::Frame::data(b))))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpCall {
     pub method: String,
@@ -144,6 +168,47 @@ impl Net {
         Ok((url, host))
     }
 
+    /// Whether a request to an in-scope server may ask for this name: one in
+    /// scope, or one that is nobody else's. A shared server or proxy could
+    /// pass a request for a foreign public name on to its owner. `server` is
+    /// where the request goes.
+    pub async fn check_name(&self, name: &str, server: &str) -> Result<(), String> {
+        if self.scope.allows(name) {
+            return Ok(());
+        }
+        let refuse = |why: &str| Err(format!("Host {name} is out of scope: {why}"));
+        if self.scope.excludes(name) {
+            return refuse("it is excluded");
+        }
+        if let Ok(ip) = name.parse::<IpAddr>() {
+            return match is_internal(ip) {
+                true => Ok(()),
+                false => refuse("it is a public address"),
+            };
+        }
+        if david_core::rawhttp::is_inner_name(name) {
+            return Ok(());
+        }
+        match tokio::net::lookup_host((name, 0)).await {
+            Ok(mut a) => match a.any(|a| !is_internal(a.ip())) {
+                true => refuse("it has a public address"),
+                false => Ok(()),
+            },
+            // Only a clear "no such name" shows that nobody has it, and only
+            // where names are answered at all.
+            Err(e) => {
+                let e = e.to_string();
+                let none = ["not known", "No address associated"];
+                let dns_works = server.parse::<IpAddr>().is_err()
+                    && tokio::net::lookup_host((server, 0)).await.is_ok();
+                match dns_works && none.iter().any(|n| e.contains(n)) {
+                    true => Ok(()),
+                    false => refuse(&format!("it could not be looked up ({e})")),
+                }
+            }
+        }
+    }
+
     pub fn allow_internal(&self) -> bool {
         self.allow_internal
     }
@@ -176,15 +241,27 @@ impl Net {
 
         let mut req = self.client.request(method.clone(), url.clone());
         let mut raw_headers = String::new();
+        // Over HTTP/2 there are no chunks, only small frames.
+        let mut pieces = false;
         for (name, value) in &call.headers {
             if name.eq_ignore_ascii_case("host") {
-                return Err("overriding the Host header is not allowed".into());
+                return Err("only raw_request and test_hosts can send another Host".into());
             }
-            req = req.header(name.as_str(), value.as_str());
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                if !value.eq_ignore_ascii_case("chunked") || call.body.is_none() {
+                    return Err("test_smuggling is there for odd Transfer-Encoding headers".into());
+                }
+                pieces = true;
+            } else {
+                req = req.header(name.as_str(), value.as_str());
+            }
             raw_headers.push_str(&format!("{name}: {value}\n"));
         }
         if let Some(b) = &call.body {
-            req = req.body(b.clone());
+            req = match pieces {
+                true => req.body(reqwest::Body::wrap(Pieces::of(b))),
+                false => req.body(b.clone()),
+            };
         }
 
         let path = match url.query() {

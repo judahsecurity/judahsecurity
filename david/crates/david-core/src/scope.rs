@@ -127,6 +127,12 @@ impl Scope {
         !self.deny.iter().any(|r| r.matches(&h)) && self.allow.iter().any(|r| r.matches(&h))
     }
 
+    /// True when a deny rule names the host.
+    pub fn excludes(&self, host: &str) -> bool {
+        let h = normalize_host(host);
+        self.deny.iter().any(|r| r.matches(&h))
+    }
+
     /// Returns an error naming the host when it is out of scope.
     pub fn check(&self, host: &str) -> Result<(), ScopeError> {
         if self.allows(host) {

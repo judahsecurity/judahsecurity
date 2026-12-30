@@ -36,6 +36,7 @@ mod pricing;
 mod prompts;
 mod prove;
 mod race;
+mod raw;
 mod retest;
 mod run;
 mod sandbox;
@@ -48,6 +49,7 @@ mod steer;
 mod sweep;
 mod takeover;
 mod tools;
+mod variants;
 mod wire;
 mod worker;
 

@@ -32,7 +32,7 @@ Status: **done**, **partial**, or **missing**.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | not needed yet (13 worker tools at most) |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | not needed yet (about 30 worker tools at most; to be measured) |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
@@ -61,6 +61,8 @@ Status: **done**, **partial**, or **missing**.
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done**: identity diffs (`compare_identities`); leads from recorded traffic for the planner without a request or a model: reflected values, addresses, files and serialised objects in parameters, database errors and stack traces, secret fields, a value that breaks the server or slows it next to ones that work, objects only one account asked for, pages that refused a visitor and no account tried, a number that moves after a write (race); `signals.rs`, `leads.rs` |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` sends 2 to 20 copies in one HTTP/2 packet where the server takes it, else last-byte sync over HTTP/1.1 and TLS; every copy recorded; `race.rs`, `h2.rs`. One request copied, not different ones together |
+| Ways past a filter | Vulnerabilities behind a firewall missed | **done**: `try_variants` (`variant.rs`, up to 13 ways for one place); a way counts only if the application still reads two harmless values through it, and injection tests, proofs and retests then use it |
+| Raw requests, other hosts, refused pages | Whole bug classes missed | **done**: `raw_request`, `test_hosts` with the inner names answers give away, `test_refused_path`; `rawhttp.rs`, `raw.rs`. One request per connection, HTTP/1.1; no foreign public Host |
 | Request smuggling and HTTP/2 downgrade | Whole bug class missed | **done** for detection: `test_smuggling` tries H2.CL, H2.TE, line breaks in HTTP/2 headers, and CL.TE and TE.CL with seven ways to hide the header; code decides by which probes are left waiting next to a control, and the proof check runs the test again; `smuggle.rs`, `desync.rs`. No exploitation, no raw request tool, no WAF differential |
 
 ## Prowl features to carry over
@@ -93,7 +95,6 @@ Status: **done**, **partial**, or **missing**.
 - **CVEs** are looked up at NVD (`cves.rs`); no other source, so those NVD has not tied to versions are missed.
 - **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
 - **Asking the operator.** An ARTEX worker can ask a person to run a command and wait for the answer. In David a person can steer the planner and approve writes, and a worker can ask for a sign-in, but for nothing else.
-- **Internal host names.** ARTEX tries names that leak in answers as the Host header. This needs the raw request tool below.
 - **OpenAI and Ollama models.**
-- **Raw requests and variants against filters.**
+- **Several raw requests on one connection**, and requests that two servers read differently. David refuses them on purpose: they can end up in other visitors' sessions.
 - Android, binaries, CTF mode, chat bridges: not planned.

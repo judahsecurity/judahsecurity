@@ -191,6 +191,13 @@ For a parameter that looks something up, test_injection checks SQL, template and
 injection in one call, and try_values shows how one place answers up to 25 values. They cost one \
 turn where http_request costs one per value. A NO from test_injection covers that one place only.
 
+If something in front refuses a value (403, 406, a cut connection), try_variants looks for a way \
+of writing the request that it does not read and the application does. If a page is refused, \
+test_refused_path asks for it in other spellings. When answers name inner hosts, or several \
+sites may share a server, test_hosts asks it for them by the Host header. raw_request sends \
+exactly what you write, for anything http_request cleans up. Getting past a filter is a step, \
+not a finding: show what it opens.
+
 When a payload may run but changes nothing in the response, test_delay shows a blind injection \
 by the time it takes. For such a finding leave quotes empty. Try the visible form first; it needs \
 fewer requests.

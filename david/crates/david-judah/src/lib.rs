@@ -254,6 +254,9 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         _ if ex.visit.is_some() => {
             "[redacted: a page opened in a browser; retest this finding with David]".into()
         }
+        _ if replay.wire.is_some() => {
+            "[redacted: a request written byte by byte; retest this finding with David]".into()
+        }
         Ok(None) => String::new(),
         Ok(Some(b)) if replay.body_base64.is_none() && b.len() <= REQUEST_BODY_MAX => {
             replay.body.clone().unwrap_or_default()
@@ -464,6 +467,13 @@ mod tests {
         );
         assert_eq!(v["raw_data"]["exchanges"][0]["id"], id);
         assert_eq!(v["raw_data"]["evidence"], json!([]), "no proof, no replay");
+
+        // Judah could not send these bytes, so it must not try.
+        let mut raw = ledger.get(&id).unwrap();
+        raw.replay.as_mut().unwrap().wire = Some("R0VUIC8=".into());
+        let v = evidence(&f, Role::Proof, &raw).unwrap();
+        let body = v["request"]["body"].as_str().unwrap();
+        assert!(body.starts_with("[redacted: a request written byte by byte"));
     }
 
     #[test]

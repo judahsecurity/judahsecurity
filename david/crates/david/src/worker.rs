@@ -699,7 +699,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     // Only http_request fills in an address; elsewhere the text would be sent.
     if matches!(
         call.name.as_str(),
-        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+        "race_requests" | "compare_identities" | "run_command" | "open_in_browser" | "raw_request"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -751,6 +751,30 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "probe_body" => {
             let i = input!(ProbeBodyInput);
             let r = crate::inject::probe_body(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "try_variants" => {
+            let i = input!(TryVariantsInput);
+            let r = crate::variants::try_variants(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "raw_request" => {
+            let i = input!(RawRequestInput);
+            let r = crate::raw::raw_request(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_hosts" => {
+            let i = input!(TestHostsInput);
+            let r = crate::raw::test_hosts(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_refused_path" => {
+            let i = input!(TestRefusedPathInput);
+            let r = crate::raw::test_refused_path(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1244,7 +1268,7 @@ fn cache_key(call: &HttpCall, identity: Option<&str>) -> Option<String> {
 
 /// The tool result for an exchange: a summary line, then the head and a
 /// preview of the body, framed as untrusted.
-fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String) -> String {
+pub fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String) -> String {
     let body = slice_bytes(&ex.response_body, 0, BODY_PREVIEW);
     let mut shown = format!("{}\n{body}", ex.response_head);
     if body.len() < ex.response_body.len() {

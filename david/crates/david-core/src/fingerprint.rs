@@ -496,6 +496,9 @@ fn is_version(p: &str) -> bool {
 
 impl Collector {
     pub fn add(&mut self, ex: &Exchange) {
+        if ex.is_raw() {
+            return;
+        }
         let Ok(url) = url::Url::parse(&ex.url) else {
             return;
         };
