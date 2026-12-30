@@ -115,6 +115,37 @@ Some real vulnerabilities cannot be confirmed this way: a race, a one-time
 coupon, a missing header, a blind bug that shows only in timing. They are
 reported as unverified with the reason, so a person can judge them.
 
+### Coverage: what became of every case
+
+A case is one vulnerability class at one endpoint (and parameter). The planner
+makes one by dispatching an intent that names them; workers add others with
+`record_case`; a finding or dead end without a case makes its own. In the report
+each has one outcome, worked out by code from what was recorded:
+
+| Outcome | Meaning |
+|---|---|
+| demonstrated | A finding on it was confirmed by the proof check. |
+| ruled out | A dead end covers exactly this case, citing the requests that tested it. |
+| blocked | Not tested to a result, with the reason. It does **not** mean the weakness is absent. |
+
+Blocked covers a request the write policy refuses, something else that is missing
+(such as a valid session), a finding the proof check did not confirm, and a test
+that was never started, was cut off, or ended without a recorded result.
+
+- With `--writes deny`, endpoints that only take POST, PUT and the like are listed
+  as blocked even if nobody noted a case for them.
+- Responses that only turn a request away (401, 403, 405) cannot rule anything out,
+  except in access control. Forged tokens that all get 403 are blocked for want of a
+  valid session.
+- A worker that finishes without a result for its case is asked for one, once.
+  `prove_goal` is refused once per round while cases are open.
+- The report is written however the run ends: concluded, out of budget, stopped, or
+  with a worker still hanging. A tool call without a result after 10 minutes is
+  given up and the worker goes on. A resumed run has its cases open again.
+
+It is in `report.md`, `coverage.json` and the answer on the /agent page. A case
+nobody noticed is not in it.
+
 ## Safety controls
 
 | Control | What it does |
@@ -167,8 +198,8 @@ docker compose --profile david run --rm david run \
 Use `david check-scope --scope '*.example.com' https://a.example.com/x evil.com`
 to test scope rules without sending anything.
 
-Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
-`graph.json`, `traffic.jsonl` (every request and response) and
+Each run writes `david-runs/<time>-<target>/` with `report.md`, `coverage.json`,
+`findings.json`, `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
 ### Resuming a run
@@ -390,6 +421,9 @@ sent).
 - The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
   never taken from a request. Requests to private or internal addresses are
   always refused in service mode, and `ask` is not a write policy there.
+- A run that reaches the backend's time limit (`AGENT_REQUEST_TIMEOUT_SECONDS`, two
+  hours by default) or is stopped still shows and saves its report, marked as
+  partial; the backend waits up to a minute for it.
 - If David restarts, the backend notices within about 15 seconds and resumes
   the run, up to three times.
 - If the backend stops accepting a run's events (it restarted, or the

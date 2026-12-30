@@ -210,6 +210,7 @@ struct Setup {
     judah_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
+    tool_time: Duration,
 }
 
 impl Setup {
@@ -225,6 +226,7 @@ impl Setup {
             judah_url: None,
             max_workers: 1,
             out_dir: std::env::temp_dir(),
+            tool_time: Duration::from_secs(60),
         }
     }
 }
@@ -285,6 +287,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
             lease_wait: Duration::from_millis(50),
+            tool_time: s.tool_time,
             get_cache_ttl: Duration::from_secs(15),
             planner_effort: effort_from_str("high").unwrap(),
             worker_effort: effort_from_str("medium").unwrap(),
@@ -389,6 +392,7 @@ async fn planner_worker_evidence_and_report() {
         judah_url: Some(judah_url),
         max_workers: 1,
         out_dir: out_dir.clone(),
+        tool_time: Duration::from_secs(60),
     });
 
     crate::engine::execute(run.clone()).await.unwrap();
@@ -524,6 +528,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
+        tool_time: Duration::from_secs(60),
     });
     crate::engine::execute(run.clone()).await.unwrap();
     assert_eq!(mock.remaining(), 0);
@@ -593,6 +598,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         judah_url: None,
         max_workers: 2,
         out_dir: std::env::temp_dir(),
+        tool_time: Duration::from_secs(60),
     });
     tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
         .await
@@ -636,6 +642,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
+        tool_time: Duration::from_secs(60),
     });
     // Exactly the three scripted turns, and no reserve to conclude with.
     Arc::get_mut(&mut run).unwrap().budget = Budget::new(BudgetLimits {
@@ -704,6 +711,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
+        tool_time: Duration::from_secs(60),
     });
     // Release the worker once the planner has concluded.
     {
@@ -872,6 +880,8 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
             reply(end_turn("p6", "ok")),
             // Round 3.
             reply(tool_use("p7", "prove_goal", json!({ "summary": "done" }))),
+            // Refused once, as the reopened case is open.
+            reply(tool_use("p8", "prove_goal", json!({ "summary": "done" }))),
         ],
         vec![
             // Worker on n1.
@@ -908,9 +918,15 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
                 "finish_intent",
                 json!({ "summary": "disproved", "status": "done" }),
             )),
-            // Worker on the reopened intent.
+            // Worker on the reopened intent: its case has no result, so it is
+            // asked for one, and may still finish without.
             reply(tool_use(
                 "w6",
+                "finish_intent",
+                json!({ "summary": "ok", "status": "done" }),
+            )),
+            reply(tool_use(
+                "w7",
                 "finish_intent",
                 json!({ "summary": "ok", "status": "done" }),
             )),
@@ -949,6 +965,16 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
         planner_reqs[5]
             .to_string()
             .contains("(reopens dead end d1)")
+    );
+    assert!(
+        worker_reqs[6]
+            .to_string()
+            .contains("case c1 (SQLi in item id) has no result")
+    );
+    assert!(
+        planner_reqs[7]
+            .to_string()
+            .contains("not concluded: 1 case(s) have no outcome")
     );
 
     let g = run.graph.lock().unwrap();
@@ -3692,6 +3718,8 @@ async fn unknown_identity_and_bad_specs_are_refused() {
     assert!(r.text().await.unwrap().contains("identities"));
 }
 
+#[path = "coverage_tests.rs"]
+mod coverage_tests;
 #[path = "resume_tests.rs"]
 mod resume;
 

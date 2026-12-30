@@ -3,11 +3,12 @@
 //! a planner round is in progress. Finished workers wake the planner through
 //! the debounced `Scheduler`. Findings go to Judah as they appear.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
-use david_core::{ExplorationGraph, IntentStatus, Severity, Verification};
+use david_core::{ExplorationGraph, IntentStatus, NodeId, Severity, Verification};
 use tokio::io::AsyncWriteExt;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -15,7 +16,7 @@ use crate::checkpoint::{self, Status};
 use crate::planner::RoundResult;
 use crate::run::Run;
 use crate::scheduler::{Idle, Scheduler};
-use crate::worker::{WorkerOutcome, run_intent};
+use crate::worker::{WorkerOutcome, finish, run_intent};
 
 fn queued(run: &Run) -> usize {
     run.graph
@@ -36,12 +37,15 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     let mut sched =
         Scheduler::resumed(debounce, max_rounds, Instant::now(), rounds_done, concluded);
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();
+    // Which task runs which intent, for one that panics.
+    let mut running: HashMap<tokio::task::Id, NodeId> = HashMap::new();
     // Workers that a restart cut off go on from their last saved turn.
     if let Some(cp) = &run.checkpoint {
         let cut_off = std::mem::take(&mut *cp.interrupted.lock().expect("interrupted poisoned"));
         for (intent, saved) in cut_off {
             let affinity = run.llm.next_worker_affinity();
-            workers.spawn(run_intent(run.clone(), intent, affinity, saved, true));
+            let t = workers.spawn(run_intent(run.clone(), intent, affinity, saved, true));
+            running.insert(t.id(), intent);
         }
     }
     flush(&run).await;
@@ -81,7 +85,8 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     break;
                 };
                 let affinity = run.llm.next_worker_affinity();
-                workers.spawn(run_intent(run.clone(), intent, affinity, None, false));
+                let t = workers.spawn(run_intent(run.clone(), intent, affinity, None, false));
+                running.insert(t.id(), intent);
             }
         }
 
@@ -110,10 +115,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
 
         let wake = sched.next_wake().filter(|_| !hold_planner);
         tokio::select! {
-            Some(res) = workers.join_next(), if !workers.is_empty() => {
+            Some(res) = workers.join_next_with_id(), if !workers.is_empty() => {
                 let mut ended = None;
                 match res {
-                    Ok(o) => {
+                    Ok((task, o)) => {
+                        running.remove(&task);
                         ended = Some(o.intent);
                         tracing::info!(
                         intent = o.intent,
@@ -123,7 +129,14 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                         o.summary.lines().next().unwrap_or("")
                         );
                     }
-                    Err(e) => tracing::error!("worker task failed: {e}"),
+                    Err(e) => {
+                        tracing::error!("worker task failed: {e}");
+                        if let Some(intent) = running.remove(&e.id()) {
+                            let why = "an internal error ended the worker";
+                            finish(&run, intent, IntentStatus::Failed, why.into());
+                            ended = Some(intent);
+                        }
+                    }
                 }
                 flush(&run).await;
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
@@ -148,10 +161,16 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Ok(Err(e)) => {
                         tracing::error!("planner round {} failed: {e:#}", sched.rounds());
                         sched.planner_finished(false, false);
+                        // Planned again, or the run would end here without
+                        // a conclusion.
+                        sched.on_event(Instant::now());
                     }
                     Err(e) => {
                         tracing::error!("planner task failed: {e}");
                         sched.planner_finished(false, false);
+                        // Planned again, or the run would end here without
+                        // a conclusion.
+                        sched.on_event(Instant::now());
                     }
                 }
                 keep_rounds(&run, &sched);
@@ -288,6 +307,12 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         serde_json::to_vec_pretty(&findings)?,
     )
     .await?;
+    let coverage = crate::report::coverage(run, &graph);
+    tokio::fs::write(
+        dir.join("coverage.json"),
+        serde_json::to_vec_pretty(&coverage)?,
+    )
+    .await?;
     // A checkpointed run has been writing this file all along.
     if !run.checkpoint.as_ref().is_some_and(|c| c.intact()) {
         let mut traffic = tokio::fs::File::create(dir.join("traffic.jsonl")).await?;
@@ -322,7 +347,9 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .as_deref()
             .unwrap_or("The planner did not conclude the engagement."),
     );
-    md.push_str("\n\n## Findings\n\n");
+    md.push_str("\n\n");
+    md.push_str(&crate::report::as_table(&coverage));
+    md.push_str("## Findings\n\n");
     if findings.is_empty() {
         md.push_str("None.\n");
     }

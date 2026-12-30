@@ -400,12 +400,17 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
                 .into();
             (usage, costs.total_usd())
         };
+        let coverage = {
+            let g = run.graph.lock().expect("graph poisoned");
+            crate::report::summary(&crate::report::coverage(&run, &g))
+        };
         let done = json!({
             "type": "done",
             "answer": final_answer(&run),
             "task_complete": proved && !run.control.stopping(),
             "stopped": run.control.stopping(),
             "findings": run.findings.lock().expect("findings poisoned").len(),
+            "coverage": coverage,
             "requests": run.ledger.len(),
             "token_usage": usage,
             "cost_usd": total,

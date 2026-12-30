@@ -254,6 +254,7 @@ fn assemble(
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
             lease_wait: p.lease_wait,
+            tool_time: Duration::from_secs(crate::run::TOOL_TIME_SECS),
             get_cache_ttl: p.get_cache_ttl,
             planner_effort: p.planner_effort,
             worker_effort: p.worker_effort,
@@ -278,6 +279,7 @@ pub fn final_answer(run: &Run) -> String {
             .as_deref()
             .unwrap_or("The planner did not write a conclusion."),
     );
+    let coverage = crate::report::coverage(run, &g);
     let mut findings = run.findings.lock().expect("findings poisoned").clone();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     s.push_str(&format!("\n\n**Findings ({})**\n", findings.len()));
@@ -294,6 +296,7 @@ pub fn final_answer(run: &Run) -> String {
             f.request_ids.join(", ")
         ));
     }
+    s.push_str(&format!("\n\n{}", crate::report::for_page(&coverage)));
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();
     s.push_str(&format!(
         "\n\n{} requests sent; {}; model cost {}.",

@@ -25,6 +25,7 @@ mod pricing;
 mod prompts;
 mod prove;
 mod race;
+mod report;
 mod retest;
 mod run;
 mod sandbox;

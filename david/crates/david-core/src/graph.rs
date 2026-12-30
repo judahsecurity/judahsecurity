@@ -90,6 +90,9 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// Every case the run came across, and what is known about each.
+    #[serde(default)]
+    pub coverage: crate::coverage::Coverage,
 }
 
 impl ExplorationGraph {
@@ -101,6 +104,7 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            coverage: Default::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -443,6 +447,8 @@ impl ExplorationGraph {
             }
         }
 
+        self.cases_overview(&mut s, lim.cases);
+
         // Coverage: every untested asset matters; tested ones are summarized.
         let _ = writeln!(s, "\nASSET COVERAGE:");
         if self.assets.is_empty() {
@@ -491,6 +497,56 @@ impl ExplorationGraph {
             );
         }
         s
+    }
+
+    /// Cases that still need an answer, then the blocked ones.
+    fn cases_overview(&self, s: &mut String, max: usize) {
+        use crate::coverage::Outcome;
+        let rows = self.coverage_rows(false);
+        if rows.is_empty() {
+            return;
+        }
+        let count = |o| rows.iter().filter(|r| r.outcome == o).count();
+        let _ = writeln!(
+            s,
+            "\nCASES ({}: {} demonstrated, {} ruled out, {} blocked, {} open). Each must end as \
+             one of the first three:",
+            rows.len(),
+            count(Outcome::Demonstrated),
+            count(Outcome::RuledOut),
+            count(Outcome::Blocked),
+            count(Outcome::Open),
+        );
+        for outcome in [Outcome::Open, Outcome::Blocked] {
+            let these: Vec<_> = rows.iter().filter(|r| r.outcome == outcome).collect();
+            for r in these.iter().take(max) {
+                let why = match (outcome, r.basis.is_empty()) {
+                    (Outcome::Blocked, _) => clip(&r.reason, 160),
+                    (_, true) => "nobody was sent to test it".into(),
+                    (_, false) => format!("sent to {}", r.basis.join(", ")),
+                };
+                let _ = writeln!(
+                    s,
+                    "- [c{}] {}: {} at {}{}: {why}",
+                    r.case.unwrap_or_default(),
+                    outcome.as_str().to_uppercase(),
+                    clip(&r.title, 120),
+                    r.endpoint.as_deref().unwrap_or("?"),
+                    r.parameter
+                        .as_deref()
+                        .map(|p| format!(" ({p})"))
+                        .unwrap_or_default(),
+                );
+            }
+            if these.len() > max {
+                let _ = writeln!(
+                    s,
+                    "- ... and {} more {}",
+                    these.len() - max,
+                    outcome.as_str()
+                );
+            }
+        }
     }
 
     /// Everything known about some nodes: the full text an overview may have
@@ -595,6 +651,8 @@ pub struct OverviewLimits {
     pub older_fact_titles: usize,
     pub untested_assets: usize,
     pub tested_assets: usize,
+    /// Open cases shown, and blocked ones.
+    pub cases: usize,
 }
 
 impl Default for OverviewLimits {
@@ -607,6 +665,7 @@ impl Default for OverviewLimits {
             older_fact_titles: 40,
             untested_assets: 60,
             tested_assets: 30,
+            cases: 40,
         }
     }
 }
@@ -750,6 +809,7 @@ mod tests {
             older_fact_titles: 0,
             untested_assets: usize::MAX,
             tested_assets: usize::MAX,
+            cases: usize::MAX,
         });
         assert!(full.len() > 4 * o.len());
     }

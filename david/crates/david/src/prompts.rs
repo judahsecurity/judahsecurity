@@ -39,6 +39,8 @@ ends, are recognised and refused.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
+- record_case notes a possible vulnerability nobody is testing yet, or, with blocked_reason, one \
+this run cannot test.
 - prove_goal ends the engagement with a summary of what was established.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
@@ -49,6 +51,13 @@ anonymous and as an ordinary account if there is one: it tries every untouched r
 one step. The list then shows what each answered. Plan tests from that, first where private data \
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
+
+Every case (c1, c2, ...) must end demonstrated, ruled out or blocked. An intent that names \
+vuln_class, host and endpoint makes a case or takes up an open one; workers note others they come \
+across. Dispatch the open ones, and before you conclude, record those this run cannot test as \
+blocked, with exactly what is missing. A test that needs a method the write policy refuses is \
+blocked, not absent: do not send workers to try it, and say in your summary that it was not \
+tested. The same holds for a test that needs a session nobody has.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -127,6 +136,15 @@ next intents from, so make the title specific.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
+- record_case for a possible vulnerability outside your intent, so that it is not lost, and with \
+blocked_reason for one this run cannot test: it needs a method the write policy refuses, a \
+session you do not have, or a tool that is missing. A request that is turned away (401, 403, 405) \
+or an invalid session disproves nothing behind it: record that as blocked, not as a dead end. \
+A forged token says something only next to a valid one.
+- For a library with known vulnerabilities, record a finding with vuln_type vulnerable-component: \
+quote its version from the file that contains it, name the CVEs you are sure of, and use a path \
+next to that file that does not exist as the control.
+- Before you finish, your own case needs a result: a finding, a dead end, or a block.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
 control_request_id: a harmless version of the same request, such as a normal value in the same \

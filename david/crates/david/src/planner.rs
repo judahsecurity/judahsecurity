@@ -99,6 +99,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     );
     let mut dispatched = 0usize;
     let mut cut = 0;
+    let mut reminded = false;
     let mut affinity = run.llm.planner_affinity();
 
     for _ in 0..MAX_TURNS_PER_ROUND {
@@ -167,6 +168,17 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             }
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "record_case" => match call.parse_input::<RecordCaseInput>() {
+                            Ok(i) => match crate::worker::record_case(run, i) {
+                                Ok(t) => (t, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "prove_goal" if !concluding && !reminded && has_open_cases(run) => {
+                            reminded = true;
+                            (open_cases_note(run), false)
+                        }
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").goal_proved =
@@ -224,6 +236,42 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         dispatched,
         proved: false,
     })
+}
+
+fn has_open_cases(run: &Run) -> bool {
+    let g = run.graph.lock().expect("graph poisoned");
+    !g.open_cases().is_empty()
+}
+
+/// Open cases named when the planner wants to conclude.
+const OPEN_LISTED: usize = 30;
+
+fn open_cases_note(run: &Run) -> String {
+    let g = run.graph.lock().expect("graph poisoned");
+    let open = g.open_cases();
+    let lines: Vec<String> = open
+        .iter()
+        .take(OPEN_LISTED)
+        .map(|c| {
+            let status = c
+                .intents
+                .last()
+                .and_then(|&i| g.node(i))
+                .and_then(|n| n.status)
+                .map_or("no intent yet".into(), |s| {
+                    format!("intent {}", format!("{s:?}").to_lowercase())
+                });
+            format!("- c{}: {} ({status})", c.id, c.title)
+        })
+        .collect();
+    format!(
+        "not concluded: {} case(s) have no outcome:\n{}\nDispatch those that can be tested, \
+         record_case with a blocked_reason those that cannot, and leave those with a queued or \
+         running intent to finish: end your turn and you are woken again. To conclude anyway, call \
+         prove_goal again: they are then reported as not finished, and queued intents do not run.",
+        open.len(),
+        lines.join("\n")
+    )
 }
 
 /// Titles at least this similar, on the same host, are worth asking the
@@ -318,6 +366,9 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let id = g
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
+    if let Some(case) = g.coverage.case_for(&i.title, &target) {
+        g.coverage.dispatched(case, id);
+    }
     g.set_target(id, target);
     let note = match reopened {
         Some(d) => {

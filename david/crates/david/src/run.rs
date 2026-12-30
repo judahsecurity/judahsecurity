@@ -110,6 +110,10 @@ impl Approver {
 /// [`david_core::dedup::LEASE_TURNS`] turns, usually about a minute.
 pub const LEASE_WAIT_SECS: u64 = 180;
 
+/// [`RunConfig::tool_time`]. Longer than any tool needs: a finding's proof can
+/// wait for a lease, open pages twice and wait for callbacks.
+pub const TOOL_TIME_SECS: u64 = 600;
+
 pub struct RunConfig {
     pub max_workers: usize,
     pub max_planner_rounds: u32,
@@ -119,6 +123,9 @@ pub struct RunConfig {
     /// How long a worker waits for its turn to change state on a host before
     /// its request is refused.
     pub lease_wait: std::time::Duration,
+    /// How long one tool call may take before the worker goes on without its
+    /// result. Does not apply while an operator is asked to approve writes.
+    pub tool_time: std::time::Duration,
     /// How long an identical GET or HEAD is answered from the earlier
     /// exchange. Zero turns the cache off.
     pub get_cache_ttl: std::time::Duration,

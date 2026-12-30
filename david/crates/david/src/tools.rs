@@ -296,6 +296,9 @@ pub struct RecordFindingInput {
     /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
+    /// Number of the case this answers, such as 3 for c3. Give it if there is one.
+    #[serde(default)]
+    pub case_id: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -317,7 +320,31 @@ pub struct RecordDeadEndInput {
     /// The test account it was disproved as, if one: other accounts stay open.
     #[serde(default)]
     pub identity: Option<String>,
+    /// Number of the case this answers, such as 3 for c3. Give it if there is one.
+    #[serde(default)]
+    pub case_id: Option<usize>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordCaseInput {
+    /// What might be wrong and what suggests it, such as "XXE in the stock check: it posts XML".
+    pub title: String,
+    /// Vulnerability class, such as sqli, xss, xxe, csti, vulnerable-component.
+    pub vuln_class: String,
+    pub host: String,
+    /// Path or URL it is about.
+    pub endpoint: String,
+    #[serde(default)]
+    pub parameter: Option<String>,
+    /// Only if it cannot be tested in this run: exactly what is missing, such as "needs a POST,
+    /// which this run does not allow" or "needs a valid session to compare forged tokens with".
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+}
+
+const RECORD_CASE: &str = "Note a possible vulnerability, so that it ends in the coverage report \
+    as demonstrated, ruled out or blocked. With blocked_reason, record that this run cannot test \
+    it, and why: that is not a dead end, and says nothing about whether the weakness is there.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FinishIntentInput {
@@ -371,6 +398,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              host and endpoint exactly, and cite the requests that tested it. Only what those \
              requests covered is closed: other parameters, methods and accounts stay open.",
         ),
+        BetaTool::for_type::<RecordCaseInput>("record_case").description(RECORD_CASE),
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
@@ -483,9 +511,11 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<RecordCaseInput>("record_case").description(RECORD_CASE),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
-        BetaTool::for_type::<ProveGoalInput>("prove_goal")
-            .description("End the engagement with a final summary."),
+        BetaTool::for_type::<ProveGoalInput>("prove_goal").description(
+            "End the engagement with a final summary. Refused once while cases are open.",
+        ),
     ]
 }

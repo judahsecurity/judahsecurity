@@ -1820,7 +1820,9 @@ function AgentPageContent() {
     if (!loading && liveSteps.length === 0) return null;
 
     const toolStepCount = liveSteps.filter(s => s.type === 'tool_start').length;
-    const completedCount = liveSteps.filter(s => s.type === 'tool_complete' && s.success).length;
+    const toolEnds = liveSteps.filter(s => s.type === 'tool_complete');
+    const failedCount = toolEnds.filter(s => !s.success).length;
+    const runningCount = Math.max(0, toolStepCount - toolEnds.length);
     const latestStep = liveSteps[liveSteps.length - 1];
 
     return (
@@ -1840,7 +1842,9 @@ function AgentPageContent() {
             <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
               {toolStepCount > 0 && (
                 <span className="flex items-center gap-1">
-                  <Terminal className="h-3 w-3" /> {completedCount}/{toolStepCount} tools
+                  <Terminal className="h-3 w-3" /> {toolStepCount} tools
+                  {failedCount > 0 && ` · ${failedCount} failed`}
+                  {runningCount > 0 && ` · ${runningCount} running`}
                 </span>
               )}
               <span>{liveSteps.filter(s => s.type === 'thinking').length} thoughts</span>
