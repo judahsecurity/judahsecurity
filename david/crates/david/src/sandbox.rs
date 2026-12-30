@@ -262,6 +262,100 @@ impl SandboxClient {
     }
 }
 
+/// A browser that stays open for a person, in the sandbox.
+pub struct Live {
+    client: SandboxClient,
+    id: String,
+    /// When the person last looked at it.
+    pub used: std::sync::Mutex<std::time::Instant>,
+    /// Workers get the browser back when this is dropped.
+    _turn: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Live {
+    async fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.client
+            .post_live(&format!("/live/{}{path}", self.id), body, 60)
+            .await
+    }
+
+    pub async fn ask(&self, body: &Value) -> Result<Value, String> {
+        self.post("", body).await
+    }
+
+    /// Closes it. With `save`, the answer holds the session.
+    pub async fn end(&self, save: bool) -> Result<Value, String> {
+        self.post("/end", &json!({ "do": "end", "save": save }))
+            .await
+    }
+}
+
+impl SandboxClient {
+    async fn post_live(&self, path: &str, body: &Value, secs: u64) -> Result<Value, String> {
+        let resp = self
+            .http
+            .post(format!("{}{path}", self.url))
+            .bearer_auth(&self.token)
+            .json(body)
+            .timeout(Duration::from_secs(secs))
+            .send()
+            .await
+            .map_err(|e| format!("sandbox unreachable: {e}"))?;
+        let status = resp.status();
+        let v: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("sandbox reply was not understood: {e}"))?;
+        if !status.is_success() {
+            let why = v["error"].as_str().unwrap_or("no reason given");
+            return Err(match status.as_u16() {
+                404 => format!(
+                    "{why} (the browser was closed, or the probe sandbox must be rebuilt from \
+                     this repository)"
+                ),
+                _ => why.to_string(),
+            });
+        }
+        Ok(v)
+    }
+
+    /// Opens a browser for a person. `rules` may be wider than the run's scope
+    /// by sign-in and CAPTCHA hosts; nothing a worker starts gets them.
+    pub async fn live(
+        &self,
+        script: &str,
+        rules: &SandboxRules,
+        time: Duration,
+    ) -> Result<Live, String> {
+        self.check_exact_scope().await?;
+        // A visit takes up to 100 seconds; the person can try again.
+        let turn = tokio::time::timeout(
+            Duration::from_secs(30),
+            self.browser.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| "a worker is using the browser; try again in a minute")?
+        .map_err(|e| e.to_string())?;
+        let body = json!({
+            "script": script,
+            "allowed_hosts": rules.allowed_hosts(),
+            "scope_rules": rules,
+            "method_policy": { "allow_writes": true },
+            "timeout_sec": time.as_secs(),
+        });
+        let v = self.post_live("/live", &body, 90).await?;
+        Ok(Live {
+            client: self.clone(),
+            id: v["id"]
+                .as_str()
+                .ok_or("the sandbox gave no id")?
+                .to_string(),
+            used: std::sync::Mutex::new(std::time::Instant::now()),
+            _turn: turn,
+        })
+    }
+}
+
 fn header_lines(headers: &Value) -> String {
     headers
         .as_object()
@@ -379,6 +473,7 @@ fn sandbox_replay(req: &Value, sent: &str, url: &url::Url) -> Option<Replayable>
     }
     let body = req.get("body").and_then(Value::as_str).unwrap_or("");
     Some(Replayable {
+        raw_base64: None,
         headers,
         body: (!body.is_empty()).then(|| body.to_string()),
         body_base64: None,

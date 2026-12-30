@@ -3,12 +3,29 @@ import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'ax
 /** Resolve the URL Axios actually requested (baseURL + path), for error text. */
 export interface SessionArtifact {
   artifact_id: string;
-  kind: 'har' | 'apk' | 'binary' | 'proto';
+  kind: 'har' | 'apk' | 'binary' | 'proto' | 'scan' | 'source';
   filename: string;
   size: number;
   sha256: string;
   uploaded_at: number;
 }
+
+/** One picture of David's live browser, and what the page asked for in vain. */
+export interface DavidBrowserFrame {
+  image?: string;
+  width: number;
+  height: number;
+  url?: string;
+  title?: string;
+  note?: string;
+  blocked?: string[];
+}
+
+export type DavidBrowserCommand =
+  | { action: 'start'; url: string; sign_in_hosts?: string[] }
+  | { action: 'input'; events: Record<string, unknown>[] }
+  | { action: 'save'; name: string; account: string }
+  | { action: 'close' };
 
 export function resolveAxiosRequestUrl(error: { config?: { baseURL?: string; url?: string; method?: string } } | null | undefined): string {
   const cfg = error?.config;
@@ -3035,6 +3052,20 @@ class ApiClient {
       message,
     });
     return response.data as { ok: boolean; queued: boolean; run_in_progress: boolean; session_id: string };
+  }
+
+  async davidBrowser<T = Record<string, unknown>>(sessionId: string, command: DavidBrowserCommand) {
+    const response = await this.client.post(`/agent/david/${sessionId}/browser`, command, { timeout: 130000 });
+    return response.data as T;
+  }
+
+  async uploadDavidFile(sessionId: string, file: File) {
+    const form = new FormData();
+    form.append('file', file);
+    const response = await this.client.post(`/agent/david/${sessionId}/files`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000,
+    });
+    return response.data as SessionArtifact;
   }
 
   async compactAgentRun(sessionId: string) {

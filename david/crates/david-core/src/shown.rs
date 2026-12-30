@@ -328,6 +328,7 @@ mod tests {
         let mut part = ex("GET", "/rest/memories", 206, "application/json", "{\"a\"");
         part.request_raw.push_str("range: bytes=0-3");
         part.replay = Some(Replayable {
+            raw_base64: None,
             headers: vec![("Range".into(), "bytes=0-3".into())],
             ..Default::default()
         });
@@ -456,6 +457,7 @@ mod tests {
         let ok = |payload: &str, page: String| {
             let mut save = ex("POST", "/comments", 201, "application/json", "{}");
             save.replay = Some(Replayable {
+                raw_base64: None,
                 headers: Vec::new(),
                 body: Some(serde_json::json!({ "comment": { "text": payload } }).to_string()),
                 ..Default::default()

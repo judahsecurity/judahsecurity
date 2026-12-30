@@ -38,6 +38,7 @@ import { RunGoalsPanel } from '@/components/agent/RunGoalsPanel';
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
+import { DavidBrowserPanel, type DavidBrowserAsk } from '@/components/agent/DavidBrowserPanel';
 import { SessionArtifactsPanel } from '@/components/agent/SessionArtifactsPanel';
 import {
   CapabilityMapPanel,
@@ -738,6 +739,11 @@ function AgentPageContent() {
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
   const [davidAccounts, setDavidAccounts] = useState('');
+  // David only: files it reads beside the target, uploaded before the run.
+  const [davidFiles, setDavidFiles] = useState<string[]>([]);
+  const [davidUploading, setDavidUploading] = useState(false);
+  // David only: the live browser, opened by the person or because David asks.
+  const [davidBrowser, setDavidBrowser] = useState<{ sessionId: string; ask: DavidBrowserAsk | null } | null>(null);
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
   // budgets (scope and publication gates unchanged).
@@ -1137,6 +1143,9 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'browser_needed') {
+      const ask = data.ask as DavidBrowserAsk | null;
+      setDavidBrowser(ask ? { sessionId: sid, ask } : null);
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
@@ -1603,6 +1612,20 @@ function AgentPageContent() {
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
   };
 
+  const handleDavidFile = async (file: File) => {
+    const sid = sessionId || crypto.randomUUID();
+    if (!sessionId) setSessionId(sid);
+    setDavidUploading(true);
+    try {
+      const saved = await api.uploadDavidFile(sid, file);
+      setDavidFiles((prev) => [...prev, saved.filename]);
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Upload failed', description: getApiErrorMessage(err, 'The file was not stored') });
+    } finally {
+      setDavidUploading(false);
+    }
+  };
+
   const handleDavidResume = () => {
     const message: Record<string, unknown> = { type: 'david_resume' };
     const needed = davidResumable?.accounts ?? [];
@@ -1691,7 +1714,7 @@ function AgentPageContent() {
   const loadConversation = async (sid: string) => {
     try {
       const data = await api.getAgentConversation(sid);
-      setSessionId(sid);
+      setDavidFiles([]); setSessionId(sid);
       const restored: Message[] = (data.messages || []).map((m: StoredMessage, i: number) => {
         const wp = m.workflow_plan;
         if (wp && m.plan_id) {
@@ -1744,7 +1767,7 @@ function AgentPageContent() {
       ws.close();
     }
     wsAuthenticatedRef.current = false; wsFailCountRef.current = 0;
-    setSessionId(crypto.randomUUID()); setConnectionMode('connecting');
+    setDavidFiles([]); setSessionId(crypto.randomUUID()); setConnectionMode('connecting');
   };
 
   // ── Oracle functions ─────────────────────────────────────────
@@ -2391,6 +2414,15 @@ function AgentPageContent() {
                   </div>
                 </div>
 
+                {davidBrowser && davidBrowser.sessionId === sessionId && loading && (
+                  <DavidBrowserPanel
+                    key={`${davidBrowser.sessionId}-${davidBrowser.ask?.url ?? ''}-${davidBrowser.ask?.name ?? ''}`}
+                    sessionId={davidBrowser.sessionId}
+                    ask={davidBrowser.ask}
+                    target={target.trim()}
+                    onDone={() => setDavidBrowser(null)}
+                  />
+                )}
                 {/* Composer */}
                 <div className="shrink-0 px-4 pb-4">
                   <div className="mx-auto w-full max-w-3xl space-y-2">
@@ -2555,6 +2587,33 @@ function AgentPageContent() {
               />
             </div>
           </details>
+        )}
+
+        {mode === 'david' && !loading && (
+          <label className="flex items-center gap-1 text-xs text-muted-foreground"
+                 title="Source code or cloud settings (a ZIP or one file), an APK, or a program. David reads them during the run and runs nothing in them.">
+            <span className="cursor-pointer underline-offset-2 hover:underline">
+              {davidUploading ? 'Uploading…' : davidFiles.length ? `Files: ${davidFiles.join(', ')}` : 'Add source, APK or program'}
+            </span>
+            <input
+              type="file"
+              className="sr-only"
+              aria-label="Add a file for David"
+              disabled={davidUploading}
+              onChange={(event) => {
+                const f = event.target.files?.[0];
+                event.target.value = '';
+                if (f) void handleDavidFile(f);
+              }}
+            />
+          </label>
+        )}
+        {mode === 'david' && loading && sessionId && !davidBrowser && (
+          <Button type="button" variant="outline" size="sm" className="h-7 text-xs"
+                  onClick={() => setDavidBrowser({ sessionId, ask: null })}
+                  title="Sign in by hand, for a second factor or a CAPTCHA; David then uses the session">
+            Sign in for David
+          </Button>
         )}
 
         {mode !== 'pilot' && mode !== 'david' && <details className="text-xs text-muted-foreground">

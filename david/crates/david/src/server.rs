@@ -84,6 +84,12 @@ pub fn router(cfg: ServiceConfig) -> Router {
         .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/runs/{id}/browser", post(use_browser))
+        .route("/v1/material/{id}", axum::routing::delete(clear_material))
+        .route(
+            "/v1/material/{id}/{name}",
+            axum::routing::put(put_material).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .with_state(state)
 }
 
@@ -185,6 +191,9 @@ pub struct StartRun {
     /// references are refused over the network.
     #[serde(default)]
     pub identities: Vec<crate::identities::IdentitySpec>,
+    /// Whether files were sent to `/v1/material/{run_id}/...` for this run.
+    #[serde(default)]
+    pub material: bool,
 }
 
 async fn start_run(
@@ -266,6 +275,11 @@ async fn start_run(
         limits: BudgetLimits {
             run_tokens: req.run_tokens.unwrap_or(BudgetLimits::default().run_tokens),
             ..BudgetLimits::default()
+        },
+        material: if req.material {
+            vec![material_dir(&state, &req.run_id)]
+        } else {
+            Vec::new()
         },
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
@@ -539,6 +553,122 @@ async fn stop_run(
                 .into_response()
         }
         None => err(StatusCode::NOT_FOUND, "no such run in progress"),
+    }
+}
+
+fn material_dir(state: &AppState, id: &str) -> PathBuf {
+    state.0.cfg.out_root.join(".material").join(id)
+}
+
+/// Forgets the files of an earlier run of this id.
+async fn clear_material(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    if !valid_id(&id) || find(&state, &id).is_some() {
+        return err(
+            StatusCode::CONFLICT,
+            "invalid id, or its run is in progress",
+        );
+    }
+    match tokio::fs::remove_dir_all(material_dir(&state, &id)).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        }
+        _ => Json(json!({ "cleared": true })).into_response(),
+    }
+}
+
+/// Largest file taken for a run, as large as Judah accepts from a user.
+const MATERIAL_MAX: usize = 300 * 1024 * 1024;
+
+/// Takes a file for a run that is about to start. The backend sends it, which
+/// knows whose it is.
+async fn put_material(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+    body: axum::body::Body,
+) -> Response {
+    use tokio::io::AsyncWriteExt as _;
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    let plain = |n: &str| {
+        !n.starts_with('.')
+            && n.len() <= 200
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    };
+    if !valid_id(&id) || name.is_empty() || !plain(&name) {
+        return err(StatusCode::BAD_REQUEST, "invalid run id or file name");
+    }
+    if find(&state, &id).is_some() {
+        return err(StatusCode::CONFLICT, "the run has started already");
+    }
+    let dir = material_dir(&state, &id);
+    let path = dir.join(&name);
+    let part = dir.join(format!(".{name}.part"));
+    let write = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        let mut file = tokio::fs::File::create(&part).await?;
+        let mut body = body;
+        let mut size = 0;
+        while let Some(frame) = next_frame(&mut body).await {
+            let data = frame.map_err(std::io::Error::other)?;
+            size += data.len();
+            if size > MATERIAL_MAX {
+                return Err(std::io::Error::other("the file is too large"));
+            }
+            file.write_all(&data).await?;
+        }
+        file.flush().await?;
+        tokio::fs::rename(&part, &path).await
+    };
+    match write.await {
+        Ok(()) => (StatusCode::CREATED, Json(json!({ "stored": name }))).into_response(),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            err(StatusCode::BAD_REQUEST, e.to_string())
+        }
+    }
+}
+
+/// The next piece of a body; `None` at its end.
+async fn next_frame(body: &mut axum::body::Body) -> Option<Result<bytes::Bytes, axum::Error>> {
+    use axum::body::HttpBody as _;
+    loop {
+        let frame =
+            std::future::poll_fn(|cx| std::pin::Pin::new(&mut *body).poll_frame(cx)).await?;
+        match frame.map(|f| f.into_data()) {
+            Ok(Ok(data)) => return Some(Ok(data)),
+            // Trailers hold nothing of the file.
+            Ok(Err(_)) => continue,
+            Err(e) => return Some(Err(e)),
+        }
+    }
+}
+
+/// The page's live browser: what a person does in it, and the picture back.
+async fn use_browser(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(command): Json<crate::takeover::Command>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    let Some(run) = find(&state, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such run in progress");
+    };
+    match crate::takeover::command(&run, command).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, e),
     }
 }
 

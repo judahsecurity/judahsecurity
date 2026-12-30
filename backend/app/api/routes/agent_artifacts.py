@@ -59,7 +59,7 @@ async def upload_artifact(
     finally:
         await file.close()
     tool = {"har": "import_har", "apk": "analyze_apk_surface", "binary": "analyze_binary_ghidra",
-            "proto": "grpc_list_services"}
+            "proto": "grpc_list_services", "scan": "", "source": ""}
     return {"session_id": session_id, **meta, "agent_tool": tool[meta["kind"]]}
 
 

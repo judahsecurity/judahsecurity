@@ -30,9 +30,11 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional
 
-KINDS = ("har", "apk", "binary", "proto", "scan")
+KINDS = ("har", "apk", "binary", "proto", "scan", "source")
 MAX_BYTES = {"har": 64 * 1024 * 1024, "apk": 300 * 1024 * 1024, "binary": 300 * 1024 * 1024,
-             "proto": 16 * 1024 * 1024, "scan": 64 * 1024 * 1024}
+             "proto": 16 * 1024 * 1024, "scan": 64 * 1024 * 1024,
+             # A ZIP of source code or cloud settings, or one such file: for David.
+             "source": 300 * 1024 * 1024}
 # Scanner output (nmap XML, nuclei/httpx JSON lines, ffuf JSON): scan_ingest.py.
 SCAN_SUFFIXES = (".xml", ".jsonl", ".ndjson", ".nmap")
 PROTO_SUFFIXES = (".proto", ".pb", ".protoset", ".desc", ".binpb")

@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -40,11 +41,12 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import settings
+from app.services.agent import session_artifacts
 
 logger = logging.getLogger(__name__)
 
 # Events the page renders directly.
-PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered"}
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "browser_needed"}
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
 # How often ``wait`` asks David whether the run is still in progress, and how
@@ -99,6 +101,42 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
         clean["markers"] = [m for m in markers if m.strip()][:10]
         out.append(clean)
     return out
+
+
+# Uploads of the conversation that David can read; the others are for Prowl.
+MATERIAL_KINDS = ("source", "apk", "binary", "proto")
+
+
+def material(organization_id: int, session_id: str) -> List[tuple]:
+    """(name, path) of the files uploaded to this conversation for David."""
+    out = []
+    for meta in session_artifacts.list_artifacts(organization_id, session_id):
+        if meta.get("kind") not in MATERIAL_KINDS:
+            continue
+        path, _ = session_artifacts.resolve(organization_id, session_id, meta["artifact_id"])
+        plain = re.sub(r"[^A-Za-z0-9._-]", "_", meta.get("filename") or meta["kind"])[-120:]
+        name = plain.lstrip(".") or meta["kind"]
+        if any(name == other for other, _ in out):
+            name = f"{meta['artifact_id'][:8]}-{name}"
+        out.append((name, path))
+    return out
+
+
+async def _chunks(path):
+    with open(path, "rb") as handle:
+        while chunk := await asyncio.to_thread(handle.read, 1024 * 1024):
+            yield chunk
+
+
+async def _send_material(session_id: str, files: List[tuple], client: httpx.AsyncClient) -> None:
+    base = _service_url(f"/v1/material/{session_id}")
+    r = await client.delete(base, headers=_headers())
+    if r.status_code != 200:
+        raise DavidError(f"David does not take files ({r.status_code}): rebuild its image")
+    for name, path in files:
+        r = await client.put(f"{base}/{name}", content=_chunks(path), headers=_headers(), timeout=300)
+        if r.status_code != 201:
+            raise DavidError(f"David did not take the file {name} ({r.status_code})")
 
 
 @dataclass
@@ -197,10 +235,17 @@ async def start(
     own_client = client is None
     c = client or httpx.AsyncClient(timeout=30)
     try:
+        files = await asyncio.to_thread(material, organization_id, session_id)
+        if files:
+            await _send_material(session_id, files, c)
+            body["material"] = True
         resp = await c.post(_service_url("/v1/runs"), json=body, headers=_headers())
     except httpx.HTTPError as exc:
         _runs.pop(session_id, None)
         raise DavidError(f"David service unreachable: {exc}") from exc
+    except BaseException:
+        _runs.pop(session_id, None)
+        raise
     finally:
         if own_client:
             await c.aclose()
@@ -366,6 +411,27 @@ async def steer(session_id: str, message: str) -> bool:
     if not is_active(session_id):
         return False
     return await _post(f"/v1/runs/{session_id}/steer", {"message": message})
+
+
+async def browser(session_id: str, user_id: int, organization_id: int,
+                  command: Dict[str, Any]) -> Dict[str, Any]:
+    """The live browser of a run, for the user who started it. ``command`` may
+    hold what the person types, passwords included: it is never logged."""
+    run = _runs.get(session_id)
+    if (run is None or run.finished.is_set() or run.user_id != user_id
+            or run.organization_id != organization_id):
+        raise DavidError("No David run of yours is in progress for this session")
+    try:
+        async with httpx.AsyncClient(timeout=130) as c:
+            r = await c.post(_service_url(f"/v1/runs/{session_id}/browser"), json=command,
+                             headers=_headers())
+        reply = r.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DavidError(f"David service call failed: {type(exc).__name__}") from exc
+    if r.status_code != 200 or not isinstance(reply, dict):
+        detail = reply.get("error") if isinstance(reply, dict) else None
+        raise DavidError(str(detail or f"David refused ({r.status_code})"))
+    return reply
 
 
 def _ingest_findings(run: DavidRun, findings: List[dict]) -> int:

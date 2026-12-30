@@ -56,6 +56,17 @@ impl Events {
         Self::default()
     }
 
+    /// Events that a test reads itself.
+    #[cfg(test)]
+    pub fn channel() -> (Self, mpsc::UnboundedReceiver<Value>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let events = Self {
+            tx: Some(tx),
+            ..Self::default()
+        };
+        (events, rx)
+    }
+
     pub fn is_live(&self) -> bool {
         self.tx.is_some()
     }

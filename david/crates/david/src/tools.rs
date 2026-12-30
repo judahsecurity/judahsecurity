@@ -368,6 +368,65 @@ pub struct RecordFactInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RawRequestInput {
+    /// Where to connect, such as https://app.example.com. Path and query are not used.
+    pub url: String,
+    /// The bytes to send. Write line ends yourself, normally \r\n, and the empty line that ends
+    /// the headers. Hosts named in it must be in scope, or belong to nobody (x.invalid).
+    pub raw: String,
+    /// Act as this account; write {{session}} on a line of its own where its headers go.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListMaterialInput {
+    /// One of: files, routes, leads.
+    pub what: String,
+    /// Only lines that contain this text, such as a folder, a class or a path.
+    #[serde(default)]
+    pub filter: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchMaterialInput {
+    /// A regular expression, matched against one line at a time.
+    pub pattern: String,
+    /// Only in files whose name contains this.
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadMaterialInput {
+    /// Name as list_material shows it, or its end if only one file ends so.
+    pub path: String,
+    #[serde(default)]
+    pub first_line: Option<usize>,
+    /// At most 200.
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnalyzeProgramInput {
+    /// Name of the program as list_material shows it.
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AskToSignInInput {
+    /// The sign-in page.
+    pub url: String,
+    /// What the person has to do and why you cannot, in one sentence.
+    pub reason: String,
+    /// Name for the account, such as alice: a-z, 0-9, - and _.
+    pub name: String,
+    /// Which account to use, such as an email or "any ordinary user".
+    pub account: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordFindingInput {
     pub title: String,
     /// One of: info, low, medium, high, critical.
@@ -431,7 +490,27 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
+/// What a run has, which decides the tools its workers get.
+#[derive(Clone, Copy, Default)]
+pub struct Has {
+    pub sandbox: bool,
+    pub accounts: bool,
+    pub callbacks: bool,
+    /// The operator supplied files.
+    pub material: bool,
+    /// Ghidra can be asked about a program in them.
+    pub ghidra: bool,
+    /// A person watches who can sign in.
+    pub operator: bool,
+}
+
+pub fn worker_tools(has: Has) -> Vec<BetaTool> {
+    let Has {
+        sandbox,
+        accounts,
+        callbacks,
+        ..
+    } = has;
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -476,6 +555,12 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              smuggling), from requests whose two lengths differ by one digit and how long the \
              answer takes. It smuggles nothing to other users. Once per host with a proxy in front \
              is enough. The result is a probe that a finding can cite.",
+        ),
+        BetaTool::for_type::<RawRequestInput>("raw_request").description(
+            "Send bytes exactly as you write them, over a connection of their own, to an in-scope \
+             host: for what http_request cannot send, such as doubled or odd headers, two lengths, \
+             a bare line feed, or two requests in one go. Returns everything that came back. \
+             Anything but one plain read counts as changing data. Try check_smuggling first.",
         ),
         BetaTool::for_type::<GraphqlSchemaInput>("graphql_schema").description(
             "Ask a GraphQL endpoint for its schema and list its queries, mutations and types with \
@@ -527,6 +612,41 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              record each response with its own request id, and compare them with the owner's: \
              status, similarity, and whether the owner's markers appear in another account's \
              response. Use it on any endpoint that names an object.",
+        ));
+    }
+    if has.material {
+        tools.push(
+            BetaTool::for_type::<ListMaterialInput>("list_material").description(
+                "List what the operator supplied: files, the routes the source declares, or leads \
+             (places and settings marked by pattern, not checked).",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<SearchMaterialInput>("search_material")
+                .description("Find lines in the supplied files with a regular expression."),
+        );
+        tools.push(
+            BetaTool::for_type::<ReadMaterialInput>("read_material").description(
+                "Read lines of a supplied file. What you read gets an id that a finding can cite \
+             next to the requests that prove it. Packages and programs are unpacked: their parts \
+             are files such as app.apk!/AndroidManifest.xml and tool!/report.txt.",
+            ),
+        );
+    }
+    if has.ghidra {
+        tools.push(
+            BetaTool::for_type::<AnalyzeProgramInput>("analyze_program").description(
+                "Have Ghidra analyse one supplied program (minutes). Its functions with sizes, \
+             imports, exports and strings with addresses become a file you can read.",
+            ),
+        );
+    }
+    if has.operator {
+        tools.push(BetaTool::for_type::<AskToSignInInput>("ask_to_sign_in").description(
+            "Ask the person watching this run to sign in by hand in the browser, and wait up to \
+             10 minutes. Only for what you cannot do yourself: a second factor, a CAPTCHA, a \
+             sign-in service, or an account you were not given. You then act as the account by \
+             name. Never try to get around a CAPTCHA.",
         ));
     }
     if callbacks {

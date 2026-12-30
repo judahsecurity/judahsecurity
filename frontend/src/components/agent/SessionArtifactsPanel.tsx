@@ -19,7 +19,7 @@ const KINDS: { kind: Kind; label: string; accept: string; tool: string; hint: st
     hint: "FileDescriptorSet (protoc --include_imports --descriptor_set_out=x.pb), .proto or a ZIP of .proto files, for gRPC services without reflection" },
 ];
 
-const toolFor = (kind: Kind) => KINDS.find((k) => k.kind === kind)?.tool ?? "";
+const toolFor = (kind: SessionArtifact['kind']) => KINDS.find((k) => k.kind === kind)?.tool ?? "";
 
 function size(bytes: number) {
   if (bytes >= 1 << 20) return `${(bytes / (1 << 20)).toFixed(1)} MB`;

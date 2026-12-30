@@ -183,6 +183,14 @@ pub async fn open(
             entry[1] = json!(value.replace("{token}", token));
         }
     }
+    // What the site itself put there when the operator signed in.
+    if let (Some(id), Some(own)) = (&who, job["local_storage"].as_array_mut()) {
+        for (k, v) in id.storage(&page.origin().ascii_serialization()) {
+            if !own.iter().any(|e| e[0] == **k) {
+                own.push(json!([k, v]));
+            }
+        }
+    }
     job["url"] = json!(url);
     job["origin"] = json!(page.origin().ascii_serialization());
     job["cookies"] = json!(cookies);

@@ -42,6 +42,9 @@ pub struct RunParams {
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub limits: BudgetLimits,
+    /// Files and folders the operator supplied, read again on a resume.
+    #[serde(default)]
+    pub material: Vec<PathBuf>,
     #[serde(skip)]
     pub out_dir: PathBuf,
     #[serde(skip)]
@@ -221,6 +224,8 @@ fn assemble(
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
+    let material =
+        crate::material::Material::load(&p.material, crate::material::Ghidra::from_env())?;
     let control = Control::with_events(events);
     *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
@@ -247,6 +252,8 @@ fn assemble(
         sandbox: p.sandbox,
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
+        material,
+        takeover: Default::default(),
         judah,
         approver: Approver::new(p.writes),
         cfg: RunConfig {

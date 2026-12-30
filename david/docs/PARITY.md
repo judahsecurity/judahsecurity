@@ -55,7 +55,7 @@ Status: **done**, **partial**, or **missing**.
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done** for firewalls and decoys (`signals.rs`), blind diffs (`check_condition`) and identity diffs (`compare_identities`). No passive list of missing headers or secrets in responses |
 | Code-decided checks for injection, timing, JWT and GraphQL | Unverified findings | **done**: `check_condition`, `check_delay`, `check_token`, `graphql_schema`; `probe.rs`, `probes.rs`; confirmed by carrying them out again |
-| Request smuggling | Missed protocol bugs | partial: `check_smuggling` decides CL.TE and TE.CL from hangs, with three spellings of the header; no HTTP/2 downgrade, no free-form raw requests |
+| Request smuggling | Missed protocol bugs | partial: `check_smuggling` decides CL.TE and TE.CL from hangs, with three spellings of the header; `raw_request` sends a worker's own bytes; no HTTP/2 downgrade |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` releases copies or a mix in one packet over HTTP/2, else by last byte over HTTP/1.1; `check_race` compares with the same copies in turn and is repeated as proof |
 
 ## Prowl features to carry over

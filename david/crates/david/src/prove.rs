@@ -87,6 +87,9 @@ async fn repeat(
         .replay
         .clone()
         .ok_or("the request was not recorded in a form that can be sent again")?;
+    if let Some(raw) = &recipe.raw_base64 {
+        return crate::raw::again(s, original, raw).await;
+    }
     let mut url = original.url.clone();
     let mut address = None;
     if wait.is_some() && callbacks.is_none() {

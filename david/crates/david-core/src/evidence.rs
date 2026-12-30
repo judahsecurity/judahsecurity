@@ -61,6 +61,10 @@ pub struct Exchange {
     pub at: DateTime<Utc>,
 }
 
+/// Method of a part of a file that the operator supplied. It is no request:
+/// it can back up a finding for the reader and never prove one.
+pub const FILE: &str = "FILE";
+
 /// Method of a page opened in a browser.
 pub const VISIT: &str = "BROWSER";
 
@@ -89,6 +93,10 @@ pub struct Replayable {
     /// The body instead, when it is not text, such as an uploaded image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_base64: Option<String>,
+    /// The whole request instead, byte for byte, for one that was written by
+    /// hand; `headers` and the bodies are then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_base64: Option<String>,
 }
 
 impl Replayable {
@@ -101,6 +109,7 @@ impl Replayable {
                 Some(Err(_)) => body.map(|b| STANDARD.encode(b)),
                 _ => None,
             },
+            raw_base64: None,
         }
     }
 
@@ -502,6 +511,7 @@ mod tests {
     fn with_auth(value: &str, status: u16) -> Exchange {
         let mut e = exchange("admin@example.com and everyone else", Some(status));
         e.replay = Some(Replayable {
+            raw_base64: None,
             headers: vec![("Authorization".into(), value.into())],
             ..Default::default()
         });

@@ -210,6 +210,8 @@ struct Setup {
     judah_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
+    material: Option<crate::material::Material>,
+    events: crate::events::Events,
 }
 
 impl Setup {
@@ -225,6 +227,8 @@ impl Setup {
             judah_url: None,
             max_workers: 1,
             out_dir: std::env::temp_dir(),
+            material: None,
+            events: Default::default(),
         }
     }
 }
@@ -235,6 +239,8 @@ fn make_run(s: Setup) -> Arc<Run> {
     let mut graph = ExplorationGraph::new("Find SQL injection");
     graph.discover_asset("127.0.0.1");
     Arc::new(Run {
+        material: s.material,
+        takeover: Default::default(),
         id: "test".into(),
         target: "127.0.0.1".into(),
         authorized_by: "unit test".into(),
@@ -279,7 +285,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         .unwrap(),
         approver: Approver::new(s.writes),
         checkpoint: None,
-        control: crate::run::Control::default(),
+        control: crate::run::Control::with_events(s.events),
         cfg: RunConfig {
             max_workers: s.max_workers,
             max_planner_rounds: 5,
@@ -379,6 +385,8 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        material: None,
+        events: Default::default(),
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -514,6 +522,8 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        material: None,
+        events: Default::default(),
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -583,6 +593,8 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        material: None,
+        events: Default::default(),
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -626,6 +638,8 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         ))],
     );
     let mut run = make_run(Setup {
+        material: None,
+        events: Default::default(),
         client: real_timer_client(&mock),
         identities: Vec::new(),
         sandbox: None,
@@ -694,6 +708,8 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        material: None,
+        events: Default::default(),
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -3706,3 +3722,6 @@ mod callback;
 
 #[path = "probe_tests.rs"]
 mod probe;
+
+#[path = "operator_tests.rs"]
+mod operator_tests;

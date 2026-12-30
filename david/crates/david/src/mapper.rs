@@ -65,6 +65,17 @@ pub async fn learn(
     identity: Option<&Identity>,
 ) -> Option<String> {
     let page = Url::parse(&ex.url).ok()?;
+    // Now it is known where the application answers whose source was supplied.
+    if let Some(m) = run.material.as_ref().filter(|_| ex.host == run.target)
+        && run
+            .endpoints
+            .lock()
+            .expect("endpoints poisoned")
+            .claim("supplied files")
+        && let Ok(root) = page.join("/")
+    {
+        add(run, &root, m.endpoints());
+    }
     let mut queue: VecDeque<Url> = VecDeque::new();
     match kind(ex) {
         Kind::Page => {

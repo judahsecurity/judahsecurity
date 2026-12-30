@@ -166,6 +166,10 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
+    /// Files the operator supplied: source, packages, programs, settings.
+    pub material: Option<crate::material::Material>,
+    /// A person signing in through the sandbox's browser.
+    pub takeover: crate::takeover::Takeover,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
@@ -262,6 +266,8 @@ impl Run {
             boundary_rule: &self.boundary_text,
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
+            material: self.material.is_some(),
+            operator: crate::takeover::available(self),
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),

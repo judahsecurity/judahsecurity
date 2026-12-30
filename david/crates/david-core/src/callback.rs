@@ -90,6 +90,7 @@ impl Address {
             && !b.contains("PK\x03\x04")
         {
             return Ok(Replayable {
+                raw_base64: None,
                 headers,
                 body: Some(self.swap(to, b)),
                 body_base64: None,

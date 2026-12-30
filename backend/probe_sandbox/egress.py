@@ -68,6 +68,9 @@ RUNNER_RETRY_DELAY = float(os.environ.get("PROBE_RUNNER_RETRY_DELAY", "3"))
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
 MAX_HEAD_BYTES = 64 * 1024
+# A browser that a person drives (/live): a sign-in page loads many files.
+MAX_LIVE_TIMEOUT = float(os.environ.get("PROBE_MAX_LIVE_TIMEOUT", "900"))
+MAX_LIVE_REQUESTS = int(os.environ.get("PROBE_MAX_LIVE_REQUESTS", "3000"))
 MAX_MESSAGE_BODY = 32 * 1024 * 1024       # relayed in full up to this size
 MAX_RECORDED_BODY = 256 * 1024             # stored per request or response body
 MAX_RECORDED_PER_JOB = 8 * 1024 * 1024     # stored across one job
@@ -1178,6 +1181,26 @@ class _SocksServer(socketserver.ThreadingTCPServer):
 # relay
 # --------------------------------------------------------------------------
 
+# Live browsers: relay id -> (runner id, job token).
+_live: dict[str, tuple[str, str]] = {}
+
+
+def _live_end(live_id: str) -> None:
+    """Forget a live browser; its proxy credential is good for nothing after."""
+    with _jobs_lock:
+        _runner_id, token = _live.pop(live_id, ("", ""))
+        _jobs.pop(token, None)
+
+
+def _live_blocked(job: dict | None) -> list:
+    """Hosts the page asked for that are not in scope: often a sign-in service."""
+    if job is None:
+        return []
+    with _jobs_lock:
+        hosts = {e["host"] for e in job["log"] if e.get("reason") == "host not in scope"}
+    return sorted(hosts)[:30]
+
+
 class RelayHandler(BaseHTTPRequestHandler):
     server_version = "probe-relay"
 
@@ -1197,12 +1220,67 @@ class RelayHandler(BaseHTTPRequestHandler):
             # Callers that need exact scope matching (David) check for
             # "scope_rules" before sending a job: an older relay ignores the
             # field and would match every allowed host's subdomains.
-            self._json(200, {"ok": True, "features": ["scope_rules"]})
+            self._json(200, {"ok": True, "features": ["scope_rules", "live"]})
         else:
             self._json(404, {"error": "not found"})
 
+    def _start_live(self, req: dict) -> None:
+        try:
+            script = str(req["script"])
+            allowed = [str(h) for h in req.get("allowed_hosts") or []]
+            policy = parse_method_policy(req.get("method_policy"))
+            rules = parse_scope_rules(req.get("scope_rules"))
+            timeout = max(30.0, min(float(req.get("timeout_sec") or 600), MAX_LIVE_TIMEOUT))
+        except (ValueError, KeyError, TypeError):
+            self._json(400, {"error": "invalid job"})
+            return
+        if not allowed or rules is None or len(script.encode()) > MAX_SCRIPT_BYTES:
+            self._json(400, {"error": "scope rules and a bounded script are required"})
+            return
+        token = secrets.token_urlsafe(24)
+        # recorded_bytes starts at the limit, so that no request or answer is
+        # kept: they carry the password that the person types.
+        job = {"allowed": allowed, "oob": [], "rules": rules, "log": [], "exchanges": [],
+               "recorded_bytes": MAX_RECORDED_PER_JOB, "dropped": 0, "tcp": {}, "tcp_count": 0,
+               "policy": policy, "max_requests": MAX_LIVE_REQUESTS, "sent": 0, "pacer": None,
+               "replay": {}, "replayed": 0, "log_cap": MAX_LIVE_REQUESTS}
+        with _jobs_lock:
+            _jobs[token] = job
+        code, reply = _runner_live("", {
+            "script": script, "timeout_sec": timeout,
+            "proxy_url": f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
+            "ca_pem": certificate_authority().cert_pem})
+        runner_id = reply.get("id")
+        if code != 200 or not isinstance(runner_id, str):
+            with _jobs_lock:
+                _jobs.pop(token, None)
+            self._json(code if code != 200 else 502, {"error": reply.get("error") or "runner failed"})
+            return
+        live_id = secrets.token_urlsafe(24)
+        with _jobs_lock:
+            _live[live_id] = (runner_id, token)
+        timer = threading.Timer(timeout + 30, _live_end, args=(live_id,))
+        timer.daemon = True
+        timer.start()
+        self._json(200, {"id": live_id})
+
+    def _use_live(self, live_id: str, action: list, req: dict) -> None:
+        with _jobs_lock:
+            runner_id, token = _live.get(live_id, ("", ""))
+            job = _jobs.get(token)
+        if not runner_id or action not in ([], ["end"]):
+            self._json(404, {"error": "no such browser"})
+            return
+        code, reply = _runner_live("/".join(["", runner_id, *action]), req)
+        if code == 200:
+            reply["blocked"] = _live_blocked(job)
+        if action or code != 200:
+            _live_end(live_id)
+        self._json(code, reply)
+
     def do_POST(self) -> None:
-        if self.path != "/run":
+        live = self.path == "/live" or self.path.startswith("/live/")
+        if self.path != "/run" and not live:
             self._json(404, {"error": "not found"})
             return
         supplied = self.headers.get("Authorization", "")
@@ -1213,6 +1291,20 @@ class RelayHandler(BaseHTTPRequestHandler):
         # Room for the script plus a full replay cache (base64 grows it 4/3).
         if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000 + MAX_REPLAY_BYTES * 3 // 2:
             self._json(413, {"error": "bad request size"})
+            return
+        if live:
+            try:
+                req = json.loads(self.rfile.read(length))
+            except ValueError:
+                req = None
+            if not isinstance(req, dict):
+                self._json(400, {"error": "invalid job"})
+                return
+            parts = self.path.strip("/").split("/")
+            if len(parts) == 1:
+                self._start_live(req)
+            else:
+                self._use_live(parts[1], parts[2:], req)
             return
         try:
             req = json.loads(self.rfile.read(length))
@@ -1291,6 +1383,26 @@ def run_with_crash_retry(run, job: dict) -> dict:
         if not result.get("runner_crashed"):
             result["note"] = "retried once after a runner crash before any request was sent"
     return result
+
+
+def _runner_live(path: str, body: dict) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        f"{RUNNER_URL}/live{path}", data=json.dumps(body).encode(), method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=60) as response:
+            code, raw = response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        code, raw = exc.code, exc.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        return 502, {"error": f"runner failed: {type(exc).__name__}"}
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        reply = None
+    return (code, reply) if isinstance(reply, dict) else (502, {"error": "invalid runner reply"})
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,

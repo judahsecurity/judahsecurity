@@ -78,6 +78,16 @@ pub struct Login<'a> {
     pub markers: Vec<String>,
 }
 
+/// A session taken from the browser the operator signed in with.
+pub struct OperatorLogin {
+    pub name: String,
+    pub account: String,
+    pub headers: Vec<(String, String)>,
+    pub cookies: Vec<(String, String)>,
+    /// The site's origin, and what it keeps in local storage.
+    pub storage: (String, Vec<(String, String)>),
+}
+
 #[derive(Debug)]
 pub struct Identity {
     pub name: String,
@@ -85,6 +95,10 @@ pub struct Identity {
     account: Option<String>,
     headers: Vec<(String, String)>,
     cookies: Mutex<BTreeMap<String, String>>,
+    /// Local storage of the site a person signed in to: its origin and entries.
+    storage: Option<(String, Vec<(String, String)>)>,
+    /// The operator signed in to it during the run: kept in memory only.
+    by_operator: bool,
     pub notes: String,
     pub markers: Vec<String>,
 }
@@ -179,6 +193,8 @@ impl Identities {
                 account: None,
                 headers,
                 cookies: Mutex::new(cookies),
+                storage: None,
+                by_operator: false,
                 notes: s.notes.trim().to_string(),
                 markers: s
                     .markers
@@ -230,6 +246,7 @@ impl Identities {
     pub fn saved(&self) -> Vec<SavedIdentity> {
         self.all()
             .iter()
+            .filter(|i| !i.by_operator)
             .filter_map(|i| {
                 Some(SavedIdentity {
                     name: i.name.clone(),
@@ -365,6 +382,8 @@ impl Identities {
             account: Some(account.to_string()),
             headers,
             cookies: Mutex::new(cookies),
+            storage: None,
+            by_operator: false,
             notes: login.notes.trim().to_string(),
             markers,
         };
@@ -430,6 +449,67 @@ impl Identities {
         }
         list.push(Arc::new(new));
         Ok(name)
+    }
+
+    /// Keeps a session that the operator signed in to by hand. An account of
+    /// that name from an earlier sign-in is replaced.
+    pub fn add_operator(&self, login: OperatorLogin) -> Result<String, String> {
+        let name = login.name.trim().to_ascii_lowercase();
+        if !valid_name(&name) || name == ANONYMOUS {
+            return Err("the name must be 1-32 of a-z, 0-9, - or _, and not \"anonymous\"".into());
+        }
+        let account = login.account.trim();
+        if account.is_empty() || account.len() > 200 {
+            return Err("give the account's email or user name".into());
+        }
+        let line = |v: &str| v.contains(['\r', '\n']);
+        let headers: Vec<(String, String)> = login
+            .headers
+            .into_iter()
+            .filter(|(k, v)| valid_header_name(k) && !v.is_empty() && !line(v))
+            .collect();
+        let cookies: BTreeMap<String, String> = login
+            .cookies
+            .into_iter()
+            .filter(|(k, v)| !k.is_empty() && !k.contains(['=', ';', ' ']) && !line(k) && !line(v))
+            .collect();
+        if headers.is_empty() && cookies.is_empty() {
+            return Err(
+                "the site gave the browser no cookie and no token yet: sign in first".into(),
+            );
+        }
+        let new = Identity {
+            name: name.clone(),
+            account: Some(account.to_string()),
+            headers,
+            cookies: Mutex::new(cookies),
+            storage: Some(login.storage),
+            by_operator: true,
+            notes: "the operator signed in by hand".into(),
+            markers: vec![account.to_string()],
+        };
+        let mut list = self.list.lock().expect("identities poisoned");
+        match list
+            .iter()
+            .position(|i| i.name == name || i.same_account(&new))
+        {
+            Some(k) if list[k].by_operator => {
+                let name = list[k].name.clone();
+                list[k] = Arc::new(Identity {
+                    name: name.clone(),
+                    ..new
+                });
+                Ok(name)
+            }
+            Some(k) => Err(format!(
+                "this is already the account {}; choose another account",
+                list[k].name
+            )),
+            None => {
+                list.push(Arc::new(new));
+                Ok(name)
+            }
+        }
     }
 
     /// The account whose session these headers carry, if a worker copied it in
@@ -503,7 +583,7 @@ impl Identities {
 
     /// Those of the operator's accounts, which must not be stored at all.
     pub fn configured_secrets(&self) -> Vec<(String, String)> {
-        self.secrets_where(|i| i.account.is_none())
+        self.secrets_where(|i| i.account.is_none() || i.by_operator)
     }
 
     fn secrets_where(&self, wanted: impl Fn(&Identity) -> bool) -> Vec<(String, String)> {
@@ -518,6 +598,12 @@ impl Identities {
             }
             for (k, v) in i.cookies.lock().expect("jar poisoned").iter() {
                 out.push((v.clone(), format!("[{}: cookie {k}]", i.name)));
+            }
+            // Short entries are settings, such as a language.
+            for (k, v) in i.storage.iter().flat_map(|(_, s)| s) {
+                if v.len() >= 20 {
+                    out.push((v.clone(), format!("[{}: storage {k}]", i.name)));
+                }
             }
         }
         out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
@@ -534,6 +620,8 @@ impl From<SavedIdentity> for Identity {
             account: Some(s.account),
             headers: s.headers,
             cookies: Mutex::new(s.cookies),
+            storage: None,
+            by_operator: false,
             notes: s.notes,
             markers: s.markers,
         }
@@ -567,6 +655,14 @@ impl Identity {
                     x == y || (!who.is_empty() && who == crate::sessions::subject(y))
                 })
             })
+    }
+
+    /// What the site at `origin` keeps in the browser of this account.
+    pub fn storage(&self, origin: &str) -> &[(String, String)] {
+        match &self.storage {
+            Some((o, entries)) if o == origin => entries,
+            _ => &[],
+        }
     }
 
     /// Puts this identity's session on a request. Headers the model set that

@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 
 pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> RunParams {
     RunParams {
+        material: Vec::new(),
         id: id.into(),
         target: "127.0.0.1".into(),
         scope: vec!["127.0.0.1".into()],

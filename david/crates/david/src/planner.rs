@@ -65,6 +65,12 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
         }
+        if let Some(m) = &run.material {
+            s.push_str(&format!(
+                "\n\nSUPPLIED FILES. Workers can read them:\n{}",
+                run.boundary.wrap("supplied files", &m.overview())
+            ));
+        }
         s.push_str(&frontier);
         if let Some(late) = late.filter(|l| !l.is_empty()) {
             let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();

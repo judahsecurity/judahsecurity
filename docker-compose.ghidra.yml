@@ -23,6 +23,15 @@ services:
       - asm_network
       - ghidra-internal
 
+  # David's analyze_program uses the same runner (only with --profile david).
+  david:
+    environment:
+      - DAVID_GHIDRA_URL=${AGENT_GHIDRA_URL:-http://ghidra-runner:9090}
+      - DAVID_GHIDRA_TOKEN=${GHIDRA_RUNNER_TOKEN:?set GHIDRA_RUNNER_TOKEN}
+    networks:
+      - asm_network
+      - ghidra-internal
+
   ghidra-runner:
     build:
       context: ./backend

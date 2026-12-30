@@ -411,7 +411,7 @@ def david_service(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(
         david_bridge.httpx, "AsyncClient",
-        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+        lambda **kw: _AsyncClient(transport=httpx.MockTransport(handler), **kw),
     )
     monkeypatch.setattr(david_bridge, "STATUS_POLL_S", 0.02)
     return svc
@@ -559,3 +559,133 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
     finally:
         unregister_run(session_id)
         clear_stop(session_id)
+
+
+_AsyncClient = httpx.AsyncClient
+
+
+class _Service:
+    """Stands in for David's service: records requests, answers by path."""
+
+    def __init__(self, monkeypatch, answers):
+        self.seen = []
+
+        async def handler(request: httpx.Request):
+            body = await request.aread()
+            self.seen.append((request.method, request.url.path, body))
+            code, reply = answers.get((request.method, request.url.path), (404, {"error": "no"}))
+            return httpx.Response(code, json=reply)
+
+        monkeypatch.setattr(david_bridge.httpx, "AsyncClient",
+                            lambda **kw: _AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+@pytest.mark.asyncio
+async def test_files_of_the_conversation_go_to_david_before_the_run(monkeypatch, tmp_path):
+    import io
+
+    from app.services.agent import session_artifacts
+
+    monkeypatch.setenv("AGENT_ARTIFACT_DIR", str(tmp_path))
+    save = session_artifacts.save
+    save(3, "s1", io.BytesIO(b"PK\x03\x04source"), filename="shop src.zip", kind="source")
+    save(3, "s1", io.BytesIO(b"\x7fELFx"), filename="agent", kind="binary")
+    save(3, "s1", io.BytesIO(b"{}"), filename="a.har", kind="har")
+    save(4, "s1", io.BytesIO(b"other"), filename="other-org.zip", kind="source")
+    service = _Service(monkeypatch, {
+        ("DELETE", "/v1/material/s1"): (200, {}),
+        ("PUT", "/v1/material/s1/shop_src.zip"): (201, {}),
+        ("PUT", "/v1/material/s1/agent"): (201, {}),
+        ("POST", "/v1/runs"): (202, {}),
+    })
+    await david_bridge.start(session_id="s1", organization_id=3, user_id=7, authorized_by="u",
+                             target="app.example.com", goal="g")
+    assert [(m, p) for m, p, _ in service.seen] == [
+        ("DELETE", "/v1/material/s1"), ("PUT", "/v1/material/s1/shop_src.zip"),
+        ("PUT", "/v1/material/s1/agent"), ("POST", "/v1/runs")]
+    assert service.seen[1][2] == b"PK\x03\x04source"
+    assert json.loads(service.seen[-1][2])["material"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_file_david_refuses_stops_the_start(monkeypatch, tmp_path):
+    import io
+
+    from app.services.agent import session_artifacts
+
+    monkeypatch.setenv("AGENT_ARTIFACT_DIR", str(tmp_path))
+    session_artifacts.save(3, "s1", io.BytesIO(b"x"), filename="a.zip", kind="source")
+    _Service(monkeypatch, {})
+    with pytest.raises(david_bridge.DavidError, match="does not take files"):
+        await david_bridge.start(session_id="s1", organization_id=3, user_id=7, authorized_by="u",
+                                 target="app.example.com", goal="g")
+    assert not david_bridge.is_active("s1")
+
+
+@pytest.mark.asyncio
+async def test_only_the_owner_drives_the_live_browser(monkeypatch):
+    path = "/v1/runs/s1/browser"
+    service = _Service(monkeypatch, {("POST", path): (200, {"image": "eA=="})})
+    david_bridge._runs["s1"] = david_bridge.DavidRun("s1", organization_id=3, user_id=7, token="t")
+    command = {"action": "input", "events": [{"type": "text", "text": "pw"}]}
+    assert (await david_bridge.browser("s1", 7, 3, command))["image"] == "eA=="
+    assert json.loads(service.seen[0][2]) == command
+    for user, org, session in ((8, 3, "s1"), (7, 4, "s1"), (7, 3, "s2")):
+        with pytest.raises(david_bridge.DavidError, match="No David run of yours"):
+            await david_bridge.browser(session, user, org, command)
+    assert len(service.seen) == 1
+    _Service(monkeypatch, {("POST", path): (409, {"error": "no browser is open"})})
+    with pytest.raises(david_bridge.DavidError, match="no browser is open"):
+        await david_bridge.browser("s1", 7, 3, command)
+
+
+@pytest.mark.asyncio
+async def test_a_request_to_sign_in_reaches_the_page():
+    david_bridge._runs["s1"] = david_bridge.DavidRun("s1", organization_id=3, user_id=7, token="t")
+    got = []
+
+    async def send(sid, msg):
+        got.append(msg)
+
+    event = {"type": "browser_needed", "ask": {"url": "https://a", "reason": "2FA"}}
+    assert await david_bridge.handle_events("s1", "t", [event], send) == 1
+    assert got == [event]
+
+
+def test_david_files_and_browser_belong_to_the_conversations_owner(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.deps import get_current_user
+    from app.db.database import get_db
+    from app.models.agent_conversation import AgentConversation
+
+    monkeypatch.setenv("AGENT_ARTIFACT_DIR", str(tmp_path))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    AgentConversation.__table__.create(engine)
+    make = sessionmaker(bind=engine)
+
+    def db():
+        with make() as session:
+            yield session
+
+    user = SimpleNamespace(id=7, organization_id=3)
+    monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda u, _db: u.organization_id)
+    app = FastAPI()
+    app.include_router(david_routes.router)
+    app.dependency_overrides[get_db] = db
+    app.dependency_overrides[get_current_user] = lambda: user
+    client = TestClient(app)
+    sid = str(uuid4())
+    url = f"/agent/david/{sid}"
+    assert client.post(f"{url}/browser", json={"action": "close"}).status_code == 404
+    kinds = [client.post(f"{url}/files", files={"file": (n, b)}).json()["kind"] for n, b in (
+        ("shop.zip", b"PK\x03\x04"), ("App.apk", b"PK\x03\x04"), ("tool", b"\x7fELF"))]
+    assert kinds == ["source", "apk", "binary"]
+    assert [n for n, _ in david_bridge.material(3, sid)] == ["shop.zip", "App.apk", "tool"]
+    assert client.post(f"{url}/browser", json={"action": "close"}).status_code == 409
+    assert client.post(f"{url}/browser", json={"action": "run"}).status_code == 422
+    user.id = 8
+    assert client.post(f"{url}/files", files={"file": ("x", b"y")}).status_code == 404
+    assert client.post(f"{url}/browser", json={"action": "close"}).status_code == 404

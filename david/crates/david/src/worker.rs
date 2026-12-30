@@ -108,7 +108,11 @@ fn recorded_since(
         .skip(requests)
         .filter(|e| e.intent == Some(intent))
         .map(|e| {
-            let status = e.status.map_or("no response".into(), |s| s.to_string());
+            let status = match e.status {
+                Some(s) => s.to_string(),
+                None if e.method == david_core::FILE => "read".into(),
+                None => "no response".into(),
+            };
             format!("{}: {} {} -> {status}", e.id, e.method, e.url)
         })
         .collect();
@@ -250,11 +254,14 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(
-                run.sandbox.is_some(),
-                run.accounts(),
-                run.callbacks.is_some(),
-            ),
+            worker_tools(Has {
+                sandbox: run.sandbox.is_some(),
+                accounts: run.accounts(),
+                callbacks: run.callbacks.is_some(),
+                material: run.material.is_some(),
+                ghidra: run.material.as_ref().is_some_and(|m| m.can_analyze()),
+                operator: crate::takeover::available(&run),
+            }),
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -669,6 +676,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             | "check_race"
             | "check_smuggling"
             | "graphql_schema"
+            | "raw_request"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -768,6 +776,56 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 }
             };
             let r = probe(run, intent, recipe).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "raw_request" => {
+            let i = input!(RawRequestInput);
+            let r = raw_request(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "list_material" | "search_material" | "read_material" | "analyze_program" => {
+            let Some(m) = &run.material else {
+                return (
+                    "no files were supplied for this run".into(),
+                    false,
+                    Step::Continue,
+                );
+            };
+            let r = match call.name.as_str() {
+                "list_material" => {
+                    let i = input!(ListMaterialInput);
+                    m.list(i.what.trim(), i.filter.trim())
+                }
+                "search_material" => {
+                    let i = input!(SearchMaterialInput);
+                    m.search(&i.pattern, &i.path)
+                }
+                "read_material" => read_material(run, m, intent, input!(ReadMaterialInput)),
+                _ => m
+                    .analyze(&input!(AnalyzeProgramInput).path)
+                    .await
+                    .map(|name| format!("the analysis is in {name}")),
+            };
+            let ok = r.is_ok();
+            let text = match r {
+                // Source and strings are data, whoever wrote them.
+                Ok(t) => run.boundary.wrap("supplied files", &t),
+                Err(e) => e,
+            };
+            (text, ok, Step::Continue)
+        }
+        "ask_to_sign_in" => {
+            let i = input!(AskToSignInInput);
+            let clip = |t: &str, n| slice_bytes(t.trim(), 0, n).to_string();
+            let ask = crate::takeover::Ask {
+                url: i.url.trim().into(),
+                reason: clip(&i.reason, 500),
+                name: clip(&i.name, 32),
+                account: clip(&i.account, 200),
+            };
+            let r = crate::takeover::ask(run, ask).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -874,6 +932,91 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         other => (format!("unknown tool {other}"), false, Step::Continue),
     }
+}
+
+/// Shows part of a supplied file and records it, so a finding can cite it.
+fn read_material(
+    run: &Run,
+    m: &crate::material::Material,
+    intent: NodeId,
+    i: ReadMaterialInput,
+) -> Result<String, String> {
+    let p = m.read(
+        i.path.trim(),
+        i.first_line.unwrap_or(1),
+        i.lines.unwrap_or(120),
+    )?;
+    let place = format!("{} lines {} to {} of {}", p.name, p.from, p.to, p.total);
+    let id = run.ledger.record(david_core::Exchange {
+        id: String::new(),
+        intent: Some(intent),
+        method: david_core::FILE.into(),
+        url: format!("file:///{}#L{}-L{}", p.name, p.from, p.to),
+        host: String::new(),
+        request_raw: format!("read {place}"),
+        status: None,
+        response_head: String::new(),
+        response_body: p.text.clone(),
+        body_truncated: false,
+        error: None,
+        elapsed_ms: 0,
+        identity: None,
+        replay: None,
+        visit: None,
+        probe: None,
+        callback: None,
+        received: None,
+        at: Utc::now(),
+    });
+    let mut out = format!("{id}: {place}\n");
+    for (k, line) in p.text.lines().enumerate() {
+        out.push_str(&format!("{:>5}  {line}\n", p.from + k));
+    }
+    Ok(out)
+}
+
+async fn raw_request(run: &Arc<Run>, intent: NodeId, i: RawRequestInput) -> Result<String, String> {
+    let (_, host) = run.net.check_url(&i.url)?;
+    let kind = crate::raw::kind(i.raw.as_bytes(), &run.scope)?;
+    if kind.changes_data {
+        acquire_mutation_lease(run, intent, &host).await?;
+        run.approver
+            .approve(format!(
+                "worker n{intent}: raw bytes to {}: {:?}",
+                i.url,
+                slice_bytes(&i.raw, 0, 400)
+            ))
+            .await?;
+    }
+    let ex = crate::raw::send(
+        &run.sender(intent),
+        &i.url,
+        i.raw.as_bytes(),
+        i.as_identity.as_deref(),
+    )
+    .await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&ex.host, Some(intent));
+    let id = ex.id.clone();
+    if ex.status.is_none() {
+        return Err(format!(
+            "request {id}: {} ({} ms)\n{}",
+            ex.error.as_deref().unwrap_or("no answer"),
+            ex.elapsed_ms,
+            run.boundary
+                .wrap(&ex.url, slice_bytes(&ex.response_body, 0, BODY_PREVIEW))
+        ));
+    }
+    let summary = format!(
+        "request {id}: raw bytes to {} -> {} ({} ms). The body is as it came, with anything the \
+         server sent after the first answer",
+        ex.host,
+        ex.status.unwrap_or(0),
+        ex.elapsed_ms
+    );
+    Ok(show_exchange(run, &ex, &id, summary))
 }
 
 async fn http_request(
@@ -1191,6 +1334,9 @@ async fn open_in_browser(
     intent: NodeId,
     i: OpenInBrowserInput,
 ) -> Result<String, String> {
+    if run.takeover.busy() {
+        return Err("a person has the browser right now; go on without it and try later".into());
+    }
     let url = i.url.trim().to_string();
     let changes = i.changes_data;
     let identity = i.as_identity.clone();

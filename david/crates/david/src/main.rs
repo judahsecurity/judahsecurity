@@ -21,6 +21,7 @@ mod graphql;
 mod identities;
 mod llm;
 mod mapper;
+mod material;
 mod net;
 mod planner;
 mod pricing;
@@ -28,6 +29,7 @@ mod probes;
 mod prompts;
 mod prove;
 mod race;
+mod raw;
 mod retest;
 mod run;
 mod sandbox;
@@ -36,6 +38,7 @@ mod server;
 mod sessions;
 mod setup;
 mod sweep;
+mod takeover;
 mod tools;
 mod worker;
 
@@ -68,6 +71,9 @@ enum Command {
     Resume(Box<ResumeArgs>),
     /// Check whether a run's findings are still there, or fixed. Uses no model.
     Retest(Box<RetestArgs>),
+    /// Read source, app packages, programs or cloud settings and list what
+    /// stands out. Uses no model and sends nothing.
+    Inspect { paths: Vec<PathBuf> },
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
     /// Check a scope against hosts or URLs without sending anything.
@@ -128,6 +134,10 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// A file or folder to use as well: source code, an APK, a program, or
+    /// settings of a cloud account or cluster. Repeat for more.
+    #[arg(long = "material")]
+    material: Vec<PathBuf>,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -293,6 +303,11 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Inspect { paths } => {
+            let m = material::Material::load(&paths, None)?.context("give a file or folder")?;
+            print!("{}", m.overview());
+            Ok(())
+        }
         Command::Run(args) => run(*args).await,
         Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => retest(*args).await,
@@ -371,6 +386,15 @@ async fn run(args: RunArgs) -> Result<()> {
                 intent_turns: args.intent_turns,
                 ..BudgetLimits::default()
             },
+            // Absolute, so that a resume finds them from anywhere.
+            material: args
+                .material
+                .iter()
+                .map(|p| {
+                    p.canonicalize()
+                        .with_context(|| format!("--material {}", p.display()))
+                })
+                .collect::<Result<_>>()?,
             out_dir: out_dir.clone(),
             sandbox,
             callbacks,

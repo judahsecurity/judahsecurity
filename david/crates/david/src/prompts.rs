@@ -8,6 +8,10 @@ pub struct PromptContext<'a> {
     pub boundary_rule: &'a str,
     pub writes_policy: &'a str,
     pub sandbox: bool,
+    /// The operator supplied files.
+    pub material: bool,
+    /// A person watches who can sign in by hand.
+    pub operator: bool,
     /// There is a callback server; `true` if it also sees DNS lookups.
     pub callbacks: Option<bool>,
     /// What injected script must calculate to show that it ran.
@@ -73,7 +77,7 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{material}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -86,6 +90,18 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        material = if c.material {
+            "The operator supplied files (source code, an app package, a program, or settings of a \
+cloud account or cluster). Use them to go straight to what matters: dispatch intents that check \
+the most telling places marked in them, naming the file and line. Where the application runs in \
+scope, each such intent also proves the weakness on it; the routes in the source are on the \
+endpoint list. Where nothing runs, the files are the target: read them through by area. Marks were \
+made by pattern and are often harmless, and what matters most in source, a missing access check or \
+a flaw in the logic, no pattern finds, so also have the routes that handle money, accounts and \
+rights read.\n\n"
+        } else {
+            ""
+        },
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!("Test accounts for access-control testing:\n{list}\n"),
@@ -150,12 +166,16 @@ different actions. Requests sent one after another cannot show a race.
 A confirmed probe is all a finding needs: cite its id, without quotes or control. Each follows the \
 same write policy and per-host turn as its requests.
 
+raw_request sends your bytes as they are, for a parser that needs something no client sends. Use \
+the smallest request that shows the difference, and never leave half a request behind on a \
+connection that other visitors share.
+
 Send every file upload with the form parameter, not a body you type.
 
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 
-{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{sandbox}{callbacks}{material}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. When you request a page, David reads its \
 scripts in full; list_endpoints then shows the endpoints, methods and parameters in them. Older tool results in this conversation \
@@ -192,6 +212,28 @@ A missing header or a version banner is info or low unless you show how it is ex
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        material = {
+            let mut m = String::new();
+            if c.material {
+                m.push_str(
+                    "The operator supplied files; list_material, search_material and \
+read_material read them. Follow a value from where it enters to where it is used, and read the \
+checks on the way, also those applied to every route, before you call a place weak. If the \
+application runs in scope, build the request that shows it, prove it as usual and cite the part \
+of the file as well. A finding that only a file shows stays unverified: record it when the file \
+shows who gains what, quoting the line; for a program that is a defect input can reach, for a \
+cloud account or cluster the right or address that is open and to whom. A missing hardening \
+option or a deviation from a benchmark is a fact. Never use a key you find in a file.\n\n",
+                );
+            }
+            if c.operator {
+                m.push_str(
+                    "If a sign-in needs a second factor, a CAPTCHA or a password you do not \
+have, and an account matters for your intent, ask_to_sign_in has a person do it.\n\n",
+                );
+            }
+            m
+        },
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!(

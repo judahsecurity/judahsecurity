@@ -403,6 +403,69 @@ read or change what belongs to another.
   Intents and dead ends carry the identity in their fingerprint, so a dead end
   found as one account leaves the others open.
 
+## Supplied files
+
+`--material PATH` (repeat it for more) gives a run files beside the target:
+
+| What | What code reads from it before the first planner round |
+| --- | --- |
+| Source tree, or a ZIP of it | routes of common JS, Python, Java, C#, PHP, Ruby, Go and Rust frameworks, with a hint whether an access check is in sight; places where input may reach a query, shell, template, file, address and so on; secrets (shown cut) |
+| APK, XAPK | manifest (exported components, deep links, debuggable, backups), network security rules, file providers, addresses and secrets in the code's strings and assets, native libraries |
+| ELF, PE, Mach-O | architecture, missing protections, risky calls, versions, strings |
+| JSON, YAML, Terraform, Dockerfile, workflows | public or too wide rights and open ports in AWS, Azure, Google Cloud and Kubernetes settings |
+
+Nothing in them is run. The routes join the endpoint map once the target
+answers, so an endpoint that only the source knows is still tested. Workers use
+`list_material`, `search_material` and `read_material`; what they read gets an
+id, so a finding can cite a line of source next to the request that proves it.
+A finding that rests on files alone stays unverified and says so.
+
+What is marked is matched by pattern: it is a lead, often harmless. Missing
+access checks and flaws in the logic are found by workers who read the routes.
+`david inspect PATH` prints the same overview without a model or a request.
+
+For a cloud account, run `scripts/aws-export.sh <folder>` yourself with a
+read-only role and pass the folder: David never holds cloud keys. For Azure,
+Google Cloud and Kubernetes, pass the JSON or YAML of `az ... list`,
+`gcloud ... --format=json` and `kubectl get ... -o yaml`.
+
+To review files with no running target, give a name of your own as target and
+scope, such as `--target shop.invalid --scope shop.invalid`.
+
+With `docker-compose.ghidra.yml`, `analyze_program` has Judah's Ghidra service
+list a program's functions, imports and strings (`DAVID_GHIDRA_URL`,
+`DAVID_GHIDRA_TOKEN`).
+
+## Raw requests
+
+`raw_request` sends the bytes a worker wrote, unchanged, on a connection of
+their own, and returns all that came back. Hosts named in the bytes (Host lines,
+absolute addresses, CONNECT) must be in scope or belong to nobody
+(`x.invalid`). Anything but one plain GET, HEAD or OPTIONS, such as two lengths
+or a second request in a body, counts as a request that changes data. A proof
+made this way is sent again byte for byte, also by `david retest`; Judah's
+Validate cannot repeat it.
+
+## Signing in by hand
+
+For a second factor, a CAPTCHA, a sign-in service, or a password David must not
+see, a person takes a browser in Judah's sandbox, shown on the /agent page. A
+worker asks for it with `ask_to_sign_in` and waits up to 10 minutes while the
+others go on, or you open it yourself with "Sign in for David". When you say you
+are signed in, code takes the cookies, local storage and token of the hosts in
+scope, and workers use them as a test account, by name.
+
+- What you type and the pages you see are not recorded and reach no model. The
+  session is kept in memory only: a resumed run needs a new sign-in.
+- While you have the browser, and only then, it may also reach CAPTCHA services
+  and the sign-in hosts you name. The page shows hosts it could not reach.
+  Exclusions always hold.
+- Your own clicks are not held to the run's write policy; workers' are.
+- It closes after 15 minutes, or 90 seconds after you leave the page. Workers
+  have no browser meanwhile; the sandbox runs one at a time
+  (`PROBE_MAX_BROWSER_JOBS`), shared by all runs.
+- `probe-egress` and `probe-runner` must be rebuilt from this repository.
+
 ## Budget
 
 A run ends when its tokens do: `--run-tokens`, 3 million by default, with cache
@@ -428,6 +491,8 @@ sent).
   and steering show on the page as they happen; findings are filed under the
   session's organization through the same ingestion path as other agents;
   the final answer is saved to the conversation.
+- **Add source, APK or program** stores a file with the conversation; the backend
+  sends David the ones of this conversation when the run starts.
 - **Stop** and **Steer** on the page reach the run. A steer is shown to the
   planner as an operator note and wakes it at once.
 - The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
@@ -441,7 +506,8 @@ sent).
 
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
 $DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/resume`,
-`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.
+`POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/browser`,
+`PUT /v1/material/{id}/{name}`, `DELETE /v1/material/{id}`, `GET /v1/runs/{id}`, `GET /healthz`.
 
 Turning it on is described in `ENV_EXAMPLE.md` ("David (Rust agent) on the
 /agent page").
@@ -519,11 +585,10 @@ platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- Taking over the run's browser by hand, for a second factor or a CAPTCHA.
-- Targets other than web applications: source code, binaries, Android, cloud
-  accounts.
-- Raw HTTP requests of the model's own making; `check_smuggling` sends only its
-  fixed ones.
+- Decompiled code: an Android package is read by its manifest, resources and
+  strings, a program by its header, calls and strings (with Ghidra also its
+  functions, but no pseudocode).
+- Cloud accounts over their own API: David reads an export you make.
 
 ## Provenance
 

@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::dedup::{is_access_control, normalize_class};
-use crate::evidence::{Exchange, TrafficLedger};
+use crate::evidence::{Exchange, FILE, MIN_QUOTE_LEN, TrafficLedger};
 use crate::finding::Verification;
 use crate::probe::ProbeVerdict;
 use crate::shown::{class_is_shown, control_says_nothing};
@@ -171,6 +171,36 @@ impl Plan {
         control: Option<&str>,
         vuln_type: &str,
     ) -> Result<Self, String> {
+        // Parts of files explain a finding to its reader; the proof is in what
+        // the target answered.
+        let (files, sent): (Vec<_>, Vec<_>) = request_ids
+            .iter()
+            .cloned()
+            .partition(|id| ledger.get(id).is_some_and(|e| e.method == FILE));
+        if !files.is_empty() && sent.is_empty() {
+            let real = |q: &&String| {
+                q.len() >= MIN_QUOTE_LEN
+                    && files
+                        .iter()
+                        .any(|id| ledger.get(id).is_some_and(|e| e.contains(q)))
+            };
+            return Err(match quotes.iter().find(|q| !real(q)) {
+                _ if quotes.is_empty() => "no quote from the cited file".into(),
+                Some(q) => format!("quote {q:?} is not in the cited file"),
+                None => "the supplied file does say this, but nothing the target answered shows \
+                         it. If the target runs, send a request that does and cite that too"
+                    .into(),
+            });
+        }
+        let request_ids = &sent[..];
+        // A line of the source is not expected in an answer.
+        let in_files = |q: &String| {
+            files
+                .iter()
+                .any(|id| ledger.get(id).is_some_and(|e| e.contains(q)))
+        };
+        let quotes: Vec<String> = quotes.iter().filter(|q| !in_files(q)).cloned().collect();
+        let quotes = &quotes[..];
         // A probe carries its own comparison. Requests cited next to it are
         // there for the reader.
         let probe = request_ids

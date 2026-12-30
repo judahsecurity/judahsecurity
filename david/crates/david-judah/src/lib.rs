@@ -212,7 +212,8 @@ fn window<'a>(body: &'a str, quote: &str) -> &'a str {
 
 /// One request of a confirmed proof, in the form Judah needs to send it again.
 fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
-    let replay = ex.replay.as_ref()?;
+    // Judah sends ordinary requests; one written by hand is for `david retest`.
+    let replay = ex.replay.as_ref().filter(|r| r.raw_base64.is_none())?;
     let secret = |k: &str| {
         CREDENTIAL_HEADERS
             .iter()
@@ -483,6 +484,7 @@ mod tests {
             elapsed_ms: 1,
             identity: None,
             replay: Some(david_core::Replayable {
+                raw_base64: None,
                 headers: headers
                     .iter()
                     .map(|(k, v)| (k.to_string(), v.to_string()))

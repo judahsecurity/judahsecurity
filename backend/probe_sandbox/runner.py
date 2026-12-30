@@ -16,7 +16,9 @@ import time
 import hmac
 import json
 import os
+import queue
 import resource
+import secrets
 import shutil
 import signal
 import subprocess
@@ -122,11 +124,11 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
-def _limits(browser: bool = False) -> None:
+def _limits(browser: bool = False, cpu: int = 150) -> None:
     if browser:
         # Chromium reserves far more address space than it uses and runs many
         # threads; the container's memory and pids limits bound it instead.
-        resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
         resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
         resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
         # Its shared memory is files in /tmp (--disable-dev-shm-usage). One past
@@ -143,9 +145,9 @@ def _limits(browser: bool = False) -> None:
 
 
 def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False,
-                     cwd: str = "") -> None:
+                     cwd: str = "", cpu: int = 150) -> None:
     os.setsid()
-    _limits(browser)
+    _limits(browser, cpu)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
@@ -374,6 +376,140 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         _remove(jobdir)  # the workspace (if any) stays; the per-job files do not
 
 
+# --------------------------------------------------------------------------
+# live browser: a person drives a page through a script that stays running
+# --------------------------------------------------------------------------
+
+MAX_LIVE_TIMEOUT = float(os.environ.get("PROBE_MAX_LIVE_TIMEOUT", "900"))
+# A page that is no longer being looked at asks for no more pictures.
+LIVE_IDLE = float(os.environ.get("PROBE_LIVE_IDLE", "120"))
+MAX_LIVE_LINE = 4 * 1024 * 1024
+_LIVE_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+class LiveError(Exception):
+    pass
+
+
+class Live:
+    """One running script that answers one JSON line with one JSON line.
+
+    Holds a browser slot and a job slot until it ends. What passes through it
+    (typed passwords, pictures of pages) is not logged or kept.
+    """
+
+    def __init__(self, script: str, timeout: float, proxy_url: str, ca_pem: str):
+        self.id = secrets.token_urlsafe(24)
+        self._ask = threading.Lock()
+        self._close = threading.Lock()
+        self._closed = False
+        self._lines: queue.Queue = queue.Queue(maxsize=4)
+        self.deadline = time.monotonic() + timeout
+        self.last = time.monotonic()
+        self.dir = tempfile.mkdtemp(prefix="live-")
+        try:
+            path = os.path.join(self.dir, "probe.py")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(script)
+            ca_path = os.path.join(self.dir, "proxy-ca.pem")
+            with open(ca_path, "w", encoding="ascii") as handle:
+                handle.write(ca_pem)
+            _give([path, ca_path, self.dir], PROBE_UID, PROBE_GID)
+            env = {
+                "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": self.dir,
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "HTTP_PROXY": proxy_url, "HTTPS_PROXY": proxy_url, "ALL_PROXY": proxy_url,
+                "NO_PROXY": "", "no_proxy": "",
+                **{name: os.environ[name]
+                   for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
+                   if os.environ.get(name)},
+            }
+            self.process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
+                [sys.executable, "-I", path], env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                preexec_fn=lambda: _drop_privileges(browser=True, cwd=self.dir,
+                                                    cpu=int(MAX_LIVE_TIMEOUT)),
+            )
+        except BaseException:
+            _remove(self.dir)
+            raise
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _read(self) -> None:
+        while True:
+            line = self.process.stdout.readline(MAX_LIVE_LINE)
+            try:
+                # Nobody reads the last one if the script was ended by the watch.
+                self._lines.put(line, timeout=60)
+            except queue.Full:
+                return
+            if not line:
+                return
+
+    def _watch(self) -> None:
+        while not self._closed:
+            now = time.monotonic()
+            if (now > self.deadline or now - self.last > LIVE_IDLE
+                    or self.process.poll() is not None):
+                self.close()
+                return
+            time.sleep(1)
+
+    def ask(self, message: dict, timeout: float = 45.0) -> dict:
+        with self._ask:
+            if self._closed:
+                raise LiveError("the browser was closed")
+            self.last = time.monotonic()
+            try:
+                self.process.stdin.write(json.dumps(message).encode() + b"\n")
+                self.process.stdin.flush()
+                line = self._lines.get(timeout=timeout)
+                reply = json.loads(line) if line else None
+            except (OSError, ValueError, queue.Empty):
+                reply = None
+            self.last = time.monotonic()
+        if not isinstance(reply, dict):
+            # A late answer would be taken for the next one.
+            self.close()
+            raise LiveError("the browser stopped answering")
+        return reply
+
+    def close(self) -> None:
+        with self._close:
+            if self._closed:
+                return
+            self._closed = True
+        _live.pop(self.id, None)
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except OSError:
+            self.process.kill()
+        self.process.wait()
+        _remove(self.dir)
+        _slots.release()
+        _browser_slots.release()
+
+
+_live: dict = {}
+
+
+def start_live(script: str, timeout: float, proxy_url: str, ca_pem: str) -> Live:
+    if not _browser_slots.acquire(timeout=20):
+        raise LiveError("runner busy: another browser is open")
+    if not _slots.acquire(timeout=20):
+        _browser_slots.release()
+        raise LiveError("runner busy")
+    try:
+        live = Live(script, timeout, proxy_url, ca_pem)
+    except BaseException:
+        _slots.release()
+        _browser_slots.release()
+        raise
+    _live[live.id] = live
+    return live
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "probe-runner"
 
@@ -394,8 +530,37 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(200 if self.path == "/healthz" else 404, {"ok": self.path == "/healthz"})
 
+    def _live(self, req: dict) -> None:
+        parts = self.path.strip("/").split("/")
+        if len(parts) == 1:
+            try:
+                script, proxy_url = str(req["script"]), str(req["proxy_url"])
+                ca_pem = str(req.get("ca_pem") or "")
+                timeout = max(30.0, min(float(req.get("timeout_sec") or 600), MAX_LIVE_TIMEOUT))
+            except (ValueError, KeyError, TypeError):
+                self._json(400, {"error": "invalid job"})
+                return
+            try:
+                self._json(200, {"id": start_live(script, timeout, proxy_url, ca_pem).id})
+            except (LiveError, OSError) as exc:
+                self._json(503, {"error": str(exc)})
+            return
+        live = _live.get(parts[1]) if _LIVE_ID.match(parts[1]) else None
+        ending = parts[2:] == ["end"]
+        if live is None or (parts[2:] and not ending):
+            self._json(404, {"error": "no such browser"})
+            return
+        try:
+            self._json(200, live.ask(req))
+        except LiveError as exc:
+            self._json(409, {"error": str(exc)})
+        finally:
+            if ending:
+                live.close()
+
     def do_POST(self) -> None:
-        if self.path != "/run":
+        live = self.path == "/live" or self.path.startswith("/live/")
+        if self.path != "/run" and not live:
             self._json(404, {"error": "not found"})
             return
         supplied = self.headers.get("Authorization", "")
@@ -405,6 +570,16 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > MAX_SCRIPT_BYTES + 4096:
             self._json(413, {"error": "bad request size"})
+            return
+        if live:
+            try:
+                req = json.loads(self.rfile.read(length))
+            except ValueError:
+                req = None
+            if not isinstance(req, dict):
+                self._json(400, {"error": "invalid job"})
+                return
+            self._live(req)
             return
         try:
             req = json.loads(self.rfile.read(length))
