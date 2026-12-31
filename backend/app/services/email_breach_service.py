@@ -152,11 +152,17 @@ class EmailBreachService:
                 return result
 
             data = resp.json()
-            # XposedOrNot v1 returns {"breaches": [...], "BreachMetrics": {...}}
+            # XposedOrNot v1 check-email returns names nested one level deep:
+            # {"breaches": [["Tesco", "Yahoo"]]}
             raw_breaches = data.get("breaches") or []
             if not isinstance(raw_breaches, list):
                 # May be {"breaches": [{"name": "...", ...}]} or flat list
                 raw_breaches = []
+            raw_breaches = [
+                b
+                for item in raw_breaches
+                for b in (item if isinstance(item, list) else [item])
+            ]
 
             breach_records: list[BreachRecord] = []
             all_data_classes: set[str] = set()
@@ -257,12 +263,8 @@ class EmailBreachService:
                 await asyncio.sleep(0.2)
                 return email, await self.check_email(email)
 
-        pairs = await asyncio.gather(*[_check(e) for e in emails], return_exceptions=True)
-        return {
-            email: res
-            for email, res in pairs
-            if not isinstance(res, BaseException) and isinstance(res, tuple)
-        }  # type: ignore[misc]
+        # check_email reports lookup failures on the result instead of raising
+        return dict(await asyncio.gather(*[_check(e) for e in emails]))
 
 
 # ---------------------------------------------------------------------------

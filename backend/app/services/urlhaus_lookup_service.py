@@ -52,7 +52,7 @@ class URLhausURLResult:
     error: Optional[str] = None
 
     # Verdict
-    query_status: str = "unknown"   # "is_malware" | "no_results"
+    query_status: str = "unknown"   # "ok" (listed) | "no_results" | ...
     threat: Optional[str] = None    # malware_download, etc.
     url_status: Optional[str] = None  # online | offline | unknown
     date_added: Optional[str] = None
@@ -64,7 +64,7 @@ class URLhausURLResult:
 
     @property
     def is_malicious(self) -> bool:
-        return self.query_status == "is_malware"
+        return self.query_status == "ok"
 
     def to_dict(self) -> dict:
         return {
@@ -99,7 +99,7 @@ class URLhausHostResult:
 
     @property
     def is_malicious(self) -> bool:
-        return self.query_status == "is_host" and self.urls_count > 0
+        return self.query_status == "ok" and self.urls_count > 0
 
     def to_dict(self) -> dict:
         return {
@@ -133,7 +133,7 @@ class URLhausHashResult:
 
     @property
     def is_malicious(self) -> bool:
-        return self.query_status == "is_payload"
+        return self.query_status == "ok"
 
     def to_dict(self) -> dict:
         return {
@@ -242,7 +242,7 @@ class URLhausLookupService:
             data = resp.json()
             result.success = True
             result.query_status = data.get("query_status", "unknown")
-            result.urls_count = data.get("urls_count") or 0
+            result.urls_count = int(data.get("url_count") or 0)  # sent as a string
             result.blacklists = data.get("blacklists") or {}
 
             raw_urls = data.get("urls") or []
