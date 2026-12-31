@@ -76,47 +76,60 @@ def is_enabled(roe: dict) -> bool:
 
 
 def _normalize_target(target: str) -> str:
-    """Return the bare hostname or IP extracted from ``target``."""
-    if not target:
+    """Return the bare hostname, IP or CIDR named by ``target``."""
+    t = (target or "").strip()
+    if not t:
         return ""
+    if "://" not in t:
+        try:
+            return str(ipaddress.ip_network(t, strict=False)) if "/" in t else str(ipaddress.ip_address(t))
+        except ValueError:
+            t = f"//{t}"
+    try:
+        # ``hostname`` drops userinfo, port and path, so
+        # ``http://in-scope.com:80@other.com/`` is judged as ``other.com``.
+        host = urlparse(t).hostname or ""
+    except ValueError:
+        return ""
+    return host.lower().rstrip(".")
+
+
+# Lists, nmap octet ranges ("10.0.0.1-50", "10.0.0.*") and backslash URLs can
+# reach hosts other than the one a rule comparison would see.
+_AMBIGUOUS_TARGET = re.compile(r"[\s,\\]|^[\d.*-]*[*-][\d.*-]*$")
+
+
+def _is_ambiguous(target: str) -> bool:
     t = target.strip()
-    if "://" in t:
-        t = urlparse(t).netloc or t
-    # Strip :port
-    if t.startswith("["):
-        # IPv6 literal in URL form
-        end = t.find("]")
-        if end > 0:
-            t = t[1:end]
-    else:
-        t = t.split(":", 1)[0]
-    return t.lower()
+    if "://" in t:  # commas and spaces after the host are ordinary URL text
+        t = re.split(r"[/?#]", t.split("://", 1)[1], maxsplit=1)[0]
+    return bool(_AMBIGUOUS_TARGET.search(t))
 
 
-def _host_matches(target: str, rule: str) -> bool:
-    """True iff ``target`` matches a scope rule (hostname, wildcard, or CIDR)."""
+def _host_matches(target: str, rule: str, *, overlap: bool = False) -> bool:
+    """True iff ``target`` matches a scope rule (hostname, wildcard, or CIDR).
+
+    A CIDR target matches a network rule that contains it, or with ``overlap``
+    (used for exclusions) one that shares any address with it.
+    """
     if not target or not rule:
         return False
     target = _normalize_target(target)
     rule = rule.strip().lower()
 
-    # CIDR
+    # IP or CIDR
     try:
-        net = ipaddress.ip_network(rule, strict=False)
+        rule_net = ipaddress.ip_network(rule, strict=False)
+    except ValueError:
+        rule_net = None
+    if rule_net is not None:
         try:
-            ip = ipaddress.ip_address(target)
-            return ip in net
+            target_net = ipaddress.ip_network(target, strict=False)
         except ValueError:
             return False
-    except ValueError:
-        pass
-
-    # Bare IP
-    try:
-        if ipaddress.ip_address(rule) and ipaddress.ip_address(target):
-            return rule == target
-    except ValueError:
-        pass
+        if rule_net.version != target_net.version:
+            return False
+        return rule_net.overlaps(target_net) if overlap else target_net.subnet_of(rule_net)
 
     # Wildcard
     if rule.startswith("*."):
@@ -128,37 +141,34 @@ def _host_matches(target: str, rule: str) -> bool:
     return target == rule or target.endswith("." + rule)
 
 
+def _scope_rejection(roe: dict, identities: Iterable[str]) -> Optional[str]:
+    """Why a host is out of scope, or None when it may be scanned.
+
+    ``identities`` are names for one host (say its hostname and the IP the
+    port was found on): one must be in scope and none may be excluded.
+    """
+    names = [str(i) for i in identities if i and str(i).strip()]
+    if not names:
+        return "Empty target cannot be checked against the RoE."
+    for name in names:
+        if _is_ambiguous(name) or not _normalize_target(name):
+            return f"Target '{name}' cannot be checked against the RoE. Use a single host, URL or CIDR."
+    for name in names:
+        for rule in roe.get("scope_out") or []:
+            if _host_matches(name, rule, overlap=True):
+                return f"Target '{name}' matches the explicitly excluded rule '{rule}'."
+    scope_in = roe.get("scope_in") or []
+    if scope_in and not any(_host_matches(name, rule) for name in names for rule in scope_in):
+        return f"Target '{names[0]}' is not covered by any in-scope rule in the RoE."
+    return None
+
+
 def check_target(
     db, organization_id: int, target: str, scan_type: Optional[str] = None
 ) -> tuple[bool, Optional[str]]:
     """Return ``(allowed, reason_if_blocked)``."""
-    roe = load_roe(db, organization_id)
-    if not is_enabled(roe):
-        return True, None
-
-    if not roe.get("document_text") and not roe.get("document_hash"):
-        return False, "Rules of Engagement are enabled but no document has been accepted."
-
-    if scan_type is not None:
-        allowed, reason = _check_scan_type_against_roe(roe, scan_type)
-        if not allowed:
-            return False, reason
-
-    scope_in = roe.get("scope_in") or []
-    scope_out = roe.get("scope_out") or []
-
-    if scope_in:
-        if not any(_host_matches(target, rule) for rule in scope_in):
-            return False, (
-                f"Target '{target}' is not covered by any in-scope rule in the RoE. "
-                f"Add an explicit scope_in entry or disable RoE enforcement."
-            )
-
-    for rule in scope_out:
-        if _host_matches(target, rule):
-            return False, f"Target '{target}' matches the explicitly excluded rule '{rule}'."
-
-    return True, None
+    allowed, reason, _ = check_targets(db, organization_id, [target], scan_type)
+    return allowed, reason
 
 
 def _check_scan_type_against_roe(roe: dict, scan_type: str) -> tuple[bool, Optional[str]]:
@@ -205,19 +215,10 @@ def check_targets(
         if not allowed:
             return False, reason, target_list
 
-    scope_in = roe.get("scope_in") or []
-    scope_out = roe.get("scope_out") or []
     rejected: list[str] = []
     first_reason: Optional[str] = None
     for target in target_list:
-        reason = None
-        if scope_in and not any(_host_matches(target, rule) for rule in scope_in):
-            reason = f"Target '{target}' is not covered by any in-scope rule in the RoE."
-        else:
-            for rule in scope_out:
-                if _host_matches(target, rule):
-                    reason = f"Target '{target}' matches the explicitly excluded rule '{rule}'."
-                    break
+        reason = _scope_rejection(roe, [target])
         if reason:
             rejected.append(target)
             if first_reason is None:

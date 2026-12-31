@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_active_user, get_db, require_analyst
+from app.api.roe_guard import enforce_rules_of_engagement
 from app.models.asset import Asset
 from app.models.emerging_check_run import EmergingCheckRun
 from app.services.emerging_checks import oracle24shell
@@ -54,6 +55,8 @@ def run_oracle24shell(
     _check_access(user, asset.organization_id)
     if not asset.in_scope:
         raise HTTPException(status_code=403, detail="Asset is outside scanning scope")
+
+    enforce_rules_of_engagement(db, asset.organization_id, [asset.value], "vulnerability")
 
     result = oracle24shell.assess_asset(
         asset, reported_release=payload.reported_release,

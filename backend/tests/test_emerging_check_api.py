@@ -5,6 +5,7 @@ import pytest
 from app.api.routes import custom_templates, emerging_checks
 from app.core.permissions import route_permission
 from app.models.custom_nuclei_template import CustomNucleiTemplate
+from app.services import roe_service
 from fastapi import HTTPException
 
 
@@ -55,7 +56,8 @@ def test_check_rejects_cross_tenant_and_out_of_scope(monkeypatch):
 
 
 def test_check_persists_qualified_result(monkeypatch):
-    asset = SimpleNamespace(id=7, organization_id=2, in_scope=True)
+    monkeypatch.setattr(roe_service, "load_roe", lambda _db, _org: {"enabled": False})
+    asset = SimpleNamespace(id=7, organization_id=2, in_scope=True, value="db.example.com")
     db = FakeDB(asset)
     user = SimpleNamespace(id=1, organization_id=2, is_superuser=False)
     monkeypatch.setattr(emerging_checks.oracle24shell, "assess_asset", lambda *args, **kwargs: {

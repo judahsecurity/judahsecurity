@@ -22,6 +22,8 @@ from app.schemas.asset import (
     AssetPortsSummary, PortServiceSummary, PaginatedAssetsResponse
 )
 from app.api.deps import get_current_active_user, require_analyst
+from app.api.roe_guard import enforce_rules_of_engagement, in_scope_assets
+from app.services.scan_guardrails import scope_checker, validate_rules_of_engagement
 from app.api.routes.scans import send_scan_to_sqs
 from app.services.geolocation_service import (
     GeoProvider,
@@ -679,6 +681,16 @@ async def refresh_email_dns_health(
     return {"snapshots": results}
 
 
+def _may_scan(db: Session, organization_id: int, target: str, scan_type: ScanType) -> bool:
+    """Whether to start an automatic scan; the user's own request still succeeds."""
+    try:
+        validate_rules_of_engagement(db, organization_id, [target], scan_type.value)
+        return True
+    except Exception as exc:
+        logger.warning("Not auto-scanning %s: %s", target, exc)
+        return False
+
+
 @router.post("/", response_model=AssetResponse, status_code=status.HTTP_201_CREATED)
 def create_asset(
     asset_data: AssetCreate,
@@ -721,7 +733,10 @@ def create_asset(
     db.refresh(new_asset)
 
     # Auto-kick subdomain enumeration when a root domain is onboarded
-    if new_asset.asset_type == AssetType.DOMAIN:
+    # (the inventory may hold domains the RoE does not allow scanning)
+    if new_asset.asset_type == AssetType.DOMAIN and _may_scan(
+        db, new_asset.organization_id, new_asset.value, ScanType.SUBDOMAIN_ENUM
+    ):
         domain_value = new_asset.value.strip().lower()
         subdomain_scan = Scan(
             name=f"Subdomain enumeration: {domain_value}",
@@ -1981,7 +1996,7 @@ async def probe_assets_live(
         # Default to domains and subdomains
         query = query.filter(Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN]))
     
-    assets = query.limit(limit).all()
+    assets = in_scope_assets(db, organization_id, query.limit(limit).all(), ScanType.HTTP_PROBE.value)
     
     if not assets:
         return {"probed": 0, "live": 0, "message": "No assets to probe"}
@@ -2087,6 +2102,10 @@ async def resolve_assets_dns(
     if not assets:
         return {"resolved": 0, "message": "No assets to resolve"}
     
+    assets = in_scope_assets(db, organization_id, assets, ScanType.DNS_RESOLUTION.value)
+    if not assets:
+        return {"resolved": 0, "message": "No assets inside the Rules of Engagement to resolve"}
+
     # Get hostnames
     targets = [asset.value for asset in assets]
     
@@ -2156,11 +2175,15 @@ async def extract_ssl_certificates(
     ).limit(limit).all()
     
     # Collect unique IPs
+    enforce_rules_of_engagement(db, organization_id, [], ScanType.HTTP_PROBE.value)
+    in_scope = scope_checker(db, organization_id)
     ips_to_scan = set()
     for asset in ip_assets:
-        ips_to_scan.add(asset.value)
+        if in_scope(asset.value):
+            ips_to_scan.add(asset.value)
     for asset in domain_assets:
-        ips_to_scan.add(asset.ip_address)
+        if in_scope(asset.value, asset.ip_address):
+            ips_to_scan.add(asset.ip_address)
     
     ips_to_scan = list(ips_to_scan)[:limit]
     
@@ -2541,7 +2564,7 @@ async def scan_assets_technologies(
     if only_live:
         query = query.filter(Asset.is_live == True)
     
-    assets = query.limit(limit).all()
+    assets = in_scope_assets(db, organization_id, query.limit(limit).all(), ScanType.TECHNOLOGY.value)
     
     if not assets:
         return {"scanned": 0, "message": "No assets to scan"}
@@ -2611,6 +2634,7 @@ async def scan_single_asset_technologies(
     
     hostname = asset.value
     scan_url = url or f"https://{hostname}/"
+    enforce_rules_of_engagement(db, asset.organization_id, [hostname, scan_url], ScanType.TECHNOLOGY.value)
     
     all_techs = []
     
@@ -2746,6 +2770,7 @@ def get_asset_technologies(
 async def test_whatruns_api(
     hostname: str = Query(..., description="Hostname to test (e.g., example.com)"),
     url: Optional[str] = Query(None, description="Specific URL to scan"),
+    db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst)
 ):
     """
@@ -2760,6 +2785,9 @@ async def test_whatruns_api(
     """
     from app.services.whatruns_service import get_whatruns_service
     
+    enforce_rules_of_engagement(
+        db, current_user.organization_id, [hostname, *([url] if url else [])], ScanType.TECHNOLOGY.value
+    )
     whatruns = get_whatruns_service()
     
     try:
