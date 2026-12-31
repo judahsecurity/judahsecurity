@@ -432,8 +432,10 @@ the run's tokens are nearly gone.
 
 `david serve` runs David as a service that Judah's backend starts runs on.
 Pick **David** in the agent menu on `/agent`, enter the target host, and
-choose under **Writes** whether David is read-only (the default), may send only
-the requests you list, or may send every method.
+choose under **Writes** whether David may send every method (the page's default),
+only the requests you list, or none that change data. Choose one of the last two
+for a target whose data matters. A request to the backend or the service that
+does not say is still read-only.
 
 - The backend owns the user, organization and session. It starts a run with
   the page's session id, the target and its scope (the target host plus any

@@ -731,9 +731,9 @@ function AgentPageContent() {
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
-  // David only: state-changing requests (POST, PUT, DELETE). Off by default;
-  // 'listed' permits only the requests in davidPermitted, one per line.
-  const [davidWrites, setDavidWrites] = useState<'deny' | 'listed' | 'allow'>('deny');
+  // David only: state-changing requests (POST, PUT, DELETE). All are allowed
+  // unless the operator narrows it; 'listed' permits only the requests in davidPermitted, one per line.
+  const [davidWrites, setDavidWrites] = useState<'deny' | 'listed' | 'allow'>('allow');
   const [davidPermitted, setDavidPermitted] = useState('');
   // Session whose David run was cut off or stopped and can be resumed.
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
