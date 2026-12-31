@@ -278,11 +278,79 @@ fn what_seems_to_have_worked_stays_open() {
     let c = check(all.clone(), &map, &[]);
     assert_eq!(state(&c, "q", "xss"), State::Inconclusive);
     let note = input(&c, "q").checks["xss"].note.clone().unwrap();
-    assert!(note.starts_with("r1 looks as if it worked"), "{note}");
+    assert!(
+        note.starts_with("the answer to r1 looks as if it worked"),
+        "{note}"
+    );
     assert_eq!(
         state(&check(all.split_off(1), &map, &[]), "q", "xss"),
         State::Tested
     );
+}
+
+/// One tag with a word of its own settles reflected XSS if the page shows
+/// nothing of it.
+#[test]
+fn a_page_that_shows_nothing_has_no_reflected_xss() {
+    let map = site(&[("GET", "/s", &["q"]), ("POST", "/s", &["q"])]);
+    let at = "/s?q=%3Cdv1234567%20x%3E";
+    let of = |status, body: &str| {
+        let normal = ex(1, "GET", "/s?q=1", 200, "x");
+        let c = check(vec![normal, ex(2, "GET", at, status, body)], &map, &[]);
+        c.inputs
+            .iter()
+            .find(|e| e.method.as_deref() == Some("GET"))
+            .unwrap()
+            .checks["xss"]
+            .state
+    };
+    assert_eq!(of(200, "nothing"), State::Tested);
+    assert_eq!(of(200, "&lt;dv1234567 x&gt;"), State::Inconclusive);
+    assert_eq!(of(500, "error"), State::Inconclusive);
+    // Stored, it may be shown somewhere else.
+    let form = "application/x-www-form-urlencoded";
+    let c = check(
+        vec![post(1, "/s", form, "q=%3Cdv1234567%20x%3E", 200)],
+        &map,
+        &[],
+    );
+    assert!(
+        c.inputs
+            .iter()
+            .all(|e| e.checks["xss"].state != State::Tested)
+    );
+}
+
+/// The request a sweep starts from is the recorded one with one value replaced.
+#[test]
+fn one_input_is_replaced_and_the_rest_stays() {
+    let of = |v: Value, path: &str, place, name: &str| {
+        let ex: Exchange = serde_json::from_value(v).unwrap();
+        inputs::template(&ex, path, place, name).map(|(t, had)| (t.url, t.body, had))
+    };
+    let get = |path: &str| {
+        let replay = json!({ "replay": { "headers": [], "body": null } });
+        with(ex(1, "GET", path, 200, ""), replay)
+    };
+    let (url, _, had) = of(get("/a?x=1%2B2&y=%20b&y=c"), "/a", Place::Query, "y").unwrap();
+    assert_eq!(
+        (url, had.as_str()),
+        (format!("{AT}/a?x=1%2B2&y={{{{value}}}}&y=c"), " b")
+    );
+    let path = "/u/{id}/o/{id}";
+    let (url, _, had) = of(get("/u/5/o/9?z=1"), path, Place::Path, "o/{id}").unwrap();
+    assert_eq!(
+        (url, had.as_str()),
+        (format!("{AT}/u/5/o/{{{{value}}}}?z=1"), "9")
+    );
+    let body = r#"{"a":{"n":5,"ok":true},"l":[{"s":"x"}]}"#;
+    let order = || post(1, "/o", "application/json", body, 200);
+    let (_, body, had) = of(order(), "/o", Place::Json, "a.n").unwrap();
+    assert!(body.unwrap().contains(r#""n":{{value}}"#) && had == "5");
+    let (_, body, had) = of(order(), "/o", Place::Json, "l[].s").unwrap();
+    assert!(body.unwrap().contains(r#""s":"{{value}}""#) && had == "x");
+    assert!(of(order(), "/o", Place::Json, "a.ok").is_none());
+    assert!(of(ex(1, "GET", "/a?x=1", 200, ""), "/a", Place::Query, "x").is_none());
 }
 
 /// What David's own tests send is recognised as what it is.

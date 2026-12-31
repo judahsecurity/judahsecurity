@@ -29,6 +29,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
+    let inputs = crate::coverage::for_planner(run);
     let leads = crate::leads::for_planner(run);
     let steer = crate::steer::for_planner(run);
     let known = crate::inventory::for_planner(run);
@@ -80,6 +81,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&format!("\n\n{steer}"));
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
+        }
+        if let Some(inputs) = inputs {
+            s.push_str(&format!("\n\n{inputs}"));
         }
         if let Some(leads) = leads {
             s.push_str(&format!("\n\n{leads}"));
@@ -186,6 +190,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                         "list_endpoints" => match call.parse_input::<ListEndpointsInput>() {
                             Ok(i) => (
                                 crate::mapper::list(run, i.filter.as_deref(), i.never_requested),
+                                true,
+                            ),
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "list_inputs" => match call.parse_input::<ListInputsInput>() {
+                            Ok(i) => (
+                                crate::coverage::list(run, i.filter.as_deref(), i.open_only),
                                 true,
                             ),
                             Err(e) => (format!("invalid input: {e}"), false),

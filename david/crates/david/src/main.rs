@@ -51,6 +51,7 @@ mod setup;
 mod smuggle;
 mod steer;
 mod sweep;
+mod sweep_inputs;
 mod takeover;
 mod tools;
 mod translate;

@@ -49,7 +49,7 @@ API that Aegis Vanguard uses.
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `map_javascript`, `fingerprint_api`, `test_delay`,
+  `sweep_endpoints`, `list_inputs`, `sweep_inputs`, `map_javascript`, `fingerprint_api`, `test_delay`,
   `test_injection`, `test_smuggling`, `try_values`, `probe_body`,
   `try_variants`, `raw_request`, `test_hosts`, `test_refused_path`, `dns_lookup`, `search_graph`, `graph_detail`, `read_playbook`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
@@ -437,7 +437,34 @@ says it tested, so a resumed run needs nothing extra.
 
 `tested` says what was tried, not that the input is safe. Values that a sandboxed
 tool hides in an encoding of its own, and requests written byte by byte, are not
-recognised. The checklist does not steer the run yet.
+recognised.
+
+### Sweeping inputs
+
+`sweep_inputs` runs the first tests on every input nobody has tested: SQL
+injection, reflected XSS, template and command injection, file inclusion, open
+redirects and, with a callback server, SSRF. The tests are those of
+`test_injection`, so a hit comes with the request ids that confirm it. One call
+covers many inputs in one model turn. It does no access control, business logic,
+NoSQL, uploads or stored XSS.
+
+- It starts from a recorded request and replaces one value; an input that only
+  the site's code names is asked with a made-up request.
+- Requests that change data are left out unless the run allows writes *and* the
+  worker asks for them. Deletions, passwords and paths such as `/logout` are
+  always left out.
+- A call sends about 200 requests or takes two minutes, all sweeps of a run
+  about 2,000 requests, at the pace of any other traffic. It stops at a 429 or
+  when three inputs in a row give no usable answer. Each input is tried once per
+  account, also after a resume.
+
+### How it steers the run
+
+Each round the planner sees the 25 most valuable gaps: hits that nobody
+recorded, then serious classes on endpoints that work. What an intent or dead
+end is about is not shown again. `list_inputs` gives planner and workers the
+whole list. `prove_goal` is refused while such a hit, or a serious class on a
+working endpoint, is open, unless `leave_open` says why.
 
 ## Filters, refused pages and raw requests
 

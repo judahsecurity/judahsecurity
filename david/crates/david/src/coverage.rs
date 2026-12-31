@@ -15,13 +15,14 @@ use std::sync::LazyLock;
 use david_core::dedup::normalize_class;
 use david_core::fingerprint::template;
 use david_core::probe::{database_error, unusable};
-use david_core::{Exchange, Finding, Scope, TrafficLedger, Verification};
+use david_core::{Exchange, Finding, IntentStatus, Scope, Target, TrafficLedger, Verification};
 use regex::Regex;
 use serde::Serialize;
 use url::Url;
 
 use crate::endpoints::{Endpoint, EndpointMap, HOLE, Requested, clean, naming};
 use crate::inputs::{self, Input, Place, words};
+use crate::run::Run;
 
 const INPUTS_MAX: usize = 3_000;
 /// Values and request ids kept for one check.
@@ -58,6 +59,9 @@ pub struct Check {
     pub sent_as: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// An answer looks as if a value worked, and no finding says so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sign: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +77,9 @@ pub struct Entry {
     pub checks: BTreeMap<String, Check>,
     /// Whether the endpoint ever gave a normal answer.
     pub works: bool,
+    /// A harmless request with it that got an answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -139,7 +146,7 @@ fn is_token(i: &Input) -> bool {
     }
 }
 
-fn is_secret(name: &str) -> bool {
+pub fn is_secret(name: &str) -> bool {
     let w = words(name).concat();
     [
         "pass", "pwd", "secret", "token", "apikey", "pin", "otp", "cvv", "card",
@@ -383,12 +390,16 @@ struct Sent {
     callback: bool,
     /// The first request whose answer looks as if it worked.
     sign: Option<String>,
+    /// A page that shows nothing of what was sent has no reflected XSS.
+    not_shown: bool,
 }
 
 #[derive(Default)]
 struct Row {
     treats: Treats,
     normal: Option<String>,
+    /// Whether it got a normal answer, and the request.
+    base: Option<(bool, String)>,
     named: bool,
     by_class: BTreeMap<&'static str, Sent>,
     /// Harmless value -> the accounts that sent it, each with a request.
@@ -495,31 +506,21 @@ fn method(ex: &Exchange) -> String {
     }
 }
 
-/// The values that stand where the endpoint's path has a hole, named after
-/// the part before them.
+/// The values that stand where the endpoint's path has a hole.
 fn in_path(e: &Endpoint, url: &Url) -> Vec<Input> {
-    let segs = |p: &str| -> Vec<String> {
-        p.split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    let at = segs(url.path());
-    let names = segs(&e.path);
-    let mut out = Vec::new();
-    for (n, _) in names.iter().enumerate().filter(|(_, s)| *s == HOLE) {
-        let from = names[..n].iter().rposition(|s| s != HOLE).unwrap_or(0);
-        out.push(Input {
+    let at: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let holes = inputs::holes(&e.path).into_iter();
+    holes
+        .map(|(n, name)| Input {
             place: Place::Path,
-            name: inputs::tidy(&names[from..=n].join("/")),
+            name,
             value: at.get(n).map(|v| decode(v)).unwrap_or_default(),
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 /// Whether the answer looks as if the value did what it was sent to do.
-fn worked(class: &str, value: &str, ex: &Exchange) -> bool {
+pub fn worked(class: &str, value: &str, ex: &Exchange) -> bool {
     static PRODUCT: LazyLock<Regex> = LazyLock::new(|| re(r"(\d{3,9})\s*\*\s*(\d{3,9})"));
     match class {
         "sqli" => database_error(ex).is_some(),
@@ -532,8 +533,33 @@ fn worked(class: &str, value: &str, ex: &Exchange) -> bool {
             let n = |i: usize| c[i].parse::<u64>().unwrap_or(0);
             ex.response_body.contains(&(n(1) * n(2)).to_string())
         }),
+        "lfi" | "xxe" => SYSTEM_FILE.is_match(&ex.response_body),
+        "open-redirect" => {
+            let to = |t: &str| Url::parse(&ex.url).ok()?.join(t.trim()).ok();
+            let host = |t: &str| Some(to(t)?.host_str()?.to_string());
+            matches!(ex.status, Some(300..=399))
+                && header(ex, "location")
+                    .and_then(host)
+                    .is_some_and(|h| host(value) == Some(h))
+        }
         _ => false,
     }
+}
+
+static SYSTEM_FILE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"root:[^:\s]*:0:0:|(?i); for 16-bit app support"));
+
+/// Whether the answer to a tag with a word of its own does not have that word.
+fn not_shown(value: &str, ex: &Exchange) -> bool {
+    let word = value
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .max_by_key(|w| w.len())
+        .unwrap_or("");
+    word.len() >= 6
+        && word.bytes().any(|b| b.is_ascii_digit())
+        && ex.status.is_some_and(|s| s < 400)
+        && !ex.body_truncated
+        && !ex.contains(word)
 }
 
 fn look(t: &mut Treats, i: &Input, ex: &Exchange) {
@@ -702,6 +728,11 @@ pub fn collect(
             }
             // Any link of another site is a test for a redirect as well.
             if classes.iter().all(|c| *c == "open-redirect") {
+                let fine = ex.status.is_some_and(|s| s < 400);
+                let plain = ex.probe.is_none() && ex.timed.is_none() && ex.callback.is_none();
+                if answered && plain && row.base.as_ref().is_none_or(|(ok, _)| !ok && fine) {
+                    row.base = Some((fine, ex.id.clone()));
+                }
                 look(&mut row.treats, i, ex);
                 if row.normal.is_none() && !i.value.is_empty() && !is_secret(&i.name) {
                     row.normal = Some(short(&i.value));
@@ -719,7 +750,9 @@ pub fn collect(
                     .insert(who.unwrap_or("a session set by hand").to_string());
                 s.callback |= callback && !refused;
                 let called = class == "ssrf" && contacted.contains(&ex.id);
-                if s.sign.is_none() && (called || worked(class, &i.value, ex)) {
+                let shown = map.is_sign(&ex.id) || worked(class, &i.value, ex);
+                s.not_shown |= class == "xss" && method == "GET" && not_shown(&i.value, ex);
+                if s.sign.is_none() && (called || shown) {
                     s.sign = Some(ex.id.clone());
                 }
             }
@@ -781,6 +814,7 @@ pub fn collect(
             };
             if let Some((state, f)) = marks.get(&class) {
                 c.state = *state;
+                c.sign = false;
                 c.note = Some(match state {
                     State::Found => f.title.clone(),
                     _ => format!("suspected, not confirmed: {}", f.title),
@@ -797,6 +831,7 @@ pub fn collect(
             normal: row.normal,
             checks,
             works,
+            request: row.base.map(|(_, id)| id),
         });
     }
     out.inputs
@@ -918,6 +953,7 @@ fn by_values(class: &str, sent: Option<&Sent>, works: bool) -> Check {
         requests: Vec::new(),
         sent_as: BTreeSet::new(),
         note: None,
+        sign: false,
     };
     let Some(s) = sent else { return c };
     let answered = s.values.values().filter(|a| **a).count();
@@ -925,8 +961,9 @@ fn by_values(class: &str, sent: Option<&Sent>, works: bool) -> Check {
     c.tried = s.values.keys().take(SHOWN).cloned().collect();
     c.requests = s.requests.iter().take(SHOWN).cloned().collect();
     c.sent_as = s.sent_as.clone();
+    c.sign = s.sign.is_some();
     (c.state, c.note) = if let Some(id) = &s.sign {
-        let why = format!("{id} looks as if it worked, but no finding was recorded");
+        let why = format!("the answer to {id} looks as if it worked, but no finding was recorded");
         (State::Inconclusive, Some(why))
     } else if answered == 0 {
         let why = "every value was refused or got no answer";
@@ -941,7 +978,7 @@ fn by_values(class: &str, sent: Option<&Sent>, works: bool) -> Check {
             c.sent
         );
         (State::Inconclusive, Some(why))
-    } else if answered >= enough(class) || (class == "ssrf" && s.callback) {
+    } else if answered >= enough(class) || (class == "ssrf" && s.callback) || s.not_shown {
         (State::Tested, None)
     } else {
         let why = format!(
@@ -975,8 +1012,269 @@ fn by_accounts(row: &Row) -> Check {
         tried: vec![value.clone()],
         requests: by.values().take(SHOWN).cloned().collect(),
         sent_as: by.keys().cloned().collect(),
+        sign: false,
         note: (!two).then(|| "compared with a visitor, not with a second account".into()),
     }
+}
+
+// ---------- what is worth testing next ----------
+
+/// How much a class is worth when it is there.
+fn weight(class: &str) -> u32 {
+    match class {
+        "rce" => 6,
+        "sqli" | "ssti" | "ssrf" | "lfi" | "xxe" | "file-upload" => 5,
+        "idor" | "nosqli" => 4,
+        "xss" => 2,
+        _ => 1,
+    }
+}
+
+/// Classes from this weight on are asked about before a run ends.
+const SERIOUS: u32 = 4;
+
+/// An input with what is open on it, most valuable first.
+pub struct Gap<'a> {
+    pub input: &'a Entry,
+    pub open: Vec<(&'a str, &'a Check)>,
+}
+
+impl Entry {
+    fn host(&self) -> Option<String> {
+        Some(Url::parse(&self.url).ok()?.host_str()?.to_string())
+    }
+
+    /// The endpoint's path, holes included.
+    pub fn path(&self) -> &str {
+        let after = self.url.split_once("://").map_or("", |(_, r)| r);
+        after.find('/').map_or("/", |i| &after[i..])
+    }
+}
+
+impl Gap<'_> {
+    fn signs(&self) -> bool {
+        self.open.iter().any(|(_, c)| c.sign)
+    }
+
+    fn serious(&self) -> bool {
+        let never = |c: &Check| c.state == State::Untested;
+        self.input.works
+            && self
+                .open
+                .iter()
+                .any(|(k, c)| weight(k) >= SERIOUS && never(c))
+    }
+
+    fn worth(&self) -> u32 {
+        let best = self.open.iter().map(|(k, _)| weight(k)).max().unwrap_or(0);
+        let e = self.input;
+        let fresh = e.checks.values().all(|c| c.state == State::Untested);
+        best + 100 * u32::from(self.signs()) + 10 * u32::from(e.works) + u32::from(fresh)
+    }
+}
+
+/// The run's checklist as it stands.
+pub fn of(run: &Run) -> Checklist {
+    let map = run.endpoints.lock().expect("endpoints poisoned").clone();
+    let findings = run.findings.lock().expect("findings poisoned").clone();
+    collect(&run.ledger, &map, &findings, &run.scope)
+}
+
+/// What is open and no intent has dealt with, most valuable first.
+pub fn gaps<'a>(run: &Run, list: &'a Checklist) -> Vec<Gap<'a>> {
+    // One account's view alone cannot show access to another's data.
+    let accounts = run.identities.names().len() >= 2;
+    let g = run.graph.lock().expect("graph poisoned");
+    let mut dealt: HashSet<String> = HashSet::new();
+    for n in &g.nodes {
+        // What was cut off is still to do.
+        let lost = matches!(n.status, Some(IntentStatus::Failed | IntentStatus::Skipped));
+        if let Some(t) = n.target.as_ref().filter(|_| !lost) {
+            let t = Target {
+                identity: None,
+                ..t.clone()
+            };
+            dealt.extend(t.fingerprint());
+        }
+    }
+    let taken = |e: &Entry, class: &str| {
+        let host = e.host();
+        let last = e.name.rsplit('/').next().unwrap_or("");
+        let id = last.trim_matches(['{', '}']);
+        [e.name.as_str(), leaf(&e.name), id].iter().any(|name| {
+            let (host, name) = (host.as_deref(), Some(*name));
+            let t = Target::new(Some(class), host, Some(e.path()), name, "");
+            t.fingerprint().is_some_and(|f| dealt.contains(&f))
+                || g.dead_ends.matching(&t).is_some()
+        })
+    };
+    let mut out: Vec<Gap<'a>> = Vec::new();
+    for e in &list.inputs {
+        let open = |(class, c): &(&'a str, &'a Check)| {
+            (c.sign || matches!(c.state, State::Untested | State::Blocked))
+                && (accounts || *class != "idor")
+                && !taken(e, class)
+        };
+        let all = e.checks.iter().map(|(k, c)| (k.as_str(), c));
+        let mut open: Vec<_> = all.filter(open).collect();
+        open.sort_by_key(|(k, c)| std::cmp::Reverse((c.sign, weight(k))));
+        if !open.is_empty() {
+            out.push(Gap { input: e, open });
+        }
+    }
+    drop(g);
+    // The same name on every page is one idea: the first few speak for it.
+    out.sort_by_key(|g| std::cmp::Reverse(g.worth()));
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut ranked: Vec<(bool, Gap<'a>)> = Vec::new();
+    for g in out {
+        let n = seen.entry(g.input.name.as_str()).or_default();
+        *n += 1;
+        ranked.push((*n > SAME_NAME && !g.signs(), g));
+    }
+    ranked.sort_by_key(|(often, _)| *often);
+    ranked.into_iter().map(|(_, g)| g).collect()
+}
+
+/// Inputs of one name that rank by their worth alone.
+const SAME_NAME: usize = 3;
+/// Gaps shown to the planner each round.
+const GAP_LINES: usize = 25;
+/// Inputs one `list_inputs` call returns.
+const LIST_LINES: usize = 150;
+
+fn gap_line(g: &Gap<'_>) -> String {
+    let open: Vec<String> = g
+        .open
+        .iter()
+        .map(|(class, c)| match (&c.note, c.state) {
+            (Some(note), _) if c.sign => format!("{class} ({note})"),
+            (_, State::Blocked) => format!("{class} (blocked)"),
+            _ => class.to_string(),
+        })
+        .collect();
+    let e = g.input;
+    let method = e.method.as_deref().unwrap_or("?");
+    let base = match &e.request {
+        Some(id) => format!(" [{id}]"),
+        None => String::new(),
+    };
+    format!(
+        "- {method} {} {} ({}){base}: {}",
+        e.url,
+        e.name,
+        e.place,
+        open.join(", ")
+    )
+}
+
+/// The planner's block for a round.
+pub fn for_planner(run: &Run) -> Option<String> {
+    let list = of(run);
+    let sum = list.summary()?;
+    let gaps = gaps(run, &list);
+    if gaps.is_empty() {
+        return Some(format!("INPUTS. {sum}"));
+    }
+    let lines: Vec<String> = gaps.iter().take(GAP_LINES).map(gap_line).collect();
+    let more = match gaps.len() - lines.len() {
+        0 => String::new(),
+        n => format!("\n{n} more; list_inputs shows them."),
+    };
+    Some(format!(
+        "INPUTS. {sum}\nMost valuable gaps, each with a request that works and the classes that were \
+         not tested on it:\n{}{more}",
+        run.boundary.wrap("inputs of the target", &lines.join("\n"))
+    ))
+}
+
+/// What the run should not end without: at most two points, so that inputs
+/// do not crowd out the rest.
+pub fn open_work(run: &Run) -> Vec<String> {
+    let list = of(run);
+    let gaps = gaps(run, &list);
+    let name = |g: &&Gap<'_>| {
+        let e = g.input;
+        format!(
+            "{} of {} {}",
+            e.name,
+            e.method.as_deref().unwrap_or("?"),
+            e.path()
+        )
+    };
+    let examples = |of: &[&Gap<'_>]| of.iter().take(5).map(name).collect::<Vec<_>>().join("; ");
+    let (signs, rest): (Vec<&Gap<'_>>, Vec<&Gap<'_>>) = gaps.iter().partition(|g| g.signs());
+    let serious: Vec<&Gap<'_>> = rest.into_iter().filter(|g| g.serious()).collect();
+    let mut out = Vec::new();
+    if !signs.is_empty() {
+        out.push(format!(
+            "{} input(s) gave an answer that looks like a hit, and no finding or dead end says what \
+             it was: {}",
+            signs.len(),
+            examples(&signs)
+        ));
+    }
+    if !serious.is_empty() {
+        out.push(format!(
+            "{} input(s) of working endpoints were never tested for a serious class that fits them \
+             (sweep_inputs tries most at once), such as {}",
+            serious.len(),
+            examples(&serious)
+        ));
+    }
+    out
+}
+
+/// The `list_inputs` tool.
+pub fn list(run: &Run, filter: Option<&str>, open_only: bool) -> String {
+    let list = of(run);
+    let want = filter.unwrap_or_default().trim().to_ascii_lowercase();
+    let open = [State::Untested, State::Blocked, State::Inconclusive];
+    let lines: Vec<String> = list
+        .inputs
+        .iter()
+        .filter(|e| !open_only || e.checks.values().any(|c| open.contains(&c.state)))
+        .map(|e| {
+            let checks = e.checks.iter().map(|(k, c)| {
+                let state = format!("{:?}", c.state).to_lowercase();
+                match &c.note {
+                    Some(n) => format!("{k} {state} ({n})"),
+                    None => format!("{k} {state}"),
+                }
+            });
+            let method = e.method.as_deref().unwrap_or("?");
+            let base = e
+                .request
+                .as_deref()
+                .map_or(String::new(), |r| format!(" [{r}]"));
+            let checks: Vec<String> = checks.collect();
+            format!(
+                "{method} {} {} ({}){base}: {}",
+                e.url,
+                e.name,
+                e.place,
+                checks.join(", ")
+            )
+        })
+        .filter(|l| l.to_ascii_lowercase().contains(&want))
+        .collect();
+    if lines.is_empty() {
+        return format!("no input matches ({} known)", list.inputs.len());
+    }
+    let first = &lines[..lines.len().min(LIST_LINES)];
+    let mut s = format!(
+        "{} input(s), with a request that works in brackets. The state is worked out from the \
+         recorded traffic.\n{}",
+        lines.len(),
+        run.boundary.wrap("inputs of the target", &first.join("\n"))
+    );
+    if lines.len() > first.len() {
+        s.push_str(&format!(
+            "\n{} more; give filter to narrow the list.",
+            lines.len() - first.len()
+        ));
+    }
+    s
 }
 
 // ---------- showing it ----------

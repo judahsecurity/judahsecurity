@@ -57,7 +57,7 @@ pub struct AskToSignInInput {
     pub why: String,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct HttpRequestInput {
     /// HTTP method, such as GET or POST.
     pub method: String,
@@ -476,6 +476,34 @@ pub struct SweepEndpointsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListInputsInput {
+    /// Only lines that contain this text, such as "/api/users", "POST" or "sqli untested".
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// Only inputs on which something that fits was not tested.
+    #[serde(default)]
+    pub open_only: bool,
+}
+
+const LIST_INPUTS: &str = "List every input of the target seen so far (query, form, JSON, path, \
+    cookie, header, file), with the vulnerability classes that fit it and whether the recorded \
+    traffic tests them: found, tested, inconclusive, blocked or untested.";
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SweepInputsInput {
+    /// Only inputs whose endpoint path or name contains this text.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// Send as this test account, or "anonymous". Default: whoever sent the input before.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Also sweep inputs of requests that change data, such as POST. Each is sent about ten
+    /// times or more, so leave it out unless the objects this creates do no harm.
+    #[serde(default)]
+    pub changes_data: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CheckCallbacksInput {
     /// The request that carried the callback address, such as "r14".
     pub request_id: String,
@@ -716,11 +744,19 @@ pub fn worker_tools(
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<ListInputsInput>("list_inputs").description(LIST_INPUTS),
         BetaTool::for_type::<SweepEndpointsInput>("sweep_endpoints").description(
             "Send one GET to each known read endpoint that nobody has tried, as each identity \
              given, and return a table of status, type, size and the start of the answer. One \
              call replaces dozens of requests. Ids in paths are sent as 1. Paths that sound as if \
              they change something are left out and listed.",
+        ),
+        BetaTool::for_type::<SweepInputsInput>("sweep_inputs").description(
+            "Test every known input that nobody has tested, in one call, for the classes that fit \
+             it: SQL injection, reflected XSS, template and command injection, file inclusion, open \
+             redirects and, with a callback server, SSRF. A first pass: it returns what looks like \
+             a hit, with request ids, and what gave no sign. Call it again while inputs are left. \
+             Business logic, access control, NoSQL and uploads are not in it.",
         ),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
@@ -912,6 +948,7 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<ListInputsInput>("list_inputs").description(LIST_INPUTS),
         BetaTool::for_type::<SetObjectivesInput>("set_objectives").description(
             "Split the goal into up to 10 objectives the run has to answer. Do it in the first \
              round; add more when a fact opens something new.",

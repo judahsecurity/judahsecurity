@@ -166,7 +166,7 @@ pub async fn test_injection(
     .await?;
     let mut out = String::new();
     if sql {
-        let part = match test_sql(&r, &i.normal).await {
+        let part = match test_sql(&r, &i.normal, CONTEXTS).await {
             Ok(s) => s,
             Err(why) => format!("SQL: UNCLEAR: {why}. No verdict."),
         };
@@ -186,7 +186,11 @@ pub async fn test_injection(
     Ok(out.trim_start().to_string())
 }
 
-async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
+pub async fn test_sql(
+    r: &Ready<'_>,
+    normal: &str,
+    contexts: &[(&str, &str)],
+) -> Result<String, String> {
     let first = r.send_value(normal).await?;
     if matches!(first.status, Some(400 | 401 | 403 | 406)) {
         return Err(format!(
@@ -226,7 +230,7 @@ async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
     let identity = r.identity.as_deref();
     let mut unclear = Vec::new();
     let mut refused = 0;
-    for (context, _) in CONTEXTS {
+    for (context, _) in contexts {
         let probe = Probe {
             template: r.template.clone(),
             normal: normal.into(),
@@ -266,6 +270,9 @@ async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
             let (Some((no, bad)), Some((yes, good))) = (of(false), of(true)) else {
                 return Err("the requests were not recorded".into());
             };
+            let mut map = r.run.endpoints.lock().expect("endpoints poisoned");
+            map.note_sign(no);
+            drop(map);
             out.push_str(&format!(
                 "INJECTABLE, {context}: {why}.\nTrue: {good} [{yes}]\nFalse: {bad} [{no}]\n\
                  To record it, cite request_ids [{no:?}], leave quotes empty and give \
@@ -284,7 +291,7 @@ async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
             "UNCLEAR: {refused} of {} conditions were refused, so a filter may stand in front and \
              this is not a NO. try_variants looks for a way of writing the request that the filter \
              does not read; give it a refused value from above.",
-            CONTEXTS.len()
+            contexts.len()
         ));
     } else if unclear.is_empty() {
         out.push_str(
@@ -298,7 +305,7 @@ async fn test_sql(r: &Ready<'_>, normal: &str) -> Result<String, String> {
     Ok(out)
 }
 
-async fn test_runs(r: &Ready<'_>, kind: Runs, normal: &str) -> Result<String, String> {
+pub async fn test_runs(r: &Ready<'_>, kind: Runs, normal: &str) -> Result<String, String> {
     let control = r.send_value(normal).await?;
     let (values, product) = calculations(kind, normal, rand::random());
     let mut failed = Vec::new();

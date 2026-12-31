@@ -47,7 +47,7 @@ not reached. An objective that asks for an effect needs a confirmed finding.
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
 - prove_goal ends the engagement with a summary of what was established. It is refused while \
-objectives, follow-ups or never requested endpoints are open, unless leave_open says why they \
+objectives, follow-ups, never requested endpoints or untested inputs are open, unless leave_open says why they \
 are not worth testing.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
@@ -58,6 +58,13 @@ anonymous and as an ordinary account if there is one: it tries every untouched r
 one step. The list then shows what each answered. Plan tests from that, first where private data \
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
+- INPUTS lists, from the recorded traffic, which inputs were never tested for what fits them. \
+Once the endpoints have been swept and the application was used a little, dispatch one intent \
+that calls sweep_inputs until nothing is left: it does the cheap first tests on all of them in \
+a few turns. Repeat it when many new inputs have turned up, such as after a login. Dispatch \
+workers of their own for what looks like a hit and for what a sweep cannot judge: access \
+control, business logic, uploads, stored values, blocked inputs. The list is a help and not a \
+quota: a promising route goes first.
 
 How to choose directions:
 - Keep two or three routes open that work by different means, such as one through file upload and \

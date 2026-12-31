@@ -6,10 +6,13 @@ use std::sync::LazyLock;
 
 use david_core::Exchange;
 use david_core::delay::SECONDS;
+use david_core::probe::{Template, VALUE};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use url::{Url, form_urlencoded};
+
+use crate::endpoints::HOLE;
 
 /// Inputs read from one request.
 const PER_REQUEST: usize = 60;
@@ -240,7 +243,6 @@ pub fn of(ex: &Exchange, url: &Url) -> Vec<Input> {
     // Written in another way to get past a filter, a condition cannot be read
     // from what was sent; the test kept how the request normally looks.
     if let Some(p) = ex.probe.as_ref().filter(|p| p.template.through.is_some()) {
-        let mark = david_core::probe::VALUE;
         let value = match p.truth {
             Some(t) => david_core::probe::condition(&p.normal, &p.context, t, 1),
             None => Some(p.normal.clone()),
@@ -248,7 +250,7 @@ pub fn of(ex: &Exchange, url: &Url) -> Vec<Input> {
         if let (Ok(url), Some(value)) = (Url::parse(&p.template.url), value) {
             let mut all = in_parts(&url, &p.template.headers, p.template.body.as_deref());
             for i in &mut all {
-                i.value = i.value.replace(mark, &value);
+                i.value = i.value.replace(VALUE, &value);
             }
             return all;
         }
@@ -265,6 +267,119 @@ pub fn of(ex: &Exchange, url: &Url) -> Vec<Input> {
         }
     }
     all
+}
+
+/// The holes of an endpoint's path, each named after the parts before it.
+pub fn holes(path: &str) -> Vec<(usize, String)> {
+    let names: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let mut out = Vec::new();
+    for (n, _) in names.iter().enumerate().filter(|(_, s)| **s == HOLE) {
+        let from = names[..n].iter().rposition(|s| *s != HOLE).unwrap_or(0);
+        out.push((n, tidy(&names[from..=n].join("/"))));
+    }
+    out
+}
+
+/// `a=1&b=2` with the marker as the value of `name`, and the value it had.
+fn mark_pair(raw: &str, name: &str) -> Option<(String, String)> {
+    let mut had = None;
+    let all: Vec<String> = raw
+        .split('&')
+        .map(|p| match form_urlencoded::parse(p.as_bytes()).next() {
+            Some((k, v)) if had.is_none() && !k.contains("[$") && tidy(&k) == name => {
+                had = Some(v.into_owned());
+                format!("{}={VALUE}", p.split('=').next().unwrap_or(p))
+            }
+            _ => p.to_string(),
+        })
+        .collect();
+    Some((all.join("&"), had?))
+}
+
+/// Puts the marker in the place of the first value called `name`.
+fn mark_json(v: &mut Value, at: &str, name: &str, depth: usize) -> Option<Value> {
+    match v {
+        _ if depth > DEPTH => None,
+        Value::Object(o) if o.keys().any(|k| k.starts_with('$')) => None,
+        Value::Object(o) => o.iter_mut().find_map(|(k, v)| {
+            let below = match at {
+                "" => k.clone(),
+                _ => format!("{at}.{k}"),
+            };
+            mark_json(v, &below, name, depth + 1)
+        }),
+        Value::Array(a) => a
+            .iter_mut()
+            .find_map(|v| mark_json(v, &format!("{at}[]"), name, depth + 1)),
+        Value::String(_) | Value::Number(_) if tidy(at) == name => {
+            Some(std::mem::replace(v, Value::from(VALUE)))
+        }
+        _ => None,
+    }
+}
+
+/// A recorded request with the marker in the place of one input, and the value
+/// it had. `path` is the endpoint's. `None` when that cannot be written so.
+pub fn template(ex: &Exchange, path: &str, place: Place, name: &str) -> Option<(Template, String)> {
+    let r = ex.replay.as_ref().filter(|r| r.wire.is_none())?;
+    let mut url = Url::parse(&ex.url).ok()?;
+    url.set_fragment(None);
+    let mut t = Template {
+        url: url.to_string(),
+        headers: r.headers.clone(),
+        body: r.body.clone(),
+        through: None,
+    };
+    t.headers
+        .retain(|(k, _)| !k.trim().eq_ignore_ascii_case("content-length"));
+    let had = match place {
+        Place::Query => {
+            let (query, had) = mark_pair(url.query()?, name)?;
+            t.url = format!("{}?{query}", &url[..url::Position::AfterPath]);
+            had
+        }
+        Place::Path => {
+            let (n, _) = holes(path).into_iter().find(|(_, h)| h == name)?;
+            let mut segs: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+            let v = format!("v={}", segs.get(n)?.replace('+', "%2B"));
+            segs[n] = VALUE;
+            let query = url.query().map_or(String::new(), |q| format!("?{q}"));
+            t.url = format!(
+                "{}/{}{query}",
+                url.origin().ascii_serialization(),
+                segs.join("/")
+            );
+            form_urlencoded::parse(v.as_bytes()).next()?.1.into_owned()
+        }
+        Place::Form => {
+            let form = |(k, v): &(String, String)| {
+                k.eq_ignore_ascii_case("content-type") && v.contains("multipart")
+            };
+            if t.headers.iter().any(form) {
+                return None;
+            }
+            let (body, had) = mark_pair(t.body.as_deref()?, name)?;
+            t.body = Some(body);
+            had
+        }
+        Place::Json => {
+            let mut v: Value = serde_json::from_str(t.body.as_deref()?).ok()?;
+            let had = mark_json(&mut v, "", name, 0)?;
+            let body = v.to_string();
+            let (body, had) = match had {
+                Value::String(s) => (body, s),
+                // Without quotes a number stays one.
+                other => (
+                    body.replace(&format!("\"{VALUE}\""), VALUE),
+                    other.to_string(),
+                ),
+            };
+            t.body = Some(body);
+            had
+        }
+        Place::Cookie | Place::Header | Place::File | Place::Xml | Place::Body => return None,
+    };
+    (t.marks() == 1).then_some((t, had))
 }
 
 /// Words of a name: `returnUrl` and `return_url` are `return`, `url`.

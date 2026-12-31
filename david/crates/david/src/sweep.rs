@@ -57,7 +57,7 @@ const ACTS: &[&str] = &[
     "upgrade",
 ];
 
-fn may_act(path: &str) -> bool {
+pub fn may_act(path: &str) -> bool {
     let p: String = path
         .chars()
         .filter(|c| !matches!(c, '-' | '_'))

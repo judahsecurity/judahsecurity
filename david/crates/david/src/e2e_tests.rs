@@ -4272,5 +4272,7 @@ mod login_tests;
 mod provider_tests;
 #[path = "raw_tests.rs"]
 mod raw_tests;
+#[path = "sweep_inputs_tests.rs"]
+mod sweep_inputs_tests;
 #[path = "takeover_tests.rs"]
 mod takeover_tests;

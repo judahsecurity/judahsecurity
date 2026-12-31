@@ -860,6 +860,17 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let out = crate::mapper::list(run, i.filter.as_deref(), i.never_requested);
             (out, true, Step::Continue)
         }
+        "list_inputs" => {
+            let i = input!(ListInputsInput);
+            let out = crate::coverage::list(run, i.filter.as_deref(), i.open_only);
+            (out, true, Step::Continue)
+        }
+        "sweep_inputs" => {
+            let i = input!(SweepInputsInput);
+            let r = crate::sweep_inputs::sweep(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "sweep_endpoints" => {
             let i = input!(SweepEndpointsInput);
             let r = crate::sweep::sweep(run, intent, i).await;
@@ -966,7 +977,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     }
 }
 
-async fn http_request(
+pub async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
     mut i: HttpRequestInput,

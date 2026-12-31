@@ -258,6 +258,7 @@ pub fn open_work(run: &Run) -> Vec<String> {
             "{untouched} endpoints known were never requested, not even in a sweep"
         ));
     }
+    out.extend(crate::coverage::open_work(run));
     out
 }
 

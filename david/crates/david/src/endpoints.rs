@@ -770,6 +770,15 @@ pub struct EndpointMap {
     /// What a sweep got: endpoint -> identity -> what came back.
     #[serde(default)]
     swept: BTreeMap<String, BTreeMap<String, Swept>>,
+    /// Inputs that a sweep has taken on, so each is tried once.
+    #[serde(default)]
+    probed: BTreeSet<String>,
+    /// Requests that sweeps of inputs sent.
+    #[serde(default)]
+    pub probe_requests: usize,
+    /// Requests whose answers showed an injection, by a test in code.
+    #[serde(default)]
+    signs: BTreeSet<String>,
 }
 
 /// The answer to one request of a sweep.
@@ -783,6 +792,23 @@ impl EndpointMap {
     /// True the first time a script file is claimed for reading.
     pub fn claim(&mut self, script: &str) -> bool {
         self.read.insert(script.to_string())
+    }
+
+    /// True the first time an input is claimed by a sweep.
+    pub fn claim_input(&mut self, input: String) -> bool {
+        self.probed.insert(input)
+    }
+
+    pub fn input_claimed(&self, input: &str) -> bool {
+        self.probed.contains(input)
+    }
+
+    pub fn note_sign(&mut self, request: &str) {
+        self.signs.insert(request.to_string());
+    }
+
+    pub fn is_sign(&self, request: &str) -> bool {
+        self.signs.contains(request)
     }
 
     /// Lets a script that could not be fetched be tried again.
