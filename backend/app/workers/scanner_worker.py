@@ -7812,25 +7812,45 @@ class ScannerWorker:
                     email: r.to_dict() for email, r in email_results.items()
                 }
 
-            breached_count = sum(
-                1 for r in results.get("emails", {}).values() if r.get("breached")
-            )
+            # A failed lookup says nothing about exposure, so never count it as clean.
+            email_dicts = results.get("emails", {}).values()
+            breached_count = sum(1 for r in email_dicts if r.get("breached"))
+            checked_count = sum(1 for r in email_dicts if r.get("success"))
+            failed_count = len(email_dicts) - checked_count
+            domain_failed = bool(domain) and not results["domain"].get("success")
+
+            problems = []
+            if domain_failed:
+                reason = results["domain"].get("error") or "unknown error"
+                problems.append(f"Domain breach lookup failed: {reason}")
+            if failed_count:
+                reason = next(
+                    (r["error"] for r in email_dicts if not r.get("success") and r.get("error")),
+                    "unknown error",
+                )
+                problems.append(
+                    f"{failed_count} of {len(email_dicts)} email lookups failed (first error: {reason})"
+                )
 
             if scan:
                 scan.status = ScanStatus.COMPLETED
                 scan.completed_at = datetime.utcnow()
                 scan.progress = 100
                 scan.current_step = "Completed"
+                if problems:
+                    scan.error_message = "; ".join(problems)[:500]
                 scan.results = {
                     "domain": domain,
+                    "domain_lookup_failed": domain_failed,
                     "breached_emails": breached_count,
-                    "emails_checked": len(explicit_emails),
+                    "emails_checked": checked_count,
+                    "emails_failed": failed_count,
                     "data": results,
                 }
             db.commit()
             logger.info(
-                "Email breach scan %s completed: %d/%d emails breached",
-                scan_id, breached_count, len(explicit_emails),
+                "Email breach scan %s completed: %d/%d emails breached, %d lookups failed",
+                scan_id, breached_count, checked_count, failed_count,
             )
 
         except Exception as exc:

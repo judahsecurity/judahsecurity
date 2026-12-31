@@ -32,7 +32,11 @@ def _email_service():
             return_value=DomainBreachResult(domain=DOMAIN, success=True)
         ),
         batch_check_emails=AsyncMock(
-            return_value={"a@target.example": EmailBreachResult("a@target.example", breached=True)}
+            return_value={
+                "a@target.example": EmailBreachResult(
+                    "a@target.example", success=True, breached=True
+                )
+            }
         ),
     )
 
@@ -65,7 +69,8 @@ CASES = [
         "handle_email_breach", ScanType.EMAIL_BREACH, email_breach_service,
         "get_email_breach_service", _email_service, "check_domain_breach_exposure",
         {"domain": DOMAIN, "emails": ["a@target.example"]},
-        {"emails_checked": 1, "breached_emails": 1}, id="email_breach",
+        {"emails_checked": 1, "breached_emails": 1, "emails_failed": 0,
+         "domain_lookup_failed": False}, id="email_breach",
     ),
     pytest.param(
         "handle_dns_threat", ScanType.DNS_THREAT, dns_threat_service,
@@ -146,6 +151,7 @@ def test_success_marks_scan_running_then_completed(
     with env.session() as db:
         scan = db.get(Scan, 1)
         assert scan.status == ScanStatus.COMPLETED, scan.error_message
+        assert scan.error_message is None
         assert scan.progress == 100
         assert scan.completed_at is not None
         assert expected.items() <= scan.results.items()
@@ -197,3 +203,31 @@ def test_bgp_lookup_merges_context_into_asset_metadata(env, monkeypatch):
         metadata = db.get(Asset, 2).metadata_
         assert metadata["keep"] is True
         assert metadata["bgp"]["asn"] == "AS64500"
+
+
+def test_email_breach_reports_failed_lookups(env, monkeypatch):
+    service = _email_service()
+    service.check_domain_breach_exposure.return_value = DomainBreachResult(
+        domain=DOMAIN, error="HTTP 401"
+    )
+    service.batch_check_emails.return_value = {
+        "leaked@target.example": EmailBreachResult("leaked", success=True, breached=True),
+        "clean@target.example": EmailBreachResult("clean", success=True),
+        "limited@target.example": EmailBreachResult("limited", error="HTTP 429"),
+    }
+    monkeypatch.setattr(email_breach_service, "get_email_breach_service", lambda: service)
+    emails = list(service.batch_check_emails.return_value)
+
+    _run(env, "handle_email_breach", ScanType.EMAIL_BREACH, {"domain": DOMAIN, "emails": emails})
+
+    with env.session() as db:
+        scan = db.get(Scan, 1)
+        assert scan.status == ScanStatus.COMPLETED
+        assert scan.results["breached_emails"] == 1
+        assert scan.results["emails_checked"] == 2
+        assert scan.results["emails_failed"] == 1
+        assert scan.results["domain_lookup_failed"] is True
+        assert scan.error_message == (
+            "Domain breach lookup failed: HTTP 401; "
+            "1 of 3 email lookups failed (first error: HTTP 429)"
+        )
