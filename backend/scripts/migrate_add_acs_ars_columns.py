@@ -45,7 +45,8 @@ def run_migration():
         ("last_authenticated_scan_status", "VARCHAR(50)"),
     ]
     
-    with engine.connect() as conn:
+    # Statements are independent: a failed one is reported and skipped.
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         # Check which columns already exist
         result = conn.execute(text("""
             SELECT column_name 

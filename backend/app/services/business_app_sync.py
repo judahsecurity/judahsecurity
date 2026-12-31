@@ -94,7 +94,8 @@ async def sync_business_apps(
     link_assets: bool = True,
 ) -> Dict[str, Any]:
     """Pull every business application for the org, then link assets to them
-    from CMDB relationships. The caller commits."""
+    from CMDB relationships. Commits the applications; the caller commits the
+    links."""
     integration = (
         db.query(ServiceNowIntegration).filter(ServiceNowIntegration.organization_id == organization_id).first()
     )
@@ -136,7 +137,9 @@ async def sync_business_apps(
             if len(records) < PAGE_SIZE:
                 break
             offset += PAGE_SIZE
-        db.flush()
+        # Commit before the CMDB requests: flushed rows stay locked until then,
+        # and a failure while linking must not lose the applications.
+        db.commit()
         links = await _link_assets(db, organization_id, instance, _headers(integration), client) if link_assets else None
     finally:
         if own_client:

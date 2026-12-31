@@ -1936,48 +1936,51 @@ def import_hisac_results(
             # Convert to ASM model
             asm_finding = hisac_to_asm(hisac, source_hint=source)
             
-            # Import based on category
-            if asm_finding.category == FindingCategory.PORT:
-                # Create or update port service
-                asset = db.query(Asset).filter(
-                    Asset.organization_id == organization_id,
-                    Asset.value == asm_finding.hostname or asm_finding.ip_address
-                ).first()
+            # A savepoint per row: one bad row is undone on its own.
+            with db.begin_nested():
+                # Import based on category
+                if asm_finding.category == FindingCategory.PORT:
+                    # Create or update port service
+                    asset = db.query(Asset).filter(
+                        Asset.organization_id == organization_id,
+                        Asset.value == asm_finding.hostname or asm_finding.ip_address
+                    ).first()
                 
-                if not asset:
-                    # Create asset
-                    asset = Asset(
-                        organization_id=organization_id,
-                        asset_type="ip" if asm_finding.ip_address else "domain",
-                        value=asm_finding.ip_address or asm_finding.hostname,
-                        ip_address=asm_finding.ip_address,
-                        is_active=True,
-                    )
-                    db.add(asset)
-                    db.flush()
+                    if not asset:
+                        # Create asset
+                        asset = Asset(
+                            organization_id=organization_id,
+                            asset_type="ip" if asm_finding.ip_address else "domain",
+                            value=asm_finding.ip_address or asm_finding.hostname,
+                            ip_address=asm_finding.ip_address,
+                            is_active=True,
+                        )
+                        db.add(asset)
+                        db.flush()
                 
-                # Create port service
-                from app.models.port_service import PortService, Protocol as PortProtocol, PortState as PSState
-                existing_port = db.query(PortService).filter(
-                    PortService.asset_id == asset.id,
-                    PortService.port == asm_finding.port,
-                    PortService.protocol == asm_finding.protocol
-                ).first()
+                    # Create port service
+                    from app.models.port_service import PortService, Protocol as PortProtocol, PortState as PSState
+                    existing_port = db.query(PortService).filter(
+                        PortService.asset_id == asset.id,
+                        PortService.port == asm_finding.port,
+                        PortService.protocol == asm_finding.protocol
+                    ).first()
                 
-                if not existing_port:
-                    port_service = PortService(
-                        asset_id=asset.id,
-                        port=asm_finding.port,
-                        protocol=asm_finding.protocol,
-                        service_name=asm_finding.service_name,
-                        service_product=asm_finding.service_product,
-                        service_version=asm_finding.service_version,
-                        banner=asm_finding.banner,
-                        state=asm_finding.port_state or PSState.OPEN,
-                        discovered_by=source or "hisac_import",
-                    )
-                    db.add(port_service)
-                    imported += 1
+                    if not existing_port:
+                        port_service = PortService(
+                            asset_id=asset.id,
+                            port=asm_finding.port,
+                            protocol=asm_finding.protocol,
+                            service_name=asm_finding.service_name,
+                            service_product=asm_finding.service_product,
+                            service_version=asm_finding.service_version,
+                            banner=asm_finding.banner,
+                            state=asm_finding.port_state or PSState.OPEN,
+                            discovered_by=source or "hisac_import",
+                        )
+                        db.add(port_service)
+                        db.flush()
+                        imported += 1
             
             # Add more category handlers as needed
             

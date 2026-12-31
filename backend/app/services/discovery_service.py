@@ -218,6 +218,10 @@ class DiscoveryService:
             
             logger.info(f"Starting recursive subdomain enumeration for {domain}")
             
+            # Commit before each long network step: flushed rows stay locked
+            # until then, and another scan on this event loop would block on them.
+            self.db.commit()
+
             # Use recursive enumeration to find multi-level subdomains
             # E.g., api.cloud.example.com, portal.cloud.example.com, etc.
             recursive_result = await self.subdomain.enumerate_recursive(
@@ -298,6 +302,7 @@ class DiscoveryService:
                     if TLDFINDER_AVAILABLE:
                         progress.current_step = "TLD/domain discovery (tldfinder)"
                         self._report_progress(progress, progress_callback, scan_id)
+                        self.db.commit()
                         tldfinder = TLDFinderService(timeout=600)
                         tld_result = await tldfinder.run(domains=[domain], discovery_mode="domain", max_time_minutes=10)
                         if tld_result.domains:
@@ -337,6 +342,7 @@ class DiscoveryService:
             # Gather all hosts to probe
             hosts_to_probe = [domain] + [s.subdomain for s in subdomains if s.is_alive]
             
+            self.db.commit()
             probe_results = await self.http.probe_hosts(hosts_to_probe)
             
             # Update assets with HTTP info
@@ -470,6 +476,7 @@ class DiscoveryService:
             
         except Exception as e:
             logger.error(f"Discovery failed for {domain}: {e}")
+            self.db.rollback()  # the session is unusable after a database error
             result.success = False
             result.errors.append(str(e))
             

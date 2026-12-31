@@ -221,7 +221,8 @@ class ScheduleWorker:
                 try:
                     await self.run_schedule(db, schedule)
                 except Exception as e:
-                    logger.error(f"Error running schedule {schedule.id}: {e}")
+                    db.rollback()  # the session is unusable after a database error
+                    logger.error(f"Error running schedule {schedule_id}: {e}")
                     schedule.consecutive_failures += 1
                     schedule.last_error = str(e)
                     try:
@@ -556,16 +557,24 @@ class ScheduleWorker:
             db.commit()
             logger.info("Queued %s durable tester-process target(s) for schedule %s", created, schedule.id)
             return
+        run_key = f"{schedule.id}:{schedule.next_run_at.isoformat()}"
+        max_total_seconds = max(300, min(int(cfg.get("max_total_seconds") or 3600), 7200))
+        # The claim holds a row lock until commit. Release it before a run that
+        # can take hours, and move next_run_at past the run so that no other
+        # worker claims the schedule meanwhile. The real value is set below.
+        schedule.next_run_at = datetime.now(timezone.utc) + timedelta(
+            seconds=max_total_seconds * len(urls) + 600)
+        db.commit()
         result = await run_tester_process_targets(
             organization_id=schedule.organization_id,
             user_id=str(operator.id),
             targets=urls,
             price_limit_usd=price,
             schedule_name=schedule.name,
-            run_key=f"{schedule.id}:{schedule.next_run_at.isoformat()}",
+            run_key=run_key,
             autonomous_followup=cfg.get("autonomous_followup") is True,
             max_turns=max(1, min(int(cfg.get("max_turns") or 3), 4)),
-            max_total_seconds=max(300, min(int(cfg.get("max_total_seconds") or 3600), 7200)),
+            max_total_seconds=max_total_seconds,
         )
         digest = result.get("digest") or ""
         failed = any(r.get("error") for r in (result.get("results") or []))
@@ -644,7 +653,8 @@ class ScheduleWorker:
                     status=ScanStatus.PENDING,
                 )
                 db.add(scan)
-                db.flush()
+                # Commit first: the worker that gets the SQS message must find the row.
+                db.commit()
                 db.refresh(scan)
 
                 if send_scan_to_sqs(scan):

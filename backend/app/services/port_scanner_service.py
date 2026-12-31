@@ -1748,6 +1748,9 @@ class PortScannerService:
                 summary["errors"].append(f"No asset found/created for {host}")
             
             summary["host_results"].append(host_result)
+
+            # Per host, so a host that fails does not discard the ones before it.
+            db.commit()
         
         db.commit()
         return summary

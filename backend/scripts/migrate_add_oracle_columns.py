@@ -51,7 +51,8 @@ INDEXES = [
 
 
 def run_migration(backfill: bool = False) -> None:
-    with engine.connect() as conn:
+    # Statements are independent: a failed one is reported and skipped.
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         result = conn.execute(text(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name = 'vulnerabilities'"

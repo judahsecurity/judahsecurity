@@ -294,7 +294,10 @@ async def _scan_single_host(
             by_slug[item.get("slug")] = item
         metadata["chatbot_detections"] = list(by_slug.values())
         host_asset.metadata_ = metadata
-        db.flush()
+
+    # Hosts of a batch share this session. Commit now, not after the slowest one:
+    # flushed rows stay locked while the other hosts wait on the network.
+    db.commit()
 
     return {
         "host": host,

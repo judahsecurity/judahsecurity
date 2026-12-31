@@ -160,17 +160,20 @@ def register() -> None:
         vt, at = Vulnerability.__table__, Asset.__table__
         conn = session.connection()
         try:
-            if asset_ids:
-                mark_dirty(conn, vt.c.asset_id.in_(asset_ids))
-            for org_id, domain in resolved:
-                domain_assets = select(at.c.id).where(at.c.organization_id == org_id, at.c.value == domain)
-                mark_dirty(conn, vt.c.asset_id.in_(domain_assets))
-            if app_ids:
-                app_assets = select(at.c.id).where(at.c.business_app_id.in_(app_ids))
-                mark_dirty(conn, or_(vt.c.business_app_id.in_(app_ids), vt.c.asset_id.in_(app_assets)))
-            if org_ids:
-                org_assets = select(at.c.id).where(at.c.organization_id.in_(org_ids))
-                mark_dirty(conn, vt.c.asset_id.in_(org_assets))
+            # Savepoint: on PostgreSQL a failed statement would otherwise abort the
+            # caller's whole transaction even though the error is caught here.
+            with conn.begin_nested():
+                if asset_ids:
+                    mark_dirty(conn, vt.c.asset_id.in_(asset_ids))
+                for org_id, domain in resolved:
+                    domain_assets = select(at.c.id).where(at.c.organization_id == org_id, at.c.value == domain)
+                    mark_dirty(conn, vt.c.asset_id.in_(domain_assets))
+                if app_ids:
+                    app_assets = select(at.c.id).where(at.c.business_app_id.in_(app_ids))
+                    mark_dirty(conn, or_(vt.c.business_app_id.in_(app_ids), vt.c.asset_id.in_(app_assets)))
+                if org_ids:
+                    org_assets = select(at.c.id).where(at.c.organization_id.in_(org_ids))
+                    mark_dirty(conn, vt.c.asset_id.in_(org_assets))
         except Exception:  # noqa: BLE001
             logger.exception("severity dirty-marking failed; the nightly sweep will catch up")
 
