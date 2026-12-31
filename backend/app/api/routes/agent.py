@@ -1995,7 +1995,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
-                        accts=accounts,
+                        accts=accounts, cover=data.get("coverage") is True,
                     ):
                         try:
                             await david_bridge.start(
@@ -2008,6 +2008,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 scope=hosts,
                                 writes=w,
                                 identities=accts,
+                                coverage=cover,
                             )
                             await ws_manager.send_message(session_id, {
                                 "type": "thinking",

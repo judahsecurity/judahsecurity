@@ -39,7 +39,7 @@ async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<St
     let planner = vec![
         dispatch("p1", "Test it", "127.0.0.1"),
         reply(end_turn("p2", "ok")),
-        reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+        reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
     ];
     script(&mock, planner, steps);
     let mut setup = Setup::new(mock.client());
@@ -171,7 +171,7 @@ async fn saved_run(name: &str) -> (PathBuf, Mode, Arc<Mutex<Vec<(String, String)
         vec![
             dispatch("p1", "Test it", "127.0.0.1"),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             http("w1", "GET", format!("{url}/item?id='")),

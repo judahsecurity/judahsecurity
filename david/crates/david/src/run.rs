@@ -44,6 +44,27 @@ impl WritePolicy {
     }
 }
 
+/// When a run is done.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Once its goals are proven, or nothing promising is left.
+    #[default]
+    Goal,
+    /// Once every known endpoint was tested or left out for a reason.
+    Coverage,
+}
+
 /// Whether repeating a recorded exchange may change data on the target.
 pub fn changes_data(ex: &david_core::Exchange) -> bool {
     match &ex.visit {
@@ -113,6 +134,7 @@ pub const LEASE_WAIT_SECS: u64 = 180;
 pub struct RunConfig {
     pub max_workers: usize,
     pub max_planner_rounds: u32,
+    pub mode: Mode,
     /// How long the planner waits after a worker finishes, to batch several
     /// completions into one round.
     pub planner_debounce: std::time::Duration,
@@ -262,6 +284,14 @@ impl Run {
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
+            coverage: self.cfg.mode == Mode::Coverage,
+            rules: self
+                .graph
+                .lock()
+                .expect("graph poisoned")
+                .objectives
+                .rules
+                .clone(),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

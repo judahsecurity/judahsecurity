@@ -283,6 +283,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         cfg: RunConfig {
             max_workers: s.max_workers,
             max_planner_rounds: 5,
+            mode: Default::default(),
             planner_debounce: Duration::from_millis(10),
             lease_wait: Duration::from_millis(50),
             get_cache_ttl: Duration::from_secs(15),
@@ -337,7 +338,7 @@ async fn planner_worker_evidence_and_report() {
             // Round 2, woken by the finished worker: conclude.
             reply(tool_use(
                 "p3",
-                "prove_goal",
+                "conclude",
                 json!({ "summary": "One confirmed SQL injection." }),
             )),
         ],
@@ -489,11 +490,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
                 json!({ "from_node": 0, "title": "probe", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use(
-                "p3",
-                "prove_goal",
-                json!({ "summary": "nothing" }),
-            )),
+            reply(tool_use("p3", "conclude", json!({ "summary": "nothing" }))),
         ],
         vec![
             reply(tool_use(
@@ -564,7 +561,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
                 signal: None,
                 wait_for: Some(worker_started.clone()),
             },
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![Reply {
             body: tool_use(
@@ -673,7 +670,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
                 json!({ "from_node": 0, "title": "b", "rationale": "", "host": "127.0.0.1" }),
             )),
             Reply {
-                body: tool_use("p3", "prove_goal", json!({ "summary": "enough" })),
+                body: tool_use("p3", "conclude", json!({ "summary": "enough" })),
                 signal: None,
                 wait_for: Some(worker_started.clone()),
             },
@@ -776,7 +773,7 @@ async fn duplicate_in_flight_intent_is_refused() {
                 signal: Some(dedup_decided.clone()),
                 wait_for: None,
             },
-            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p4", "conclude", json!({ "summary": "done" }))),
         ],
         // The worker on the first intent stays in flight until then.
         vec![Reply {
@@ -871,7 +868,7 @@ async fn dead_end_blocks_repeats_until_new_evidence() {
             )),
             reply(end_turn("p6", "ok")),
             // Round 3.
-            reply(tool_use("p7", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p7", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             // Worker on n1.
@@ -983,7 +980,7 @@ async fn one_state_changing_worker_per_host() {
                         json!({ "from_node": 0, "title": "Upload avatar file", "rationale": "", "host": "127.0.0.1" }),
                     )),
                     reply(end_turn("p3", "ok")),
-                    reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+                    reply(tool_use("p4", "conclude", json!({ "summary": "done" }))),
                 ],
             ),
             (
@@ -1083,7 +1080,7 @@ fn two_intents() -> Vec<Reply> {
         intent("p2", "Upload avatar file"),
         reply(end_turn("p3", "ok")),
         reply(end_turn("p4", "ok")),
-        reply(tool_use("p5", "prove_goal", json!({ "summary": "done" }))),
+        reply(tool_use("p5", "conclude", json!({ "summary": "done" }))),
     ]
 }
 
@@ -1217,7 +1214,7 @@ async fn a_read_after_a_write_is_not_answered_from_the_cache() {
                 json!({ "from_node": 0, "title": "Change the name", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             send("w1", "GET", format!("{url}/me")),
@@ -1273,7 +1270,7 @@ async fn uploads_a_file_and_proves_it() {
                 json!({ "from_node": 0, "title": "Test the upload", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -1361,7 +1358,7 @@ async fn a_reply_that_is_too_long_is_asked_for_again() {
                 json!({ "from_node": 0, "title": "Look", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             cut_off("w1"),
@@ -1406,7 +1403,7 @@ async fn replies_that_stay_too_long_end_the_intent() {
                 json!({ "from_node": 0, "title": "Look", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![cut_off("w1"), cut_off("w2"), cut_off("w3")],
     );
@@ -1447,7 +1444,9 @@ async fn a_sweep_tries_every_read_endpoint_once() {
                 json!({ "from_node": 0, "title": "Sweep", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
+            // The sweep left /logout out, which holds the run up once.
+            reply(tool_use("p4", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             send("w1", "GET", format!("{url}/")),
@@ -1489,6 +1488,7 @@ async fn a_sweep_tries_every_read_endpoint_once() {
         planner.contains("of which 4 were never requested by a test; 2 of those"),
         "{planner}"
     );
+    assert!(planner.contains("/logout: never requested"), "{planner}");
 }
 
 /// Large responses come back as a short preview; the worker reads the rest
@@ -1516,7 +1516,7 @@ async fn context_stays_small() {
             )),
             reply(end_turn("p2", "ok")),
             reply(tool_use("p3", "graph_detail", json!({ "node_ids": [1] }))),
-            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p4", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -1614,7 +1614,7 @@ async fn repeated_reads_are_served_from_cache() {
                 json!({ "from_node": 0, "title": "Read the page", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             get("w1", None),
@@ -1708,7 +1708,7 @@ async fn endpoints_in_scripts_reach_planner_and_worker() {
                 json!({ "from_node": 0, "title": "Read the start page", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             get("w1", "/"),
@@ -1896,7 +1896,7 @@ fn race_script(mock: &MockHttpClient, url: &str) {
                 json!({ "from_node": 0, "title": "Race the coupon", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -2022,7 +2022,7 @@ async fn overloaded_profile_fails_over() {
                 json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![reply(tool_use(
             "w1",
@@ -2083,7 +2083,7 @@ async fn workers_rotate_over_profiles() {
                         json!({ "from_node": 0, "title": "second unrelated", "rationale": "", "host": "127.0.0.1" }),
                     )),
                     reply(end_turn("p3", "ok")),
-                    reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+                    reply(tool_use("p4", "conclude", json!({ "summary": "done" }))),
                 ],
             ),
             ("Your intent [n1]", vec![finish("a1")]),
@@ -2135,7 +2135,7 @@ async fn decision_model_settles_borderline_duplicate() {
                         signal: Some(decided.clone()),
                         wait_for: None,
                     },
-                    reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+                    reply(tool_use("p4", "conclude", json!({ "summary": "done" }))),
                 ],
             ),
             (
@@ -2241,7 +2241,7 @@ async fn decision_model_merges_duplicate_findings() {
                         json!({ "from_node": 0, "title": "sqli", "rationale": "", "host": "127.0.0.1" }),
                     )),
                     reply(end_turn("p2", "ok")),
-                    reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+                    reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
                 ],
             ),
             (
@@ -2474,7 +2474,7 @@ async fn service_run_streams_events_to_the_backend() {
             reply(end_turn("p2", "Testing the item endpoint.")),
             reply(tool_use(
                 "p3",
-                "prove_goal",
+                "conclude",
                 json!({ "summary": "One confirmed SQL injection." }),
             )),
         ],
@@ -2612,7 +2612,7 @@ async fn service_findings_reach_the_backend() {
                 json!({ "from_node": 0, "title": "Check headers", "rationale": "", "host": "app.example.com" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -2738,7 +2738,7 @@ async fn service_steer_reaches_the_planner() {
             reply(end_turn("p2", "ok")),
             // Round 2 is woken by the steer, not by a worker.
             Reply {
-                body: tool_use("p3", "prove_goal", json!({ "summary": "steered and done" })),
+                body: tool_use("p3", "conclude", json!({ "summary": "steered and done" })),
                 signal: Some(release.clone()),
                 wait_for: None,
             },
@@ -2916,7 +2916,7 @@ async fn sandboxed_tool_traffic_becomes_evidence() {
                 json!({ "from_node": 0, "title": "sqlmap the item id", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -3036,7 +3036,7 @@ async fn no_sandbox_no_run_command() {
                 json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![reply(tool_use(
             "w1",
@@ -3070,7 +3070,7 @@ async fn sandbox_writes_follow_the_write_policy() {
                 json!({ "from_node": 0, "title": "post a form", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -3143,7 +3143,7 @@ async fn old_relay_without_exact_scope_gets_no_job() {
                 json!({ "from_node": 0, "title": "x", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         vec![
             reply(tool_use(
@@ -3304,7 +3304,7 @@ async fn identities_expose_idor_without_leaking_sessions() {
             reply(end_turn("p2", "ok")),
             reply(tool_use(
                 "p3",
-                "prove_goal",
+                "conclude",
                 json!({ "summary": "IDOR on orders" }),
             )),
         ],
@@ -3501,7 +3501,7 @@ async fn accounts_made_during_the_run_prove_an_idor() {
         vec![
             dispatch_one(),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "s" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "s" }))),
         ],
         vec![
             http("w1", "POST", "/login/alice", json!({})),
@@ -3606,8 +3606,9 @@ async fn the_turn_reserve_leaves_room_for_a_conclusion() {
 
     let rounds = requests_of(&mock, "You are the planner");
     let last = rounds.last().unwrap();
-    assert_eq!(last["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(last["tools"].as_array().unwrap().len(), 2);
     assert_eq!(last["tools"][0]["name"], "prove_goal");
+    assert_eq!(last["tools"][1]["name"], "conclude");
     // The worker was told in time to record what it had, and only once.
     let worker = requests_of(&mock, "You are a worker");
     let text = worker.last().unwrap().to_string();
@@ -3626,7 +3627,7 @@ async fn a_worker_is_told_before_its_turns_run_out() {
         vec![
             dispatch_one(),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "s" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "s" }))),
         ],
         vec![
             reply(tool_use("w1", "search_graph", json!({ "query": "a" }))),
@@ -3700,6 +3701,9 @@ mod proof;
 
 #[path = "browser_tests.rs"]
 mod browser;
+
+#[path = "goal_tests.rs"]
+mod goal;
 
 #[path = "callback_tests.rs"]
 mod callback;

@@ -14,8 +14,46 @@ pub struct PromptContext<'a> {
     pub calculation: String,
     /// Workers can act as accounts.
     pub accounts: bool,
+    /// Every known endpoint is to be tested, not only what the goals need.
+    pub coverage: bool,
+    /// What the operator said may or may not be done.
+    pub rules: Vec<String>,
     /// Names, notes and markers of the configured test accounts, if any.
     pub identities: Option<String>,
+}
+
+impl PromptContext<'_> {
+    fn rules(&self) -> String {
+        if self.rules.is_empty() {
+            return String::new();
+        }
+        format!(
+            "The operator set these rules. They come before everything else here, also where a \
+tool would allow more:\n- {}\n\n",
+            self.rules.join("\n- ")
+        )
+    }
+}
+
+/// Splits the operator's request before planning starts.
+pub fn goals() -> String {
+    "You prepare an authorized penetration test. Read the operator's request and call set_goals \
+once.
+
+A goal is something the test should have shown by the end, not a step on the way there. \
+\"Read an order that belongs to another customer\" is a goal; \"scan the API\" and \"check the \
+login for weaknesses\" are steps, unless that is all the operator asks for. One result asked for \
+is one goal; results that do not depend on each other are goals of their own. Add nothing the \
+operator did not ask for, and name hosts and objects in full, since a goal is read without the \
+request next to it.
+
+A goal is open-ended if no single result would settle it: \"test this site\" or \"find \
+vulnerabilities\". A request that says no more than that is one open-ended goal. Give vuln_class \
+only if the operator names a kind of vulnerability to look for or show.
+
+A rule is a limit the operator states: something not to do, a part to leave alone, a time or a \
+way of working. Most requests have none. Quote the words that state it."
+        .into()
 }
 
 pub fn planner(c: &PromptContext<'_>) -> String {
@@ -39,7 +77,10 @@ ends, are recognised and refused.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
-- prove_goal ends the engagement with a summary of what was established.
+- prove_goal marks one listed goal as met. Call it as soon as the evidence is there. Code checks \
+it: a finding has to be confirmed, and facts need quotes from recorded responses.
+- conclude ends the engagement with a summary of what was established. If known surface was never \
+touched, you are shown it instead and decide what of it still matters.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
 - list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
@@ -50,7 +91,11 @@ one step. The list then shows what each answered. Plan tests from that, first wh
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
 
-Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
+Work towards the listed goals. An open-ended goal, or a run without a list, asks for a thorough \
+look at the whole target. Once every goal is proven, conclude. A goal you cannot prove stays \
+unproven: say so in the summary, with how far the testing got.
+
+{coverage}{rules}Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
@@ -58,7 +103,7 @@ parameters, methods and accounts on the same endpoint remain open.
 {accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
-or the budget is in its reserve, call prove_goal.
+or the budget is in its reserve, call conclude.
 
 Write policy for workers: {writes}.
 
@@ -67,6 +112,14 @@ Write policy for workers: {writes}.
         target = c.target,
         scope = c.scope,
         writes = c.writes_policy,
+        rules = c.rules(),
+        coverage = if c.coverage {
+            "This run is for coverage: it lasts until every known endpoint was tested, also after \
+the goals are proven. A sweep is no test. Give related endpoints to one intent, and leave one out \
+only for a reason you can name.\n\n"
+        } else {
+            ""
+        },
         boundary = c.boundary_rule,
         accounts = if c.accounts {
             let list = match &c.identities {
@@ -94,7 +147,7 @@ platform. This engagement is authorized by: {auth}. Target: {target}. In scope: 
 only send traffic to in-scope hosts; the tools refuse anything else, and redirects are not \
 followed for you.
 
-You carry out exactly one intent, given in the first message, then call finish_intent. Work like \
+{rules}You carry out exactly one intent, given in the first message, then call finish_intent. Work like \
 a careful human tester: observe first, form a hypothesis, test it with the smallest request that \
 can confirm or refute it, and compare against a baseline request. Do not run destructive \
 payloads, do not attempt denial of service, do not change or delete other users' data, and stop \
@@ -149,6 +202,7 @@ A missing header or a version banner is info or low unless you show how it is ex
         target = c.target,
         scope = c.scope,
         writes = c.writes_policy,
+        rules = c.rules(),
         boundary = c.boundary_rule,
         accounts = if c.accounts {
             let list = match &c.identities {

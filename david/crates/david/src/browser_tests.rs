@@ -94,7 +94,7 @@ async fn work(
                 json!({ "from_node": 0, "title": "DOM XSS", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
         ],
         replies,
     );

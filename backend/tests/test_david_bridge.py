@@ -25,6 +25,22 @@ def david_configured(monkeypatch):
     david_bridge._runs.clear()
 
 
+@pytest.mark.asyncio
+async def test_coverage_mode_is_passed_on():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(202, json={"run_id": "s1", "status": "started"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await david_bridge.start(
+            session_id="s1", organization_id=3, user_id=7, authorized_by="u",
+            target="a.example.com", goal="g", coverage=True, client=client,
+        )
+    assert seen["mode"] == "coverage"
+
+
 def test_target_host_accepts_hosts_and_urls():
     assert david_bridge.target_host("App.Example.com") == "app.example.com"
     assert david_bridge.target_host("https://app.example.com:8443/login?x=1") == "app.example.com"
@@ -58,6 +74,7 @@ async def test_start_sends_scope_token_and_authorization():
     assert body["target"] == "app.example.com"
     assert body["scope"] == ["api.example.com", "app.example.com", "cdn.example.com"]
     assert body["writes"] == "deny"
+    assert "mode" not in body, "goal mode is David's default"
     assert body["authorized_by"] == "Judah user 7, organization 3"
     assert body["callback_token"] == run.token and len(run.token) >= 32
     assert david_bridge.is_active("s1")
@@ -268,6 +285,7 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         {"type": "init", "token": "t"},
         {"type": "query", "question": "Find auth bugs", "mode": "david",
          "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow",
+         "coverage": True,
          "identities": [{"name": "Alice", "headers": {"Authorization": "Bearer secret-alice-123"},
                          "markers": ["alice@example.com"]}]},
         steer_once_started,
@@ -281,6 +299,7 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         assert start["scope"] == ["api.example.com"]
         assert start["writes"] == "allow"
         assert start["goal"] == "Find auth bugs"
+        assert start["coverage"] is True
         assert start["identities"] == [{
             "name": "alice", "headers": {"Authorization": "Bearer secret-alice-123"},
             "cookies": {}, "notes": "", "markers": ["alice@example.com"],

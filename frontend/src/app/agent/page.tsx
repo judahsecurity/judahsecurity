@@ -733,6 +733,7 @@ function AgentPageContent() {
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
   const [davidWrites, setDavidWrites] = useState(false);
+  const [davidCoverage, setDavidCoverage] = useState(false);
   // Session whose David run was cut off or stopped and can be resumed.
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
@@ -1476,6 +1477,7 @@ function AgentPageContent() {
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
           wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          if (davidCoverage) wsMsg.coverage = true;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -2523,6 +2525,19 @@ function AgentPageContent() {
               aria-label="Allow David to send state-changing requests"
             />
             Allow writes
+          </label>
+        )}
+
+        {mode === 'david' && (
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Go on until every known endpoint was tested or left out for a reason, not only until your goals are met. Takes longer and costs more">
+            <input
+              type="checkbox"
+              checked={davidCoverage}
+              onChange={(event) => setDavidCoverage(event.target.checked)}
+              disabled={loading}
+              aria-label="Have David test every known endpoint"
+            />
+            Test everything
           </label>
         )}
 

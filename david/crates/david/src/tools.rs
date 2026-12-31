@@ -460,14 +460,76 @@ pub struct UpdatePlanInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProveGoalInput {
+    /// The goal that is met, such as g1.
+    pub goal: String,
+    /// The confirmed findings or the facts that meet it, such as n7.
+    pub evidence: Vec<String>,
+    /// How they meet it.
+    pub reason: String,
+    /// Only when the evidence is facts: the requests whose responses show it, such as r12.
+    #[serde(default)]
+    pub request_ids: Vec<String>,
+    /// Only when the evidence is facts: text copied exactly from those responses.
+    #[serde(default)]
+    pub quotes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LeftOutInput {
+    /// Items as they were listed, such as u3.
+    pub items: Vec<String>,
+    /// Why these are not tested.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConcludeInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Untouched items you were shown and leave out, with the reason.
+    #[serde(default)]
+    pub left_out: Vec<LeftOutInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GoalInput {
+    /// The end result, with the concrete host or object it is about.
+    pub text: String,
+    /// True when no single result would settle it, such as "look for vulnerabilities".
+    #[serde(default)]
+    pub open_ended: bool,
+    /// Only when the goal is to show one kind of vulnerability: its class, such as sqli or idor.
+    #[serde(default)]
+    pub vuln_class: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RuleInput {
+    /// The rule as one sentence that is clear on its own: "do not test payment.example.com".
+    pub text: String,
+    /// The operator's words that say so, copied exactly.
+    pub quote: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetGoalsInput {
+    pub goals: Vec<GoalInput>,
+    /// What the operator said may or may not be done. Empty if nothing.
+    #[serde(default)]
+    pub rules: Vec<RuleInput>,
+}
+
+pub fn goal_tools() -> Vec<BetaTool> {
+    vec![
+        BetaTool::for_type::<SetGoalsInput>("set_goals")
+            .description("Set the goals and rules of this engagement."),
+    ]
 }
 
 /// All that is left to do once the budget is in its reserve.
 pub fn concluding_tools() -> Vec<BetaTool> {
     let mut tools = planner_tools();
-    tools.retain(|t| t.name == "prove_goal");
+    tools.retain(|t| t.name == "conclude" || t.name == "prove_goal");
     tools
 }
 
@@ -485,7 +547,13 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
-        BetaTool::for_type::<ProveGoalInput>("prove_goal")
-            .description("End the engagement with a final summary."),
+        BetaTool::for_type::<ProveGoalInput>("prove_goal").description(
+            "Mark one listed goal as met. Code checks the evidence and refuses what does not \
+             prove it: a finding has to be confirmed, a fact needs quotes from recorded responses.",
+        ),
+        BetaTool::for_type::<ConcludeInput>("conclude").description(
+            "End the engagement with a final summary. If something known was never touched, you \
+             get a list of it instead and the engagement goes on.",
+        ),
     ]
 }

@@ -83,12 +83,12 @@ impl Scheduler {
         self.rounds
     }
 
-    /// True once the planner called prove_goal, or planning gave up.
+    /// True once the planner concluded, or planning gave up.
     pub fn concluded(&self) -> bool {
         self.concluded
     }
 
-    fn can_plan(&self) -> bool {
+    pub fn can_plan(&self) -> bool {
         !self.concluded && self.rounds < self.max_rounds
     }
 

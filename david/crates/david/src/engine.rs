@@ -29,6 +29,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     let rounds_done = run.checkpoint.as_ref().map_or(0, |c| {
         c.progress.lock().expect("progress poisoned").planner_rounds
     });
+    crate::goals::settle(&run).await;
     let concluded = {
         let g = run.graph.lock().expect("graph poisoned");
         g.goal_proved.is_some()
@@ -99,7 +100,19 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
 
         let can_start = sched.may_claim() && !exhausted && run.budget.can_start_worker();
         match sched.idle(workers.len(), queued(&run), can_start) {
-            Idle::Finish => break,
+            Idle::Finish => {
+                // The planner queued nothing more without concluding. What
+                // it never looked at gets one more round.
+                if sched.can_plan()
+                    && !exhausted
+                    && let Some(note) = crate::gate::hold(&run)
+                {
+                    run.graph.lock().expect("graph poisoned").holds.note = Some(note);
+                    sched.wake_now(now);
+                    continue;
+                }
+                break;
+            }
             Idle::WakePlanner if !exhausted => {
                 sched.wake_now(now);
                 continue;
@@ -322,7 +335,9 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .as_deref()
             .unwrap_or("The planner did not conclude the engagement."),
     );
-    md.push_str("\n\n## Findings\n\n");
+    md.push_str("\n\n");
+    md.push_str(&crate::gate::report(run));
+    md.push_str("## Findings\n\n");
     if findings.is_empty() {
         md.push_str("None.\n");
     }

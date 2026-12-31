@@ -898,7 +898,8 @@ impl EndpointMap {
     }
 }
 
-fn line_id(e: &Endpoint) -> String {
+/// Names an endpoint, always the same way.
+pub fn line_id(e: &Endpoint) -> String {
     let method = e.method.as_deref().unwrap_or("?");
     format!("{method} {}{}", e.origin, e.path)
 }

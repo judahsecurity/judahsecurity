@@ -7,8 +7,8 @@ use std::time::Duration;
 use anthropic::types::beta::messages::BetaEffortLevel;
 use anyhow::{Result, bail};
 use david_core::{
-    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases, Scope,
-    TrafficLedger,
+    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, GoalKind, IntentStatus,
+    MutationLeases, Scope, TrafficLedger,
 };
 use david_judah::JudahClient;
 
@@ -19,7 +19,7 @@ use crate::governor::NoiseProfile;
 use crate::identities::Identities;
 use crate::llm::Llm;
 use crate::net::Net;
-use crate::run::{Approver, Control, Run, RunConfig, WritePolicy};
+use crate::run::{Approver, Control, Mode, Run, RunConfig, WritePolicy};
 
 /// Saved with the run, so a resumed run keeps the scope, write policy and
 /// budget it was authorized with. Secrets do not belong here.
@@ -31,6 +31,8 @@ pub struct RunParams {
     pub exclude: Vec<String>,
     pub authorized_by: String,
     pub goal: Option<String>,
+    #[serde(default)]
+    pub mode: Mode,
     pub writes: WritePolicy,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
@@ -63,18 +65,24 @@ pub async fn build_run(
 ) -> Result<Arc<Run>> {
     let scope = check(&p)?;
     let checkpoint = Checkpoint::create(&p)?;
-    let goal = p
-        .goal
-        .clone()
-        .filter(|g| !g.trim().is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "Find and prove exploitable vulnerabilities on {} and the rest of the scope.",
-                p.target.trim().to_ascii_lowercase()
-            )
-        });
+    let asked = p.goal.clone().filter(|g| !g.trim().is_empty());
+    // Without a request there is nothing to split: it is one survey.
+    let pending = asked.is_some();
+    let goal = asked.unwrap_or_else(|| {
+        format!(
+            "Find and prove exploitable vulnerabilities on {} and the rest of the scope.",
+            p.target.trim().to_ascii_lowercase()
+        )
+    });
     let mut graph = ExplorationGraph::new(&goal);
-    graph.discover_asset(&p.target.trim().to_ascii_lowercase());
+    graph.objectives.pending = pending;
+    // Hosts the scope names are known from the start; patterns name none.
+    for host in std::iter::once(&p.target).chain(&p.scope) {
+        let host = host.trim().to_ascii_lowercase();
+        if !host.contains(['*', '/']) && scope.allows(&host) {
+            graph.discover_asset(&host);
+        }
+    }
     let start = Start {
         boundary: Boundary::new(),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
@@ -252,6 +260,7 @@ fn assemble(
         cfg: RunConfig {
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
+            mode: p.mode,
             planner_debounce: p.planner_debounce,
             lease_wait: p.lease_wait,
             get_cache_ttl: p.get_cache_ttl,
@@ -268,6 +277,7 @@ fn assemble(
 /// The run's answer for the page: the planner's conclusion, the findings and
 /// what it cost.
 pub fn final_answer(run: &Run) -> String {
+    let untested = crate::gate::untested(run);
     let g = run.graph.lock().expect("graph poisoned");
     let mut s = String::new();
     if run.control.stopping() {
@@ -278,6 +288,18 @@ pub fn final_answer(run: &Run) -> String {
             .as_deref()
             .unwrap_or("The planner did not write a conclusion."),
     );
+    let goals = &g.objectives.goals;
+    if goals.iter().any(|g| g.kind == GoalKind::Outcome) {
+        s.push_str("\n\n**Goals**\n");
+        for goal in goals {
+            let state = match (&goal.proof, goal.kind) {
+                (Some(p), _) => format!("proven by {}", p.evidence.join(", ")),
+                (None, GoalKind::Outcome) => "not proven".into(),
+                (None, GoalKind::Survey) => "open-ended".into(),
+            };
+            s.push_str(&format!("\n- {} ({state})", goal.text));
+        }
+    }
     let mut findings = run.findings.lock().expect("findings poisoned").clone();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     s.push_str(&format!("\n\n**Findings ({})**\n", findings.len()));
@@ -293,6 +315,9 @@ pub fn final_answer(run: &Run) -> String {
             f.confidence().as_str(),
             f.request_ids.join(", ")
         ));
+    }
+    if let Some(untested) = untested {
+        s.push_str(&format!("\n\n{untested}"));
     }
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();
     s.push_str(&format!(

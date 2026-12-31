@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::dedup::{DeadEnds, Target};
+use crate::objective::{Holds, Objectives};
 
 pub type NodeId = usize;
 
@@ -90,6 +91,12 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// The goals the operator's request was split into, and its rules.
+    #[serde(default)]
+    pub objectives: Objectives,
+    /// Untouched surface that already kept the run from ending.
+    #[serde(default)]
+    pub holds: Holds,
 }
 
 impl ExplorationGraph {
@@ -101,6 +108,8 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            objectives: Objectives::default(),
+            holds: Holds::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -304,6 +313,7 @@ impl ExplorationGraph {
         let mut s = String::new();
         let goal = &self.nodes[Self::GOAL];
         let _ = writeln!(s, "GOAL [n0]: {}", goal.title);
+        s.push_str(&self.objectives.describe());
         if !self.plan.is_empty() {
             let _ = writeln!(
                 s,

@@ -9,7 +9,7 @@ use anthropic::types::beta::messages::{
 use anyhow::{Result, bail};
 use david_core::{DeadEnds, IntentStatus, NodeKind, Target};
 
-use crate::run::Run;
+use crate::run::{Mode, Run};
 use crate::tools::*;
 
 const MAX_TURNS_PER_ROUND: u32 = 8;
@@ -34,7 +34,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         })
     });
     let situation = {
-        let g = run.graph.lock().expect("graph poisoned");
+        let mut g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
             "Planner round {number}.\nBudget used: {}.\nIntents queued: {}, running: {}. Up to {} \
              workers run at once.\n",
@@ -45,7 +45,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         );
         if concluding {
             s.push_str(
-                "\nThe budget is in its wrap-up reserve: no new worker can start. Call prove_goal \
+                "\nThe budget is in its wrap-up reserve: no new worker can start. Call conclude \
                  now with your final summary: what was established, and what was left untested.\n",
             );
         }
@@ -58,6 +58,11 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
             for m in steering.iter().rev().take(10).rev() {
                 s.push_str(&format!("- {m}\n"));
             }
+        }
+        if let Some(note) = g.holds.note.take().filter(|_| !concluding) {
+            s.push_str(&format!(
+                "\nYou queued nothing more, so the run was about to end.\n{note}\n"
+            ));
         }
         s.push('\n');
         s.push_str(&g.overview());
@@ -168,12 +173,20 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
-                            Ok(i) => {
-                                run.graph.lock().expect("graph poisoned").goal_proved =
-                                    Some(i.summary);
-                                proved = true;
-                                ("engagement concluded".into(), true)
-                            }
+                            Ok(i) => match crate::goals::prove(run, i) {
+                                Ok(msg) => (msg, true),
+                                Err(e) => (format!("not proven: {e}"), false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "conclude" => match call.parse_input::<ConcludeInput>() {
+                            Ok(i) => match conclude(run, i, number) {
+                                Ok(()) => {
+                                    proved = true;
+                                    ("engagement concluded".into(), true)
+                                }
+                                Err(e) => (e, false),
+                            },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         other => (format!("unknown tool {other}"), false),
@@ -208,7 +221,18 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                     proved: true,
                 });
             }
-            Some(BetaStopReason::EndTurn) => break,
+            Some(BetaStopReason::EndTurn) => {
+                // Every goal is proven, which ends a run in goal mode.
+                let mut g = run.graph.lock().expect("graph poisoned");
+                let proved = run.cfg.mode == Mode::Goal && g.objectives.all_proven();
+                if proved {
+                    g.goal_proved = Some(match said.trim() {
+                        "" => g.objectives.describe(),
+                        said => said.to_string(),
+                    });
+                }
+                return Ok(RoundResult { dispatched, proved });
+            }
             Some(BetaStopReason::Refusal) => {
                 bail!("the model declined to plan: {:?}", reply.stop_details)
             }
@@ -224,6 +248,28 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         dispatched,
         proved: false,
     })
+}
+
+/// Ends the engagement, unless something known was never touched.
+fn conclude(run: &Run, i: ConcludeInput, round: u32) -> Result<(), String> {
+    let mut wrong = Vec::new();
+    {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        for out in &i.left_out {
+            for id in &out.items {
+                wrong.extend(g.holds.leave_out(id, &out.reason).err());
+            }
+        }
+    }
+    // After the last round nobody could act on what is held up.
+    if round < run.cfg.max_planner_rounds
+        && let Some(held) = crate::gate::hold(run)
+    {
+        wrong.push(held);
+        return Err(wrong.join("\n"));
+    }
+    run.graph.lock().expect("graph poisoned").goal_proved = Some(i.summary);
+    Ok(())
 }
 
 /// Titles at least this similar, on the same host, are worth asking the

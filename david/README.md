@@ -39,13 +39,33 @@ API that Aegis Vanguard uses.
   in one round. Completions during a round schedule one follow-up round. Each
   round reads a fresh overview of the graph: every intent with its outcome, the
   facts, the findings, and which assets are still untested. It can dispatch
-  intents, keep plan notes across rounds, or end the engagement with
-  `prove_goal`. Each round is a new, short conversation, so its context does not
+  intents, keep plan notes across rounds, mark a goal as met with `prove_goal`, or
+  end the engagement with `conclude`. Each round is a new, short conversation, so its context does not
   grow over a long run.
+- **Goals.** Before the first round, the operator's request is split into goals:
+  end results, not steps. Limits the operator states ("no brute forcing") become
+  rules in the planner's and every worker's instructions; a rule counts only with
+  the operator's own words quoted for it. A goal is proven one at a time and code
+  checks the evidence: a confirmed finding (of the right class, if the goal names
+  one), or a fact with quotes that stand in recorded responses. A goal without a
+  single result that would settle it ("test this site") is open-ended and never
+  counts as proven. Without `--goal` the whole run is open-ended. If the split
+  fails, the request stays one open-ended goal. Rules are instructions, not
+  enforced by code: use `--exclude` and `--writes` for what must not happen.
+- **What may end a run.** When the planner wants to stop with goals unproven or
+  open-ended, code lists what nobody touched: named hosts without a request, endpoints never
+  requested, endpoints that refused an anonymous request and were never tried
+  with an account, and unproven goals. In the default `--mode goal` each item holds
+  the run up once, at most three times in all. In `--mode coverage` it holds until
+  it is tested (a sweep does not count) or left out with a reason, also when the
+  goals are proven; a planner that gets nowhere three times in a row is let go. The budget
+  and `--max-planner-rounds` end a run in either mode. Endpoints that would change data are not
+  asked for while writes are denied. The report lists what stayed untested.
 - **Scheduling.** A free worker slot claims the next queued intent at once,
   including an intent the planner queued a moment ago in a round that is still
   running. The run ends when nothing is running, nothing is queued, and the
-  planner has seen every completion without queuing anything new. Intents still
+  planner has seen every completion without queuing anything new, and what may
+  end a run (above) allows it. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
@@ -163,6 +183,9 @@ service is behind a profile and never starts on `up`:
 docker compose --profile david run --rm david run \
   --target app.example.com --scope app.example.com --authorized-by "ENG-1234"
 ```
+
+Add `--goal "Read another customer's order. Do not touch payments."` to say what
+to show, and `--mode coverage` to go on until every known endpoint was tested.
 
 Use `david check-scope --scope '*.example.com' https://a.example.com/x evil.com`
 to test scope rules without sending anything.
@@ -374,7 +397,7 @@ the run's tokens are nearly gone.
 `david serve` runs David as a service that Judah's backend starts runs on.
 Pick **David** in the agent menu on `/agent`, enter the target host, and
 optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
-sent).
+sent) and **Test everything** (coverage mode).
 
 - The backend owns the user, organization and session. It starts a run with
   the page's session id, the target and its scope (the target host plus any

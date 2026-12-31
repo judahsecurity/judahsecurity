@@ -167,6 +167,9 @@ pub struct StartRun {
     pub exclude: Vec<String>,
     #[serde(default)]
     pub goal: Option<String>,
+    /// "goal" (default) or "coverage".
+    #[serde(default)]
+    pub mode: crate::run::Mode,
     /// Who authorized the run, as the backend records it (user and organization).
     pub authorized_by: String,
     /// "deny" (default) or "allow". "ask" needs a terminal and is refused here.
@@ -253,6 +256,7 @@ async fn start_run(
         exclude: req.exclude,
         authorized_by: req.authorized_by,
         goal: req.goal,
+        mode: req.mode,
         writes,
         noise,
         allow_internal: false,

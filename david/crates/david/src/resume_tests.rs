@@ -12,12 +12,13 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         scope: vec!["127.0.0.1".into()],
         exclude: vec![],
         authorized_by: "unit test".into(),
-        goal: Some("Test the shop".into()),
+        goal: None,
         writes,
         noise: crate::governor::NoiseProfile::Aggressive,
         allow_internal: true,
         max_workers: 1,
         max_planner_rounds: 5,
+        mode: Default::default(),
         planner_debounce: Duration::from_millis(10),
         lease_wait: Duration::from_millis(50),
         get_cache_ttl: Duration::from_secs(15),
@@ -88,11 +89,7 @@ pub(super) fn dispatch(id: &str, title: &str, host: &str) -> Reply {
 }
 
 fn conclude(id: &str) -> Reply {
-    reply(tool_use(
-        id,
-        "prove_goal",
-        json!({ "summary": "Concluded." }),
-    ))
+    reply(tool_use(id, "conclude", json!({ "summary": "Concluded." })))
 }
 
 pub(super) fn finish_worker(id: &str) -> Reply {
@@ -416,7 +413,12 @@ async fn service_resumes_a_stopped_run_and_resends_its_finding() {
         vec![
             (
                 "You are the planner",
-                vec![reply(end_turn("q1", "waiting")), conclude("q2")],
+                vec![
+                    reply(end_turn("q1", "waiting")),
+                    // No request reached the host, which holds the run up once.
+                    conclude("q2"),
+                    conclude("q3"),
+                ],
             ),
             (SECOND, vec![finish_worker("x1")]),
         ],

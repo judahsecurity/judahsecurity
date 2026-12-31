@@ -161,6 +161,7 @@ async def start(
     scope: Optional[List[str]] = None,
     writes: str = "deny",
     identities: Any = None,
+    coverage: bool = False,
     client: Optional[httpx.AsyncClient] = None,
 ) -> DavidRun:
     if not enabled():
@@ -191,6 +192,8 @@ async def start(
         "writes": writes,
         "callback_token": run.token,
     }
+    if coverage:
+        body["mode"] = "coverage"
     if accounts:
         body["identities"] = accounts
         run.identities = accounts

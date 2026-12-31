@@ -15,6 +15,8 @@ mod endpoints;
 mod engine;
 mod events;
 mod forms;
+mod gate;
+mod goals;
 mod governor;
 mod identities;
 mod llm;
@@ -125,6 +127,10 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// goal: done once the goals are proven or nothing promising is left.
+    /// coverage: done once every known endpoint was tested or left out for a reason.
+    #[arg(long, value_enum, default_value_t = run::Mode::Goal)]
+    mode: run::Mode,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -351,6 +357,7 @@ async fn run(args: RunArgs) -> Result<()> {
             exclude: args.exclude,
             authorized_by: args.authorized_by,
             goal: args.goal,
+            mode: args.mode,
             writes: args.writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
