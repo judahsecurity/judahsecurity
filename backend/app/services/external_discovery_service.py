@@ -23,6 +23,7 @@ import re
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any, Set, Tuple
@@ -475,14 +476,13 @@ class ExternalDiscoveryService:
         self,
         sample_size: int = 150,
         live_resolve_cap: int = 40,
-    ) -> Tuple["Counter", "Counter", int]:
+    ) -> Tuple[Counter, Counter, int]:
         """
         Sample NS/MX across many in-scope assets and count how often each
         org-specific host recurs. Uses stored ``Asset.dns_records`` when present
         (free) and live-resolves up to ``live_resolve_cap`` assets that lack
         records. Returns (ns_counter, mx_counter, sampled_asset_count).
         """
-        from collections import Counter
         from app.models.asset import Asset, AssetType
         from app.services.securitytrails_service import _is_shared_pivot
 

@@ -7768,7 +7768,10 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7809,29 +7812,50 @@ class ScannerWorker:
                     email: r.to_dict() for email, r in email_results.items()
                 }
 
-            breached_count = sum(
-                1 for r in results.get("emails", {}).values() if r.get("breached")
-            )
+            # A failed lookup says nothing about exposure, so never count it as clean.
+            email_dicts = results.get("emails", {}).values()
+            breached_count = sum(1 for r in email_dicts if r.get("breached"))
+            checked_count = sum(1 for r in email_dicts if r.get("success"))
+            failed_count = len(email_dicts) - checked_count
+            domain_failed = bool(domain) and not results["domain"].get("success")
+
+            problems = []
+            if domain_failed:
+                reason = results["domain"].get("error") or "unknown error"
+                problems.append(f"Domain breach lookup failed: {reason}")
+            if failed_count:
+                reason = next(
+                    (r["error"] for r in email_dicts if not r.get("success") and r.get("error")),
+                    "unknown error",
+                )
+                problems.append(
+                    f"{failed_count} of {len(email_dicts)} email lookups failed (first error: {reason})"
+                )
 
             if scan:
                 scan.status = ScanStatus.COMPLETED
                 scan.completed_at = datetime.utcnow()
                 scan.progress = 100
                 scan.current_step = "Completed"
+                if problems:
+                    scan.error_message = "; ".join(problems)[:500]
                 scan.results = {
                     "domain": domain,
+                    "domain_lookup_failed": domain_failed,
                     "breached_emails": breached_count,
-                    "emails_checked": len(explicit_emails),
+                    "emails_checked": checked_count,
+                    "emails_failed": failed_count,
                     "data": results,
                 }
             db.commit()
             logger.info(
-                "Email breach scan %s completed: %d/%d emails breached",
-                scan_id, breached_count, len(explicit_emails),
+                "Email breach scan %s completed: %d/%d emails breached, %d lookups failed",
+                scan_id, breached_count, checked_count, failed_count,
             )
 
         except Exception as exc:
             logger.error("Email breach scan %s failed: %s", scan_id, exc, exc_info=True)
+            db.rollback()
             self._mark_scan_failed(scan_id, str(exc))
         finally:
             db.close()
@@ -7853,7 +7877,10 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7869,7 +7896,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type.in_([AssetType.IP, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
+                        Asset.asset_type.in_([AssetType.IP_ADDRESS, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(max_assets)
@@ -7905,6 +7932,7 @@ class ScannerWorker:
 
         except Exception as exc:
             logger.error("DNS threat scan %s failed: %s", scan_id, exc, exc_info=True)
+            db.rollback()
             self._mark_scan_failed(scan_id, str(exc))
         finally:
             db.close()
@@ -7925,7 +7953,10 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7984,6 +8015,7 @@ class ScannerWorker:
 
         except Exception as exc:
             logger.error("URLhaus scan %s failed: %s", scan_id, exc, exc_info=True)
+            db.rollback()
             self._mark_scan_failed(scan_id, str(exc))
         finally:
             db.close()
@@ -8005,7 +8037,10 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -8020,7 +8055,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type == AssetType.IP,
+                        Asset.asset_type == AssetType.IP_ADDRESS,
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(200)
@@ -8055,14 +8090,14 @@ class ScannerWorker:
                         .first()
                     )
                     if asset:
-                        meta = asset.metadata or {}
+                        meta = dict(asset.metadata_ or {})
                         meta["bgp"] = {
                             "asn": result.asn,
                             "asn_name": result.asn_name,
                             "prefix": result.covering_prefix,
                             "block_name": result.block_name,
                         }
-                        asset.metadata = meta
+                        asset.metadata_ = meta
                 db.commit()
 
             asn_summary: dict[str, int] = {}
@@ -8090,6 +8125,7 @@ class ScannerWorker:
 
         except Exception as exc:
             logger.error("BGP lookup %s failed: %s", scan_id, exc, exc_info=True)
+            db.rollback()
             self._mark_scan_failed(scan_id, str(exc))
         finally:
             db.close()

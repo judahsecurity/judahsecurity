@@ -152,11 +152,12 @@ class EmailBreachService:
                 return result
 
             data = resp.json()
-            # XposedOrNot v1 returns {"breaches": [...], "BreachMetrics": {...}}
-            raw_breaches = data.get("breaches") or []
-            if not isinstance(raw_breaches, list):
-                # May be {"breaches": [{"name": "...", ...}]} or flat list
-                raw_breaches = []
+            # XposedOrNot v1 nests the names: {"breaches": [["Adobe", "LinkedIn"]]}.
+            # Flat lists of names or dicts are accepted too.
+            raw_breaches = []
+            breaches = data.get("breaches")
+            for item in breaches if isinstance(breaches, list) else []:
+                raw_breaches.extend(item if isinstance(item, list) else [item])
 
             breach_records: list[BreachRecord] = []
             all_data_classes: set[str] = set()
@@ -252,17 +253,20 @@ class EmailBreachService:
         """Check multiple emails concurrently with a small throttle."""
         sem = asyncio.Semaphore(max_concurrent)
 
-        async def _check(email: str) -> tuple[str, EmailBreachResult]:
+        async def _check(email: str) -> EmailBreachResult:
             async with sem:
                 await asyncio.sleep(0.2)
-                return email, await self.check_email(email)
+                return await self.check_email(email)
 
-        pairs = await asyncio.gather(*[_check(e) for e in emails], return_exceptions=True)
-        return {
-            email: res
-            for email, res in pairs
-            if not isinstance(res, BaseException) and isinstance(res, tuple)
-        }  # type: ignore[misc]
+        outcomes = await asyncio.gather(*[_check(e) for e in emails], return_exceptions=True)
+        results: dict[str, EmailBreachResult] = {}
+        for email, outcome in zip(emails, outcomes):
+            if isinstance(outcome, BaseException):
+                logger.warning("Email breach check failed for %s: %s", email, outcome)
+                results[email] = EmailBreachResult(email=email, error=str(outcome))
+            else:
+                results[email] = outcome
+        return results
 
 
 # ---------------------------------------------------------------------------
