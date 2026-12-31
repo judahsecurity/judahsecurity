@@ -20,7 +20,7 @@ from app.schemas.scan_schedule import (
     ManualTriggerRequest,
 )
 from app.api.deps import get_current_active_user, require_analyst
-from app.api.roe_guard import enforce_rules_of_engagement
+from app.api.roe_guard import enforce_rules_of_engagement, in_scope_inventory
 from app.services.scan_registry import resolve_scan_type
 import ipaddress
 import re
@@ -484,7 +484,7 @@ def trigger_scheduled_scan(
             query = query.filter(Asset.labels.any(Label.id.in_(schedule.label_ids)))
         
         assets = query.distinct().all()
-        targets = [a.value for a in assets]
+        targets = in_scope_inventory(db, schedule.organization_id, [a.value for a in assets])
     
     # 4. If no explicit targets, use ALL in-scope assets and netblocks for the organization
     else:
@@ -531,7 +531,7 @@ def trigger_scheduled_scan(
                     netblock_targets.append(nb.cidr_notation.strip())
         
         # Combine and deduplicate
-        targets = list(set(asset_targets + netblock_targets))
+        targets = in_scope_inventory(db, schedule.organization_id, set(asset_targets + netblock_targets))
     
     # Filter out IPv6 targets for scan types that don't support them
     original_count = len(targets)

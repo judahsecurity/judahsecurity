@@ -1118,6 +1118,8 @@ class ApiClient {
     ip_ranges: string[];
     search_terms: string[];
     run_initial_discovery: boolean;
+    authorization_confirmed: boolean;
+    authorization_reference?: string;
     port_schedule?: {
       scan_type: 'critical_ports' | 'port_scan' | 'masscan';
       frequency: string;
@@ -1157,6 +1159,19 @@ class ApiClient {
   // ETag of each settings module as last loaded, sent back as If-Match so a
   // save cannot silently overwrite someone else's newer save (409 instead).
   private settingsEtags = new Map<string, string>();
+
+  async getRulesOfEngagement(organizationId: number) {
+    const response = await this.client.get(`/roe/${organizationId}`);
+    return response.data;
+  }
+
+  async updateRulesOfEngagement(
+    organizationId: number,
+    data: { enabled: boolean; scope_in: string[]; scope_out: string[]; document_name?: string; document_text?: string }
+  ) {
+    const response = await this.client.put(`/roe/${organizationId}`, data);
+    return response.data;
+  }
 
   async getProjectSettings(organizationId: number, module: string) {
     const response = await this.client.get(`/organizations/${organizationId}/settings/${module}`);

@@ -256,7 +256,7 @@ def accept_roe(
     new["document_text"] = document_text or existing.get("document_text", "")
     new["document_name"] = document_name or existing.get("document_name", "")
     new["document_hash"] = hashlib.sha256(
-        (document_text or "").encode("utf-8")
+        new["document_text"].encode("utf-8")
     ).hexdigest()
     new["accepted_by"] = actor_email
     new["accepted_at"] = datetime.utcnow().isoformat()
@@ -283,6 +283,40 @@ def accept_roe(
     ProjectSettings.set_config(db, organization_id, MODULE_RULES_OF_ENGAGEMENT, new)
     db.commit()
     return new
+
+
+def seed_config(
+    organization_name: str, seeds: Iterable[str], actor: str, reference: str = ""
+) -> dict:
+    """RoE that limits a new organization to the seeds its customer authorized.
+
+    Limits targets only: scan types and agent approvals keep working as they
+    do for an organization without an RoE.
+    """
+    scope_in = _dedupe(seeds)
+    now = datetime.utcnow().isoformat()
+    text = "\n".join([
+        "# Authorized scope",
+        "",
+        f"On {now} UTC, {actor} confirmed that {organization_name} authorized "
+        "security testing of the targets below, supplied during organization setup.",
+        *([f"Authorization reference: {reference}"] if reference else []),
+        "",
+        "## In scope",
+        *[f"- {seed}" for seed in scope_in],
+    ])
+    return {
+        "enabled": True,
+        "document_name": "Organization setup",
+        "document_text": text,
+        "document_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "scope_in": scope_in,
+        "scope_out": [],
+        "restricted_scan_types": [],
+        "requires_agent_confirmation": False,
+        "accepted_by": actor,
+        "accepted_at": now,
+    }
 
 
 def _dedupe(items: Iterable[str]) -> list[str]:

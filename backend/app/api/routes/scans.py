@@ -19,7 +19,7 @@ from app.schemas.scan import ScanCreate, ScanUpdate, ScanResponse, ScanByLabelRe
 from app.api.deps import get_current_active_user, require_analyst
 from app.services.nuclei_service import count_cidr_targets
 from app.services.scan_registry import job_type_for_scan_type, resolve_scan_type
-from app.api.roe_guard import enforce_rules_of_engagement, enforce_saved_scan
+from app.api.roe_guard import enforce_rules_of_engagement, enforce_saved_scan, in_scope_inventory
 from app.services.scan_guardrails import config_targets
 from app.services.scan_profiles import get_visible_scan_profile, profile_config
 
@@ -396,7 +396,7 @@ def create_scan(
         assets = query.distinct().all()
         
         # Add asset values to targets
-        asset_values = [a.value for a in assets]
+        asset_values = in_scope_inventory(db, scan_data.organization_id, [a.value for a in assets])
         scan_dict['targets'] = list(set(scan_dict.get('targets', []) + asset_values))
         
         # Store label info in config for reference
@@ -505,7 +505,7 @@ def create_adhoc_scan(
             query = query.filter(Asset.labels.any(Label.id.in_(request.label_ids)))
         
         assets = query.distinct().all()
-        targets.extend([a.value for a in assets])
+        targets.extend(in_scope_inventory(db, request.organization_id, [a.value for a in assets]))
     
     # Use all in-scope assets if requested and no other targets
     if request.use_all_in_scope and not targets:
@@ -537,6 +537,8 @@ def create_adhoc_scan(
                             break
                     else:
                         targets.append(nb.cidr_notation.strip())
+
+        targets = in_scope_inventory(db, request.organization_id, targets)
     
     # Deduplicate targets
     targets = list(set(targets))
@@ -683,7 +685,7 @@ def create_scan_by_label(
         )
     
     # Create targets from asset values
-    targets = [a.value for a in assets]
+    targets = in_scope_inventory(db, request.organization_id, [a.value for a in assets])
 
     try:
         job_type_for_scan_type(request.scan_type)
@@ -1281,7 +1283,7 @@ def quick_dns_resolution_scan(
         Asset.in_scope == True,
         Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN]),
         (Asset.ip_address.is_(None) | (Asset.ip_address == ''))
-    ).limit(limit).all()
+    ).all()
     unresolved_count = len(unresolved_assets)
     
     if unresolved_count == 0:
@@ -1290,7 +1292,8 @@ def quick_dns_resolution_scan(
             detail="No assets need DNS resolution. All domains already have IP addresses."
         )
     
-    targets = [asset.value for asset in unresolved_assets]
+    targets = in_scope_inventory(db, organization_id, [asset.value for asset in unresolved_assets])[:limit]
+    unresolved_count = len(targets)
     enforce_rules_of_engagement(db, organization_id, targets, ScanType.DNS_RESOLUTION.value)
 
     # Create scan
@@ -1367,7 +1370,7 @@ def quick_http_probe_scan(
         Asset.organization_id == organization_id,
         Asset.in_scope == True,
         Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN])
-    ).limit(limit).all()
+    ).all()
     asset_count = len(assets)
     
     if asset_count == 0:
@@ -1376,7 +1379,8 @@ def quick_http_probe_scan(
             detail="No domain/subdomain assets found to probe."
         )
     
-    targets = [asset.value for asset in assets]
+    targets = in_scope_inventory(db, organization_id, [asset.value for asset in assets])[:limit]
+    asset_count = len(targets)
     enforce_rules_of_engagement(db, organization_id, targets, ScanType.HTTP_PROBE.value)
 
     # Create scan

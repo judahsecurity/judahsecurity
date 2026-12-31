@@ -49,6 +49,22 @@ def enforce_saved_scan(db, scan) -> None:
         validate_saved_scan(db, scan)
 
 
+def in_scope_inventory(db, organization_id: int, targets: Iterable[str]) -> list[str]:
+    """Drop inventory targets outside the RoE; 403 when that leaves none.
+
+    An empty target list must not reach the worker, which reads it as
+    "every asset in the organization".
+    """
+    targets = list(targets)
+    with _roe_errors_as_http():
+        kept = filter_in_scope(db, organization_id, targets)
+        if targets and not kept:
+            raise RulesOfEngagementViolation(
+                "None of the selected assets are inside the authorized scope.", targets[:50]
+            )
+    return kept
+
+
 def in_scope_assets(db, organization_id: int, assets: Iterable, scan_type: str) -> list:
     """Check the scan type, then drop inventory assets the RoE does not cover."""
     enforce_rules_of_engagement(db, organization_id, [], scan_type)

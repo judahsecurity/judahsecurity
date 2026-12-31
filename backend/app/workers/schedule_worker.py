@@ -34,7 +34,7 @@ from app.models.label import Label
 from app.models.netblock import Netblock
 from app.models.user import User, UserRole
 from app.api.routes.scans import send_scan_to_sqs
-from app.services.scan_guardrails import validate_rules_of_engagement
+from app.services.scan_guardrails import filter_in_scope, validate_rules_of_engagement
 from app.services.scan_registry import resolve_scan_type
 
 # Scan types that require IPv4 only (don't support IPv6)
@@ -339,6 +339,16 @@ class ScheduleWorker:
             targets = list(set(asset_targets + netblock_targets))
             logger.info(f"Auto-targeting {len(asset_targets)} assets + {len(netblock_targets)} netblock CIDRs")
         
+        # Inventory grows as discovery runs. Skip what the RoE does not cover
+        # rather than failing the whole schedule; explicit targets are refused below.
+        if targets and not schedule.targets:
+            targets = filter_in_scope(db, schedule.organization_id, targets)
+            if not targets:
+                schedule.last_error = "None of this schedule's assets are inside the authorized scope"
+                schedule.next_run_at = schedule.calculate_next_run()
+                db.commit()
+                return
+
         # Filter out IPv6 targets for scan types that don't support them
         original_count = len(targets)
         targets, ipv6_skipped = filter_ipv6_targets(targets, schedule.scan_type)
