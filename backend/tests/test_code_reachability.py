@@ -264,3 +264,10 @@ def test_analyst_view_names_the_call_site_and_unused_dependency():
         "verdict": "not_applicable", "package": "qs", "manifest": "package-lock.json", "reason": "never imported"}})
     assert break_points([], None, unused, {"state": "unknown"})[0]["action"] == (
         "Remove qs from package-lock.json: application code never imports it")
+
+
+@pytest.mark.parametrize("symbol", ["smallvec::SmallVec::insert_many", "SmallVec.insert_many", "insert_many"])
+def test_non_go_symbols_match_on_their_last_segment(tmp_path, symbol):
+    write(tmp_path, {"src/main.rs": "v.insert_many(0, xs);\ninsert_many!(v);\nv.insert_many_more(0);\nv.insert(0);\n"})
+    found = cr.find_calls(tmp_path, "rust", ["src/main.rs"], [{"path": "", "symbols": [symbol]}], "smallvec")
+    assert [f["line"] for f in found] == [1, 2]
