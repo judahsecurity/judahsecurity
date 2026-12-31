@@ -162,6 +162,16 @@ def _calculate_targets_expanded(targets: list) -> int:
     return total
 
 
+def _raise_if_all_lookups_failed(outcomes: list[tuple[bool, Optional[str]]]) -> None:
+    """Raise when lookups ran but none succeeded, so the scan is not reported clean.
+
+    Each outcome is (success, error). No lookups at all is not a failure.
+    """
+    if outcomes and not any(success for success, _ in outcomes):
+        error = next((error for _, error in outcomes if error), "unknown error")
+        raise RuntimeError(f"All {len(outcomes)} lookups failed: {error}")
+
+
 def signal_handler(signum, frame):
     """Handle shutdown signals gracefully."""
     global shutdown_requested
@@ -7813,6 +7823,11 @@ class ScannerWorker:
                     email: r.to_dict() for email, r in email_results.items()
                 }
 
+            lookups = list(results.get("emails", {}).values())
+            if "domain" in results:
+                lookups.append(results["domain"])
+            _raise_if_all_lookups_failed([(r["success"], r["error"]) for r in lookups])
+
             breached_count = sum(
                 1 for r in results.get("emails", {}).values() if r.get("breached")
             )
@@ -7887,6 +7902,7 @@ class ScannerWorker:
 
             service = get_dns_threat_service()
             results = await service.check_bulk(targets, max_concurrent=15)
+            _raise_if_all_lookups_failed([(r.success, r.error) for r in results.values()])
 
             listed_targets = [t for t, r in results.items() if r.is_listed]
             high_severity = [
@@ -7974,6 +7990,9 @@ class ScannerWorker:
 
             pairs = await asyncio.gather(*[_lookup(t) for t in targets[:100]])
             results = dict(pairs)
+            _raise_if_all_lookups_failed(
+                [(r["success"], r["error"]) for r in results.values()]
+            )
 
             malicious = {t: r for t, r in results.items() if r.get("is_malicious")}
 
@@ -8058,6 +8077,7 @@ class ScannerWorker:
 
             pairs = await asyncio.gather(*[_lookup(t) for t in targets[:200]])
             results = {t: r for t, r in pairs}
+            _raise_if_all_lookups_failed([(r.success, r.error) for r in results.values()])
 
             # Optionally write BGP context back to asset metadata
             if enrich_db and organization_id:

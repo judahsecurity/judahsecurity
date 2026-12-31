@@ -110,7 +110,8 @@ class FakeDnsService:
 
 class FakeUrlhausService:
     async def lookup(self, target):
-        return {"type": "host", "is_malicious": target.startswith("bad")}
+        return {"type": "host", "success": True, "error": None,
+                "is_malicious": target.startswith("bad")}
 
 
 class FakeRipestatService:
@@ -271,6 +272,93 @@ def test_lookup_failure_marks_scan_failed(Session, worker, monkeypatch, handler,
         scan = db.get(Scan, 1)
         assert scan.status == ScanStatus.FAILED
         assert scan.error_message == "lookup unavailable"
+
+
+def _serve(monkeypatch, service, respond):
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(service.httpx, "AsyncClient", lambda **kwargs: client(transport=transport))
+
+
+@pytest.mark.parametrize("handler, scan_type, service, service_class, body, error", [
+    ("handle_email_breach", ScanType.EMAIL_BREACH, email_breach_service, EmailBreachService,
+     {"targets": ["acme.test"], "config": {"emails": ["a@acme.test"]}},
+     "All 2 lookups failed: XposedOrNot returned HTTP 401"),
+    ("handle_urlhaus_lookup", ScanType.URLHAUS_LOOKUP, urlhaus_lookup_service,
+     urlhaus_lookup_service.URLhausLookupService, {"targets": ["acme.test", "192.0.2.1"]},
+     "All 2 lookups failed: URLhaus returned HTTP 401"),
+    ("handle_bgp_lookup", ScanType.BGP_LOOKUP, ripestat_service, ripestat_service.RIPEstatService,
+     {"targets": ["AS64501", "192.0.2.1"]},
+     "All 2 lookups failed: RIPEstat returned no data for ASN"),
+])
+def test_scan_fails_when_every_http_lookup_fails(Session, worker, monkeypatch, handler, scan_type,
+                                                 service, service_class, body, error):
+    _serve(monkeypatch, service, lambda request: httpx.Response(401))
+    monkeypatch.setattr(service, f"get_{service.__name__.rsplit('.', 1)[-1]}", service_class)
+    _add_scan(Session, scan_type)
+
+    _run(worker, handler, **body)
+
+    with Session() as db:
+        scan = db.get(Scan, 1)
+        assert (scan.status, scan.error_message) == (ScanStatus.FAILED, error)
+
+
+def test_dns_scan_fails_when_every_lookup_fails(Session, worker, monkeypatch):
+    class Failing:
+        async def check_bulk(self, targets, max_concurrent=10):
+            return {t: DnsThreatResult(target=t, target_type="ip", error="dns down") for t in targets}
+
+    monkeypatch.setattr(dns_threat_service, "get_dns_threat_service", Failing)
+    _add_scan(Session, ScanType.DNS_THREAT)
+
+    _run(worker, "handle_dns_threat", targets=["192.0.2.1"])
+
+    with Session() as db:
+        scan = db.get(Scan, 1)
+        assert scan.status == ScanStatus.FAILED
+        assert scan.error_message == "All 1 lookups failed: dns down"
+
+
+def test_scan_completes_when_only_some_lookups_fail(Session, worker, monkeypatch):
+    class DomainDown(FakeEmailService):
+        async def check_domain_breach_exposure(self, domain):
+            return DomainBreachResult(domain=domain, error="HTTP 405")
+
+    monkeypatch.setattr(email_breach_service, "get_email_breach_service", DomainDown)
+    _add_scan(Session, ScanType.EMAIL_BREACH)
+
+    _run(worker, "handle_email_breach", targets=["acme.test"],
+         config={"emails": ["leaked@acme.test"]})
+
+    results = _completed_results(Session)
+    assert results["breached_emails"] == 1
+    assert results["data"]["domain"]["error"] == "HTTP 405"
+
+
+@pytest.mark.parametrize("handler, scan_type, service, getter", HANDLERS)
+def test_scan_with_nothing_to_look_up_completes(Session, worker, handler, scan_type,
+                                                service, getter):
+    _add_scan(Session, scan_type)
+    _run(worker, handler)
+    _completed_results(Session)
+
+
+def test_urlhaus_does_not_cache_failed_lookups(monkeypatch):
+    responses = iter([httpx.ConnectError("down"),
+                      httpx.Response(200, json={"query_status": "no_results"})])
+
+    def respond(request):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    _serve(monkeypatch, urlhaus_lookup_service, respond)
+    service = urlhaus_lookup_service.URLhausLookupService()
+
+    assert asyncio.run(service.lookup("acme.test"))["success"] is False
+    assert asyncio.run(service.lookup("acme.test"))["success"] is True
 
 
 @pytest.mark.parametrize("handler, scan_type, service, getter", HANDLERS)

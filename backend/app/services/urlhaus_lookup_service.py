@@ -213,7 +213,8 @@ class URLhausLookupService:
             result.error = str(exc)
             logger.warning("URLhausLookupService.lookup_url(%s) failed: %s", url, exc)
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------
@@ -266,7 +267,8 @@ class URLhausLookupService:
                 "URLhausLookupService.lookup_host(%s) failed: %s", host, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------
@@ -320,7 +322,8 @@ class URLhausLookupService:
                 "URLhausLookupService.lookup_hash(%s) failed: %s", hash_value, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------

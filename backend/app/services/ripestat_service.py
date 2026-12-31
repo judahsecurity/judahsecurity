@@ -218,6 +218,10 @@ class RIPEstatService:
                 self._get("announced-prefixes", asn_num),
             )
 
+            if not any(r and r.get("status") == "ok" for r in (overview_resp, prefixes_resp)):
+                result.error = "RIPEstat returned no data for ASN"
+                return result
+
             if overview_resp and overview_resp.get("status") == "ok":
                 d = overview_resp.get("data", {})
                 result.asn_name = d.get("holder") or d.get("name") or ""
