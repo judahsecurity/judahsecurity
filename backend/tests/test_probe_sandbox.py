@@ -912,6 +912,14 @@ def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
     assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
     assert (runner.resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2) in seen
 
+    for scanner, data in ((False, 512), (True, 1024)):
+        seen.clear()
+        runner._limits(command=True, scanner=scanner)
+        assert (runner.resource.RLIMIT_DATA, (data * 1024 * 1024,) * 2) in seen
+        # Go binaries reserve more than 512 MB of address space to start.
+        limit = dict(seen)[runner.resource.RLIMIT_AS][0]
+        assert limit >= 4 * 1024 * 1024 * 1024
+
 
 def test_proxy_challenges_for_credentials(monkeypatch):
     """Chromium sends proxy credentials only after a 407 that names the scheme."""

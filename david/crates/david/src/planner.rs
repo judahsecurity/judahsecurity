@@ -9,7 +9,7 @@ use anthropic::types::beta::messages::{
 use anyhow::{Result, bail};
 use david_core::{DeadEnds, IntentStatus, NodeKind, Target};
 
-use crate::run::{Mode, Run};
+use crate::run::{Mode, Run, WritePolicy};
 use crate::tools::*;
 
 const MAX_TURNS_PER_ROUND: u32 = 8;
@@ -33,8 +33,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 .is_some_and(|n| n.status == Some(IntentStatus::Running))
         })
     });
+    // Chains are worked out from the confirmed findings and the facts that
+    // give something; findings are read before the graph is locked.
+    let findings_now = run.findings.lock().expect("findings poisoned").clone();
+    let writes_open = run.approver.policy() != WritePolicy::Deny;
     let situation = {
         let mut g = run.graph.lock().expect("graph poisoned");
+        g.offer_chains(&findings_now, writes_open);
         let mut s = format!(
             "Planner round {number}.\nBudget used: {}.\nIntents queued: {}, running: {}. Up to {} \
              workers run at once.\n",
@@ -66,6 +71,14 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        let leads = g.describe_leads();
+        if !leads.is_empty() {
+            s.push_str(&format!(
+                "\n{}\nTo follow one, dispatch an intent and name it in `lead`; it is then not \
+                 offered again. Leave one for a reason by not taking it.\n",
+                leads.trim_end()
+            ));
+        }
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
         }
@@ -331,13 +344,36 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         }
     }
 
+    // A lead must exist and still be open before it is taken.
+    if let Some(lead) = i.lead.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        let g = run.graph.lock().expect("graph poisoned");
+        if g.leads.get(lead).is_none() {
+            return Err(format!("not queued: no lead {lead}"));
+        }
+    }
+    // A named skill must be one the run offers.
+    let skill = match i.skill.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let skills = crate::skills::current();
+            let known = skills.names(run.sandbox.is_some());
+            if !known.contains(&s) {
+                return Err(format!(
+                    "not queued: no skill {s}; the skills are: {}",
+                    known.join(", ")
+                ));
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+
     let mut g = run.graph.lock().expect("graph poisoned");
     let from = g
         .node(i.from_node)
         .ok_or_else(|| format!("node n{} does not exist", i.from_node))?;
-    if !matches!(from.kind, NodeKind::Goal | NodeKind::Fact) {
+    if from.kind == NodeKind::Intent {
         return Err(format!(
-            "intents spawn from the goal (n0) or a fact; n{} is neither",
+            "intents spawn from the goal (n0), a fact or a finding; n{} is an intent",
             i.from_node
         ));
     }
@@ -365,6 +401,12 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
+    if let Some(skill) = skill {
+        g.set_skills(id, vec![skill]);
+    }
+    if let Some(lead) = i.lead.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        g.leads.take(lead, id);
+    }
     let note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);

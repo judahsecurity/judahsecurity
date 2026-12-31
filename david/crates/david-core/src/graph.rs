@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::dedup::{DeadEnds, Target};
+use crate::leads::{Handoff, Leads};
 use crate::objective::{Holds, Objectives};
 
 pub type NodeId = usize;
@@ -63,6 +64,15 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the skills its worker starts with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// For an intent: what its worker handed over at the end.
+    #[serde(default, skip_serializing_if = "Handoff::is_empty")]
+    pub handoff: Handoff,
+    /// For a fact: what it puts into an attacker's hands, one of `leads::GIVES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gives: Option<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -97,6 +107,9 @@ pub struct ExplorationGraph {
     /// Untouched surface that already kept the run from ending.
     #[serde(default)]
     pub holds: Holds,
+    /// Next steps and ideas, whether followed or not.
+    #[serde(default)]
+    pub leads: Leads,
 }
 
 impl ExplorationGraph {
@@ -110,6 +123,7 @@ impl ExplorationGraph {
             dead_ends: DeadEnds::default(),
             objectives: Objectives::default(),
             holds: Holds::default(),
+            leads: Leads::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -135,6 +149,9 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            skills: Vec::new(),
+            handoff: Handoff::default(),
+            gives: None,
             at: Utc::now(),
         });
         id
@@ -148,8 +165,8 @@ impl ExplorationGraph {
         self.nodes.get(id)
     }
 
-    /// Adds a queued intent spawned by `from` (the goal or a fact).
-    /// Returns `None` if `from` is not a goal or fact.
+    /// Adds a queued intent spawned by `from` (the goal, a fact or a finding).
+    /// Returns `None` if `from` is an intent.
     pub fn add_intent(
         &mut self,
         from: NodeId,
@@ -158,7 +175,7 @@ impl ExplorationGraph {
         asset: Option<String>,
     ) -> Option<NodeId> {
         let parent = self.nodes.get(from)?;
-        if !matches!(parent.kind, NodeKind::Goal | NodeKind::Fact) {
+        if parent.kind == NodeKind::Intent {
             return None;
         }
         let id = self.push(
@@ -170,6 +187,43 @@ impl ExplorationGraph {
         );
         self.link(from, id, EdgeKind::Spawns);
         Some(id)
+    }
+
+    /// The node an intent was spawned from: the goal, a fact or a finding.
+    pub fn parent_of(&self, intent: NodeId) -> Option<&Node> {
+        self.edges
+            .iter()
+            .find(|e| e.to == intent && e.kind == EdgeKind::Spawns)
+            .and_then(|e| self.node(e.from))
+    }
+
+    /// The intent that produced a fact or finding, if any.
+    pub fn produced_by(&self, node: NodeId) -> Option<&Node> {
+        self.edges
+            .iter()
+            .find(|e| e.to == node && matches!(e.kind, EdgeKind::Yields | EdgeKind::Proves))
+            .and_then(|e| self.node(e.from))
+    }
+
+    /// Records the skills an intent's worker starts with.
+    pub fn set_skills(&mut self, intent: NodeId, skills: Vec<String>) {
+        if let Some(n) = self.nodes.get_mut(intent) {
+            n.skills = skills;
+        }
+    }
+
+    /// Records what a worker handed over at the end of its intent.
+    pub fn set_handoff(&mut self, intent: NodeId, handoff: Handoff) {
+        if let Some(n) = self.nodes.get_mut(intent) {
+            n.handoff = handoff;
+        }
+    }
+
+    /// Records what a fact puts into an attacker's hands.
+    pub fn set_gives(&mut self, fact: NodeId, gives: Option<String>) {
+        if let Some(n) = self.nodes.get_mut(fact) {
+            n.gives = gives;
+        }
     }
 
     /// Records what an intent tests.
@@ -382,6 +436,9 @@ impl ExplorationGraph {
             if let Some(o) = &n.outcome {
                 let _ = writeln!(s, "    outcome: {}", clip(o, 400));
             }
+            for line in n.handoff.lines(160) {
+                let _ = writeln!(s, "    {line}");
+            }
         }
 
         // Facts: recent in full, older as titles, oldest as counts per host.
@@ -527,6 +584,12 @@ impl ExplorationGraph {
             }
             if let Some(o) = &n.outcome {
                 let _ = writeln!(s, "outcome: {o}");
+            }
+            for line in n.handoff.lines(usize::MAX) {
+                let _ = writeln!(s, "{line}");
+            }
+            if let Some(gives) = &n.gives {
+                let _ = writeln!(s, "gives: {gives}");
             }
             let parents: Vec<String> = self
                 .edges

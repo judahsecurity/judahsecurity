@@ -21,6 +21,8 @@ Status: **done**, **partial**, or **missing**.
 | Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
 | Coverage frontier and discovery gate | Testing blind, missed surface | **done**: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; untouched hosts and endpoints keep a run from ending, once each or, in coverage mode, until settled; `endpoints.rs`, `mapper.rs`, `sweep.rs`, `gate.rs` |
 | Goals split from the request, operator limits, proof per goal | Stopping on a summary, missed goals | **done**: `goals.rs`, `david-core/src/objective.rs`; code refuses unconfirmed findings and facts without quotes; tested in `goal_tests.rs` |
+| Suggested attack chains from confirmed results | Missed follow-ups, planner re-deriving next steps | **done**: `david-core/src/leads.rs` works out next steps per class and pairs on one host, from confirmed findings and facts marked with what they give; shown to the planner as numbered leads; steps that change data held back while writes are denied; an unfollowed next-step lead holds the run up once; tested in `leads.rs` and `e2e_tests.rs` |
+| Structured handoffs between workers | Lost context, repeated work | **done**: `finish_intent` carries ruled-out, noticed and next lists, request ids checked against the ledger; stored on the intent, shown in the overview and the next worker's brief (with the parent fact or finding in full); each idea becomes a lead; `leads.rs::Handoff`, `worker.rs` |
 
 ## Context and tokens
 
@@ -56,6 +58,7 @@ Status: **done**, **partial**, or **missing**.
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`); passive signals and blind diffs missing |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
+| Known-issue scanning and coded checks | Slow hand-testing of known exposures | **done**: `scan_known_issues` runs nuclei's pinned offline templates in the sandbox (harmless severities, dos/intrusive/fuzz/brute-force excluded, longer scanner job, in scope, recorded) and presents matches as leads; `check_jwt` (local HS256 crack), `check_graphql` (introspection, GET, batching) and `check_fields` (mass assignment vs a random-named control) do fixed checks in code; `discover_paths` runs an embedded wordlist calibrated against a miss; `worker.rs`, `jwt.rs`, `sandbox.rs`, `wordlists/` |
 
 ## Prowl features to carry over
 
@@ -63,7 +66,7 @@ Status: **done**, **partial**, or **missing**.
 |---|---|
 | Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
 | Scoped race probe with canaries and readback | missing |
-| Specialists with skill packs and tool allowlists | missing |
+| Specialists with skill packs and tool allowlists | partial: loadable skills (`skills/*.md`, embedded, `--skills-dir` for the operator's own) indexed in the worker prompt, read with `load_skill`, and put in a brief by the planner; `skills.rs`. Workers still share one tool set rather than a per-specialist allowlist |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 
 ## Platform integration (run from /agent, tied to the organization)

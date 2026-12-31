@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use david_core::{ExplorationGraph, GoalKind};
+use david_core::{ExplorationGraph, GoalKind, LeadKind};
 
 use crate::endpoints::{Endpoint, Requested, line, line_id};
 use crate::run::{Mode, Run, WritePolicy, is_safe_method};
@@ -40,6 +40,18 @@ pub fn open(run: &Run) -> (Vec<Open>, Vec<String>) {
         for (host, seen) in &g.assets {
             if seen.requests == 0 && !aimed_at(host) {
                 open.push(item("host", host.clone(), "no request was sent to it"));
+            }
+        }
+        // A confirmed finding's next step that nobody followed.
+        for (n, l) in g.open_leads() {
+            if l.kind == LeadKind::Chain {
+                open.push(Open {
+                    key: format!("lead {}", l.key),
+                    text: format!(
+                        "a confirmed result opens this, nobody followed it (l{n}): {}",
+                        l.text
+                    ),
+                });
             }
         }
     }
@@ -168,7 +180,8 @@ pub fn report(run: &Run) -> String {
     }
     s.push_str("## Left untested\n\n");
     let quiet = |t: &str| t.replace(['`', '\n', '\r'], " ");
-    for o in open.iter().filter(|o| !o.key.starts_with("goal ")) {
+    let listed = |o: &&Open| !o.key.starts_with("goal ") && !o.key.starts_with("lead ");
+    for o in open.iter().filter(listed) {
         let why = g.holds.reason(&o.key);
         let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
         s.push_str(&format!("- `{}`{why}\n", quiet(&o.text)));
@@ -176,7 +189,7 @@ pub fn report(run: &Run) -> String {
     for c in &closed {
         s.push_str(&format!("- `{}`: writes were not allowed\n", quiet(c)));
     }
-    if closed.is_empty() && open.iter().all(|o| o.key.starts_with("goal ")) {
+    if closed.is_empty() && !open.iter().any(|o| listed(&o)) {
         s.push_str("Nothing that is known.\n");
     }
     s.push('\n');
@@ -186,7 +199,10 @@ pub fn report(run: &Run) -> String {
 /// One line for the answer on the page.
 pub fn untested(run: &Run) -> Option<String> {
     let (open, closed) = open(run);
-    let left = open.iter().filter(|o| !o.key.starts_with("goal ")).count();
+    let left = open
+        .iter()
+        .filter(|o| !o.key.starts_with("goal ") && !o.key.starts_with("lead "))
+        .count();
     let mut parts = Vec::new();
     if left > 0 {
         parts.push(format!(

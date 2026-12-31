@@ -26,6 +26,10 @@ pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
+/// A scanner job (nuclei) is given longer and a higher request cap, matching
+/// the relay's scanner ceilings.
+pub const MAX_SCANNER_TIMEOUT_SECS: f64 = 300.0;
+pub const MAX_SCANNER_REQUESTS: u32 = 5_000;
 
 /// Flags and tools refused outright: destructive or noisy, never needed to
 /// prove a finding. Mirrors the backend's list for Prowl.
@@ -91,6 +95,9 @@ pub struct SandboxClient {
 /// What a job runs.
 pub enum Work<'a> {
     Command(&'a str),
+    /// A scanner (nuclei) run: like a command, but given the relay's longer
+    /// scanner timeout and higher request cap.
+    Scanner(&'a str),
     /// David's own script, in the container's browser. `pacing` holds its
     /// requests to the run's limits.
     Browser {
@@ -211,7 +218,13 @@ impl SandboxClient {
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         self.check_exact_scope().await?;
-        let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
+        let scanner = matches!(job.work, Work::Scanner(_));
+        let ceiling = if scanner {
+            MAX_SCANNER_TIMEOUT_SECS
+        } else {
+            MAX_TIMEOUT_SECS
+        };
+        let timeout = job.timeout_secs.clamp(3.0, ceiling);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
         } else {
@@ -222,13 +235,18 @@ impl SandboxClient {
             "scope_rules": job.rules,
             "oob_suffixes": [],
             "method_policy": method_policy,
-            "max_requests": MAX_REQUESTS_PER_JOB,
+            "max_requests": if scanner { MAX_SCANNER_REQUESTS } else { MAX_REQUESTS_PER_JOB },
             "workspace": job.workspace,
             "timeout_sec": timeout,
         });
         let _turn = match &job.work {
             Work::Command(command) => {
                 body["command"] = json!(command);
+                None
+            }
+            Work::Scanner(command) => {
+                body["command"] = json!(command);
+                body["scanner"] = json!(true);
                 None
             }
             Work::Browser { script, pacing } => {

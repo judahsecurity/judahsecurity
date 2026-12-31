@@ -19,6 +19,7 @@ mod gate;
 mod goals;
 mod governor;
 mod identities;
+mod jwt;
 mod llm;
 mod mapper;
 mod net;
@@ -34,6 +35,7 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod skills;
 mod sweep;
 mod tools;
 mod worker;
@@ -127,6 +129,9 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// A directory of extra worker skills (.md files) to load beside the built-in ones.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
     /// goal: done once the goals are proven or nothing promising is left.
     /// coverage: done once every known endpoint was tested or left out for a reason.
     #[arg(long, value_enum, default_value_t = run::Mode::Goal)]
@@ -239,6 +244,9 @@ struct ResumeArgs {
     /// Who is resuming it. Recorded with the run.
     #[arg(long, env = "DAVID_RESUMED_BY")]
     resumed_by: String,
+    /// A directory of extra worker skills (.md files), as for `run`.
+    #[arg(long, env = "DAVID_SKILLS_DIR")]
+    skills_dir: Option<PathBuf>,
     #[command(flatten)]
     services: ServiceArgs,
 }
@@ -301,6 +309,11 @@ async fn main() -> Result<()> {
         Command::Retest(args) => retest(*args).await,
         Command::Serve(args) => {
             let args = *args;
+            skills::init(
+                std::env::var_os("DAVID_SKILLS_DIR")
+                    .map(PathBuf::from)
+                    .as_deref(),
+            )?;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
             let model = args.model.clone();
             // Fail at start, not on the first run, if the model client cannot be built.
@@ -334,6 +347,7 @@ async fn main() -> Result<()> {
 }
 
 async fn run(args: RunArgs) -> Result<()> {
+    skills::init(args.skills_dir.as_deref())?;
     let planner_effort = effort_from_str(&args.planner_effort).context("bad --planner-effort")?;
     let worker_effort = effort_from_str(&args.worker_effort).context("bad --worker-effort")?;
     let target = args.target.trim().to_ascii_lowercase();
@@ -392,6 +406,7 @@ async fn run(args: RunArgs) -> Result<()> {
 /// Goes on with a run that was interrupted or stopped. Its scope, write policy
 /// and budget are the ones it was started with.
 async fn resume(args: ResumeArgs) -> Result<()> {
+    skills::init(args.skills_dir.as_deref())?;
     let services = connect(args.services, &args.dir).await?;
     let (checkpoint, saved) = checkpoint::Checkpoint::open(&args.dir)?;
     let run = setup::resume_run(

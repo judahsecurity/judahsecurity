@@ -122,7 +122,7 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
-def _limits(browser: bool = False) -> None:
+def _limits(browser: bool = False, command: bool = False, scanner: bool = False) -> None:
     if browser:
         # Chromium reserves far more address space than it uses and runs many
         # threads; the container's memory and pids limits bound it instead.
@@ -133,6 +133,21 @@ def _limits(browser: bool = False) -> None:
         # the limit kills it with SIGXFSZ, which 16 MB did on larger pages; the
         # size of the /tmp tmpfs bounds the total.
         resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 * 1024,) * 2)
+    elif command:
+        # Go tools (nuclei, ffuf, httpx, katana) reserve more than 512 MB of
+        # address space before they start and use little of it. So the data
+        # segment, which is memory a process can really fill, is what is held
+        # down, and the address space only loosely.
+        data = (1024 if scanner else 512) * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (8 * 1024 * 1024 * 1024,) * 2)
+        resource.setrlimit(resource.RLIMIT_DATA, (data, data))
+        cpu = 300 if scanner else 60
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+        files = 8192 if scanner else 256  # nuclei loads thousands of templates
+        resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
+        tasks = 128 if scanner else 64
+        resource.setrlimit(resource.RLIMIT_NPROC, (tasks, tasks))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
     else:
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
@@ -143,9 +158,9 @@ def _limits(browser: bool = False) -> None:
 
 
 def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False,
-                     cwd: str = "") -> None:
+                     cwd: str = "", command: bool = False, scanner: bool = False) -> None:
     os.setsid()
-    _limits(browser)
+    _limits(browser, command, scanner)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
@@ -284,7 +299,7 @@ def _proxychains_conf(socks_url: str) -> str:
 
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
-               browser: bool = False) -> dict:
+               browser: bool = False, scanner: bool = False) -> dict:
     """Run a Python probe (script) or a shell command (command) unprivileged.
 
     Without a workspace, in a fresh directory as PROBE_UID that is deleted
@@ -349,7 +364,8 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
-                                                cwd=workdir),
+                                                cwd=workdir, command=bool(command),
+                                                scanner=scanner),
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)
@@ -439,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
-                                       browser=browser))
+                                       browser=browser, scanner=scanner))
         finally:
             _slots.release()
             if browser:

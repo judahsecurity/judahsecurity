@@ -335,9 +335,16 @@ async fn planner_worker_evidence_and_report() {
                 }),
             )),
             reply(end_turn("p2", "Dispatched one intent.")),
-            // Round 2, woken by the finished worker: conclude.
+            // Round 2, woken by the finished worker: conclude. The confirmed
+            // finding opens a follow-up lead, which holds the first conclude
+            // once; the planner, judging it not worth chasing, concludes again.
             reply(tool_use(
                 "p3",
+                "conclude",
+                json!({ "summary": "One confirmed SQL injection." }),
+            )),
+            reply(tool_use(
+                "p4",
                 "conclude",
                 json!({ "summary": "One confirmed SQL injection." }),
             )),
@@ -451,7 +458,7 @@ async fn planner_worker_evidence_and_report() {
     // What the model was sent.
     let planner_reqs = requests_of(&mock, "You are the planner");
     let worker_reqs = requests_of(&mock, "You are a worker");
-    assert_eq!(planner_reqs.len(), 3);
+    assert_eq!(planner_reqs.len(), 4);
     assert_eq!(worker_reqs.len(), 4);
     let first = &planner_reqs[0];
     assert_eq!(first["model"], "claude-opus-5-5");
@@ -3691,6 +3698,145 @@ async fn unknown_identity_and_bad_specs_are_refused() {
         "env references are refused over the network"
     );
     assert!(r.text().await.unwrap().contains("identities"));
+}
+
+/// A fact that gives something opens a chain lead; a worker's handoff idea
+/// becomes an idea lead; the planner takes the idea and names a skill, which
+/// the next worker finds in its brief, built on the parent fact.
+#[tokio::test]
+async fn leads_handoff_and_skills_flow() {
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            // Round 1: one intent off the goal.
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Map the authentication", "rationale": "start", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "dispatched")),
+            // Round 2: the fact and the idea are now leads. Take the idea (l1)
+            // from the fact node, and choose the access-control skill.
+            reply(tool_use(
+                "p3",
+                "dispatch_intent",
+                json!({
+                    "from_node": 2,
+                    "title": "Test /admin for access control",
+                    "rationale": "the idea left behind",
+                    "host": "127.0.0.1",
+                    "lead": "l1",
+                    "skill": "access-control"
+                }),
+            )),
+            reply(end_turn("p4", "dispatched the follow-up")),
+            // Round 3: a chain lead from the signing key still stands, holding
+            // the first conclude once; the planner concludes again.
+            reply(tool_use("p5", "conclude", json!({ "summary": "done" }))),
+            reply(tool_use("p6", "conclude", json!({ "summary": "done" }))),
+        ],
+        vec![
+            // Worker 1: record a fact that gives a signing key, then hand over
+            // a follow-up idea.
+            reply(tool_use(
+                "w1",
+                "record_fact",
+                json!({
+                    "title": "Signing key in a JS bundle",
+                    "detail": "A HS256 secret is in /app.js",
+                    "host": "127.0.0.1",
+                    "gives": "signing-key"
+                }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({
+                    "summary": "found a key",
+                    "status": "done",
+                    "noticed": [{ "text": "an /admin link is in the page", "request_ids": [] }],
+                    "next": [{ "text": "Test /admin for broken access control", "request_ids": [] }]
+                }),
+            )),
+            // Worker 2: nothing more to do.
+            reply(tool_use(
+                "w3",
+                "finish_intent",
+                json!({ "summary": "looked, nothing", "status": "done" }),
+            )),
+        ],
+    );
+
+    let out_dir: PathBuf = std::env::temp_dir().join(format!("david-leads-{}", std::process::id()));
+    let run = make_run(Setup {
+        max_workers: 1,
+        out_dir: out_dir.clone(),
+        ..Setup::new(mock.client())
+    });
+    crate::engine::execute(run.clone()).await.unwrap();
+    assert_eq!(mock.remaining(), 0, "every scripted reply was used");
+
+    // The fact recorded what it gives, and a chain lead came from it.
+    {
+        let g = run.graph.lock().unwrap();
+        assert_eq!(g.node(2).unwrap().gives.as_deref(), Some("signing-key"));
+        assert!(
+            g.leads
+                .items
+                .iter()
+                .any(|l| l.key.starts_with("after signing-key")),
+            "a chain lead follows the signing key"
+        );
+        // The idea the worker left was taken by the second intent.
+        let idea = g
+            .leads
+            .items
+            .iter()
+            .find(|l| matches!(l.kind, david_core::LeadKind::Idea))
+            .expect("an idea lead");
+        assert!(idea.taken_by.is_some(), "the planner took the idea");
+        // The second intent carries the chosen skill and its handoff was kept.
+        assert_eq!(g.node(1).unwrap().handoff.noticed.len(), 1);
+        assert_eq!(g.node(3).unwrap().skills, ["access-control"]);
+    }
+
+    // Round 2 showed the planner both a next step and the idea.
+    let planner_reqs = requests_of(&mock, "You are the planner");
+    let round2 = planner_reqs[2].to_string();
+    assert!(round2.contains("NEXT STEPS"));
+    assert!(round2.contains("signing-key"));
+    assert!(round2.contains("IDEAS"));
+    assert!(round2.contains("Test /admin for broken access control"));
+
+    // The second worker's brief carries the chosen skill and what it builds on.
+    let worker_reqs = requests_of(&mock, "You are a worker");
+    let worker2 = worker_reqs[2].to_string();
+    assert!(worker2.contains("Skill the planner chose"));
+    assert!(worker2.contains("Access control is about who"));
+    assert!(worker2.contains("builds on fact n2"));
+
+    // The worker prompt lists the skills index and offers the new tools.
+    let tool_names: Vec<String> = worker_reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect();
+    for t in [
+        "load_skill",
+        "check_jwt",
+        "check_graphql",
+        "check_fields",
+        "discover_paths",
+    ] {
+        assert!(tool_names.contains(&t.to_string()), "{t} is offered");
+    }
+    assert!(
+        worker_reqs[0]["system"]
+            .to_string()
+            .contains("load_skill when one fits")
+    );
 }
 
 #[path = "resume_tests.rs"]

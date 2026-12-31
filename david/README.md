@@ -40,8 +40,10 @@ API that Aegis Vanguard uses.
   round reads a fresh overview of the graph: every intent with its outcome, the
   facts, the findings, and which assets are still untested. It can dispatch
   intents, keep plan notes across rounds, mark a goal as met with `prove_goal`, or
-  end the engagement with `conclude`. Each round is a new, short conversation, so its context does not
-  grow over a long run.
+  end the engagement with `conclude`. It also sees the leads — next steps that
+  confirmed results open, and ideas workers left behind — and follows one by
+  naming it when it dispatches. Each round is a new, short conversation, so its
+  context does not grow over a long run.
 - **Goals.** Before the first round, the operator's request is split into goals:
   end results, not steps. Limits the operator states ("no brute forcing") become
   rules in the planner's and every worker's instructions; a rule counts only with
@@ -69,12 +71,42 @@ API that Aegis Vanguard uses.
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `dns_lookup`, `search_graph`,
+  `sweep_endpoints`, `dns_lookup`, `discover_paths`, `check_jwt`,
+  `check_graphql`, `check_fields`, `load_skill`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
   The request tools build file uploads (`multipart/form-data`) from a list of parts:
   text, binary, a zip archive, or a file padded to test a size limit (1 MB at most).
   A reply cut off at the length limit is asked for again, twice in a row at most.
+  The worker's brief carries what the intent builds on — its parent fact or
+  finding in full, and the handoff of the worker that produced it — and any
+  skill the planner chose for it.
+- **Coded checks.** Some tools do a fixed check in code, not with the model, so
+  it is the same every time. `check_jwt` reads a token's header and claims and
+  names what is worth testing, cracking a weak HS256 secret locally. `check_graphql`
+  probes introspection, GET queries and batching. `check_fields` tests mass
+  assignment: each extra field against a random-named control. `discover_paths`
+  requests a built-in wordlist of unlinked paths, calibrated against a miss so a
+  catch-all is not read as hits, and adds what it finds to the endpoint map.
+- **Handoffs.** `finish_intent` takes, besides the summary, what the worker
+  ruled out, what it noticed outside its intent, and follow-up ideas. Request
+  ids that name no recorded exchange are dropped. The handoff is shown in the
+  overview and in the next worker's brief; each idea becomes a lead for the
+  planner.
+- **Leads.** From the confirmed findings and the facts that `record_fact`
+  marked as giving something (a credential, a signing key, source, an internal
+  address), code works out the next steps — per class, and pairs on one host —
+  and shows them to the planner each round as numbered leads, alongside the
+  workers' ideas. Steps that would change data are left out while writes are
+  denied. The planner follows one by naming it in `dispatch_intent`'s `lead`, so
+  it is offered once; an unfollowed next-step lead holds the run up once before
+  it ends, like other untouched surface.
+- **Skills.** Each worker's instructions list short playbooks it can read with
+  `load_skill` (access control, injection, XSS, blind/out-of-band, auth and
+  tokens, GraphQL, files and paths, business logic, known issues, content
+  discovery). The planner can put one in a worker's brief with `dispatch_intent`'s
+  `skill`. The skills ship embedded in the binary; `--skills-dir` (or
+  `DAVID_SKILLS_DIR`) adds the operator's own, overriding by name.
 - **Context.** A response is shown as a 4,000-byte preview; the full response
   stays in the traffic ledger, and `read_response` pages through or searches
   it, for any worker's request. The overview keeps live work, findings and dead
@@ -257,8 +289,14 @@ needs no account and only reads. Findings proved with a login need
 With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from
 `AGENT_PROBE_RUNNER_URL` and `AGENT_PROBE_RUNNER_TOKEN`), workers get
 `run_command`: a shell command run in Judah's probe sandbox, with curl, wget,
-jq, sqlmap, ffuf, python3, nmap (TCP connect scans through `proxychains4`) and
-nc. Each worker has its own workspace, so files persist between its commands.
+jq, sqlmap, ffuf, httpx, katana, python3, nmap (TCP connect scans through
+`proxychains4`) and nc. Each worker has its own workspace, so files persist
+between its commands. It also gets `scan_known_issues`: a nuclei run over the
+image's pinned offline templates, with harmless severities only and the
+dangerous template groups (dos, intrusive, fuzzing, brute force) excluded, held
+to the same scope and read-only policy. nuclei runs as a longer "scanner" job
+(up to 300 s and 5,000 requests); a template match is a lead to reproduce with
+`http_request`, not a finding. Every request either tool makes is recorded.
 
 - The command runs as an unprivileged user in `probe-runner`, on a network
   whose only way out is `probe-egress`.
@@ -499,7 +537,7 @@ platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
+- OIDC discovery checks (today: `check_jwt` covers the token itself).
 
 ## Provenance
 

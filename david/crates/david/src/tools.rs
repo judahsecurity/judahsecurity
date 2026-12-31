@@ -138,8 +138,10 @@ pub struct RaceRequestsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
-    /// Tools: curl, wget, jq, sqlmap, ffuf, python3, nmap (TCP connect scans via
-    /// `proxychains4 nmap -sT -Pn`), nc. Files persist between your commands.
+    /// Tools: curl, wget, jq, sqlmap, ffuf, httpx, katana, python3, nmap (TCP connect scans via
+    /// `proxychains4 nmap -sT -Pn`), nc. For a nuclei run use scan_known_issues, and for content
+    /// discovery discover_paths, rather than calling those tools by hand. Files persist between
+    /// your commands.
     pub command: String,
     /// Seconds before the command is killed, 3 to 120. Default 60.
     #[serde(default)]
@@ -264,6 +266,10 @@ pub struct RecordFactInput {
     /// The host this fact is about, if any.
     #[serde(default)]
     pub host: Option<String>,
+    /// Set only when the fact puts something into an attacker's hands, which opens a next step:
+    /// one of credential, signing-key, source-code, internal-address. Leave out otherwise.
+    #[serde(default)]
+    pub gives: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -319,12 +325,101 @@ pub struct RecordDeadEndInput {
     pub identity: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct NoteInput {
+    /// One specific sentence.
+    pub text: String,
+    /// Request ids that show it, such as ["r12"]. Ids that do not exist are dropped.
+    #[serde(default)]
+    pub request_ids: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FinishIntentInput {
     /// What was tried, what was learned, what was proved, and what is left open.
     pub summary: String,
     /// done if the intent was carried out (whatever the result), failed if it could not be.
     pub status: String,
+    /// What your testing speaks against without the certainty of a dead end: a lead you chased
+    /// that did not hold, so a later worker need not chase it the same way.
+    #[serde(default)]
+    pub ruled_out: Vec<NoteInput>,
+    /// Behaviour you saw that may matter later but that was outside this intent: an odd header, a
+    /// parameter that reflects input, a second endpoint the response named.
+    #[serde(default)]
+    pub noticed: Vec<NoteInput>,
+    /// Follow-up testing worth a separate intent that you did not do here. Each becomes an idea
+    /// the planner can pick up.
+    #[serde(default)]
+    pub next: Vec<NoteInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LoadSkillInput {
+    /// Name of the skill from the index at the end of your instructions, such as access-control.
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckJwtInput {
+    /// A JWT to study, or the request id whose response issued one. Give one of the two.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Request id (r12) whose response carries a JWT, as an alternative to token.
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckGraphqlInput {
+    /// Absolute URL of the GraphQL endpoint on an in-scope host.
+    pub url: String,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckFieldsInput {
+    /// HTTP method that writes, such as POST or PATCH.
+    pub method: String,
+    /// Absolute URL on an in-scope host.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// A JSON object body the endpoint accepts. Extra fields are tried against a random-named
+    /// control, to tell a field the server reads from one it ignores.
+    pub body: String,
+    /// Field names to try adding, such as ["role","is_admin","verified"].
+    pub fields: Vec<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DiscoverPathsInput {
+    /// Absolute base URL on an in-scope host, such as https://host/ or https://host/api/.
+    pub base_url: String,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Extra names to try beyond the built-in list, without a leading slash.
+    #[serde(default)]
+    pub extra: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScanKnownIssuesInput {
+    /// Absolute URL to scan on an in-scope host.
+    pub url: String,
+    /// nuclei tags to run, such as ["exposure","misconfiguration","cve"]. A small, specific set
+    /// keeps the scan short. Default: exposure and misconfiguration.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Seconds before the scan is stopped, 30 to 300. Default 120.
+    #[serde(default)]
+    pub timeout_sec: Option<f64>,
 }
 
 pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
@@ -371,6 +466,34 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              host and endpoint exactly, and cite the requests that tested it. Only what those \
              requests covered is closed: other parameters, methods and accounts stay open.",
         ),
+        BetaTool::for_type::<LoadSkillInput>("load_skill").description(
+            "Read one skill in full: a short playbook for a kind of testing, with what to try, \
+             how to prove it, and what not to mistake for a finding. The index at the end of your \
+             instructions lists the names.",
+        ),
+        BetaTool::for_type::<CheckJwtInput>("check_jwt").description(
+            "Study a JSON Web Token without sending anything: its header and claims, the \
+             algorithm, and whether an obvious weakness is worth testing (alg none, a guessable \
+             HS256 secret, a key or kid an attacker controls). It tells you what to try with \
+             http_request; it proves nothing by itself.",
+        ),
+        BetaTool::for_type::<CheckGraphqlInput>("check_graphql").description(
+            "Probe a GraphQL endpoint in a few requests: whether introspection answers, whether it \
+             accepts GET, and whether it runs batched or aliased queries in one request (which \
+             multiplies a brute force). Each request is recorded and citable.",
+        ),
+        BetaTool::for_type::<CheckFieldsInput>("check_fields").description(
+            "Test mass assignment: send the write once with each extra field added, and once with \
+             a random-named field as control, then compare the responses. A field that changes \
+             the response where the control does not is one the server reads. Follows the write \
+             policy; each request is recorded.",
+        ),
+        BetaTool::for_type::<DiscoverPathsInput>("discover_paths").description(
+            "Look for paths that the site's own pages do not name, by requesting a built-in list \
+             of common ones under a base URL. It calibrates against a path that cannot exist, so a \
+             site that answers 200 to everything is not mistaken for a hit, and adds what it finds \
+             to the endpoint map. Read-only; each hit is recorded. Use it once per area.",
+        ),
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
@@ -398,6 +521,14 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         );
     }
     if sandbox {
+        tools.push(
+            BetaTool::for_type::<ScanKnownIssuesInput>("scan_known_issues").description(
+                "Run nuclei's offline templates against one URL in the sandbox, with harmless \
+             severities only and denial-of-service, brute-force and fuzzing templates excluded. \
+             Every request is recorded. A match is a lead, not a finding: reproduce it with \
+             http_request and record_finding before you report it.",
+            ),
+        );
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
             "Run a shell command in the isolated sandbox. Its network reaches only in-scope hosts \
              through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \
@@ -450,6 +581,12 @@ pub struct DispatchIntentInput {
     /// Only to retry a dead end: request ids (r12) or fact ids (n7) the dead end did not cite.
     #[serde(default)]
     pub new_evidence: Vec<String>,
+    /// A lead you are acting on, such as l3. It is then marked as followed and not offered again.
+    #[serde(default)]
+    pub lead: Option<String>,
+    /// A skill to put in the worker's brief, by name from the skills index, such as access-control.
+    #[serde(default)]
+    pub skill: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

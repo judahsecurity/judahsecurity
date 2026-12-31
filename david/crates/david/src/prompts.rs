@@ -20,6 +20,8 @@ pub struct PromptContext<'a> {
     pub rules: Vec<String>,
     /// Names, notes and markers of the configured test accounts, if any.
     pub identities: Option<String>,
+    /// The skills index: one line per loadable skill, empty if none.
+    pub skills: String,
 }
 
 impl PromptContext<'_> {
@@ -91,7 +93,7 @@ one step. The list then shows what each answered. Plan tests from that, first wh
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
 
-Work towards the listed goals. An open-ended goal, or a run without a list, asks for a thorough \
+{skills}Work towards the listed goals. An open-ended goal, or a run without a list, asks for a thorough \
 look at the whole target. Once every goal is proven, conclude. A goal you cannot prove stays \
 unproven: say so in the summary, with how far the testing got.
 
@@ -113,6 +115,16 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         rules = c.rules(),
+        skills = if c.skills.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Each worker can load a skill: a short playbook for a kind of testing. When you \
+dispatch an intent whose direction is clear, name a skill in `skill` to put it in the worker's \
+brief; a worker can also load others itself. The skills:\n{}\n",
+                c.skills
+            )
+        },
         coverage = if c.coverage {
             "This run is for coverage: it lasts until every known endpoint was tested, also after \
 the goals are proven. A sweep is no test. Give related endpoints to one intent, and leave one out \
@@ -197,13 +209,22 @@ cannot be confirmed this way: record it anyway and explain it.
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.
 
-{boundary}",
+{skills}{boundary}",
         auth = c.authorized_by,
         target = c.target,
         scope = c.scope,
         writes = c.writes_policy,
         rules = c.rules(),
         boundary = c.boundary_rule,
+        skills = if c.skills.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Skills you can load with load_skill when one fits your intent — each is a short \
+playbook of what to try, how to prove it harmlessly, and what not to mistake for a finding:\n{}\n\n",
+                c.skills
+            )
+        },
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!(

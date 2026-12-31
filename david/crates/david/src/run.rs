@@ -293,6 +293,7 @@ impl Run {
                 .rules
                 .clone(),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
+            skills: crate::skills::current().index(self.sandbox.is_some()),
         }
     }
 }
