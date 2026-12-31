@@ -612,6 +612,17 @@ fn judge_proof(p: &Proof, repeat: &Exchange) -> (Outcome, String) {
             "opened again, no injected script ran".into(),
         );
     }
+    // An application may be fixed this way, and a new firewall looks the same.
+    if signals::payload_turned_away(repeat) && !signals::payload_turned_away(&p.original) {
+        return (
+            Outcome::Unclear,
+            format!(
+                "the payload was refused with {}, by a filter or by the application; it does not \
+                 say whether the weakness behind it is gone",
+                code(repeat.status)
+            ),
+        );
+    }
     let missing = p.quotes.iter().find(|q| !repeat.contains(q));
     (
         Outcome::Absent,
@@ -684,6 +695,22 @@ mod tests {
     fn verdict(p: &Plan, repeats: Vec<Exchange>) -> (Verdict, String) {
         let r = p.judge(&repeats.into_iter().map(Ok).collect::<Vec<_>>());
         (r.verdict, r.reason)
+    }
+
+    #[test]
+    fn a_refused_payload_is_no_fix() {
+        let url = "https://a.example.com/item?id=1%27%20OR%20%271%27=%271";
+        let first = vec![ex(url, 500, ERROR, None), ex(SAFE, 200, "a lamp", None)];
+        let p = plan_of(first, &["r1"], "error in your SQL syntax", false).unwrap();
+        let again = |status| {
+            let list = vec![
+                ex(url, status, "Forbidden", None),
+                ex(SAFE, 200, "a lamp", None),
+            ];
+            verdict(&p, list)
+        };
+        assert_eq!(again(403).0, Verdict::Inconclusive, "{}", again(403).1);
+        assert_eq!(again(400).0, Verdict::Fixed);
     }
 
     #[test]

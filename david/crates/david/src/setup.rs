@@ -254,6 +254,7 @@ fn assemble(
         sandbox_nonce: start.sandbox_nonce,
         material,
         takeover: Default::default(),
+        signs: Default::default(),
         judah,
         approver: Approver::new(p.writes),
         cfg: RunConfig {
@@ -293,14 +294,19 @@ pub fn final_answer(run: &Run) -> String {
     }
     for f in &findings {
         s.push_str(&format!(
-            "\n- [{}] {} on {} ({}, evidence {})",
+            "\n- [{}] {} on {} ({}, evidence {}){}",
             f.severity.as_str().to_uppercase(),
             f.title,
             f.host,
             f.confidence().as_str(),
-            f.request_ids.join(", ")
+            f.request_ids.join(", "),
+            match f.doubt {
+                Some(_) => ", **on a suspected decoy**",
+                None => "",
+            }
         ));
     }
+    s.push_str(&crate::signs::summary(run));
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();
     s.push_str(&format!(
         "\n\n{} requests sent; {}; model cost {}.",

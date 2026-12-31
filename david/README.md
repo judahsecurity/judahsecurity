@@ -145,18 +145,31 @@ probe with Validate; use `david retest`.
 ### Firewalls and decoys
 
 Recorded answers are read for two signals, without extra requests
-(`david-core/src/signals.rs`):
+(`david-core/src/signals.rs`, `decoys.rs`). Both are shown on the /agent page
+during the run and listed in its answer.
 
-- **Firewalls.** A block or challenge page of a known product (Cloudflare, AWS
-  WAF, Akamai, Imperva, F5, ModSecurity, Sucuri, Wordfence, Azure, FortiWeb) is
-  marked as not the application's answer. It ends a probe as *filtered*, cannot
-  back a dead end, and makes a retest inconclusive instead of *fixed*. An
-  application's own 403 behind a CDN is not counted. David does not try to get
-  around a firewall.
-- **Decoys.** A header that names a honeypot product or a canary token is enough
-  to call a host a likely decoy; several unrelated products on one site, or
-  changing server software, count only together. The planner is told to spend
-  little there and to name the host in its summary. Nothing is blocked by it.
+- **Firewalls.** A block, challenge or rate-limit answer of a known product
+  (Cloudflare, AWS WAF, Akamai, Imperva, F5, ModSecurity, Sucuri, Wordfence,
+  Azure, FortiWeb, SafeLine, Alibaba Cloud) is marked as not the application's
+  answer. A filter without a name is seen by comparison: a request with a
+  payload is refused where the last ordinary one was answered. Such an answer
+  ends a probe as *filtered*, cannot back a dead end, and makes a retest
+  inconclusive instead of *fixed*. An application's own 403 behind a CDN is not
+  counted. David does not try to get around a firewall.
+- **Decoy hosts.** A header that names a honeypot product, or a canary token,
+  is enough. Several unrelated products on one site, or changing server
+  software, count only together. Answers that look written by a language model
+  count only with two of: a delay that grows with the text, pages that address
+  an AI agent, and objects that change or vanish by themselves.
+- **Decoy paths.** A tempting file or a path named only in a comment, whose
+  answer lacks the headers all of the application's answers have. The
+  application is what can be reached by links from `/`, so nothing is marked
+  before that is known. A file on the server's disk, another application behind
+  the same address, and a page shown for every address stay unmarked.
+
+A finding whose whole proof lies on a suspected decoy is kept, with the doubt
+in its text and the tag `suspected-decoy`, and is not shown as confirmed. The
+doubt is reviewed as the run learns more. Nothing is blocked by a signal.
 
 ## Safety controls
 

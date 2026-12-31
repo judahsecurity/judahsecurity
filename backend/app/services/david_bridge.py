@@ -46,7 +46,8 @@ from app.services.agent import session_artifacts
 logger = logging.getLogger(__name__)
 
 # Events the page renders directly.
-PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "browser_needed"}
+PAGE_EVENTS = {"thinking", "tool_start", "tool_complete", "cost", "steered", "browser_needed",
+               "target_signals"}
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
 # How often ``wait`` asks David whether the run is still in progress, and how

@@ -37,18 +37,20 @@ pub fn for_planner(run: &Run) -> String {
             ));
         }
     }
-    let all = run
-        .ledger
-        .map(|e| signals::waf(e).map(|w| (e.host.clone(), w)));
-    let mut blocks = std::collections::BTreeMap::new();
-    for (host, w) in all.into_iter().flatten() {
-        *blocks.entry((host, w.vendor)).or_insert(0usize) += 1;
-    }
-    if !blocks.is_empty() {
-        let lines: Vec<String> = blocks
+    let picture = crate::signs::look(run);
+    if !picture.firewalls.is_empty() {
+        let lines: Vec<String> = picture
+            .firewalls
             .iter()
-            .map(|((host, vendor), n)| {
-                format!("- {host}: {vendor} stopped or challenged {n} request(s)")
+            .map(|f| {
+                format!(
+                    "- {}: {} {} {} request(s), such as {}",
+                    f.host,
+                    f.vendor,
+                    f.did(),
+                    f.count,
+                    f.example
+                )
             })
             .collect();
         out.push_str(&format!(
@@ -57,22 +59,26 @@ pub fn for_planner(run: &Run) -> String {
             lines.join("\n")
         ));
     }
-    let decoys = signals::decoys(&run.ledger);
-    if !decoys.is_empty() {
-        let lines: Vec<String> = decoys
+    if !picture.decoys.is_empty() {
+        let hosts = picture.decoys.hosts.iter().map(|d| {
+            let how = if d.likely {
+                "likely a decoy"
+            } else {
+                "one weak sign of a decoy"
+            };
+            format!("- {} is {how}: {}", d.origin, d.signs.join("; "))
+        });
+        let paths = picture
+            .decoys
+            .paths
             .iter()
-            .map(|d| {
-                let how = if d.likely {
-                    "likely a decoy"
-                } else {
-                    "one weak sign of a decoy"
-                };
-                format!("- {} is {how}: {}", d.origin, d.signs.join("; "))
-            })
-            .collect();
+            .take(20)
+            .map(|p| format!("- {}{} may be a decoy: {}", p.origin, p.path, p.why));
+        let lines: Vec<String> = hosts.chain(paths).collect();
         out.push_str(&format!(
-            "\n\nDECOYS: hosts that look built to be attacked. Spend little on a likely one, use \
-             no secret found there, and name it in your summary:\n{}",
+            "\n\nDECOYS: hosts and paths that look built to be attacked. Spend little on them, use \
+             no secret found there, build no chain on them, and name them in your summary. The \
+             rest of a host with a decoy path is as real as before:\n{}",
             run.boundary.wrap("signs of decoys", &lines.join("\n"))
         ));
     }
@@ -164,12 +170,12 @@ pub fn same_answer(run: &Run, ex: &Exchange) -> Option<String> {
 }
 
 /// Tells a worker that a firewall and not the application answered.
-pub fn firewall(ex: &Exchange) -> Option<String> {
-    signals::waf(ex).map(|w| {
+pub fn firewall(run: &Run, ex: &Exchange) -> Option<String> {
+    signals::intercepted(&run.ledger, ex).map(|why| {
         format!(
-            "[David: {}. This is not the application's answer: it shows neither a weakness nor \
-             that there is none. Slow down, or test this another way; the block is worth a fact.]",
-            w.describe()
+            "[David: {why}. This is not the application's answer to the value: it shows neither a \
+             weakness nor that there is none. Slow down, or test something else here; the block is \
+             worth a fact.]"
         )
     })
 }

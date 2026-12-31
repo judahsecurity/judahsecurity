@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 SOURCE = "david"
 CONFIRMED_PREFIX = "[CONFIRMED] "
 MAX_EVIDENCE = 8
+DECOY_TAG = "suspected-decoy"
+DOUBT = "This may be a decoy and not a weakness of the application: "
 _VERDICTS = {"reproduced", "fixed", "inconclusive"}
 
 
@@ -110,7 +112,11 @@ def apply_details(vuln: Vulnerability, finding: Any) -> None:
     if known.get("confirmed") and not confirmed:
         return
     text = lambda key: str(raw.get(key) or "").strip() or None  # noqa: E731
+    # The proof repeated, but everything it rests on may come from a decoy.
+    doubt = text("doubt")
     vuln.description = text("summary") or vuln.description
+    if doubt and not (vuln.description or "").startswith(DOUBT):
+        vuln.description = f"{DOUBT}{doubt}\n\n{vuln.description or ''}".strip()
     vuln.steps_to_reproduce = text("reproduction") or vuln.steps_to_reproduce
     vuln.remediation = text("remediation") or vuln.remediation
     poc = raw.get("poc") if isinstance(raw.get("poc"), Mapping) else {}
@@ -121,11 +127,16 @@ def apply_details(vuln: Vulnerability, finding: Any) -> None:
             f"{poc['request_raw']}\n\n{poc.get('response_snippet') or ''}")[0]
     meta = dict(vuln.metadata_ or {})
     if confirmed:
-        vuln.title = titles(vuln.title)[1][:500]
-        vuln.tags = [t for t in vuln.tags or [] if t != "unverified"]
+        vuln.title = titles(vuln.title)[0 if doubt else 1][:500]
+        vuln.tags = [t for t in vuln.tags or [] if t not in ("unverified", DECOY_TAG)]
         vuln.tags += [t for t in finding.tags or [] if t not in vuln.tags]
-        vuln.detection_confidence = "exploit_confirmed"
-        vuln.verification_level = "exploit_verified"
+        if not doubt:
+            vuln.detection_confidence = "exploit_confirmed"
+            vuln.verification_level = "exploit_verified"
+        elif known.get("confirmed") and not known.get("doubt"):
+            # Only what David's own earlier report had set.
+            vuln.detection_confidence = "unknown"
+            vuln.verification_level = None
         evidence = raw.get("evidence")
         meta = _bind(meta, [e for e in evidence or [] if isinstance(e, Mapping)]
                      if isinstance(evidence, list) else [])
@@ -133,6 +144,7 @@ def apply_details(vuln: Vulnerability, finding: Any) -> None:
         "run_id": raw.get("run_id"),
         "finding": finding.id,
         "confirmed": confirmed,
+        "doubt": doubt,
         "verification": raw.get("verification"),
         "proof": raw.get("proof"),
     }

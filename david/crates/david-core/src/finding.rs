@@ -80,6 +80,9 @@ pub struct Finding {
     #[serde(default)]
     pub control_id: Option<String>,
     pub verification: Verification,
+    /// Why the proof may show a decoy and not the application, if it may.
+    #[serde(default)]
+    pub doubt: Option<String>,
     /// The check that confirmed it, or the last one that failed to.
     #[serde(default)]
     pub proof: Option<Receipt>,
@@ -93,6 +96,8 @@ impl Finding {
     /// Confidence that Judah should show: only verified evidence is "confirmed".
     pub fn confidence(&self) -> Confidence {
         match self.verification {
+            // A decoy gives the same answer every time, too.
+            Verification::Verified if self.doubt.is_some() => Confidence::Medium,
             Verification::Verified => Confidence::Confirmed,
             Verification::Unverified(_) if self.request_ids.is_empty() => Confidence::Low,
             Verification::Unverified(_) => Confidence::Medium,

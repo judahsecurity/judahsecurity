@@ -288,6 +288,8 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
     }))
 }
 
+const DOUBT: &str = "This may be a decoy and not a weakness of the application: ";
+
 /// Maps a finding to Judah's `UnifiedFinding`.
 pub fn to_unified(
     f: &Finding,
@@ -334,7 +336,12 @@ pub fn to_unified(
         description.push_str(r);
     }
 
-    let title = if verified {
+    if let Some(why) = &f.doubt {
+        tags.push("suspected-decoy".into());
+        description = format!("{DOUBT}{why}\n\n{description}");
+    }
+
+    let title = if verified && f.doubt.is_none() {
         format!("[CONFIRMED] {}", f.title)
     } else {
         f.title.clone()
@@ -367,6 +374,7 @@ pub fn to_unified(
             "poc": poc,
             "evidence_complete": verified,
             "verification": verification,
+            "doubt": f.doubt,
             "quotes": f.quotes,
             "summary": f.description,
             "reproduction": f.reproduction,
@@ -440,6 +448,7 @@ mod tests {
             quotes: vec!["error in your SQL syntax".into()],
             control_id: Some("r2".into()),
             verification: Verification::Verified,
+            doubt: None,
             proof: None,
             retests: Vec::new(),
             at: Utc::now(),
@@ -530,6 +539,7 @@ mod tests {
             quotes: quotes.clone(),
             control_id: Some("r2".into()),
             verification: Verification::Verified,
+            doubt: None,
             proof: Some(plan.judge(&again)),
             retests: Vec::new(),
             at: Utc::now(),

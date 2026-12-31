@@ -241,6 +241,7 @@ fn make_run(s: Setup) -> Arc<Run> {
     Arc::new(Run {
         material: s.material,
         takeover: Default::default(),
+        signs: Default::default(),
         id: "test".into(),
         target: "127.0.0.1".into(),
         authorized_by: "unit test".into(),

@@ -275,6 +275,12 @@ impl TrafficLedger {
         v.iter().map(f).collect()
     }
 
+    /// Calls `f` on every exchange after the first `n`, oldest first.
+    pub fn since(&self, n: usize, f: impl FnMut(&Exchange)) {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().skip(n).for_each(f);
+    }
+
     /// Walks the exchanges from the newest back while `f` returns true.
     pub fn recent(&self, f: impl FnMut(&Exchange) -> bool) {
         let v = self.inner.lock().expect("ledger poisoned");

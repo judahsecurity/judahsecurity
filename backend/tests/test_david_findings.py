@@ -241,3 +241,24 @@ def test_an_upload_that_is_not_text_keeps_its_evidence_but_is_not_resent(db):
     vuln, _ = ingest(db, report(evidence=items))
     plan, = plan_replays(evidence_state(vuln.metadata_)["bindings"], allow_state_change=True, unseal=unseal)
     assert not plan.skip_reason
+
+
+def test_a_proof_that_may_be_a_decoys_is_kept_with_its_doubt(db):
+    vuln, _ = ingest(db, report())
+    assert vuln.verification_level == "exploit_verified"
+
+    doubted = report(doubt="/.env may be a decoy")
+    doubted.title = "SQL injection in id"
+    doubted.tags.append("suspected-decoy")
+    again, _ = ingest(db, doubted)
+    assert again.id == vuln.id
+    assert again.title == "SQL injection in id"
+    assert again.description.startswith("This may be a decoy") and "/.env" in again.description
+    assert "suspected-decoy" in again.tags
+    assert (again.detection_confidence, again.verification_level) == ("unknown", None)
+    assert evidence_state(again.metadata_)["bindings"], "the evidence is kept"
+
+    clear, _ = ingest(db, report())
+    assert clear.id == vuln.id and clear.title.startswith("[CONFIRMED]")
+    assert "suspected-decoy" not in clear.tags and "decoy" not in clear.description
+    assert clear.verification_level == "exploit_verified"

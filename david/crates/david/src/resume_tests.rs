@@ -526,6 +526,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         quotes: vec![],
         control_id: None,
         verification: Verification::Verified,
+        doubt: None,
         proof: None,
         retests: Vec::new(),
         at: chrono::Utc::now(),

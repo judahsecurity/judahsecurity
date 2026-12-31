@@ -213,6 +213,7 @@ fn keep_rounds(run: &Run, sched: &Scheduler) {
 
 /// Sends findings not yet reported to Judah. On failure they stay queued.
 pub async fn flush(run: &Run) {
+    crate::signs::update(run);
     let batch: Vec<_> = std::mem::take(&mut *run.outbox.lock().expect("outbox poisoned"));
     if batch.is_empty() {
         return;

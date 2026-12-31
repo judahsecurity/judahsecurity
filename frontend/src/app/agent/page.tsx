@@ -38,6 +38,7 @@ import { RunGoalsPanel } from '@/components/agent/RunGoalsPanel';
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
+import { DavidSignals, parseDavidSignals, type DavidSignalsState } from '@/components/agent/DavidSignals';
 import { DavidBrowserPanel, type DavidBrowserAsk } from '@/components/agent/DavidBrowserPanel';
 import { SessionArtifactsPanel } from '@/components/agent/SessionArtifactsPanel';
 import {
@@ -742,6 +743,8 @@ function AgentPageContent() {
   // David only: files it reads beside the target, uploaded before the run.
   const [davidFiles, setDavidFiles] = useState<string[]>([]);
   const [davidUploading, setDavidUploading] = useState(false);
+  // David only: firewalls and decoys it saw, of the session they belong to.
+  const [davidSignals, setDavidSignals] = useState<{ sessionId: string; signals: DavidSignalsState } | null>(null);
   // David only: the live browser, opened by the person or because David asks.
   const [davidBrowser, setDavidBrowser] = useState<{ sessionId: string; ask: DavidBrowserAsk | null } | null>(null);
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
@@ -1146,6 +1149,8 @@ function AgentPageContent() {
     } else if (msgType === 'browser_needed') {
       const ask = data.ask as DavidBrowserAsk | null;
       setDavidBrowser(ask ? { sessionId: sid, ask } : null);
+    } else if (msgType === 'target_signals') {
+      setDavidSignals({ sessionId: sid, signals: parseDavidSignals(data) });
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
@@ -1463,6 +1468,7 @@ function AgentPageContent() {
     setQuestion('');
     setUrlPrefilled(false); activeRunIdRef.current = null; setLoading(true); setLiveSteps([]);
     setDavidResumable(null);
+    if (!loading) setDavidSignals(null);
     stopRequestedRef.current = false;
 
     try {
@@ -2414,6 +2420,7 @@ function AgentPageContent() {
                   </div>
                 </div>
 
+                {davidSignals?.sessionId === sessionId && <DavidSignals signals={davidSignals.signals} />}
                 {davidBrowser && davidBrowser.sessionId === sessionId && loading && (
                   <DavidBrowserPanel
                     key={`${davidBrowser.sessionId}-${davidBrowser.ask?.url ?? ''}-${davidBrowser.ask?.name ?? ''}`}

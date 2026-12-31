@@ -37,6 +37,7 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod signs;
 mod sweep;
 mod takeover;
 mod tools;

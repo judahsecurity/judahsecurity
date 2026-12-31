@@ -375,6 +375,7 @@ pub async fn run_intent(
                     return finish(&run, intent, status, summary);
                 }
                 end_lease_turn(&run, intent);
+                crate::signs::update(&run);
                 if !warned && let Some(note) = wrap_up_note(&run, turn + 1, spent) {
                     warned = true;
                     if let Some(last) = results.pop() {
@@ -1318,7 +1319,7 @@ fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String
         shown.push_str("\n[the response was longer than the recorder keeps]");
     }
     let mut out = format!("{summary}\n{}", run.boundary.wrap(&ex.url, &shown));
-    if let Some(note) = crate::frontier::firewall(ex) {
+    if let Some(note) = crate::frontier::firewall(run, ex) {
         out.push_str(&format!("\n{note}"));
     }
     out
@@ -2169,6 +2170,9 @@ async fn record_finding(
         }
     }
 
+    let doubt = crate::signs::look(run)
+        .decoys
+        .doubt(&run.ledger, &i.request_ids);
     let mut findings = run.findings.lock().expect("findings poisoned");
     // A confirmed finding is not lost to a later attempt with worse evidence.
     if let david_core::Verification::Unverified(why) = &verification
@@ -2210,6 +2214,7 @@ async fn record_finding(
         quotes: i.quotes,
         control_id: i.control_request_id,
         verification: verification.clone(),
+        doubt: doubt.clone(),
         proof,
         retests: Vec::new(),
         at: Utc::now(),
@@ -2238,6 +2243,15 @@ async fn record_finding(
             "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."
         ),
     };
+    let msg = match doubt {
+        Some(_) => format!(
+            "{msg}\n[David: it is kept with a doubt, because everything it cites may come from a \
+             decoy; the graph says why. Show the effect outside of it if you can: on a route that \
+             the site itself links to, or with what was found there read back by the application. \
+             Then record it again with the same title. Use no secret found on a decoy.]"
+        ),
+        None => msg,
+    };
     (msg, true, Step::Continue)
 }
 
@@ -2260,7 +2274,7 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
     let evidence_ok = |id: &str, host: &str| {
         run.ledger.get(id).is_some_and(|e| {
             // A block says nothing about the application behind it.
-            let blocked = david_core::signals::waf(&e).is_some();
+            let blocked = david_core::signals::intercepted(&run.ledger, &e).is_some();
             let undecided = e
                 .probe
                 .as_ref()

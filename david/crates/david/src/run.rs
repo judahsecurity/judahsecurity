@@ -170,6 +170,8 @@ pub struct Run {
     pub material: Option<crate::material::Material>,
     /// A person signing in through the sandbox's browser.
     pub takeover: crate::takeover::Takeover,
+    /// Firewalls and decoys seen in the recorded traffic.
+    pub signs: Mutex<crate::signs::Signs>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,

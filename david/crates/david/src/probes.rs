@@ -334,8 +334,12 @@ type Stop = Judged;
 /// An answer that is not the application's ends the probe.
 fn usable(ex: Exchange) -> Result<Exchange, Stop> {
     if let Some(w) = signals::waf(&ex) {
+        let verdict = match w.how {
+            signals::Interception::RateLimited => ProbeVerdict::Inconclusive,
+            _ => ProbeVerdict::Filtered,
+        };
         return Err((
-            ProbeVerdict::Filtered,
+            verdict,
             format!("{} ({}), so nothing was learned", w.describe(), ex.id),
         ));
     }
@@ -410,7 +414,21 @@ pub async fn carry_out(s: &Sender<'_>, recipe: &Recipe) -> Result<Exchange, Stri
         Recipe::Race { .. } => race(s, &mut log, recipe).await,
         Recipe::Desync { request, way } => desync(s, &mut log, request, way).await,
     };
-    let (verdict, reason) = judged.unwrap_or_else(|stopped| stopped);
+    let (mut verdict, mut reason) = judged.unwrap_or_else(|stopped| stopped);
+    // Payloads that a filter refused all look alike, which is no answer.
+    if verdict != ProbeVerdict::Confirmed
+        && matches!(recipe, Recipe::Timing { .. } | Recipe::Condition { .. })
+        && let Some(why) = log.ids.iter().find_map(|id| {
+            let ex = s.ledger.get(id)?;
+            signals::refused_payload(s.ledger, &ex)?;
+            signals::intercepted(s.ledger, &ex)
+        })
+    {
+        (verdict, reason) = (
+            ProbeVerdict::Filtered,
+            format!("{why}, so nothing was learned"),
+        );
+    }
     let kind = serde_json::to_value(recipe.kind()).unwrap_or_default();
     let kind = kind.as_str().unwrap_or_default().to_string();
     let recipe = serde_json::to_value(&found).map_err(|e| e.to_string())?;

@@ -307,7 +307,7 @@ async fn nothing_found_and_a_block_are_told_apart() {
     assert_eq!(run.graph.lock().unwrap().dead_ends.live().count(), 0);
     let last = sent[3].to_string();
     assert!(last.contains("not the application's answer"));
-    assert!(crate::frontier::for_planner(&run).contains("Cloudflare stopped"));
+    assert!(crate::frontier::for_planner(&run).contains("Cloudflare blocked"));
 }
 
 #[tokio::test]
@@ -521,4 +521,139 @@ async fn a_conclusion_is_held_back_while_much_is_open() {
         run.graph.lock().unwrap().goal_proved.as_deref(),
         Some("done")
     );
+}
+
+/// A shop behind something that refuses quotes without a name, and that also
+/// answers `/.env` itself.
+async fn fronted() -> String {
+    async fn page(uri: axum::http::Uri) -> axum::response::Response {
+        let app = [("x-request-id", "1"), ("x-frame-options", "DENY")];
+        match (uri.path(), uri.query().unwrap_or_default()) {
+            ("/.env", _) => "DB_PASSWORD=correct-horse".into_response(),
+            (_, q) if q.contains("%27") => (StatusCode::FORBIDDEN, "Forbidden").into_response(),
+            ("/", _) => (app, "<a href=/list>all</a><a href=/about>us</a>").into_response(),
+            ("/list" | "/about", _) => (app, "lamps and more lamps").into_response(),
+            _ => (StatusCode::NOT_FOUND, app, "no such page").into_response(),
+        }
+    }
+    let app = Router::new().fallback(page);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn an_unnamed_filter_and_a_decoy_are_noticed() {
+    let url = fronted().await;
+    let get = |p: &str| {
+        let url = format!("{url}{p}");
+        ("http_request", json!({ "method": "GET", "url": url }))
+    };
+    let dead_end = json!({
+        "claim": "q is not injectable", "vuln_class": "sqli", "host": "127.0.0.1",
+        "endpoint": "/list", "parameter": "q", "request_ids": ["r8"], "reason": "no change"
+    });
+    let leak = json!({
+        "title": "Settings exposed", "severity": "high", "vuln_type": "exposure",
+        "host": "127.0.0.1", "description": "d", "reproduction": "r",
+        "request_ids": ["r6"], "quotes": ["DB_PASSWORD=correct-horse"],
+        "control_request_id": "r7"
+    });
+    let calls = vec![
+        get("/"),
+        get("/list"),
+        get("/about"),
+        get("/list?p=2"),
+        get("/about?p=2"),
+        get("/.env"),
+        get("/.nothing"),
+        get("/list?q=a%27%20OR%20%271%27=%271"),
+        ("record_dead_end", dead_end),
+        ("check_condition", condition(&format!("{url}/list"))),
+        ("record_finding", leak),
+    ];
+    let (run, sent) = work(calls, WritePolicy::Deny).await;
+
+    let (verdict, why) = verdict_of(&run);
+    assert_eq!(verdict, ProbeVerdict::Filtered, "{why}");
+    assert_eq!(run.graph.lock().unwrap().dead_ends.live().count(), 0);
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert_eq!(f.verification, Verification::Verified, "{:?}", f.proof);
+    assert!(f.doubt.as_ref().unwrap().contains("/.env"));
+    assert_eq!(f.confidence(), david_core::Confidence::Medium);
+    let told = sent.last().unwrap().to_string();
+    assert!(told.contains("kept with a doubt"), "{told}");
+    let plan = crate::frontier::for_planner(&run);
+    assert!(plan.contains("gives no name blocked"), "{plan}");
+    assert!(plan.contains("/.env may be a decoy"), "{plan}");
+    let answer = crate::setup::final_answer(&run);
+    assert!(answer.contains("on a suspected decoy"), "{answer}");
+    assert!(answer.contains("**Firewalls and decoys**"), "{answer}");
+}
+
+#[tokio::test]
+async fn the_page_hears_of_signs_once_and_a_doubt_reports_again() {
+    let (events, mut heard) = crate::events::Events::channel();
+    let mock = MockHttpClient::new();
+    let mut setup = Setup::new(mock.client());
+    setup.events = events;
+    let run = make_run(setup);
+    crate::signs::update(&run);
+    assert!(heard.try_recv().is_err(), "nothing to say yet");
+
+    let url = fronted().await;
+    let get = async |p: &str| {
+        let t = crate::probes::Template {
+            method: "GET".into(),
+            url: format!("{url}{p}"),
+            headers: vec![],
+            body: None,
+            identity: None,
+        };
+        crate::probes::send_one(&run.sender(1), &t).await.unwrap()
+    };
+    let env = get("/.env").await;
+    run.findings.lock().unwrap().push(david_core::Finding {
+        node: 9,
+        intent: None,
+        title: "Settings exposed".into(),
+        severity: david_core::Severity::High,
+        vuln_type: "exposure".into(),
+        cwe_id: None,
+        host: "127.0.0.1".into(),
+        url: None,
+        description: "d".into(),
+        reproduction: "r".into(),
+        remediation: None,
+        request_ids: vec![env.id],
+        quotes: vec![],
+        control_id: None,
+        verification: Verification::Verified,
+        doubt: None,
+        proof: None,
+        retests: vec![],
+        at: chrono::Utc::now(),
+    });
+    crate::signs::update(&run);
+    assert!(
+        heard.try_recv().is_err(),
+        "the application is not known yet"
+    );
+    for p in ["/", "/list", "/about", "/list?p=2", "/about?p=2"] {
+        get(p).await;
+    }
+    crate::signs::update(&run);
+    crate::signs::update(&run);
+    let told = heard.try_recv().unwrap();
+    assert_eq!(told["type"], "target_signals");
+    assert!(
+        told["decoys"][0]["where"]
+            .as_str()
+            .unwrap()
+            .ends_with("/.env")
+    );
+    assert!(heard.try_recv().is_err(), "told once");
+    assert_eq!(run.outbox.lock().unwrap().len(), 1);
+    assert!(run.findings.lock().unwrap()[0].doubt.is_some());
 }
