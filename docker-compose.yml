@@ -577,8 +577,11 @@ services:
       - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
       - DAVID_DECISION_MODEL=${DAVID_DECISION_MODEL:-claude-haiku-5-5}
       # Optional: a profiles file for rotation and failover (see david/README.md).
-      # /etc/david/deepseek.json is in the image and uses DEEPSEEK_API_KEY.
+      # In the image: /etc/david/deepseek.json (DEEPSEEK_API_KEY), openai.json
+      # (OPENAI_API_KEY) and ollama.json (OLLAMA_BASE_URL). Set the two models too.
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
       - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
       - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
       - DAVID_LISTEN=0.0.0.0:8790

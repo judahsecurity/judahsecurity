@@ -85,7 +85,7 @@ Status: **done**, **partial**, or **missing**.
 | API fingerprinting | **done**, passive: `fingerprint_api` (`david-core/src/fingerprint.rs`) over the traffic ledger. Not covered: header order, malformed requests, favicon hashes, outside sources such as Shodan |
 | Headless browser | **done**: `open_in_browser` runs steps in Chromium through `david-browser` (Rust, over the DevTools protocol) in the sandbox, with its traffic recorded, signed in as a test account when asked, and confirms DOM XSS. A person can take it over to sign an account in (`takeover.rs`, `ask_to_sign_in`) |
 | Traffic through Caido | missing |
-| Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
+| Model failover and provider rotation | **done**: Claude, OpenAI (Responses API) and Ollama profiles; `provider.rs`, `translate.rs`; a conversation can change provider in the middle. Set in `--llm-config` (keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; no other API formats (Gemini, Chat Completions) |
 | Multi-account testing (identities) | **done**: accounts with session material and cookie jars, accounts the run logs into itself (`save_identity`), `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. An account can come with a user name and password: David signs in by form, API or browser (`log_in`), renews the session, and stops after three refusals |
 | Retest mode | partial: `david retest` gives reproduced, fixed or inconclusive without a model and adds it to the finding's history in Judah; Validate replays proofs that need no account. Missing: a retest with test accounts started from the page |
 
@@ -95,6 +95,5 @@ Status: **done**, **partial**, or **missing**.
 - **CVEs** are looked up at NVD (`cves.rs`); no other source, so those NVD has not tied to versions are missed.
 - **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
 - **Asking the operator.** An ARTEX worker can ask a person to run a command and wait for the answer. In David a person can steer the planner and approve writes, and a worker can ask for a sign-in, but for nothing else.
-- **OpenAI and Ollama models.**
 - **Several raw requests on one connection**, and requests that two servers read differently. David refuses them on purpose: they can end up in other visitors' sessions.
 - Android, binaries, CTF mode, chat bridges: not planned.

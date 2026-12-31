@@ -698,6 +698,39 @@ conversations keep growing, up to the per-intent budget), refusal fallbacks, and
 the output format, so the decision model is also told in words to answer in JSON.
 Costs in the report use DeepSeek's peak prices; off-peak is half.
 
+**OpenAI.** `"kind": "openai"` speaks OpenAI's Responses API:
+
+```json
+{"profiles": [{"name": "openai", "kind": "openai", "api_key_env": "OPENAI_API_KEY"}]}
+```
+
+This is `/etc/david/openai.json` in the image. Run with `--model gpt-6.2-sol
+--decision-model gpt-6-luna`. Nothing is stored at OpenAI (`store: false`); the
+model's sealed reasoning goes back with each turn. OpenAI limits what its general
+models do in security work, so a worker may be refused; its cyber models need
+OpenAI's approval of your organization.
+
+**Ollama.** `"kind": "ollama"` uses a model on your own server:
+
+```json
+{"profiles": [{"name": "ollama", "kind": "ollama", "base_url_env": "OLLAMA_BASE_URL",
+               "context_tokens": 64000}]}
+```
+
+`/etc/david/ollama.json` is this without `context_tokens` (64,000 is the default,
+24,000 the least). Set `--model` and `--decision-model` to models that are pulled;
+the first must support tools. David asks Ollama for that window on every request,
+because its own default can be as small as 4,096 tokens, and tells it to refuse a
+conversation that is too long instead of silently dropping the start. A window this
+large needs memory: for a 14B model plan on 24 GB of GPU memory or more. Small
+models follow the instructions far less well than the ones above.
+
+For both, David clears old tool results himself, as Claude's API does.
+
+**Mixing providers.** Profiles of different kinds can stand in one file. Then give
+each its own `model` and `decision_model`. A conversation can move from one to
+another in the middle; what only the first one can read is left out.
+
 **Decision model.** `claude-haiku-5-5` (`--decision-model`, off with
 `--no-decision-model`) answers yes/no questions the deterministic rules cannot:
 whether a borderline new intent repeats one already in flight, and whether a

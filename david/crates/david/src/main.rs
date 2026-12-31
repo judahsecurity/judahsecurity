@@ -35,6 +35,7 @@ mod playbooks;
 mod pricing;
 mod prompts;
 mod prove;
+mod provider;
 mod race;
 mod raw;
 mod retest;
@@ -49,6 +50,7 @@ mod steer;
 mod sweep;
 mod takeover;
 mod tools;
+mod translate;
 mod variants;
 mod wire;
 mod worker;
@@ -206,7 +208,8 @@ struct ServiceArgs {
     model: String,
     /// JSON file listing model profiles to rotate and fail over between:
     /// {"profiles": [{"name": "a", "api_key_env": "ANTHROPIC_KEY_A",
-    /// "base_url": null, "workspace_id": null, "model": null}, ...]}.
+    /// "base_url": null, "workspace_id": null, "model": null}, ...]}. "kind"
+    /// is "claude" (default), "openai" or "ollama"; see the README.
     /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,

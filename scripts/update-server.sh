@@ -158,6 +158,14 @@ if [ -z "$david_off" ]; then
     set_default DAVID_MODEL deepseek-v4-pro
     set_default DAVID_DECISION_MODEL deepseek-flash
   fi
+  if [ -n "$(env_value OPENAI_API_KEY)" ] \
+    && { [ "$(env_value AI_PROVIDER)" = "openai" ] \
+      || [ -z "$(env_value ANTHROPIC_API_KEY)$(env_value DEEPSEEK_API_KEY)" ]; } \
+    && [ -z "$(env_value DAVID_LLM_CONFIG)$(env_value DAVID_MODEL)$(env_value DAVID_DECISION_MODEL)" ]; then
+    set_default DAVID_LLM_CONFIG /etc/david/openai.json
+    set_default DAVID_MODEL gpt-6.2-sol
+    set_default DAVID_DECISION_MODEL gpt-6-luna
+  fi
   if [ -n "$(env_value ANTHROPIC_API_KEY)$(env_value DAVID_LLM_CONFIG)" ]; then
     david=1
     ensure_secret DAVID_SERVICE_TOKEN
@@ -166,7 +174,7 @@ if [ -z "$david_off" ]; then
     sudo mkdir -p data/david-runs
     sudo chown 10001 data/david-runs
   else
-    david_off="there is no DEEPSEEK_API_KEY or ANTHROPIC_API_KEY in .env"
+    david_off="there is no ANTHROPIC_API_KEY, DEEPSEEK_API_KEY or OPENAI_API_KEY in .env"
   fi
 fi
 
