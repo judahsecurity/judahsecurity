@@ -412,6 +412,7 @@ async fn service_resumes_a_stopped_run_and_resends_its_finding() {
     let s = wait_for_status(&svc, id, "stopped").await;
     assert_eq!(s["resumable"], true);
     assert_eq!(s["done"]["stopped"], true);
+    assert_eq!(s["scope"], json!(["app.example.com"]));
 
     let (backend, seen) = serve_full(200).await;
     let mock = MockHttpClient::new();

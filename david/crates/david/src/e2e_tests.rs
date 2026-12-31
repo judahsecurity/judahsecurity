@@ -484,6 +484,12 @@ async fn planner_worker_evidence_and_report() {
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("[HIGH] SQL injection in /item id parameter"));
     assert!(out_dir.join("traffic.jsonl").exists());
+    let found = std::fs::read_to_string(out_dir.join("discoveries.json")).unwrap();
+    if let Ok(copy) = std::env::var("DAVID_KEEP") {
+        std::fs::write(copy, &found).unwrap();
+    }
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["hosts"][0]["origins"], json!([target_url]));
     let _ = std::fs::remove_dir_all(out_dir);
 }
 

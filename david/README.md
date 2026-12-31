@@ -625,6 +625,26 @@ On the page, pick **Pentest** next to the target; Judah then sends the
 organization's own records. On the command line, give a JSON file with
 `--inventory` (its fields are in `crates/david/src/inventory.rs`).
 
+### What a run adds to the inventory
+
+When a run from the page ends, black box or pentest, finished or stopped, what it
+discovered goes into the organization's inventory, and the answer says how much
+was new:
+
+- hosts in scope that answered, with the web ports they answered on
+- endpoints, with parameter names and what a visitor without an account got
+- products and versions, and login pages
+- names of other hosts seen in answers, if they are under a domain the
+  organization already has. They are not contacted and are marked unverified
+
+David guesses many paths, so an endpoint counts only if the site's own pages or
+scripts name it, or if it answers unlike the rest of the host. Query values, ids
+and anything in a path that looks like a token are left out. Nothing in the
+inventory is removed, and hosts marked out of scope there are not touched.
+
+Every run, also from the command line, writes the same to `discoveries.json` in
+its directory; a run from the command line does not send it to Judah.
+
 ## On the /agent page
 
 `david serve` runs David as a service that Judah's backend starts runs on.

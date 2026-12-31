@@ -12,6 +12,7 @@ mod checkpoint;
 mod cves;
 mod decide;
 mod delay;
+mod discoveries;
 #[cfg(test)]
 mod e2e_tests;
 mod endpoints;

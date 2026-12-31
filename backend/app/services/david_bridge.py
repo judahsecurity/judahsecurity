@@ -11,7 +11,8 @@ Flow for one run:
 2. David posts its events to ``/api/v1/agent/david/callback/{session_id}``
    with that token. ``handle_events`` checks the token, forwards page events
    to the session's WebSocket, ingests ``findings`` events under the session's
-   organization (never one David names), and resolves the run on ``done``.
+   organization (never one David names), and resolves the run on ``done``,
+   which also carries what the run discovered, for the inventory.
 3. ``wait`` returns the ``done`` payload to the WebSocket handler, which saves
    the answer and sends the page its ``response``.
 
@@ -139,6 +140,8 @@ class DavidRun:
     done: Optional[Dict[str, Any]] = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     findings_ingested: int = 0
+    # The hosts the run may touch, as sent to David.
+    scope: List[str] = field(default_factory=list)
     # Test accounts, with session secrets: only in memory while the run lasts,
     # to give them back to David if it restarts. Never logged or stored.
     identities: List[Dict[str, Any]] = field(default_factory=list, repr=False)
@@ -210,11 +213,12 @@ async def start(
         user_id=user_id,
         token=secrets.token_urlsafe(32),
     )
+    run.scope = sorted(set([host] + hosts))
     _runs[session_id] = run
     body = {
         "run_id": session_id,
         "target": host,
-        "scope": sorted(set([host] + hosts)),
+        "scope": run.scope,
         "goal": goal,
         "authorized_by": authorized_by,
         "writes": writes,
@@ -293,6 +297,10 @@ async def resume(
         token=secrets.token_urlsafe(32),
         identities=accounts,
     )
+    # Only David has kept the scope. Without it nothing goes to the inventory.
+    saved = await status(session_id)
+    if saved and isinstance(saved.get("scope"), list):
+        run.scope = [s for s in saved["scope"] if isinstance(s, str)]
     _runs[session_id] = run
     try:
         await _request_resume(run, resumed_by)
@@ -324,6 +332,23 @@ async def _request_resume(run: DavidRun, resumed_by: str) -> None:
         raise DavidError(f"David did not resume the run ({r.status_code}): {detail}")
 
 
+async def _finish(run: DavidRun, done: Dict[str, Any]) -> None:
+    """Takes the run's end once, saving what it discovered to the inventory."""
+    if run.done is not None:
+        return
+    run.done = done = dict(done)
+    try:
+        found = done.pop("discoveries", None)
+        if found and run.scope:
+            from app.services import david_discoveries
+
+            line = await asyncio.to_thread(david_discoveries.store, run.organization_id, run.scope, found)
+            if line:
+                done["answer"] = f"{done.get('answer') or ''}\n\n{line}".strip()
+    finally:
+        run.finished.set()
+
+
 async def _recover(run: DavidRun, resumes: int) -> int:
     """One check on a run nothing has been heard to finish. Takes over the
     answer of a run that ended while the backend could not be reached, and
@@ -332,8 +357,7 @@ async def _recover(run: DavidRun, resumes: int) -> int:
     if s is None or run.finished.is_set():
         return resumes
     if isinstance(s.get("done"), dict):
-        run.done = s["done"]
-        run.finished.set()
+        await _finish(run, s["done"])
     elif s.get("status") == "interrupted":
         if resumes >= MAX_AUTO_RESUMES:
             raise DavidError(
@@ -489,8 +513,7 @@ async def handle_events(session_id: str, token: str, events: List[dict], send) -
                 n = await asyncio.to_thread(_ingest_findings, run, findings)
                 run.findings_ingested += n
         elif kind == "done":
-            run.done = ev
-            run.finished.set()
+            await _finish(run, ev)
         else:
             continue
         accepted += 1

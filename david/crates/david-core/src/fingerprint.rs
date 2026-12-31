@@ -467,7 +467,7 @@ pub struct Collector {
 }
 
 /// Path with ids collapsed and case kept.
-fn template(path: &str) -> String {
+pub fn template(path: &str) -> String {
     let parts = path
         .split('/')
         .filter(|p| !p.is_empty())

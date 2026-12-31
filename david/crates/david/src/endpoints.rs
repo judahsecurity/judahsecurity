@@ -677,7 +677,7 @@ pub fn scripts_in_page(html: &str) -> Vec<String> {
 // ---------- the map ----------
 
 /// Path and query names of what the code wrote, or `None` if it is no endpoint.
-fn clean(raw: &str) -> Option<(String, BTreeSet<String>)> {
+pub fn clean(raw: &str) -> Option<(String, BTreeSet<String>)> {
     let raw = raw.split('#').next().unwrap_or("");
     let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
     // Something added right after a word is usually a query string.
@@ -737,6 +737,17 @@ fn covers(endpoint: &str, requested: &str) -> bool {
         && e.iter()
             .zip(&r)
             .all(|(e, r)| is_hole(e) || e.eq_ignore_ascii_case(r))
+}
+
+/// The one of `all` that a request went to, by its most literal match.
+pub fn naming<'a>(all: &[&'a Endpoint], r: &Requested) -> Option<&'a Endpoint> {
+    let fits = |e: &&&Endpoint| {
+        e.origin == r.origin
+            && e.method.as_ref().is_none_or(|m| *m == r.method)
+            && covers(&e.path, &r.path)
+    };
+    let holes = |e: &&&Endpoint| e.path.split('/').filter(|s| is_hole(s)).count();
+    all.iter().filter(fits).min_by_key(holes).copied()
 }
 
 /// One recorded request: origin, method and path.

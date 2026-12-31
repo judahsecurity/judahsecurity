@@ -281,8 +281,9 @@ pub fn receipt_line(r: &david_core::Receipt) -> String {
     format!("{}: {} ({sent})", r.verdict.as_str(), r.reason)
 }
 
-/// Writes the run's graph, traffic, findings and a short report to its directory.
-pub async fn write_artifacts(run: &Run) -> Result<()> {
+/// Writes the run's graph, traffic, findings and a short report to its
+/// directory, and what it discovered, which it returns.
+pub async fn write_artifacts(run: &Run) -> Result<crate::discoveries::Discoveries> {
     let dir = &run.cfg.out_dir;
     tokio::fs::create_dir_all(dir).await?;
 
@@ -306,6 +307,16 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         }
         traffic.flush().await?;
     }
+
+    let found = {
+        let map = run.endpoints.lock().expect("endpoints poisoned").clone();
+        crate::discoveries::collect(&run.ledger, &map, &run.scope)
+    };
+    tokio::fs::write(
+        dir.join("discoveries.json"),
+        serde_json::to_vec_pretty(&found)?,
+    )
+    .await?;
 
     let mut md = format!(
         "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Model: {}\n- Budget used: {}\n- Requests sent: {}\n\n",
@@ -397,6 +408,34 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             ));
         }
     }
+    if !found.is_empty() {
+        md.push_str("## Discovered\n\nIn full in discoveries.json.\n\n");
+        for h in &found.hosts {
+            let runs: Vec<String> = h
+                .technologies
+                .iter()
+                .map(|t| match &t.version {
+                    Some(v) => format!("{} {v}", t.name),
+                    None => t.name.clone(),
+                })
+                .collect();
+            md.push_str(&format!(
+                "- {}: {} endpoints{}\n",
+                h.host,
+                h.endpoints.len(),
+                if runs.is_empty() {
+                    String::new()
+                } else {
+                    format!("; runs {}", runs.join(", "))
+                }
+            ));
+        }
+        if !found.named_hosts.is_empty() {
+            let names = found.named_hosts.join(", ");
+            md.push_str(&format!("- Named but not contacted: {names}\n"));
+        }
+        md.push('\n');
+    }
     md.push_str("## Traffic per host\n\n");
     let traffic = run.net.governor().all_stats();
     if traffic.is_empty() {
@@ -424,7 +463,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         ));
     }
     tokio::fs::write(dir.join("report.md"), md).await?;
-    Ok(())
+    Ok(found)
 }
 
 fn sev_label(s: Severity) -> &'static str {

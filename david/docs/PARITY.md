@@ -91,7 +91,7 @@ Status: **done**, **partial**, or **missing**.
 
 ## ARTEX: what David does not do
 
-- **Asset graph.** A pentest starts from Judah's assets, endpoints and known findings (`inventory.rs`, `david_inventory.py`); a black-box run on purpose does not. What a run discovers besides findings (new hosts, endpoints, products) is not written back to the inventory yet.
+- **Asset graph.** A pentest starts from Judah's assets, endpoints and known findings (`inventory.rs`, `david_inventory.py`); a black-box run on purpose does not. What a run discovers besides findings (hosts, web ports, endpoints, products, login pages, names of further hosts) goes back to the inventory when it ends (`discoveries.rs`, `david_discoveries.py`).
 - **CVEs** are looked up at NVD (`cves.rs`); no other source, so those NVD has not tied to versions are missed.
 - **Lessons across runs.** ARTEX collects them in shadow mode only, so they do not steer its runs either. David has none.
 - **Asking the operator.** An ARTEX worker can ask a person to run a command and wait for the answer. In David a person can steer the planner and approve writes, and a worker can ask for a sign-in, but for nothing else.

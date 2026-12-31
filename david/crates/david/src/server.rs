@@ -396,9 +396,13 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
             tracing::error!(run = %run.id, "run failed: {e:#}");
         }
         watcher.abort();
-        if let Err(e) = crate::engine::write_artifacts(&run).await {
-            tracing::warn!(run = %run.id, "writing artifacts failed: {e:#}");
-        }
+        let found = match crate::engine::write_artifacts(&run).await {
+            Ok(found) => Some(found).filter(|f| !f.is_empty()),
+            Err(e) => {
+                tracing::warn!(run = %run.id, "writing artifacts failed: {e:#}");
+                None
+            }
+        };
         let proved = run
             .graph
             .lock()
@@ -424,6 +428,9 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
             "requests": run.ledger.len(),
             "token_usage": usage,
             "cost_usd": total,
+            // For Judah's inventory. Part of this event, so that a backend
+            // that was away gets it with the answer.
+            "discoveries": found,
         });
         if let Some(cp) = &run.checkpoint {
             cp.progress.lock().expect("progress poisoned").done = Some(done.clone());
@@ -650,6 +657,7 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
                 "status": status,
                 "resumable": s.progress.status != Status::Finished,
                 "target": s.params.target,
+                "scope": s.params.scope,
                 "findings": s.findings.len(),
                 "saved_at": s.saved_at,
                 "identities": s.identities,

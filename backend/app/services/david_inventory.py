@@ -141,7 +141,10 @@ def _endpoints(host: str, base: str, assets: List[Asset], entries: List[SitemapE
                 add(e.get("method"), str(e["path"]), e.get("parameters"))
     for e in sorted(entries, key=lambda e: e.kind != KIND_API):
         # A crawled page says GET because it was read that way, which is right.
-        add(e.method, e.url or e.path, e.parameters)
+        # Its URL has no port; David notes where he saw it.
+        origin = (e.extra or {}).get("origin") if isinstance(e.extra, dict) else None
+        at = f"{origin}{e.path}" if origin and str(e.path).startswith("/") else e.url or e.path
+        add(e.method, at, e.parameters)
     for a in assets:
         if a.asset_type in (AssetType.URL, AssetType.API_ENDPOINT):
             add(None, a.value, None)

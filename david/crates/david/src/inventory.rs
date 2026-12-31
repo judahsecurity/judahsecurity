@@ -30,7 +30,7 @@ const TO_TEST: usize = 20;
 const LINES: usize = 80;
 const TEXT: usize = 200;
 /// How the endpoint list names where these endpoints come from.
-const SOURCE: &str = "Judah's inventory";
+pub const SOURCE: &str = "Judah's inventory";
 const PREFIX: &str = "known:j";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
