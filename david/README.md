@@ -302,10 +302,11 @@ nc. Each worker has its own workspace, so files persist between its commands.
   exactly, so a tool can reach no more than David's own requests can. David
   checks the relay's `/healthz` for this feature first and sends no job to a
   relay without it.
-- With writes denied, the relay lets only GET and HEAD out and closes the
-  raw-TCP lane. The same holds with `--writes listed`. With writes allowed, the worker first takes the host's write
-  lock. In `ask` mode the operator is asked once per command, and a "no" runs
-  it read-only.
+- With writes denied, or with `--writes listed`, the relay lets only GET and HEAD
+  out and closes the raw-TCP lane. With writes allowed, it lets every method out,
+  DELETE included, and the worker first takes the host's write lock. (A
+  `probe-egress` built before this was added still refuses DELETE.) In `ask` mode
+  the operator is asked once per command, and a "no" runs it read-only.
 - Commands that are destructive or cannot work are refused before they are
   sent: sqlmap's OS-shell, file-write and `--risk 3` options, `--dump-all`,
   brute-force tools, nmap's brute/dos/exploit scripts, and raw-packet scans.

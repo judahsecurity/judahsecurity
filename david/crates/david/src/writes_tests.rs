@@ -228,3 +228,34 @@ async fn a_list_counts_only_under_its_own_policy() {
     assert!(listed.approve("x".into(), Some(&write)).await.is_ok());
     assert!(listed.approve("x".into(), None).await.is_err());
 }
+
+/// With every write allowed, each method arrives as it was asked for.
+#[tokio::test]
+async fn every_method_is_sent_when_all_are_allowed() {
+    const METHODS: [&str; 9] = [
+        "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "TRACE", "PROPFIND",
+    ];
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().fallback(move |method: axum::http::Method| async move {
+        log.lock().unwrap().push(method.to_string());
+        "ok"
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/x", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mock = MockHttpClient::new();
+    let mut steps: Vec<Reply> = METHODS
+        .iter()
+        .map(|m| send(&format!("w{m}"), m, format!("{url}/{m}"), json!([])))
+        .collect();
+    steps.push(finish("wend"));
+    script(&mock, plan(), steps);
+    let mut setup = Setup::new(mock.client());
+    setup.writes = WritePolicy::Allow;
+    let run = make_run(setup);
+    crate::engine::execute(run).await.unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(*seen.lock().unwrap(), METHODS);
+}

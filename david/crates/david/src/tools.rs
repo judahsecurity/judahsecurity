@@ -14,7 +14,8 @@ pub struct HeaderInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HttpRequestInput {
-    /// HTTP method, such as GET or POST.
+    /// HTTP method: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, TRACE, or any other the test
+    /// needs, such as PROPFIND. The write policy decides which are sent.
     pub method: String,
     /// Absolute http or https URL on an in-scope host.
     pub url: String,

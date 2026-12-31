@@ -213,7 +213,7 @@ impl SandboxClient {
         self.check_exact_scope().await?;
         let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
         let method_policy = if job.allow_writes {
-            json!({ "allow_writes": true })
+            json!({ "allow_writes": true, "allow_deletes": true })
         } else {
             json!({ "allow_writes": false, "approved_post_paths": [], "approved_delete_paths": [] })
         };

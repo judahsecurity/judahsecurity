@@ -80,6 +80,19 @@ def test_sandbox_relay_enforces_the_same_rules():
     assert egress.tcp_allowed(None, 443)[0]
 
 
+def test_only_an_explicit_grant_opens_deletes():
+    every = egress.parse_method_policy({"allow_writes": True, "allow_deletes": True})
+    for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "PROPFIND"):
+        assert egress.method_allowed(every, method, "/api/Users/8")[0], method
+    for policy in ({"allow_writes": True}, {"allow_deletes": True},
+                   {"allow_writes": True, "allow_deletes": "yes"}):
+        assert not egress.method_allowed(egress.parse_method_policy(policy), "DELETE", "/x")[0]
+    # Prowl never asks for it.
+    manager = ASMToolsManager()
+    manager.set_scoped_assessment_policy({"allow_writes": True})
+    assert "allow_deletes" not in manager._probe_method_policy()
+
+
 # -- delete approval -------------------------------------------------------------
 
 def test_delete_request_always_reaches_a_human(monkeypatch):

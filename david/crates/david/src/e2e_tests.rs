@@ -3144,6 +3144,7 @@ async fn sandbox_writes_follow_the_write_policy() {
         .unwrap();
     let job: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(job["method_policy"]["allow_writes"], true);
+    assert_eq!(job["method_policy"]["allow_deletes"], true);
     // The lock was taken for the intent's host and released when it finished.
     assert!(run.leases.lock().unwrap().holder("127.0.0.1").is_none());
 }

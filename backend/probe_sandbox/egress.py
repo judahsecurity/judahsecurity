@@ -169,7 +169,11 @@ def parse_method_policy(raw) -> dict | None:
     return {"post_paths": paths("approved_post_paths"),
             "delete_paths": paths("approved_delete_paths"),
             # POST/PUT/PATCH anywhere in scope; DELETE still only to delete_paths.
-            "allow_writes": bool(raw.get("allow_writes"))}
+            "allow_writes": bool(raw.get("allow_writes")),
+            # DELETE anywhere in scope too. David sends it for a run whose
+            # operator allowed every method; Prowl never does, so its deletes
+            # keep needing a person's approval.
+            "allow_deletes": raw.get("allow_writes") is True and raw.get("allow_deletes") is True}
 
 
 def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool, str]:
@@ -181,7 +185,7 @@ def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool,
     if method in ("GET", "HEAD"):
         return True, ""
     if method == "DELETE":
-        if path in policy["delete_paths"]:
+        if policy.get("allow_deletes") or path in policy["delete_paths"]:
             return True, ""
         return False, f"DELETE {path} needs operator approval (request_delete_approval)"
     if policy.get("allow_writes"):
@@ -911,6 +915,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                        request, self.wfile)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
+
+    def __getattr__(self, name: str):
+        # Any other method (TRACE, PROPFIND, a made-up one) goes the same way,
+        # as it already does over HTTPS. The method policy still decides.
+        if re.fullmatch(r"do_[A-Z][A-Z0-9_-]{0,31}", name):
+            return self._forward
+        raise AttributeError(name)
 
     def _exchange(self, job, entry, scheme, host, port, addresses, method, target, request, wfile) -> None:
         ok, why = method_allowed(job.get("policy"), method, target)
