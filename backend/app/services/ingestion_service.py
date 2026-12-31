@@ -253,19 +253,6 @@ def _upsert_vulnerability(
         except Exception as exc:
             logger.debug("Delphi auto-enrich skipped for %s: %s", finding.cve_id, exc)
 
-    # Oracle enrichment: queue a non-blocking background LLM analysis for all
-    # new findings when ORACLE_AUTO_ENRICH_ON_INGEST is enabled. Covers CVE,
-    # generic, secret, misconfiguration, and exposed-service findings. The call
-    # opens its own DB session and runs in a daemon thread — never blocks ingest.
-    if vuln.id is not None:
-        try:
-            from app.core.config import settings as _settings
-            if getattr(_settings, "ORACLE_AUTO_ENRICH_ON_INGEST", True):
-                from app.services.oracle_enrichment_service import enqueue_background_enrichment
-                enqueue_background_enrichment(vuln.id)
-        except Exception as exc:
-            logger.debug("Oracle auto-enrich skipped for vuln %s: %s", vuln.id, exc)
-
     return vuln, "created", None
 
 
@@ -348,6 +335,20 @@ def _enrich_third_party(asset: Asset, finding: UnifiedFinding):
     asset.metadata_ = meta
 
 
+def _enqueue_enrichment(vuln_id: int) -> None:
+    """Oracle enrichment: queue a non-blocking background LLM analysis for a new
+    finding when ORACLE_AUTO_ENRICH_ON_INGEST is enabled. Covers CVE, generic,
+    secret, misconfiguration, and exposed-service findings. It reads the finding
+    in its own DB session, so call it after the commit."""
+    try:
+        from app.core.config import settings as _settings
+        if getattr(_settings, "ORACLE_AUTO_ENRICH_ON_INGEST", True):
+            from app.services.oracle_enrichment_service import enqueue_background_enrichment
+            enqueue_background_enrichment(vuln_id)
+    except Exception as exc:
+        logger.debug("Oracle auto-enrich skipped for vuln %s: %s", vuln_id, exc)
+
+
 def process_ingestion_batch(
     db: Session,
     request: IngestionBatchRequest,
@@ -407,6 +408,12 @@ def process_ingestion_batch(
             elif finding.type in (ResultType.DOMAIN, ResultType.SUBDOMAIN, ResultType.IP_ADDRESS, ResultType.IP_RANGE, ResultType.URL):
                 pass  # asset creation above is sufficient
 
+            asset_id = asset.id
+            # One finding at a time, so that a later failure cannot undo it.
+            db.commit()
+            if status == "created" and finding.type in (ResultType.VULNERABILITY, ResultType.TAKEOVER) and finding_id:
+                _enqueue_enrichment(finding_id)
+
             if status == "created":
                 created += 1
             elif status in ("updated", "reactivated"):
@@ -417,11 +424,12 @@ def process_ingestion_batch(
             results.append(IngestionFindingResult(
                 index=idx,
                 status=status,
-                asset_id=asset.id,
+                asset_id=asset_id,
                 finding_id=finding_id,
             ))
 
         except Exception as e:
+            db.rollback()
             errors += 1
             logger.warning(f"Ingestion error at index {idx}: {e}")
             results.append(IngestionFindingResult(

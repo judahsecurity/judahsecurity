@@ -221,6 +221,7 @@ class ScheduleWorker:
                 try:
                     await self.run_schedule(db, schedule)
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"Error running schedule {schedule.id}: {e}")
                     schedule.consecutive_failures += 1
                     schedule.last_error = str(e)
@@ -644,7 +645,8 @@ class ScheduleWorker:
                     status=ScanStatus.PENDING,
                 )
                 db.add(scan)
-                db.flush()
+                # The scanner must be able to read the row once it gets the message.
+                db.commit()
                 db.refresh(scan)
 
                 if send_scan_to_sqs(scan):

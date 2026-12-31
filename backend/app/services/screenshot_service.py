@@ -151,14 +151,15 @@ def _process_capture_results(
                 assets_updated += 1
             try:
                 from app.services.sitemap_service import link_screenshot
-                link_screenshot(
-                    db,
-                    asset,
-                    result.url,
-                    screenshot_id=screenshot.id if result.success else None,
-                    http_status=result.http_status,
-                    response_title=result.page_title,
-                )
+                with db.begin_nested():
+                    link_screenshot(
+                        db,
+                        asset,
+                        result.url,
+                        screenshot_id=screenshot.id if result.success else None,
+                        http_status=result.http_status,
+                        response_title=result.page_title,
+                    )
             except Exception:
                 pass
             # Saved HTML becomes an evidence file: login-form analysis and

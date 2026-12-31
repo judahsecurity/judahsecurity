@@ -81,25 +81,26 @@ def persist_sitemap(db, organization_id: int, asset, *, urls=None, endpoints=Non
         return
     try:
         from app.services.sitemap_service import ingest_urls_for_asset, persist_crawl_urls
-        if flags:
-            ingest_urls_for_asset(
-                db,
-                organization_id,
-                asset,
-                list(urls or endpoints or []) or [],
-                source=source,
-                **flags,
-            )
-        else:
-            persist_crawl_urls(
-                db,
-                organization_id,
-                asset,
-                urls=urls,
-                endpoints=endpoints,
-                api_urls=api_urls,
-                source=source,
-            )
+        with db.begin_nested():
+            if flags:
+                ingest_urls_for_asset(
+                    db,
+                    organization_id,
+                    asset,
+                    list(urls or endpoints or []) or [],
+                    source=source,
+                    **flags,
+                )
+            else:
+                persist_crawl_urls(
+                    db,
+                    organization_id,
+                    asset,
+                    urls=urls,
+                    endpoints=endpoints,
+                    api_urls=api_urls,
+                    source=source,
+                )
     except Exception as e:
         logger.warning("sitemap persist failed (%s): %s", source, e)
 
@@ -1542,6 +1543,7 @@ class ScannerWorker:
                         f"VALIDATE_FINDING: recorded detection feedback for template {vuln.template_id}"
                     )
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"VALIDATE_FINDING: failed to record detection feedback: {e}")
 
             # Close the loop: when a template-logic false positive is confirmed and
@@ -1587,6 +1589,7 @@ class ScannerWorker:
                         f"draft custom template {refined.template_id} (recheck={recheck})"
                     )
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"VALIDATE_FINDING: auto-refine failed: {e}", exc_info=True)
 
             # Re-evaluate the false-positive pattern for this template. A pattern
@@ -1933,8 +1936,10 @@ class ScannerWorker:
                         )
                         db.add(new_asset)
                         assets_created += 1
-                        
+                    db.commit()
+
                 except Exception as e:
+                    db.rollback()
                     logger.warning(f"Failed to create asset for target {target}: {e}")
                     continue
             
@@ -4836,7 +4841,9 @@ class ScannerWorker:
                         logger.info(f"ParamSpider for {result.domain}: {len(result.parameters)} params, {len(result.endpoints)} endpoints")
                     else:
                         logger.warning(f"ParamSpider failed for {result.domain}: {result.error}")
-                        
+                    # One result at a time: the rollback below undoes only this one.
+                    db.commit()
+
                 except Exception as e:
                     logger.warning(f"ParamSpider result processing error: {e}")
                     # Rollback failed transaction to allow subsequent queries
@@ -5264,8 +5271,10 @@ class ScannerWorker:
                                         api_urls=data["api"],
                                         source="katana",
                                     )
+                                    db.commit()
                                     assets_updated += 1
                                 except Exception as e:
+                                    db.rollback()
                                     logger.warning(f"Batch attribution for {host}: {e}")
                             continue
                         # Per-target result: attribute to single asset
@@ -5321,6 +5330,8 @@ class ScannerWorker:
                         if not first_error and result.error:
                             first_error = result.error
                         logger.warning(f"Katana failed for {result.target}: {result.error}")
+                    # One result at a time: the rollback below undoes only this one.
+                    db.commit()
                 except Exception as e:
                     logger.warning(f"Katana result processing error: {e}")
                     # Rollback failed transaction to allow subsequent queries

@@ -1208,38 +1208,39 @@ async def scan_asset_ports(
         
         for port_result in result.ports_found:
             try:
-                existing = db.query(PortService).filter(
-                    PortService.asset_id == asset_id,
-                    PortService.port == port_result.port,
-                    PortService.protocol == Protocol(port_result.protocol.lower())
-                ).first()
+                with db.begin_nested():
+                    existing = db.query(PortService).filter(
+                        PortService.asset_id == asset_id,
+                        PortService.port == port_result.port,
+                        PortService.protocol == Protocol(port_result.protocol.lower())
+                    ).first()
                 
-                if existing:
-                    existing.last_seen = datetime.utcnow()
-                    # Use actual state from scan result
-                    state_map = {
-                        "open": PortState.OPEN,
-                        "closed": PortState.CLOSED,
-                        "filtered": PortState.FILTERED,
-                        "open|filtered": PortState.OPEN_FILTERED,
-                        "closed|filtered": PortState.CLOSED_FILTERED,
-                    }
-                    existing.state = state_map.get(port_result.state.lower(), PortState.OPEN)
-                    scanner_service.apply_verification_state(existing, port_result)
-                    if port_result.service_name:
-                        existing.service_name = port_result.service_name
-                    if port_result.service_product:
-                        existing.service_product = port_result.service_product
-                    if port_result.service_version:
-                        existing.service_version = port_result.service_version
-                    import_summary["ports_updated"] += 1
-                else:
-                    port_data = port_result.to_port_service_dict(asset_id)
-                    port_service = PortService(**port_data)
-                    scanner_service.apply_verification_state(port_service, port_result)
-                    db.add(port_service)
-                    import_summary["ports_imported"] += 1
-                    
+                    if existing:
+                        existing.last_seen = datetime.utcnow()
+                        # Use actual state from scan result
+                        state_map = {
+                            "open": PortState.OPEN,
+                            "closed": PortState.CLOSED,
+                            "filtered": PortState.FILTERED,
+                            "open|filtered": PortState.OPEN_FILTERED,
+                            "closed|filtered": PortState.CLOSED_FILTERED,
+                        }
+                        existing.state = state_map.get(port_result.state.lower(), PortState.OPEN)
+                        scanner_service.apply_verification_state(existing, port_result)
+                        if port_result.service_name:
+                            existing.service_name = port_result.service_name
+                        if port_result.service_product:
+                            existing.service_product = port_result.service_product
+                        if port_result.service_version:
+                            existing.service_version = port_result.service_version
+                        counted = "ports_updated"
+                    else:
+                        port_data = port_result.to_port_service_dict(asset_id)
+                        port_service = PortService(**port_data)
+                        scanner_service.apply_verification_state(port_service, port_result)
+                        db.add(port_service)
+                        counted = "ports_imported"
+                import_summary[counted] += 1
             except Exception as e:
                 import_summary["errors"].append(f"Error importing port {port_result.port}: {e}")
         
