@@ -64,7 +64,7 @@ Status: **done**, **partial**, or **missing**.
 | Scoped race probe with canaries and readback | missing |
 | Checks decided in code for one class | partial: SQL injection, timing, JWT, GraphQL (`checks/`). JWT key confusion and `kid`/`jku`/`jwk` missing |
 | Attack-chain suggestions | **done**: `chains.rs`, a fixed table from confirmed findings to next steps with what each still needs |
-| Memory across runs (Judah's per-asset app graph) | missing: David starts each run from nothing but its target |
+| Memory across runs (Judah's per-asset app graph) | **done** for runs from the page: read at the start, written back during and after the run (`memory.rs`, `backend/app/services/david_memory.py`), shared with Judah's own agent. Command-line runs do not use it |
 | Specialists with skill packs and tool allowlists | missing |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 

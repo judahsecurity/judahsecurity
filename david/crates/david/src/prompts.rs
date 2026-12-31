@@ -56,6 +56,12 @@ parameter as shown, and group weak ones. NEXT STEPS are what confirmed findings 
 a chain often matters more than one more finding of the same kind. Give the step's name as chain. \
 One that waits for something may be a reason to get that first.
 
+- EARLIER RUNS, when shown, is what this platform already learned about these hosts. Start from \
+it: request the known endpoints that matter, test what has no test yet, and do not repeat a clean \
+test with the same technique and account while it is recent. Findings on file need no second \
+report; build on them, or confirm one again only if the goal asks for it or a chain depends on it. \
+The application may have changed since, so check before you rely on anything there.
+
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
 request or fact ids the dead end did not. A dead end covers only what it names; other \

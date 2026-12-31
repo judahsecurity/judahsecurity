@@ -185,6 +185,9 @@ pub struct StartRun {
     /// references are refused over the network.
     #[serde(default)]
     pub identities: Vec<crate::identities::IdentitySpec>,
+    /// What earlier runs learned about the hosts, from Judah's asset graph.
+    #[serde(default)]
+    pub memory: Vec<crate::memory::HostMemory>,
 }
 
 async fn start_run(
@@ -271,6 +274,7 @@ async fn start_run(
         sandbox: state.0.cfg.sandbox.clone(),
         callbacks: state.0.cfg.callbacks.clone(),
         identities,
+        memory: req.memory,
     };
     let events = parts.stream.events.clone();
     match build_run(params, parts.llm, parts.decider, parts.judah, events).await {

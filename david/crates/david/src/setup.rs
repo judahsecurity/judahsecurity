@@ -51,6 +51,9 @@ pub struct RunParams {
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
+    /// What Judah knew of the hosts when the run began.
+    #[serde(default)]
+    pub memory: Vec<crate::memory::HostMemory>,
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -235,6 +238,7 @@ fn assemble(
         callbacks: crate::callbacks::Callbacks::new(p.callbacks.as_ref(), &scope, &start.ledger),
         ledger: start.ledger,
         endpoints: Mutex::new(start.endpoints),
+        memory: crate::memory::Memory::new(p.memory),
         signals: Default::default(),
         findings: Mutex::new(start.findings),
         outbox: Mutex::new(start.outbox),

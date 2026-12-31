@@ -30,6 +30,9 @@ const TIME_MAX: Duration = Duration::from_secs(10);
 /// Stands for a part of the URL that is only known when the code runs.
 pub const HOLE: &str = "{id}";
 
+/// Source of an endpoint that earlier runs knew of.
+pub const REMEMBERED: &str = "earlier runs";
+
 /// One endpoint as the code names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -828,26 +831,55 @@ impl EndpointMap {
                 continue;
             };
             params.extend(f.params.into_iter().filter(|p| NAME.is_match(p)));
-            let same = |e: &Endpoint| {
-                e.origin == origin
-                    && e.method == f.method
-                    && e.path.split('/').count() == path.split('/').count()
-                    && e.path
-                        .split('/')
-                        .zip(path.split('/'))
-                        .all(|(a, b)| a.eq_ignore_ascii_case(b) || (is_hole(a) && is_hole(b)))
-            };
-            if let Some(e) = self.items.iter_mut().find(|e| same(e)) {
-                e.params.extend(params);
-            } else if self.items.len() < MAX_ENDPOINTS {
-                self.items.push(Endpoint {
-                    origin,
-                    method: f.method,
-                    path,
-                    params,
-                    source: base.path().to_string(),
-                });
+            self.insert(Endpoint {
+                origin,
+                method: f.method,
+                path,
+                params,
+                source: base.path().to_string(),
+            });
+        }
+    }
+
+    /// Adds an endpoint that earlier runs knew of.
+    pub fn remember(&mut self, origin: &str, method: Option<&str>, path: &str, params: &[String]) {
+        let Some((path, mut names)) = clean(path) else {
+            return;
+        };
+        let method = method.map(str::to_ascii_uppercase);
+        if method
+            .as_ref()
+            .is_some_and(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            return;
+        }
+        names.extend(params.iter().filter(|p| NAME.is_match(p)).cloned());
+        self.insert(Endpoint {
+            origin: origin.to_string(),
+            method,
+            path,
+            params: names,
+            source: REMEMBERED.to_string(),
+        });
+    }
+
+    fn insert(&mut self, new: Endpoint) {
+        let same = |e: &Endpoint| {
+            e.origin == new.origin
+                && e.method == new.method
+                && e.path.split('/').count() == new.path.split('/').count()
+                && e.path
+                    .split('/')
+                    .zip(new.path.split('/'))
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b) || (is_hole(a) && is_hole(b)))
+        };
+        if let Some(e) = self.items.iter_mut().find(|e| same(e)) {
+            e.params.extend(new.params);
+            if e.source == REMEMBERED {
+                e.source = new.source;
             }
+        } else if self.items.len() < MAX_ENDPOINTS {
+            self.items.push(new);
         }
     }
 

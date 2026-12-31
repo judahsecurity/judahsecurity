@@ -25,6 +25,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     let concluding = run.budget.in_reserve();
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
+    let earlier = crate::memory::for_planner(run);
     let endpoints = crate::mapper::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
@@ -75,6 +76,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         }
         s.push('\n');
         s.push_str(&g.overview());
+        if let Some(earlier) = earlier.filter(|_| !concluding) {
+            s.push_str(&format!("\n\n{earlier}"));
+        }
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
         }

@@ -28,6 +28,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         sandbox: None,
         callbacks: None,
         identities: Default::default(),
+        memory: Vec::new(),
     }
 }
 

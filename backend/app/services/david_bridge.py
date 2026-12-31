@@ -11,7 +11,8 @@ Flow for one run:
 2. David posts its events to ``/api/v1/agent/david/callback/{session_id}``
    with that token. ``handle_events`` checks the token, forwards page events
    to the session's WebSocket, ingests ``findings`` events under the session's
-   organization (never one David names), and resolves the run on ``done``.
+   organization (never one David names), files ``memory`` events in the asset
+   graph of that organization, and resolves the run on ``done``.
 3. ``wait`` returns the ``done`` payload to the WebSocket handler, which saves
    the answer and sends the page its ``response``.
 
@@ -40,6 +41,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import settings
+from app.services import david_memory
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +196,11 @@ async def start(
     if accounts:
         body["identities"] = accounts
         run.identities = accounts
+    # What earlier runs, David's or the platform agent's, learned of the hosts.
+    memory = await asyncio.to_thread(david_memory.load, organization_id,
+                                     list(dict.fromkeys([host] + hosts)))
+    if memory:
+        body["memory"] = memory
     own_client = client is None
     c = client or httpx.AsyncClient(timeout=30)
     try:
@@ -421,6 +428,8 @@ async def handle_events(session_id: str, token: str, events: List[dict], send) -
             if isinstance(findings, list):
                 n = await asyncio.to_thread(_ingest_findings, run, findings)
                 run.findings_ingested += n
+        elif kind == "memory":
+            await asyncio.to_thread(david_memory.save, run.organization_id, session_id, ev.get("hosts"))
         elif kind == "done":
             run.done = ev
             run.finished.set()

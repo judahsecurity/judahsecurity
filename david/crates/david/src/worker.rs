@@ -212,6 +212,7 @@ pub async fn run_intent(
         .events
         .thinking("testing", &format!("Worker n{intent} {verb}: {title}"));
 
+    let earlier = crate::memory::for_worker(&run, intent);
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut brief = format!(
@@ -224,6 +225,9 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        if let Some(earlier) = &earlier {
+            brief.push_str(&format!("\n\n{earlier}"));
+        }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {
             // Names and notes were written from what the target showed.

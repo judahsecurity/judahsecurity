@@ -140,6 +140,8 @@ pub struct Run {
     pub ledger: TrafficLedger,
     /// Endpoints named by the target's pages and scripts.
     pub endpoints: Mutex<crate::endpoints::EndpointMap>,
+    /// What Judah knew of the hosts, and what was reported back.
+    pub memory: crate::memory::Memory,
     /// Leads read out of the recorded traffic.
     pub signals: Mutex<david_core::Signals>,
     pub findings: Mutex<Vec<Finding>>,

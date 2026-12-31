@@ -126,6 +126,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Err(e) => tracing::error!("worker task failed: {e}"),
                 }
                 flush(&run).await;
+                crate::memory::report(&run, false);
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
                 checkpoint::save(&run).await;
@@ -197,6 +198,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
     }
     flush(&run).await;
+    crate::memory::report(&run, true);
     keep_rounds(&run, &sched);
     if let Some(cp) = &run.checkpoint {
         cp.set_status(status);

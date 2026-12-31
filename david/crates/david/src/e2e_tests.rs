@@ -246,6 +246,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         ledger: TrafficLedger::new(),
         endpoints: Default::default(),
         signals: Default::default(),
+        memory: Default::default(),
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -3707,3 +3708,6 @@ mod callback;
 
 #[path = "checks_tests.rs"]
 mod checks;
+
+#[path = "memory_tests.rs"]
+mod memory;

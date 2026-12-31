@@ -20,6 +20,7 @@ mod governor;
 mod identities;
 mod llm;
 mod mapper;
+mod memory;
 mod net;
 mod planner;
 mod pricing;
@@ -374,6 +375,7 @@ async fn run(args: RunArgs) -> Result<()> {
             sandbox,
             callbacks,
             identities,
+            memory: Vec::new(),
         },
         llm,
         decider,

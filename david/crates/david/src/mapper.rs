@@ -269,7 +269,8 @@ pub fn for_planner(run: &Run) -> Option<String> {
         .filter(|(e, used)| !used && map.sweep_of(e).is_some())
         .count();
     let mut s = format!(
-        "ENDPOINTS named in the site's own pages and scripts: {}, of which {} were never requested",
+        "ENDPOINTS named in the site's own pages and scripts, or known from earlier runs: {}, of \
+         which {} were never requested",
         all.len(),
         unused.len()
     );

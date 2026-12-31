@@ -423,6 +423,29 @@ sent).
   session is gone), David stops the run. Like a run stopped with **Stop**, it
   can then be continued with **Resume David run** on the page.
 
+### Memory across runs
+
+Judah keeps a graph of each asset, which its own agent reads and writes too:
+endpoints, parameter names, the status each account got, and what was tested
+with what outcome. David shares it when it runs from the page.
+
+- **At the start** the backend sends what it knows of every host in scope that is
+  in the organization's inventory, with the findings on file and their status.
+  The planner sees it each round, a worker sees earlier tests of the endpoint it
+  is about, and known endpoints join the endpoint map once a host has answered.
+- **While it runs** David reports what it learned, after each worker and once
+  in full at the end: endpoints that answered or that the site's code names,
+  statuses, findings and dead ends. The backend files it under the run's
+  organization, whatever the event says.
+- **Never evidence.** The site may have changed, so an earlier dead end is shown
+  with its date and refuses nothing. A dead end of the same run still does.
+- **No values.** Ids, tokens and addresses in paths are taken out before the
+  report leaves David; parameter values, bodies and sessions are never part of
+  it. Paths a payload was put in, and paths that gave 404, are left out.
+
+A host that is not in the inventory has no memory. `AGENT_APP_GRAPH=false` on
+the backend turns it off. Runs started from the command line do not use it.
+
 Service endpoints, all but `/healthz` behind `Authorization: Bearer
 $DAVID_SERVICE_TOKEN`: `POST /v1/runs`, `POST /v1/runs/{id}/resume`,
 `POST /v1/runs/{id}/stop`, `POST /v1/runs/{id}/steer`, `GET /v1/runs/{id}`, `GET /healthz`.

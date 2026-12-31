@@ -2,9 +2,10 @@
 //! findings, cost, and a final "done".
 //!
 //! Events use the shapes Judah's /agent page already renders (`thinking`,
-//! `tool_start`, `tool_complete`, `cost`, `steered`), plus two the backend
-//! consumes itself: `findings` (ingested under the session's organization)
-//! and `done` (the run's answer).
+//! `tool_start`, `tool_complete`, `cost`, `steered`), plus three the backend
+//! consumes itself: `findings` (ingested under the session's organization),
+//! `memory` (what was learned of the hosts, see `memory`) and `done` (the run's
+//! answer).
 //!
 //! In service mode a background task batches events and posts them to the
 //! backend's callback endpoint with the run's own token. If the backend
