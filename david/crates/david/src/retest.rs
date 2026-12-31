@@ -18,7 +18,7 @@ use crate::checkpoint::Held;
 use crate::engine::receipt_line;
 use crate::identities::Identities;
 use crate::net::Net;
-use crate::run::{Approver, changes_data};
+use crate::run::{Approver, approve_repeat, changes_data};
 
 /// Receipts kept per finding.
 const MAX_RETESTS: usize = 20;
@@ -78,7 +78,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let callbacks =
         crate::callbacks::Callbacks::new(req.callbacks.as_ref(), &scope, &TrafficLedger::new());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
-    let approver = Approver::new(p.writes);
+    let approver = p.approver()?;
     let number = (1..)
         .find(|n| !req.dir.join(format!("retest-{n}.json")).exists())
         .expect("some number is free");
@@ -170,7 +170,7 @@ async fn check(
     }
     for ex in plan.requests().filter(|e| changes_data(e)) {
         let what = format!("retest of n{}: {} {}", f.node, ex.sent_method(), ex.url);
-        if let Err(e) = approver.approve(what).await {
+        if let Err(e) = approve_repeat(approver, ex, what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
         }
     }

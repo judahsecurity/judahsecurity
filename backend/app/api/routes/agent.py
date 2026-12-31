@@ -1983,9 +1983,11 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if not isinstance(scope_hosts, list) or not all(isinstance(h, str) for h in scope_hosts):
                         await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
                         continue
-                    writes = data.get("writes") or "deny"
-                    if writes not in ("deny", "allow"):
-                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                    try:
+                        writes, permitted = david_bridge.clean_writes(
+                            data.get("writes"), data.get("permitted_writes"))
+                    except david_bridge.DavidError as exc:
+                        await websocket.send_json({"type": "error", "message": str(exc)})
                         continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
@@ -2010,7 +2012,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
-                        accts=accounts,
+                        accts=accounts, rules=permitted,
                     ):
                         try:
                             await david_bridge.start(
@@ -2022,6 +2024,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 goal=q,
                                 scope=hosts,
                                 writes=w,
+                                permitted_writes=rules,
                                 identities=accts,
                             )
                             await ws_manager.send_message(session_id, {

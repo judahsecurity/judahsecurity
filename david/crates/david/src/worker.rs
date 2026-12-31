@@ -20,7 +20,7 @@ use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::prove::{replayable, settle_identity};
-use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
+use crate::run::{Run, Write, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -870,20 +870,22 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
 async fn approve_write(
     run: &Run,
     intent: NodeId,
-    method: &str,
-    url: &str,
+    write: &Write<'_>,
     what: String,
 ) -> Result<(), String> {
-    let refused = run.approver.approve(what).await;
+    let refused = run.approver.approve(what, Some(write)).await;
     if refused.is_err()
-        && let Ok(u) = url::Url::parse(url)
+        && let Ok(u) = url::Url::parse(write.url)
         && let Some(host) = u.host_str()
+        // A listed request refused for how it was written can be sent properly.
+        && (run.approver.policy() != WritePolicy::Listed
+            || run.approver.rules_out(write.method, host, u.path()))
     {
         run.graph
             .lock()
             .expect("graph poisoned")
             .coverage
-            .write_refused(intent, method, host, u.path());
+            .write_refused(intent, write.method, host, u.path());
     }
     refused
 }
@@ -909,7 +911,13 @@ async fn http_request(
             i.method.to_ascii_uppercase(),
             i.url
         );
-        approve_write(run, intent, &i.method, &i.url, what).await?;
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
     let mut identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     // A saved account's token pasted in by hand is still that account.
@@ -1205,9 +1213,12 @@ async fn open_in_browser(
             .and_then(|u| u.host_str().map(str::to_string))
             .ok_or("url is not valid")?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: open {url} in a browser, with requests that change data"
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: open {url} in a browser, with requests that change data"
+                ),
+                None,
+            )
             .await?;
         acquire_mutation_lease(run, intent, &host).await?;
     }
@@ -1248,14 +1259,17 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
 
     let mut note = String::new();
     let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
+        WritePolicy::Deny | WritePolicy::Listed => false,
         WritePolicy::Allow => true,
         WritePolicy::Ask => match run
             .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: run_command may send state-changing requests: {}",
+                    i.command
+                ),
+                None,
+            )
             .await
         {
             Ok(()) => true,
@@ -1464,7 +1478,13 @@ async fn compare_identities(
             i.url,
             names.join(", ")
         );
-        approve_write(run, intent, &i.method, &i.url, what).await?;
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &base,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
 
     let secrets = run.identities.secrets();
@@ -1614,7 +1634,13 @@ async fn race_requests(
             i.method.to_ascii_uppercase(),
             i.url
         );
-        approve_write(run, intent, &i.method, &i.url, what).await?;
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
@@ -1792,8 +1818,7 @@ async fn prove(
             ex.sent_method(),
             ex.url
         );
-        run.approver
-            .approve(what)
+        crate::run::approve_repeat(&run.approver, ex, what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }

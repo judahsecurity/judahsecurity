@@ -7,17 +7,20 @@ use david_core::coverage::{Cause, Outcome, Row};
 use david_core::dedup::normalize_endpoint;
 use david_core::{ExplorationGraph, NodeId};
 
+use crate::endpoints::HOLE;
 use crate::run::{Run, WritePolicy, is_safe_method};
 
 /// Rows of one outcome shown on the page. `report.md` has them all.
 const PAGE_ROWS: usize = 60;
 
-/// Every case with its outcome, none left open. Where writes are off, it also
-/// lists the endpoints that take only requests the run was not allowed to send.
+/// Every case with its outcome, none left open. Where writes are off or
+/// limited to a list, it also has the endpoints that take only requests the run
+/// was not allowed to send.
 pub fn coverage(run: &Run, g: &ExplorationGraph) -> Vec<Row> {
     let mut rows = g.coverage_rows(true);
     let mut unsent = g.coverage.refused_writes.clone();
-    if run.approver.policy() == WritePolicy::Deny {
+    let policy = run.approver.policy();
+    if matches!(policy, WritePolicy::Deny | WritePolicy::Listed) {
         let map = run.endpoints.lock().expect("endpoints poisoned");
         for (e, _) in map.with_use(&[]) {
             let host = url::Url::parse(&e.origin)
@@ -25,6 +28,9 @@ pub fn coverage(run: &Run, g: &ExplorationGraph) -> Vec<Row> {
                 .and_then(|u| u.host_str().map(str::to_string));
             if let (Some(method), Some(host)) = (&e.method, host)
                 && !is_safe_method(method)
+                && run
+                    .approver
+                    .rules_out(method, &host, &e.path.replace(HOLE, "1"))
             {
                 unsent.insert((method.clone(), host, e.path.clone()));
             }
@@ -51,7 +57,12 @@ pub fn coverage(run: &Run, g: &ExplorationGraph) -> Vec<Row> {
             identity: None,
             outcome: Outcome::Blocked,
             cause: Some(Cause::WritePolicy),
-            reason: format!("{method} requests were not allowed in this run"),
+            reason: match policy {
+                WritePolicy::Listed => {
+                    format!("{method} {path} was not on this run's list of permitted writes")
+                }
+                _ => format!("{method} requests were not allowed in this run"),
+            },
             basis: vec![],
         });
     }

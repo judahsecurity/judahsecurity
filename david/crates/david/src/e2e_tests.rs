@@ -207,6 +207,7 @@ struct Setup {
     more_clients: Vec<Client>,
     decider: bool,
     writes: WritePolicy,
+    permitted: david_core::PermittedWrites,
     judah_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
@@ -223,6 +224,7 @@ impl Setup {
             more_clients: Vec::new(),
             decider: false,
             writes: WritePolicy::Deny,
+            permitted: Default::default(),
             judah_url: None,
             max_workers: 1,
             out_dir: std::env::temp_dir(),
@@ -279,7 +281,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             sink: None,
         })
         .unwrap(),
-        approver: Approver::new(s.writes),
+        approver: Approver::new(s.writes, s.permitted),
         checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
@@ -389,6 +391,7 @@ async fn planner_worker_evidence_and_report() {
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
+        permitted: Default::default(),
         judah_url: Some(judah_url),
         max_workers: 1,
         out_dir: out_dir.clone(),
@@ -525,6 +528,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
+        permitted: Default::default(),
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
@@ -595,6 +599,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
+        permitted: Default::default(),
         judah_url: None,
         max_workers: 2,
         out_dir: std::env::temp_dir(),
@@ -639,6 +644,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
+        permitted: Default::default(),
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
@@ -708,6 +714,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         more_clients: Vec::new(),
         decider: false,
         writes: WritePolicy::Deny,
+        permitted: Default::default(),
         judah_url: None,
         max_workers: 1,
         out_dir: std::env::temp_dir(),
@@ -2883,6 +2890,18 @@ async fn service_refuses_bad_requests() {
     let mut b = start_body("ok-id", "app.example.com");
     b["writes"] = json!("ask");
     assert_eq!(post(b).await.unwrap().status(), 400);
+    for (writes, list) in [
+        ("listed", json!([])),
+        ("listed", json!(["POST https://app.example.com/login"])),
+        ("listed", json!(["POST other.example.com/login"])),
+        ("deny", json!(["POST /login"])),
+        ("allow", json!(["POST /login"])),
+    ] {
+        let mut b = start_body("ok-id", "app.example.com");
+        b["writes"] = json!(writes);
+        b["permitted_writes"] = list.clone();
+        assert_eq!(post(b).await.unwrap().status(), 400, "{writes} {list}");
+    }
     let mut b = start_body("ok-id", "app.example.com");
     b["scope"] = json!(["other.example.com"]);
     assert_eq!(post(b).await.unwrap().status(), 400, "target outside scope");
@@ -3722,6 +3741,8 @@ async fn unknown_identity_and_bad_specs_are_refused() {
 mod coverage_tests;
 #[path = "resume_tests.rs"]
 mod resume;
+#[path = "writes_tests.rs"]
+mod writes;
 
 #[path = "proof_tests.rs"]
 mod proof;

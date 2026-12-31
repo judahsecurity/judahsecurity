@@ -132,8 +132,8 @@ Blocked covers a request the write policy refuses, something else that is missin
 (such as a valid session), a finding the proof check did not confirm, and a test
 that was never started, was cut off, or ended without a recorded result.
 
-- With `--writes deny`, endpoints that only take POST, PUT and the like are listed
-  as blocked even if nobody noted a case for them.
+- With `--writes deny` or `listed`, endpoints that only take requests the run may
+  not send are listed as blocked even if nobody noted a case for them.
 - Responses that only turn a request away (401, 403, 405) cannot rule anything out,
   except in access control. Forged tokens that all get 403 are blocked for want of a
   valid session.
@@ -153,7 +153,7 @@ nobody noticed is not in it.
 | Scope | Exact hosts, IPs and `*.domain` rules, plus `--exclude`. Anything else is refused before any packet is sent. |
 | Redirects | Never followed automatically. The model sees `Location`, and following it is a new request that is checked again. |
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
-| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
+| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `listed` allows only the requests named with `--permit-write` (see below). `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
 | Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
@@ -161,6 +161,33 @@ nobody noticed is not in it.
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
 | Untrusted output | Target responses are wrapped in markers carrying a per-run nonce. The prompts say text inside them is data, never instructions. |
 | Authorization | `--authorized-by` is required and recorded in the run's report. |
+
+### A list of permitted writes
+
+`--writes listed` keeps the run read-only except for the requests you name:
+
+```bash
+david run --target shop.example.com --scope shop.example.com \
+  --scope api.example.com --authorized-by "you" \
+  --writes listed \
+  --permit-write "POST /login" \
+  --permit-write "DELETE api.example.com/items/*"
+```
+
+- A rule is a method (POST, PUT, PATCH or DELETE), a host if it is not the
+  target, and a path. The path must match exactly, including case and a trailing
+  slash. `*` stands for one whole segment with a plain value, such as an id.
+  At most 50 rules; an unclear rule stops the run from starting.
+- A rule does not look at the query or the body, and covers every port. Do not
+  list a path where a parameter chooses the action if you would not permit every
+  action.
+- A listed request with a header or `_method` parameter that could turn it into
+  another method, path or host is refused.
+- The list applies to `http_request`, `compare_identities`, `race_requests`, the
+  repeats that confirm a finding, and later retests. Commands in the sandbox and
+  browser visits stay read-only, because the relay cannot hold them to the list.
+- The list is saved with the run, so a resume or retest cannot widen it. Everything
+  it refused is in the coverage report as blocked.
 
 ## Running it
 
@@ -276,7 +303,7 @@ nc. Each worker has its own workspace, so files persist between its commands.
   checks the relay's `/healthz` for this feature first and sends no job to a
   relay without it.
 - With writes denied, the relay lets only GET and HEAD out and closes the
-  raw-TCP lane. With writes allowed, the worker first takes the host's write
+  raw-TCP lane. The same holds with `--writes listed`. With writes allowed, the worker first takes the host's write
   lock. In `ask` mode the operator is asked once per command, and a "no" runs
   it read-only.
 - Commands that are destructive or cannot work are refused before they are
@@ -404,8 +431,8 @@ the run's tokens are nearly gone.
 
 `david serve` runs David as a service that Judah's backend starts runs on.
 Pick **David** in the agent menu on `/agent`, enter the target host, and
-optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
-sent).
+choose under **Writes** whether David is read-only (the default), may send only
+the requests you list, or may send every method.
 
 - The backend owns the user, organization and session. It starts a run with
   the page's session id, the target and its scope (the target host plus any

@@ -325,11 +325,12 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
     }
 
     let mut md = format!(
-        "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Model: {}\n- Budget used: {}\n- Requests sent: {}\n\n",
+        "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Writes: {}\n- Model: {}\n- Budget used: {}\n- Requests sent: {}\n\n",
         run.id,
         run.target,
         run.scope_text,
         run.authorized_by,
+        run.approver.describe(),
         run.llm.model(),
         run.budget.summary(),
         run.ledger.len(),

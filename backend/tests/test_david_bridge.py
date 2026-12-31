@@ -84,6 +84,38 @@ async def test_start_reports_service_refusals_and_forgets_the_run():
                                  authorized_by="u", target="a.com", goal="g", writes="ask")
 
 
+@pytest.mark.asyncio
+async def test_start_forwards_the_permitted_writes():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202, json={"status": "started"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await david_bridge.start(
+            session_id="s5", organization_id=3, user_id=7, authorized_by="u",
+            target="a.example.com", goal="g", writes="listed",
+            permitted_writes=[" POST /login ", ""], client=client,
+        )
+    assert seen["body"]["writes"] == "listed"
+    assert seen["body"]["permitted_writes"] == ["POST /login"]
+
+
+@pytest.mark.parametrize("writes, permitted", [
+    ("listed", None), ("listed", [" "]), ("listed", "POST /login"), ("listed", [1]),
+    ("listed", ["POST /a"] * 51), ("deny", ["POST /login"]), ("allow", ["POST /login"]),
+    (["listed"], ["POST /login"]),
+])
+def test_unclear_write_settings_are_refused(writes, permitted):
+    with pytest.raises(david_bridge.DavidError):
+        david_bridge.clean_writes(writes, permitted)
+
+
+def test_writes_are_off_by_default():
+    assert david_bridge.clean_writes(None, None) == ("deny", [])
+
+
 def test_not_enabled_without_settings(monkeypatch):
     monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_URL", "")
     assert not david_bridge.enabled()
@@ -267,7 +299,8 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
     socket = FakeSocket([
         {"type": "init", "token": "t"},
         {"type": "query", "question": "Find auth bugs", "mode": "david",
-         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow",
+         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "listed",
+         "permitted_writes": ["POST /login"],
          "identities": [{"name": "Alice", "headers": {"Authorization": "Bearer secret-alice-123"},
                          "markers": ["alice@example.com"]}]},
         steer_once_started,
@@ -279,7 +312,7 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         assert start["organization_id"] == 3 and start["user_id"] == 7
         assert start["target"] == "https://app.example.com/"
         assert start["scope"] == ["api.example.com"]
-        assert start["writes"] == "allow"
+        assert start["writes"] == "listed" and start["permitted_writes"] == ["POST /login"]
         assert start["goal"] == "Find auth bugs"
         assert start["identities"] == [{
             "name": "alice", "headers": {"Authorization": "Bearer secret-alice-123"},

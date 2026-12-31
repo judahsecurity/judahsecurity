@@ -1,12 +1,13 @@
 //! State shared by the planner and all workers during one engagement.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Write as _};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anthropic::types::beta::messages::BetaEffortLevel;
 use david_core::{
-    Boundary, Budget, ExplorationGraph, Finding, MutationLeases, Scope, TrafficLedger,
+    Boundary, Budget, ExplorationGraph, Finding, MutationLeases, PermittedWrites, Scope,
+    TrafficLedger,
 };
 use david_judah::JudahClient;
 
@@ -23,6 +24,8 @@ pub enum WritePolicy {
     Deny,
     /// Ask the operator on the terminal for every other method.
     Ask,
+    /// Only the requests on the run's list of permitted writes.
+    Listed,
     /// Allow every method.
     Allow,
 }
@@ -36,6 +39,12 @@ impl WritePolicy {
             WritePolicy::Ask => {
                 "GET, HEAD and OPTIONS run freely; every other method waits for the operator's \
                  approval and may be declined"
+            }
+            WritePolicy::Listed => {
+                "GET, HEAD and OPTIONS run freely; of the other methods only the requests listed \
+                 here are allowed, and only with http_request, compare_identities and \
+                 race_requests (commands and browser visits stay read-only). Everything else is \
+                 refused"
             }
             WritePolicy::Allow => {
                 "all HTTP methods are allowed, but avoid changing or deleting data you did not create"
@@ -59,15 +68,26 @@ pub fn is_safe_method(m: &str) -> bool {
     )
 }
 
+/// A state-changing request as it would be sent, without the account's session.
+pub struct Write<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(String, String)],
+    pub body: Option<&'a [u8]>,
+}
+
 pub struct Approver {
     policy: WritePolicy,
+    permitted: PermittedWrites,
     lock: tokio::sync::Mutex<()>,
 }
 
 impl Approver {
-    pub fn new(policy: WritePolicy) -> Self {
+    /// `permitted` counts only under [`WritePolicy::Listed`].
+    pub fn new(policy: WritePolicy, permitted: PermittedWrites) -> Self {
         Self {
             policy,
+            permitted,
             lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -76,9 +96,36 @@ impl Approver {
         self.policy
     }
 
-    /// Decides a state-changing request. Returns `Err` with the reason when refused.
-    pub async fn approve(&self, what: String) -> Result<(), String> {
+    /// The policy in words, with the list if there is one.
+    pub fn describe(&self) -> String {
         match self.policy {
+            WritePolicy::Listed => format!("{}: {}", self.policy.describe(), self.permitted),
+            p => p.describe().to_string(),
+        }
+    }
+
+    /// Whether the policy itself rules out this method at this place.
+    pub fn rules_out(&self, method: &str, host: &str, path: &str) -> bool {
+        match self.policy {
+            WritePolicy::Deny => true,
+            WritePolicy::Listed => !self.permitted.covers(method, host, path),
+            WritePolicy::Ask | WritePolicy::Allow => false,
+        }
+    }
+
+    /// Decides a state-changing request. Returns `Err` with the reason when
+    /// refused. `write` is `None` for a command or a page that may send any
+    /// number of them, which a list cannot permit.
+    pub async fn approve(&self, what: String, write: Option<&Write<'_>>) -> Result<(), String> {
+        match self.policy {
+            WritePolicy::Listed => match write {
+                Some(w) => self.permitted.check(w.method, w.url, w.headers, w.body),
+                None => Err(
+                    "this run permits only listed requests, sent with http_request, \
+                     compare_identities or race_requests"
+                        .into(),
+                ),
+            },
             WritePolicy::Allow => Ok(()),
             WritePolicy::Deny => Err("state-changing requests are disabled for this run".into()),
             WritePolicy::Ask => {
@@ -104,6 +151,25 @@ impl Approver {
             }
         }
     }
+}
+
+/// Decides whether a recorded exchange that changes data may be sent again.
+pub async fn approve_repeat(
+    approver: &Approver,
+    ex: &david_core::Exchange,
+    what: String,
+) -> Result<(), String> {
+    let recipe = ex.replay.clone().unwrap_or_default();
+    let body = recipe.bytes()?;
+    let write = Write {
+        method: ex.sent_method(),
+        url: &ex.url,
+        headers: &recipe.headers,
+        body: body.as_deref(),
+    };
+    // A visit can send more than the page's own request.
+    let write = ex.visit.is_none().then_some(&write);
+    approver.approve(what, write).await
 }
 
 /// Default for [`RunConfig::lease_wait`]. A steady writer gives way after
@@ -264,7 +330,7 @@ impl Run {
             scope: &self.scope_text,
             authorized_by: &self.authorized_by,
             boundary_rule: &self.boundary_text,
-            writes_policy: self.approver.policy().describe(),
+            writes_policy: self.approver.describe(),
             sandbox: self.sandbox.is_some(),
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,

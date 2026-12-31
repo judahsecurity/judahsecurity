@@ -7,8 +7,8 @@ use std::time::Duration;
 use anthropic::types::beta::messages::BetaEffortLevel;
 use anyhow::{Result, bail};
 use david_core::{
-    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases, Scope,
-    TrafficLedger,
+    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases,
+    PermittedWrites, Scope, TrafficLedger,
 };
 use david_judah::JudahClient;
 
@@ -32,6 +32,9 @@ pub struct RunParams {
     pub authorized_by: String,
     pub goal: Option<String>,
     pub writes: WritePolicy,
+    /// For [`WritePolicy::Listed`], such as `POST /login`.
+    #[serde(default)]
+    pub permitted_writes: Vec<String>,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
     pub max_workers: usize,
@@ -51,6 +54,20 @@ pub struct RunParams {
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
+}
+
+impl RunParams {
+    /// The write policy with its list. A list that is empty, or that the policy
+    /// would not use, is refused: the run would not do what was asked.
+    pub fn approver(&self) -> Result<Approver> {
+        let list = PermittedWrites::parse(&self.permitted_writes, &self.target)
+            .map_err(anyhow::Error::msg)?;
+        match (self.writes, list.is_empty()) {
+            (WritePolicy::Listed, true) => bail!("list at least one permitted write"),
+            (WritePolicy::Listed, false) | (_, true) => Ok(Approver::new(self.writes, list)),
+            (_, false) => bail!("permitted writes are used only when writes are set to listed"),
+        }
+    }
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -207,6 +224,12 @@ fn check(p: &RunParams) -> Result<Arc<Scope>> {
             scope.describe()
         );
     }
+    let list =
+        PermittedWrites::parse(&p.permitted_writes, &p.target).map_err(anyhow::Error::msg)?;
+    if let Some(host) = list.hosts().find(|h| !scope.allows(h)) {
+        bail!("permitted write on {host}, which is not inside the scope");
+    }
+    p.approver()?;
     Ok(scope)
 }
 
@@ -221,6 +244,7 @@ fn assemble(
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
+    let approver = p.approver()?;
     let control = Control::with_events(events);
     *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
@@ -248,7 +272,7 @@ fn assemble(
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,
-        approver: Approver::new(p.writes),
+        approver,
         cfg: RunConfig {
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
@@ -313,6 +337,7 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
     match s.trim().to_ascii_lowercase().as_str() {
         "deny" => Some(WritePolicy::Deny),
         "allow" => Some(WritePolicy::Allow),
+        "listed" => Some(WritePolicy::Listed),
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }

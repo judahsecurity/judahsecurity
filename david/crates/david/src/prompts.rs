@@ -6,7 +6,7 @@ pub struct PromptContext<'a> {
     pub scope: &'a str,
     pub authorized_by: &'a str,
     pub boundary_rule: &'a str,
-    pub writes_policy: &'a str,
+    pub writes_policy: String,
     pub sandbox: bool,
     /// There is a callback server; `true` if it also sees DNS lookups.
     pub callbacks: Option<bool>,
