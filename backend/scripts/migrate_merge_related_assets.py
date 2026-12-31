@@ -102,6 +102,7 @@ def run_migration(org_id: int = None, dry_run: bool = True):
                     ip_merge_count += 1
                     logger.info(f"  ✓ Merged IP {merge['ip_value']} -> {merge['domain_value']}")
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"  ✗ Error merging IP {merge['ip_value']}: {e}")
                     total_results["errors"] += 1
             
@@ -113,6 +114,7 @@ def run_migration(org_id: int = None, dry_run: bool = True):
                     domain_merge_count += 1
                     logger.info(f"  ✓ Merged {dup['count']} duplicates of {dup['value']}")
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"  ✗ Error merging duplicates for {dup['value']}: {e}")
                     total_results["errors"] += 1
             

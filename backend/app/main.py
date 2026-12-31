@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import re
 from fastapi import FastAPI, Request
 from fastapi import Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -416,15 +417,43 @@ async def shutdown_event():
     logger.info("Shutting down application")
 
 
+def _column_already_added(conn, statement: str) -> bool:
+    """True when ``ALTER TABLE .. ADD COLUMN IF NOT EXISTS`` would do nothing.
+
+    PostgreSQL takes an ACCESS EXCLUSIVE lock even for the no-op. That lock
+    waits for every open transaction that has read the table (a worker in the
+    middle of a scan) and makes all later queries queue behind it.
+    """
+    match = re.match(r"ALTER TABLE (?:(\w+)\.)?(\w+) ADD COLUMN IF NOT EXISTS (\w+)\s", statement)
+    if match is None or conn.dialect.name != "postgresql":
+        return False
+    from sqlalchemy import text
+
+    schema, table, column = match.groups()
+    return conn.execute(text(
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = COALESCE(:schema, current_schema()) "
+        "AND table_name = :table AND column_name = :column"
+    ), {"schema": schema, "table": table, "column": column}).first() is not None
+
+
+def _add_column(conn, statement: str) -> None:
+    from sqlalchemy import text
+
+    if not _column_already_added(conn, statement):
+        conn.execute(text(statement))
+
+
 def apply_integration_asset_migrations():
     """Apply source membership and finding lookup changes to existing databases."""
     from sqlalchemy import text
 
     with engine.begin() as conn:
-        conn.execute(text(
+        _add_column(
+            conn,
             "ALTER TABLE crowdstrike_asset_links "
-            "ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE"
-        ))
+            "ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        )
     if engine.dialect.name == "postgresql":
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text(
@@ -821,13 +850,16 @@ def apply_oracle_migrations():
     ]
 
     try:
-        with engine.connect() as conn:
+        # AUTOCOMMIT keeps the statements independent: inside one transaction the
+        # first failure would abort every statement after it, and the table locks
+        # would be held until the whole list had run.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             for stmt in ddl_statements:
                 try:
-                    conn.execute(text(stmt))
+                    if not _column_already_added(conn, stmt):
+                        conn.execute(text(stmt))
                 except Exception as e:
                     logger.warning("oracle migration stmt skipped: %s", e)
-            conn.commit()
         logger.info("Oracle schema migrations applied.")
     except Exception as exc:
         logger.error("Oracle schema migrations failed (non-fatal): %s", exc)
@@ -835,13 +867,12 @@ def apply_oracle_migrations():
 
 def apply_agent_ledger_migrations():
     """Add optional exact-call fingerprints to existing action receipt tables."""
-    from sqlalchemy import text
-
     with engine.begin() as conn:
-        conn.execute(text(
+        _add_column(
+            conn,
             "ALTER TABLE agent_action_receipts "
-            "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)"
-        ))
+            "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)",
+        )
 
 
 def apply_governance_audit_migrations():
@@ -867,14 +898,13 @@ def apply_governance_audit_migrations():
 
 def apply_rbac_migrations():
     """Add the optional custom-role link to existing users tables."""
-    from sqlalchemy import text
-
     try:
         with engine.begin() as conn:
-            conn.execute(text(
+            _add_column(
+                conn,
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_role_id INTEGER "
-                "REFERENCES org_roles(id) ON DELETE SET NULL"
-            ))
+                "REFERENCES org_roles(id) ON DELETE SET NULL",
+            )
     except Exception as exc:
         logger.error("RBAC schema migration failed (non-fatal): %s", exc)
 

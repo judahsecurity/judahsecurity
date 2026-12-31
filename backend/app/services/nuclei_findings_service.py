@@ -161,19 +161,24 @@ class NucleiFindingsService:
         }
         # Track reactivated vuln IDs for post-commit Jira sync.
         reactivations: list = []  # [(vuln_id, old_status_value), ...]
+        created_ids: list = []  # new findings, queued for Oracle after commit
 
         for nuclei_result in scan_result.findings:
             try:
-                result = self.import_single_finding(
-                    nuclei_result=nuclei_result,
-                    organization_id=organization_id,
-                    scan_id=scan_id,
-                    create_assets=create_assets,
-                    create_labels=create_labels
-                )
+                # A savepoint per finding: one bad finding is undone on its own
+                # and the ones already imported stay in the transaction.
+                with self.db.begin_nested():
+                    result = self.import_single_finding(
+                        nuclei_result=nuclei_result,
+                        organization_id=organization_id,
+                        scan_id=scan_id,
+                        create_assets=create_assets,
+                        create_labels=create_labels
+                    )
                 
                 if result.get("created"):
                     summary["findings_created"] += 1
+                    created_ids.append(result["vulnerability_id"])
                     severity = nuclei_result.severity.lower()
                     if severity in summary["by_severity"]:
                         summary["by_severity"][severity] += 1
@@ -198,14 +203,9 @@ class NucleiFindingsService:
             except Exception as e:
                 logger.error(f"Error importing finding {nuclei_result.template_id}: {e}")
                 summary["errors"].append(f"{nuclei_result.template_id}: {str(e)}")
-                # Postgres aborts the whole transaction on enum/SQL errors —
-                # roll back so the next finding can still import.
-                try:
-                    self.db.rollback()
-                except Exception:
-                    pass
         
         self.db.commit()
+        self._queue_oracle_enrichment(created_ids)
 
         # After commit, reopen linked Jira tickets for reactivated findings.
         # Each call spawns a self-contained daemon thread with its own DB session.
@@ -225,6 +225,21 @@ class NucleiFindingsService:
         
         return summary
     
+    @staticmethod
+    def _queue_oracle_enrichment(vuln_ids: list) -> None:
+        """Queue background LLM analysis for new findings (ORACLE_AUTO_ENRICH_ON_INGEST).
+
+        Call after commit: the job reads the finding in its own session.
+        """
+        for vuln_id in vuln_ids:
+            try:
+                from app.core.config import settings as _settings
+                if getattr(_settings, "ORACLE_AUTO_ENRICH_ON_INGEST", True):
+                    from app.services.oracle_enrichment_service import enqueue_background_enrichment
+                    enqueue_background_enrichment(vuln_id)
+            except Exception as exc:
+                logger.debug("Oracle auto-enrich skipped for vuln %s: %s", vuln_id, exc)
+
     def import_single_finding(
         self,
         nuclei_result: NucleiResult,
@@ -335,9 +350,11 @@ class NucleiFindingsService:
                 # false positive at ingest (recommend-then-approve, never silent).
                 try:
                     from app.services.detection_pattern_service import is_template_suppressed
-                    if nuclei_result.template_id and is_template_suppressed(
-                        self.db, organization_id, nuclei_result.template_id
-                    ):
+                    with self.db.begin_nested():  # a failed check must not undo the finding
+                        suppressed = bool(nuclei_result.template_id) and is_template_suppressed(
+                            self.db, organization_id, nuclei_result.template_id
+                        )
+                    if suppressed:
                         vulnerability.status = VulnerabilityStatus.FALSE_POSITIVE
                         meta = dict(vulnerability.metadata_ or {})
                         meta["auto_suppressed"] = True
@@ -365,20 +382,6 @@ class NucleiFindingsService:
                         logger.debug(
                             "Delphi auto-enrich skipped for %s: %s",
                             nuclei_result.cve_id, exc
-                        )
-
-                # Oracle enrichment: non-blocking background LLM analysis for
-                # all new findings when ORACLE_AUTO_ENRICH_ON_INGEST is enabled.
-                if vulnerability.id is not None:
-                    try:
-                        from app.core.config import settings as _settings
-                        if getattr(_settings, "ORACLE_AUTO_ENRICH_ON_INGEST", True):
-                            from app.services.oracle_enrichment_service import enqueue_background_enrichment
-                            enqueue_background_enrichment(vulnerability.id)
-                    except Exception as exc:
-                        logger.debug(
-                            "Oracle auto-enrich skipped for vuln %s: %s",
-                            vulnerability.id, exc
                         )
         
         # Add labels to asset
@@ -529,7 +532,6 @@ class NucleiFindingsService:
     def _closed_statuses_for_query(self) -> list:
         """Closed statuses safe to use in SQL against the current DB enum."""
         from app.services.reactivation_service import CLOSED_STATUSES
-        from sqlalchemy.exc import DataError, ProgrammingError
 
         closed_list = list(CLOSED_STATUSES)
         # Probe once per service instance whether MITIGATED exists in PG.
@@ -541,19 +543,16 @@ class NucleiFindingsService:
 
         try:
             from sqlalchemy import text
-            row = self.db.execute(text(
-                "SELECT 1 FROM pg_enum e "
-                "JOIN pg_type t ON e.enumtypid = t.oid "
-                "WHERE t.typname = 'vulnerabilitystatus' "
-                "AND e.enumlabel IN ('MITIGATED', 'mitigated') "
-                "LIMIT 1"
-            )).first()
+            with self.db.begin_nested():  # a failed probe must not undo the import
+                row = self.db.execute(text(
+                    "SELECT 1 FROM pg_enum e "
+                    "JOIN pg_type t ON e.enumtypid = t.oid "
+                    "WHERE t.typname = 'vulnerabilitystatus' "
+                    "AND e.enumlabel IN ('MITIGATED', 'mitigated') "
+                    "LIMIT 1"
+                )).first()
             self._mitigated_in_db = bool(row)
-        except (ProgrammingError, DataError, Exception):
-            try:
-                self.db.rollback()
-            except Exception:
-                pass
+        except Exception:
             self._mitigated_in_db = False
 
         if not self._mitigated_in_db:

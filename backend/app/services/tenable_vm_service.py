@@ -811,8 +811,11 @@ async def sync_integration(
         if integration.import_assets:
             asset_records = await client.export_assets(since)
             importer.import_assets(asset_records)
+            # Commit before the next request: flushed rows stay locked until then.
+            db.commit()
         if integration.import_vulnerabilities:
             importer.import_vulnerabilities(await client.export_vulns(since))
+            db.commit()
             _resolve_fixed(importer, await client.export_fixed_vulns(since))
         # Only retire after a complete, non-empty asset export: an empty
         # export is far more likely a permissions problem than an empty estate.

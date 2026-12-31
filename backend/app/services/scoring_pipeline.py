@@ -466,7 +466,12 @@ def register_hooks() -> None:
         """
         After a successful commit, submit all pending vulnerability IDs to
         the scoring queue. Data is now durable — Oracle can read it safely.
+
+        SQLAlchemy also fires this when a savepoint is released; the outer
+        transaction is still open then, so the rows are not visible yet.
         """
+        if session.in_nested_transaction():
+            return
         with _session_pending_lock:
             pending = _session_pending.pop(session, [])
         if not pending:
@@ -479,7 +484,13 @@ def register_hooks() -> None:
 
     @event.listens_for(_OrmSession, "after_rollback")
     def _on_session_rollback(session: _OrmSession) -> None:
-        """Clear pending IDs — rolled-back rows were never written."""
+        """Clear pending IDs — rolled-back rows were never written.
+
+        A savepoint rollback keeps them: rows inserted before the savepoint
+        still commit, and the worker ignores IDs that never do.
+        """
+        if session.in_nested_transaction():
+            return
         with _session_pending_lock:
             _session_pending.pop(session, None)
 

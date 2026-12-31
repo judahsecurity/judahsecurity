@@ -519,7 +519,8 @@ async def sync_integration(db: Session, integration: AkamaiWafIntegration) -> Di
                         },
                     )
 
-        db.commit()
+            # Commit before the next request: flushed rows stay locked until then.
+            db.commit()
 
         integration.last_sync_at = datetime.utcnow()
         integration.last_sync_ok = True

@@ -308,6 +308,8 @@ async def sync_integration(db: Session, integration: CensysAsmIntegration) -> Di
                     if a:
                         asset_index[ip] = a
 
+            # Commit before the next request: flushed rows stay locked until then.
+            db.commit()
             domains = await client.get_domains()
             stats.domains_seen = len(domains)
             for d in domains:
@@ -317,6 +319,7 @@ async def sync_integration(db: Session, integration: CensysAsmIntegration) -> Di
                     if a:
                         asset_index[name] = a
 
+            db.commit()
             subdomains = await client.get_subdomains()
             stats.subdomains_seen = len(subdomains)
             for s in subdomains:
@@ -326,6 +329,7 @@ async def sync_integration(db: Session, integration: CensysAsmIntegration) -> Di
                     if a:
                         asset_index[name] = a
 
+            db.commit()
             certs = await client.get_certificates()
             stats.certificates_seen = len(certs)
             for c in certs:

@@ -1048,6 +1048,7 @@ async def _sync_application_endpoints(
                 ids=missing[start:start + client.PAGE_SIZE]
             ):
                 _upsert_endpoint_batch(db, integration, endpoint_batch, stats, started_at)
+                _commit_sync_progress(db, integration, stats, started_at)
         if missing:
             rows.update({
                 row.wiz_id: row
@@ -1130,6 +1131,7 @@ async def _sync_ai_endpoint_graph(
         if missing:
             async for endpoint_batch in client.iter_application_endpoints(ids=missing):
                 _upsert_endpoint_batch(db, integration, endpoint_batch, stats, started_at)
+                _commit_sync_progress(db, integration, stats, started_at)
             rows.update({
                 row.wiz_id: row
                 for row in db.query(WizApplicationEndpoint).filter(

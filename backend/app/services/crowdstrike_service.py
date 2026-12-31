@@ -586,13 +586,15 @@ async def sync_integration(db: Session, integration: CrowdStrikeIntegration) -> 
                         if isinstance(source, dict):
                             stats["external_seen"] += 1
                             _upsert_external(db, integration, source, stats, seen_at=run_started_at)
+                    # Commit before the next page: flushed rows stay locked until then.
+                    db.commit()
             if integration.import_hosts or integration.import_spotlight:
                 async for batch in client.hosts():
                     for source in batch:
                         if isinstance(source, dict):
                             stats["hosts_seen"] += 1
                             _upsert_host(db, integration, source, stats, seen_at=run_started_at)
-                db.flush()
+                    db.commit()
                 links = db.query(
                     CrowdStrikeAssetLink.id, CrowdStrikeAssetLink.cid,
                     CrowdStrikeAssetLink.source_id, CrowdStrikeAssetLink.asset_id,

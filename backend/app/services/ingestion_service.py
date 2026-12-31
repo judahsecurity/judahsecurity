@@ -253,19 +253,6 @@ def _upsert_vulnerability(
         except Exception as exc:
             logger.debug("Delphi auto-enrich skipped for %s: %s", finding.cve_id, exc)
 
-    # Oracle enrichment: queue a non-blocking background LLM analysis for all
-    # new findings when ORACLE_AUTO_ENRICH_ON_INGEST is enabled. Covers CVE,
-    # generic, secret, misconfiguration, and exposed-service findings. The call
-    # opens its own DB session and runs in a daemon thread — never blocks ingest.
-    if vuln.id is not None:
-        try:
-            from app.core.config import settings as _settings
-            if getattr(_settings, "ORACLE_AUTO_ENRICH_ON_INGEST", True):
-                from app.services.oracle_enrichment_service import enqueue_background_enrichment
-                enqueue_background_enrichment(vuln.id)
-        except Exception as exc:
-            logger.debug("Oracle auto-enrich skipped for vuln %s: %s", vuln.id, exc)
-
     return vuln, "created", None
 
 
@@ -360,55 +347,63 @@ def process_ingestion_batch(
     created = updated = duplicates = errors = 0
     # Track reactivated findings so we can sync their Jira tickets after commit.
     reactivations: List[Tuple[int, str]] = []  # (vuln_id, old_status_value)
+    new_vuln_ids: List[int] = []  # queued for Oracle after commit
 
     for idx, finding in enumerate(request.findings):
         try:
-            finding.organization_id = organization_id
-            asset = _find_or_create_asset(db, organization_id, finding)
-            status = "created"
-            finding_id = None
+            # A savepoint per finding: one bad finding is undone on its own.
+            with db.begin_nested():
+                finding.organization_id = organization_id
+                asset = _find_or_create_asset(db, organization_id, finding)
+                status = "created"
+                finding_id = None
+                reactivated = None
 
-            if finding.type == ResultType.PORT:
-                ps, ps_status = _upsert_port_service(db, asset, finding)
-                status = ps_status
-                finding_id = ps.id if ps else None
+                if finding.type == ResultType.PORT:
+                    ps, ps_status = _upsert_port_service(db, asset, finding)
+                    status = ps_status
+                    finding_id = ps.id if ps else None
 
-            elif finding.type == ResultType.VULNERABILITY:
-                vuln, v_status, old_st = _upsert_vulnerability(db, asset, finding)
-                status = v_status
-                finding_id = vuln.id if vuln else None
-                if v_status == "reactivated" and vuln and old_st:
-                    reactivations.append((vuln.id, old_st))
+                elif finding.type == ResultType.VULNERABILITY:
+                    vuln, v_status, old_st = _upsert_vulnerability(db, asset, finding)
+                    status = v_status
+                    finding_id = vuln.id if vuln else None
+                    if v_status == "reactivated" and vuln and old_st:
+                        reactivated = (vuln.id, old_st)
 
-            elif finding.type == ResultType.TAKEOVER:
-                _enrich_takeover(asset, finding)
-                vuln, v_status, old_st = _upsert_vulnerability(db, asset, finding)
-                status = v_status
-                finding_id = vuln.id if vuln else None
-                if v_status == "reactivated" and vuln and old_st:
-                    reactivations.append((vuln.id, old_st))
+                elif finding.type == ResultType.TAKEOVER:
+                    _enrich_takeover(asset, finding)
+                    vuln, v_status, old_st = _upsert_vulnerability(db, asset, finding)
+                    status = v_status
+                    finding_id = vuln.id if vuln else None
+                    if v_status == "reactivated" and vuln and old_st:
+                        reactivated = (vuln.id, old_st)
 
-            elif finding.type == ResultType.TLS_ANALYSIS:
-                _enrich_tls(asset, finding)
-                status = "updated"
+                elif finding.type == ResultType.TLS_ANALYSIS:
+                    _enrich_tls(asset, finding)
+                    status = "updated"
 
-            elif finding.type == ResultType.SECURITY_HEADER:
-                _enrich_security_headers(asset, finding)
-                status = "updated"
+                elif finding.type == ResultType.SECURITY_HEADER:
+                    _enrich_security_headers(asset, finding)
+                    status = "updated"
 
-            elif finding.type == ResultType.MAIL_INFRASTRUCTURE:
-                _enrich_mail_infrastructure(asset, finding)
-                status = "updated"
+                elif finding.type == ResultType.MAIL_INFRASTRUCTURE:
+                    _enrich_mail_infrastructure(asset, finding)
+                    status = "updated"
 
-            elif finding.type == ResultType.THIRD_PARTY_VENDOR:
-                _enrich_third_party(asset, finding)
-                status = "updated"
+                elif finding.type == ResultType.THIRD_PARTY_VENDOR:
+                    _enrich_third_party(asset, finding)
+                    status = "updated"
 
-            elif finding.type in (ResultType.DOMAIN, ResultType.SUBDOMAIN, ResultType.IP_ADDRESS, ResultType.IP_RANGE, ResultType.URL):
-                pass  # asset creation above is sufficient
+                elif finding.type in (ResultType.DOMAIN, ResultType.SUBDOMAIN, ResultType.IP_ADDRESS, ResultType.IP_RANGE, ResultType.URL):
+                    pass  # asset creation above is sufficient
 
+            if reactivated:
+                reactivations.append(reactivated)
             if status == "created":
                 created += 1
+                if finding.type in (ResultType.VULNERABILITY, ResultType.TAKEOVER) and finding_id:
+                    new_vuln_ids.append(finding_id)
             elif status in ("updated", "reactivated"):
                 updated += 1
             elif status == "duplicate":
@@ -431,6 +426,18 @@ def process_ingestion_batch(
             ))
 
     db.commit()
+
+    # Oracle enrichment (ORACLE_AUTO_ENRICH_ON_INGEST): non-blocking LLM analysis
+    # of new findings. It reads each finding in its own session, so queue it only
+    # once the findings are committed.
+    for new_id in new_vuln_ids:
+        try:
+            from app.core.config import settings as _settings
+            if getattr(_settings, "ORACLE_AUTO_ENRICH_ON_INGEST", True):
+                from app.services.oracle_enrichment_service import enqueue_background_enrichment
+                enqueue_background_enrichment(new_id)
+        except Exception as exc:
+            logger.debug("Oracle auto-enrich skipped for vuln %s: %s", new_id, exc)
 
     # After commit, trigger Jira reopen syncs for reactivated findings.
     # Each call spawns a self-contained daemon thread with its own DB session.

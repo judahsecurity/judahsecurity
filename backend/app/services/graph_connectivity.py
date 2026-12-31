@@ -371,14 +371,18 @@ def sync_connectivity(
     return writer.finish(wiz_endpoints, path_steps, full=full, runtime_edges=runtime_edges)
 
 
+# The loaders below read inside a savepoint: if a table is missing, PostgreSQL
+# would otherwise refuse every later query in the caller's transaction.
+
 def load_wiz_endpoints(db: Any, org_id: int) -> list[Any]:
     try:
         from app.models.wiz_integration import WizApplicationEndpoint
 
-        return db.query(WizApplicationEndpoint).filter(
-            WizApplicationEndpoint.organization_id == org_id,
-            WizApplicationEndpoint.is_active.is_(True),
-        ).all()
+        with db.begin_nested():
+            return db.query(WizApplicationEndpoint).filter(
+                WizApplicationEndpoint.organization_id == org_id,
+                WizApplicationEndpoint.is_active.is_(True),
+            ).all()
     except Exception as exc:  # noqa: BLE001 — table may not exist on older schemas
         logger.debug("Wiz endpoints unavailable for connectivity: %s", exc)
         return []
@@ -388,7 +392,8 @@ def load_runtime_edges(db: Any, org_id: int) -> list[dict[str, Any]]:
     try:
         from app.services.runtime_evidence import load_runtime_edges as load
 
-        return load(db, org_id)
+        with db.begin_nested():
+            return load(db, org_id)
     except Exception as exc:  # noqa: BLE001 — table may not exist on older schemas
         logger.debug("Runtime connections unavailable for connectivity: %s", exc)
         return []
@@ -400,13 +405,14 @@ def load_exposure_path_steps(db: Any, org_id: int) -> list[Any]:
 
         from app.models.exposure_evidence import ExposurePath, ExposurePathStep
 
-        return db.query(ExposurePathStep).join(ExposurePath).options(
-            selectinload(ExposurePathStep.path),
-        ).filter(
-            ExposurePath.organization_id == org_id,
-            ExposurePathStep.from_asset_id.isnot(None),
-            ExposurePathStep.to_asset_id.isnot(None),
-        ).all()
+        with db.begin_nested():
+            return db.query(ExposurePathStep).join(ExposurePath).options(
+                selectinload(ExposurePathStep.path),
+            ).filter(
+                ExposurePath.organization_id == org_id,
+                ExposurePathStep.from_asset_id.isnot(None),
+                ExposurePathStep.to_asset_id.isnot(None),
+            ).all()
     except Exception as exc:  # noqa: BLE001
         logger.debug("Exposure path steps unavailable for connectivity: %s", exc)
         return []

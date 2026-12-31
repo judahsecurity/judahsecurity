@@ -7177,6 +7177,7 @@ class ScannerWorker:
 
         except Exception as e:
             logger.error(f"LLM red team scan {scan_id} failed: {e}", exc_info=True)
+            db.rollback()  # release row locks: the next line uses its own session
             self._mark_scan_failed(scan_id, str(e))
         finally:
             db.close()
@@ -7286,6 +7287,7 @@ class ScannerWorker:
 
         except Exception as e:
             logger.error(f"Subdomain takeover scan {scan_id} failed: {e}", exc_info=True)
+            db.rollback()  # release row locks: the next line uses its own session
             self._mark_scan_failed(scan_id, str(e))
         finally:
             db.close()
@@ -7375,6 +7377,7 @@ class ScannerWorker:
 
         except Exception as e:
             logger.error(f"GraphQL scan {scan_id} failed: {e}", exc_info=True)
+            db.rollback()  # release row locks: the next line uses its own session
             self._mark_scan_failed(scan_id, str(e))
         finally:
             db.close()
@@ -7527,6 +7530,7 @@ class ScannerWorker:
 
         except Exception as e:
             logger.error(f"JS recon scan {scan_id} failed: {e}", exc_info=True)
+            db.rollback()  # release row locks: the next line uses its own session
             self._mark_scan_failed(scan_id, str(e))
         finally:
             db.close()
@@ -7626,6 +7630,7 @@ class ScannerWorker:
 
         except Exception as e:
             logger.error(f"jsluice scan {scan_id} failed: {e}", exc_info=True)
+            db.rollback()  # release row locks: the next line uses its own session
             self._mark_scan_failed(scan_id, str(e))
         finally:
             db.close()
@@ -7747,6 +7752,7 @@ class ScannerWorker:
 
         except Exception as e:
             logger.error(f"TruffleHog scan {scan_id} failed: {e}", exc_info=True)
+            db.rollback()  # release row locks: the next line uses its own session
             self._mark_scan_failed(scan_id, str(e))
         finally:
             db.close()

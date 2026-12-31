@@ -6414,6 +6414,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 # Cheap closed-list second opinion (decision_triage.py): shadow
                 # logs only; enforce may stop a confident near-duplicate once.
                 triage_msg = None
+                # Keep an auto-added asset, but not its row lock, during the model call.
+                db.commit()
                 try:
                     from app.services.agent.decision_triage import duplicate_second_opinion
                     triage_msg = await duplicate_second_opinion(

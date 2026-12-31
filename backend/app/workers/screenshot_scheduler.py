@@ -81,6 +81,7 @@ class ScreenshotScheduler:
                 return results
             
             for schedule in schedules:
+                schedule_id = schedule.id
                 try:
                     logger.info(f"Running scheduled job: {schedule.name} for org {schedule.organization_id}")
                     job_result = await self._run_schedule(db, schedule)
@@ -102,8 +103,9 @@ class ScreenshotScheduler:
                     db.commit()
                     
                 except Exception as e:
-                    logger.error(f"Error running schedule {schedule.id}: {e}")
-                    results["errors"].append(f"Schedule {schedule.id}: {str(e)}")
+                    db.rollback()  # the session is unusable after a database error
+                    logger.error(f"Error running schedule {schedule_id}: {e}")
+                    results["errors"].append(f"Schedule {schedule_id}: {str(e)}")
             
         except Exception as e:
             logger.error(f"Error in scheduled jobs: {e}")
