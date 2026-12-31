@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 from fastapi.responses import Response, JSONResponse
 from sqlalchemy.orm import Session, joinedload, selectinload, noload
-from sqlalchemy import func, case, inspect as sa_inspect
+from sqlalchemy import and_, case, func, inspect as sa_inspect, text, true
 
 from app.db.database import get_db
 from app.models.asset import Asset, AssetType, AssetStatus
@@ -807,27 +807,39 @@ def get_assets_geo_stats_early(
             return {"total": 0, "with_geo": 0, "without_geo": 0, "by_country": {}, "by_region": {}}
         query = query.filter(Asset.organization_id == current_user.organization_id)
 
-    assets = query.all()
+    # Count in SQL: loading every asset would also pull its large JSON columns.
+    # Empty strings count as missing, like NULL.
+    located = and_(func.coalesce(Asset.latitude, "") != "", func.coalesce(Asset.longitude, "") != "")
+    country_name = func.coalesce(func.nullif(Asset.country, ""), func.nullif(Asset.country_code, ""), "Unknown")
+    region_name = func.coalesce(func.nullif(Asset.region, ""), "Unknown")
 
-    total = len(assets)
+    total = query.count()
+    rows = (
+        query.filter(located)
+        .with_entities(
+            country_name.label("country"),
+            region_name.label("region"),
+            Asset.city.label("city"),
+            func.count(Asset.id).label("assets"),
+        )
+        # By position: repeating the expressions would bind "Unknown" as separate
+        # parameters, which Postgres does not treat as the same expression.
+        .group_by(text("1"), text("2"), text("3"))
+        .all()
+    )
+
     with_geo = 0
-    without_geo = 0
-    by_country = {}
-    by_city = {}
-    by_region = {}
-
-    for asset in assets:
-        if asset.latitude and asset.longitude:
-            with_geo += 1
-            country = asset.country or asset.country_code or "Unknown"
-            by_country[country] = by_country.get(country, 0) + 1
-            region = asset.region or "Unknown"
-            by_region[region] = by_region.get(region, 0) + 1
-            if asset.city:
-                city_key = asset.city + ", " + country
-                by_city[city_key] = by_city.get(city_key, 0) + 1
-        else:
-            without_geo += 1
+    by_country: Dict[str, int] = {}
+    by_city: Dict[str, int] = {}
+    by_region: Dict[str, int] = {}
+    for country, region, city, count in rows:
+        with_geo += count
+        by_country[country] = by_country.get(country, 0) + count
+        by_region[region] = by_region.get(region, 0) + count
+        if city:
+            city_key = city + ", " + country
+            by_city[city_key] = by_city.get(city_key, 0) + count
+    without_geo = total - with_geo
 
     return {
         "total": total,
@@ -2816,7 +2828,6 @@ def get_technology_statistics(
     
     Returns counts of technologies grouped by category and name.
     """
-    from sqlalchemy import func
     from app.models.technology import Technology, asset_technologies
     
     # Build query based on organization access
@@ -2827,37 +2838,38 @@ def get_technology_statistics(
     elif not current_user.is_superuser:
         org_filter = Asset.organization_id == current_user.organization_id
     else:
-        org_filter = True
+        org_filter = true()
     
-    # Get all assets with technologies for this org
-    assets_with_tech = db.query(Asset).filter(
-        org_filter,
-        Asset.technologies.any()
-    ).all()
-    
-    # Count technologies
+    # One row per technology; the primary key on asset_technologies means each
+    # asset is counted once.
+    tech_rows = (
+        db.query(
+            Technology.name, Technology.slug, Technology.categories,
+            func.count(asset_technologies.c.asset_id),
+        )
+        .join(asset_technologies, asset_technologies.c.technology_id == Technology.id)
+        .join(Asset, Asset.id == asset_technologies.c.asset_id)
+        .filter(org_filter)
+        .group_by(Technology.id)
+        .all()
+    )
+    assets_with_tech = db.query(func.count(Asset.id)).filter(
+        org_filter, Asset.technologies.any()
+    ).scalar()
+
     tech_counts = {}
     category_counts = {}
-    
-    for asset in assets_with_tech:
-        for tech in asset.technologies:
-            # Count by tech name
-            if tech.name not in tech_counts:
-                tech_counts[tech.name] = {"count": 0, "slug": tech.slug, "categories": tech.categories or []}
-            tech_counts[tech.name]["count"] += 1
-            
-            # Count by category
-            for cat in (tech.categories or ["Other"]):
-                if cat not in category_counts:
-                    category_counts[cat] = 0
-                category_counts[cat] += 1
+    for name, slug, categories, count in tech_rows:
+        tech_counts[name] = {"count": count, "slug": slug, "categories": categories or []}
+        for cat in (categories or ["Other"]):
+            category_counts[cat] = category_counts.get(cat, 0) + count
     
     # Sort by count
     sorted_techs = sorted(tech_counts.items(), key=lambda x: x[1]["count"], reverse=True)
     sorted_categories = sorted(category_counts.items(), key=lambda x: x[1], reverse=True)
     
     return {
-        "total_assets_with_technology": len(assets_with_tech),
+        "total_assets_with_technology": assets_with_tech,
         "unique_technologies": len(tech_counts),
         "technologies": [
             {"name": name, **data}

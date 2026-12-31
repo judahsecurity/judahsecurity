@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, extract, func, or_
 
 from app.db.database import get_db
 from app.models.vulnerability import Vulnerability, Severity, VulnerabilityStatus
@@ -1559,23 +1559,17 @@ def get_remediation_efficiency(
         Vulnerability.first_detected >= cutoff_date
     ).count()
     
-    # Resolved in period
-    resolved_in_period = query.filter(
+    # Resolved in period, averaged in SQL. Rows with a missing or later
+    # first_detected count as resolved but are left out of the average.
+    resolution_seconds = extract("epoch", Vulnerability.resolved_at - Vulnerability.first_detected)
+    resolved_count, avg_seconds = query.filter(
         Vulnerability.resolved_at >= cutoff_date,
         Vulnerability.status == VulnerabilityStatus.RESOLVED
-    ).all()
-    
-    resolved_count = len(resolved_in_period)
-    
-    # Calculate average resolution time
-    resolution_times = []
-    for vuln in resolved_in_period:
-        if vuln.first_detected and vuln.resolved_at:
-            time_to_resolve = (vuln.resolved_at - vuln.first_detected).total_seconds() / 86400  # days
-            if time_to_resolve >= 0:
-                resolution_times.append(time_to_resolve)
-    
-    avg_resolution_time = sum(resolution_times) / len(resolution_times) if resolution_times else None
+    ).with_entities(
+        func.count(Vulnerability.id),
+        func.avg(resolution_seconds).filter(Vulnerability.resolved_at >= Vulnerability.first_detected),
+    ).one()
+    avg_resolution_time = float(avg_seconds) / 86400 if avg_seconds is not None else None  # days
     
     # Currently open critical and high
     open_critical = query.filter(

@@ -417,7 +417,7 @@ async def shutdown_event():
 
 
 def apply_integration_asset_migrations():
-    """Apply source membership and finding lookup changes to existing databases."""
+    """Apply source membership and finding/scan lookup changes to existing databases."""
     from sqlalchemy import text
 
     with engine.begin() as conn:
@@ -430,6 +430,10 @@ def apply_integration_asset_migrations():
             conn.execute(text(
                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_vulnerabilities_asset_detected_by "
                 "ON vulnerabilities (asset_id, detected_by)"
+            ))
+            conn.execute(text(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_scans_org_created "
+                "ON scans (organization_id, created_at)"
             ))
 
 
