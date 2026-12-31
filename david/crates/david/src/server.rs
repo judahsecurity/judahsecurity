@@ -396,8 +396,14 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
             tracing::error!(run = %run.id, "run failed: {e:#}");
         }
         watcher.abort();
+        let mut answer = final_answer(&run);
         let found = match crate::engine::write_artifacts(&run).await {
-            Ok(found) => Some(found).filter(|f| !f.is_empty()),
+            Ok(a) => {
+                if let Some(line) = a.coverage {
+                    answer.push_str(&format!("\n\n{line}"));
+                }
+                Some(a.discoveries).filter(|f| !f.is_empty())
+            }
             Err(e) => {
                 tracing::warn!(run = %run.id, "writing artifacts failed: {e:#}");
                 None
@@ -421,7 +427,7 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
         };
         let done = json!({
             "type": "done",
-            "answer": final_answer(&run),
+            "answer": answer,
             "task_complete": proved && !run.control.stopping(),
             "stopped": run.control.stopping(),
             "findings": run.findings.lock().expect("findings poisoned").len(),

@@ -484,6 +484,7 @@ async fn planner_worker_evidence_and_report() {
     let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
     assert!(report.contains("[HIGH] SQL injection in /item id parameter"));
     assert!(out_dir.join("traffic.jsonl").exists());
+    assert!(report.contains("**id** (query): sqli (found)"), "{report}");
     let found = std::fs::read_to_string(out_dir.join("discoveries.json")).unwrap();
     if let Ok(copy) = std::env::var("DAVID_KEEP") {
         std::fs::write(copy, &found).unwrap();
@@ -2617,6 +2618,9 @@ async fn service_run_streams_events_to_the_backend() {
             .unwrap()
             .contains("One confirmed SQL injection.")
     );
+    let answer = done["answer"].as_str().unwrap();
+    // Nothing was sent, so there is nothing to say about inputs.
+    assert!(!answer.contains("Inputs tested"), "{answer}");
 
     // Every post went to this session's callback with the run's token.
     for (path, head, _) in seen.lock().unwrap().iter() {

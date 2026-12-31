@@ -197,7 +197,7 @@ docker compose --profile david run --rm david run \
 Use `david check-scope --scope '*.example.com' https://a.example.com/x evil.com`
 to test scope rules without sending anything.
 
-Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
+Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`, `coverage.json`,
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
@@ -412,6 +412,32 @@ lead goes away once an intent is about it.
 
 Not covered: NoSQL, LDAP and XPath injection, and second-order injection. A
 refused payload is reported as untested; the next section is about those.
+
+## Which inputs were tested
+
+Each run ends with a checklist of what it tested, in the report ("Inputs
+tested") and in full in `coverage.json`. The answer on the /agent page gets one
+line of it. It is worked out from the recorded traffic, not from what a model
+says it tested, so a resumed run needs nothing extra.
+
+- **Inputs** are query values, form, JSON, GraphQL and multipart fields, ids in
+  paths, cookies and the site's own headers. Session and anti-forgery tokens are
+  left out. A name that only David used counts when the site mentions it or
+  another value alone gives another answer; the others are listed as `guessed`.
+- **Classes** fit an input by its name and by how it behaves: a value that comes
+  back in a page asks for XSS, one that ends up in a redirect for an open
+  redirect, one that is a URL for SSRF, whatever it is called.
+- **State** of each pair: `found` is a confirmed finding; `tested` means that
+  enough different values of that class were sent and answered; `inconclusive`
+  that there were too few, that half or more were refused, that the endpoint
+  never gave a normal answer, or that something looks as if it worked and no
+  finding says so; `blocked` that everything was refused (403, 406, 429, a
+  gateway error); `untested` that nothing was sent. Access to another account's
+  object (`idor`) is tested only when two accounts asked for the same one.
+
+`tested` says what was tried, not that the input is safe. Values that a sandboxed
+tool hides in an encoding of its own, and requests written byte by byte, are not
+recognised. The checklist does not steer the run yet.
 
 ## Filters, refused pages and raw requests
 

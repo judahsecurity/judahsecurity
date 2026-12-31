@@ -281,9 +281,16 @@ pub fn receipt_line(r: &david_core::Receipt) -> String {
     format!("{}: {} ({sent})", r.verdict.as_str(), r.reason)
 }
 
+/// What the files of a run hold that others need as well.
+pub struct Artifacts {
+    pub discoveries: crate::discoveries::Discoveries,
+    /// One line on which inputs were tested.
+    pub coverage: Option<String>,
+}
+
 /// Writes the run's graph, traffic, findings and a short report to its
-/// directory, and what it discovered, which it returns.
-pub async fn write_artifacts(run: &Run) -> Result<crate::discoveries::Discoveries> {
+/// directory, with what it discovered and which inputs it tested.
+pub async fn write_artifacts(run: &Run) -> Result<Artifacts> {
     let dir = &run.cfg.out_dir;
     tokio::fs::create_dir_all(dir).await?;
 
@@ -308,10 +315,14 @@ pub async fn write_artifacts(run: &Run) -> Result<crate::discoveries::Discoverie
         traffic.flush().await?;
     }
 
-    let found = {
-        let map = run.endpoints.lock().expect("endpoints poisoned").clone();
-        crate::discoveries::collect(&run.ledger, &map, &run.scope)
-    };
+    let map = run.endpoints.lock().expect("endpoints poisoned").clone();
+    let found = crate::discoveries::collect(&run.ledger, &map, &run.scope);
+    let coverage = crate::coverage::collect(&run.ledger, &map, &findings, &run.scope);
+    tokio::fs::write(
+        dir.join("coverage.json"),
+        serde_json::to_vec_pretty(&coverage)?,
+    )
+    .await?;
     tokio::fs::write(
         dir.join("discoveries.json"),
         serde_json::to_vec_pretty(&found)?,
@@ -373,6 +384,9 @@ pub async fn write_artifacts(run: &Run) -> Result<crate::discoveries::Discoverie
             f.description,
             f.reproduction,
         ));
+    }
+    if let Some(s) = coverage.report() {
+        md.push_str(&format!("## Inputs tested\n\n{s}\n"));
     }
     md.push_str("## Model usage\n\n");
     {
@@ -463,7 +477,10 @@ pub async fn write_artifacts(run: &Run) -> Result<crate::discoveries::Discoverie
         ));
     }
     tokio::fs::write(dir.join("report.md"), md).await?;
-    Ok(found)
+    Ok(Artifacts {
+        discoveries: found,
+        coverage: coverage.summary(),
+    })
 }
 
 fn sev_label(s: Severity) -> &'static str {

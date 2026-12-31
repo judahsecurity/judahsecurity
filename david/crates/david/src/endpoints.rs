@@ -726,16 +726,10 @@ fn is_hole(seg: &str) -> bool {
 
 /// Whether a requested path is an instance of an endpoint's path.
 fn covers(endpoint: &str, requested: &str) -> bool {
-    let segs = |p: &str| -> Vec<String> {
-        p.split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    let (e, r) = (segs(endpoint), segs(requested));
-    e.len() == r.len()
-        && e.iter()
-            .zip(&r)
+    let segs = |p| str::split(p, '/').filter(|s| !s.is_empty());
+    segs(endpoint).count() == segs(requested).count()
+        && segs(endpoint)
+            .zip(segs(requested))
             .all(|(e, r)| is_hole(e) || e.eq_ignore_ascii_case(r))
 }
 

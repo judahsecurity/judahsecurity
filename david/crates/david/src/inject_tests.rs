@@ -138,6 +138,33 @@ async fn an_injection_is_found_confirmed_and_retested_by_code() {
     told(6, "COMMAND: NO");
     told(7, "conditions were refused, so a filter may stand in front");
     told(8, "CONFIRMED");
+
+    // The checklist says the same, from the traffic alone.
+    let written = crate::engine::write_artifacts(&run).await.unwrap();
+    let line = written.coverage.unwrap();
+    assert!(
+        line.starts_with("Inputs tested, by the recorded traffic: 4 inputs"),
+        "{line}"
+    );
+    let dir = run.cfg.out_dir.clone();
+    let list = std::fs::read(dir.join("coverage.json")).unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
+    let state = |path: &str, class: &str| {
+        let all = list["inputs"].as_array().unwrap();
+        let one = all.iter().find(|e| e["url"] == format!("{url}{path}"));
+        one.unwrap_or_else(|| panic!("{path} in {list}"))["checks"][class]["state"].clone()
+    };
+    assert_eq!(state("/item", "sqli"), "found");
+    assert_eq!(state("/safe", "sqli"), "tested");
+    assert_eq!(state("/filter", "sqli"), "inconclusive");
+    // It ran, and the worker did not record it.
+    assert_eq!(state("/calc", "ssti"), "inconclusive");
+    assert_eq!(state("/calc", "rce"), "tested");
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains("## Inputs tested"));
+    if let Ok(copy) = std::env::var("DAVID_KEEP") {
+        std::fs::write(copy, &report).unwrap();
+    }
     assert_eq!(run.ledger.get("r1").unwrap().method, "GET");
 
     let f = run.findings.lock().unwrap()[0].clone();
