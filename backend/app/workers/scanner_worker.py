@@ -7751,6 +7751,40 @@ class ScannerWorker:
         finally:
             db.close()
 
+    def _finish_lookup_scan(self, scan: Scan, results: dict, lookups: dict[str, dict]) -> None:
+        """
+        Store a lookup scan's results and final status.
+
+        ``lookups`` holds every attempted lookup. Failed ones are reported in the
+        results so they are not mistaken for clean, and if all of them failed the
+        scan itself has failed.
+        """
+        errors = {
+            target: r.get("error") or "Lookup failed"
+            for target, r in lookups.items()
+            if not r.get("success")
+        }
+        scan.results = {
+            **results,
+            "lookups_failed": len(errors),
+            "lookup_errors": dict(list(errors.items())[:50]),
+        }
+        scan.completed_at = datetime.utcnow()
+        if errors:
+            logger.warning("Scan %s: %d/%d lookups failed", scan.id, len(errors), len(lookups))
+        if errors and len(errors) == len(lookups):
+            scan.status = ScanStatus.FAILED
+            scan.current_step = "Failed"
+            scan.error_message = (
+                f"All {len(errors)} lookups failed: {next(iter(errors.values()))}"
+            )[:500]
+            return
+        scan.status = ScanStatus.COMPLETED
+        scan.progress = 100
+        scan.current_step = (
+            f"Completed ({len(errors)} lookups failed)" if errors else "Completed"
+        )
+
     # ------------------------------------------------------------------
     # Email Breach handler
     # ------------------------------------------------------------------
@@ -7813,25 +7847,26 @@ class ScannerWorker:
                     email: r.to_dict() for email, r in email_results.items()
                 }
 
+            lookups = dict(results.get("emails", {}))
+            emails_checked = sum(1 for r in lookups.values() if r.get("success"))
+            if domain:
+                lookups[domain] = results["domain"]
+
             breached_count = sum(
                 1 for r in results.get("emails", {}).values() if r.get("breached")
             )
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
+                self._finish_lookup_scan(scan, {
                     "domain": domain,
                     "breached_emails": breached_count,
-                    "emails_checked": len(explicit_emails),
+                    "emails_checked": emails_checked,
                     "data": results,
-                }
+                }, lookups)
             db.commit()
             logger.info(
                 "Email breach scan %s completed: %d/%d emails breached",
-                scan_id, breached_count, len(explicit_emails),
+                scan_id, breached_count, emails_checked,
             )
 
         except Exception as exc:
@@ -7894,17 +7929,13 @@ class ScannerWorker:
             ]
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
-                    "targets_checked": len(targets),
+                self._finish_lookup_scan(scan, {
+                    "targets_checked": sum(1 for r in results.values() if r.success),
                     "listed_count": len(listed_targets),
                     "high_severity_count": len(high_severity),
                     "listed_targets": listed_targets[:50],
                     "details": {t: r.to_dict() for t, r in results.items() if r.is_listed},
-                }
+                }, {t: r.to_dict() for t, r in results.items()})
             db.commit()
             logger.info(
                 "DNS threat scan %s: %d/%d targets listed on DNSBLs",
@@ -7978,16 +8009,12 @@ class ScannerWorker:
             malicious = {t: r for t, r in results.items() if r.get("is_malicious")}
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
-                    "targets_checked": len(targets),
+                self._finish_lookup_scan(scan, {
+                    "targets_checked": sum(1 for r in results.values() if r.get("success")),
                     "malicious_count": len(malicious),
                     "malicious_targets": list(malicious.keys()),
                     "details": malicious,
-                }
+                }, results)
             db.commit()
             logger.info(
                 "URLhaus scan %s: %d/%d targets flagged",
@@ -8090,16 +8117,12 @@ class ScannerWorker:
                     asn_summary[r.asn] = asn_summary.get(r.asn, 0) + 1
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
+                self._finish_lookup_scan(scan, {
                     "targets_enriched": len([r for r in results.values() if r.success]),
                     "unique_asns": len(asn_summary),
                     "asn_distribution": asn_summary,
                     "details": {t: r.to_dict() for t, r in results.items() if r.success},
-                }
+                }, {t: r.to_dict() for t, r in results.items()})
             db.commit()
             trigger_graph_sync(organization_id)
             logger.info(

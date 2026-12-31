@@ -39,6 +39,8 @@ class FakeEmail(EmailBreachService):
     """Keeps the real batching; only the network calls are replaced."""
 
     async def check_email(self, email):
+        if email.startswith("limited"):
+            return EmailBreachResult(email=email, error="XposedOrNot returned HTTP 429")
         breached = email.startswith("leaked")
         return EmailBreachResult(email=email, success=True, breached=breached, breach_count=int(breached))
 
@@ -49,7 +51,9 @@ class FakeEmail(EmailBreachService):
 class FakeDns:
     async def check_bulk(self, targets, max_concurrent=10):
         return {
-            t: DnsThreatResult(
+            t: DnsThreatResult(target=t, target_type="domain", error="timed out")
+            if t.startswith("limited")
+            else DnsThreatResult(
                 target=t, target_type="ip", success=True,
                 is_listed=t == "192.0.2.1", severity="high" if t == "192.0.2.1" else "clean",
             )
@@ -59,12 +63,14 @@ class FakeDns:
 
 class FakeUrlhaus:
     async def lookup(self, target):
-        return {"type": "host", "is_malicious": target == "bad.example.com"}
+        if target.startswith("limited"):
+            return {"type": "host", "success": False, "error": "HTTP 401", "is_malicious": False}
+        return {"type": "host", "success": True, "is_malicious": target == "bad.example.com"}
 
 
 class FakeRipestat:
     async def lookup_ip(self, ip):
-        if ip == "192.0.2.2":
+        if ip == "192.0.2.2" or ip.startswith("limited"):
             return RIPEstatResult(resource=ip, error="no data")
         return RIPEstatResult(
             resource=ip, success=True, asn="AS64500", asn_name="EXAMPLE",
@@ -129,6 +135,40 @@ def _assert_completed(scan):
     assert scan.status == ScanStatus.COMPLETED, scan.error_message
     assert scan.progress == 100
     assert scan.completed_at is not None
+
+
+def _targets(handler, *targets):
+    if handler == "handle_email_breach":
+        return {"config": {"emails": [f"{t}@example.com" for t in targets]}}
+    return {"targets": list(targets)}
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+def test_some_failed_lookups_are_reported(run, handler):
+    scan = run(handler, **_targets(handler, "limited", "192.0.2.1"))
+    _assert_completed(scan)
+    assert scan.current_step == "Completed (1 lookups failed)"
+    assert scan.results["lookups_failed"] == 1
+    (target, error), = scan.results["lookup_errors"].items()
+    assert target.startswith("limited") and error
+    counts = [scan.results.get(k) for k in ("emails_checked", "targets_checked", "targets_enriched")]
+    assert [c for c in counts if c is not None] == [1]
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+def test_all_failed_lookups_fail_the_scan(run, handler):
+    scan = run(handler, **_targets(handler, "limited1", "limited2"))
+    assert scan.status == ScanStatus.FAILED
+    assert scan.error_message.startswith("All 2 lookups failed: ")
+    assert scan.results["lookups_failed"] == 2
+    assert scan.completed_at is not None
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+def test_nothing_to_look_up_completes(run, handler):
+    scan = run(handler)
+    _assert_completed(scan)
+    assert scan.results["lookups_failed"] == 0
 
 
 def test_email_breach_checks_domain_and_email_assets(session, run):

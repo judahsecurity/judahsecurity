@@ -5,11 +5,14 @@ open-source URLhaus clients.
 """
 
 import asyncio
+import socket
 
 import httpx
 import pytest
 
+from app.services.dns_threat_service import DnsThreatService
 from app.services.email_breach_service import EmailBreachService
+from app.services.ripestat_service import RIPEstatService
 from app.services.urlhaus_lookup_service import URLhausLookupService
 
 
@@ -144,3 +147,53 @@ def test_xon_domain_404_is_not_reported_as_clean(reply):
     reply({"detail": "Not found"}, 404)
     result = domain()
     assert not result.success and "404" in result.error
+
+
+def _resolver(monkeypatch, answer):
+    def gethostbyname_ex(name):
+        result = answer(name)
+        if isinstance(result, Exception):
+            raise result
+        return name, [], result
+
+    monkeypatch.setattr(socket, "gethostbyname_ex", gethostbyname_ex)
+
+
+NXDOMAIN = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+NO_RESOLVER = socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+
+def test_dnsbl_nxdomain_is_clean(monkeypatch):
+    _resolver(monkeypatch, lambda name: NXDOMAIN)
+    result = asyncio.run(DnsThreatService().check_ip("192.0.2.1"))
+    assert result.success and not result.is_listed
+
+
+def test_dnsbl_hit_survives_other_lists_failing(monkeypatch):
+    _resolver(monkeypatch, lambda name: ["127.0.0.2"] if "zen.spamhaus" in name else NO_RESOLVER)
+    result = asyncio.run(DnsThreatService().check_ip("192.0.2.1"))
+    assert result.success and result.is_listed and result.severity == "high"
+
+
+def test_dnsbl_resolver_failure_is_an_error_and_is_retried(monkeypatch):
+    service = DnsThreatService()
+    _resolver(monkeypatch, lambda name: NO_RESOLVER)
+    result = asyncio.run(service.check_domain("example.com"))
+    assert not result.success and "No DNSBL could be queried" in result.error
+
+    _resolver(monkeypatch, lambda name: NXDOMAIN)
+    assert asyncio.run(service.check_domain("example.com")).success
+
+
+def test_urlhaus_failure_is_not_cached(reply):
+    service = URLhausLookupService(api_key="k")
+    reply({"query_status": "unknown_auth_key"})
+    assert not asyncio.run(service.lookup_host("example.com")).success
+    reply({"query_status": "no_results"})
+    assert asyncio.run(service.lookup_host("example.com")).success
+
+
+def test_ripestat_asn_without_data_is_an_error(reply):
+    reply({}, 503)
+    result = asyncio.run(RIPEstatService().lookup_asn("AS64500"))
+    assert not result.success and result.error
