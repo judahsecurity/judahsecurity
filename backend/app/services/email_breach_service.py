@@ -257,12 +257,8 @@ class EmailBreachService:
                 await asyncio.sleep(0.2)
                 return email, await self.check_email(email)
 
-        pairs = await asyncio.gather(*[_check(e) for e in emails], return_exceptions=True)
-        return {
-            email: res
-            for email, res in pairs
-            if not isinstance(res, BaseException) and isinstance(res, tuple)
-        }  # type: ignore[misc]
+        # check_email reports failures on the result instead of raising
+        return dict(await asyncio.gather(*[_check(e) for e in emails]))
 
 
 # ---------------------------------------------------------------------------
