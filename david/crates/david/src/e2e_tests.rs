@@ -245,6 +245,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         graph: Mutex::new(graph),
         ledger: TrafficLedger::new(),
         endpoints: Default::default(),
+        signals: Default::default(),
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -3703,3 +3704,6 @@ mod browser;
 
 #[path = "callback_tests.rs"]
 mod callback;
+
+#[path = "checks_tests.rs"]
+mod checks;

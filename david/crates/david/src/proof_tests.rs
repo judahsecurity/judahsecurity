@@ -12,7 +12,7 @@ use david_core::proof::Verdict;
 
 const QUOTE: &str = "error in your SQL syntax";
 
-fn http(id: &str, method: &str, url: String) -> Reply {
+pub(super) fn http(id: &str, method: &str, url: String) -> Reply {
     reply(tool_use(
         id,
         "http_request",
@@ -20,7 +20,7 @@ fn http(id: &str, method: &str, url: String) -> Reply {
     ))
 }
 
-fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
+pub(super) fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
     reply(tool_use(
         id,
         "record_finding",
@@ -34,7 +34,7 @@ fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
 
 /// Runs one worker and returns the run and the text of each request it made
 /// to the model.
-async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<String>) {
+pub(super) async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<String>) {
     let mock = MockHttpClient::new();
     let planner = vec![
         dispatch("p1", "Test it", "127.0.0.1"),
@@ -52,7 +52,7 @@ async fn one_worker(steps: Vec<Reply>, writes: WritePolicy) -> (Arc<Run>, Vec<St
 }
 
 /// The reason the run's only finding is not confirmed.
-fn unverified(run: &Run) -> String {
+pub(super) fn unverified(run: &Run) -> String {
     let f = run.findings.lock().unwrap();
     assert_eq!(f.len(), 1);
     match &f[0].verification {
@@ -198,7 +198,7 @@ async fn saved_run(name: &str) -> (PathBuf, Mode, Arc<Mutex<Vec<(String, String)
     (dir, mode, seen)
 }
 
-fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
+pub(super) fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
     Request {
         dir: dir.into(),
         findings: findings.iter().map(|s| s.to_string()).collect(),

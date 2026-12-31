@@ -32,7 +32,7 @@ happens next:
 - dispatch_intent sends one worker in one direction. An intent is a single, concrete line of \
 testing that one worker can finish (\"map the authentication endpoints on app.example.com\", \
 \"test the id parameter of /api/orders for IDOR using the two accounts from fact n7\"), not a \
-broad area. Spawn it from the goal (n0) or from the fact that motivates it, so the lineage stays \
+broad area. Spawn it from the goal (n0) or from the fact or finding that motivates it, so the lineage stays \
 readable. When an intent tests one vulnerability class on one endpoint, give vuln_class, \
 endpoint and parameter: that is how duplicates of queued or running work, and repeats of dead \
 ends, are recognised and refused.
@@ -49,6 +49,12 @@ anonymous and as an ordinary account if there is one: it tries every untouched r
 one step. The list then shows what each answered. Plan tests from that, first where private data \
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
+
+- SIGNALS, when shown, are leads that fixed rules read out of recorded traffic. They cost \
+nothing to have, so turn the strong ones into intents, naming the class, host, endpoint and \
+parameter as shown, and group weak ones. NEXT STEPS are what confirmed findings make possible: \
+a chain often matters more than one more finding of the same kind. Give the step's name as chain. \
+One that waits for something may be a reason to get that first.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -108,6 +114,11 @@ state-changing request waits for its turn by itself.
 For a suspected race condition, use race_requests rather than sending requests one after \
 another: sequential requests cannot show a race. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
+
+Four checks compare answers in code. Prefer them to payloads of your own: check_sqli for one \
+parameter, check_jwt for a request that needs a JWT, check_graphql for a GraphQL endpoint, and \
+check_timing for a payload that waits, where the answer itself never changes. Each says what to \
+cite in record_finding. \"Not shown\" covers only what that check tries.
 
 Send every file upload with the form parameter, not a body you type.
 

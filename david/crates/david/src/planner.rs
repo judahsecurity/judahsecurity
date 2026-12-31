@@ -33,6 +33,20 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 .is_some_and(|n| n.status == Some(IntentStatus::Running))
         })
     });
+    let leads = {
+        let mut signals = run.signals.lock().expect("signals poisoned");
+        signals.read(&run.ledger);
+        let mut covered = run.graph.lock().expect("graph poisoned").targets();
+        covered.extend(
+            run.findings
+                .lock()
+                .expect("findings poisoned")
+                .iter()
+                .map(|f| david_core::signals::target_of(&f.vuln_type, &f.host, f.url.as_deref())),
+        );
+        signals.open(&covered)
+    };
+    let steps = next_steps(run);
     let situation = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut s = format!(
@@ -63,6 +77,29 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
+        }
+        if !leads.is_empty() && !concluding {
+            let lines: Vec<String> = leads.iter().take(SIGNALS_SHOWN).map(|l| l.line()).collect();
+            let more = leads.len().saturating_sub(lines.len());
+            s.push_str(&format!(
+                "\n\nSIGNALS in the recorded traffic that no intent covers yet (found by fixed \
+                 rules, strongest first; leads to test, not findings){}:\n{}",
+                if more > 0 {
+                    format!(", {more} more follow once these are dealt with")
+                } else {
+                    String::new()
+                },
+                run.boundary
+                    .wrap("signals from recorded traffic", &lines.join("\n"))
+            ));
+        }
+        if !steps.is_empty() && !concluding {
+            let lines: Vec<String> = steps.iter().take(STEPS_SHOWN).map(|c| c.line()).collect();
+            s.push_str(&format!(
+                "\n\nNEXT STEPS that confirmed findings open (to take one, name it as chain in \
+                 dispatch_intent):\n{}",
+                lines.join("\n")
+            ));
         }
         if let Some(late) = late.filter(|l| !l.is_empty()) {
             let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();
@@ -226,13 +263,51 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     })
 }
 
+/// Signals and attack-chain steps shown per round.
+const SIGNALS_SHOWN: usize = 12;
+const STEPS_SHOWN: usize = 10;
+
+/// What the confirmed findings open up, given what else the run knows.
+fn next_steps(run: &Run) -> Vec<david_core::chains::Chain> {
+    let findings = run.findings.lock().expect("findings poisoned").clone();
+    if findings.is_empty() {
+        return Vec::new();
+    }
+    let mut text = crate::mapper::list(run, None, false);
+    let taken = {
+        let g = run.graph.lock().expect("graph poisoned");
+        for n in g.nodes.iter().filter(|n| n.kind == NodeKind::Fact) {
+            text.push_str(&format!("\n{} {}", n.title, n.detail));
+        }
+        g.chains_taken()
+    };
+    let known = david_core::chains::Known {
+        text,
+        accounts: run.identities.names().len(),
+        writes: run.approver.policy() != crate::run::WritePolicy::Deny,
+        browser: run.sandbox.is_some(),
+    };
+    david_core::chains::next_steps(&findings, &known, &taken)
+}
+
 /// Titles at least this similar, on the same host, are worth asking the
 /// decision model about when the deterministic rules cannot decide.
 const BORDERLINE_MIN: f64 = 0.5;
 /// Most borderline intents compared per dispatch.
 const BORDERLINE_ASKS: usize = 3;
 
-async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
+async fn dispatch(run: &Run, mut i: DispatchIntentInput) -> Result<String, String> {
+    let chain = match i.chain.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(id) => {
+            let step = next_steps(run)
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| format!("not queued: {id} is not one of the open next steps"))?;
+            i.from_node = step.from;
+            Some(step.id)
+        }
+        None => None,
+    };
     let host = match i
         .host
         .as_deref()
@@ -289,9 +364,9 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let from = g
         .node(i.from_node)
         .ok_or_else(|| format!("node n{} does not exist", i.from_node))?;
-    if !matches!(from.kind, NodeKind::Goal | NodeKind::Fact) {
+    if from.kind == NodeKind::Intent {
         return Err(format!(
-            "intents spawn from the goal (n0) or a fact; n{} is neither",
+            "intents spawn from the goal (n0), a fact or a finding; n{} is an intent",
             i.from_node
         ));
     }
@@ -319,6 +394,9 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
+    if let Some(c) = chain {
+        g.set_chain(id, &c);
+    }
     let note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);

@@ -130,7 +130,56 @@ pub struct RaceRequestsInput {
     pub form: Vec<FormPartInput>,
     /// Copies to send at the same moment, 2 to 20.
     pub copies: usize,
+    /// "single_packet" (all copies in one packet over HTTP/2), "last_byte" (HTTP/1.1), or leave
+    /// it out: single_packet where the server speaks HTTP/2, else last_byte.
+    #[serde(default)]
+    pub technique: Option<String>,
     /// Send every copy as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckSqliInput {
+    /// A recorded request with a normal value in the parameter, such as r12. It is sent as the
+    /// same account.
+    pub request_id: String,
+    /// Name of the parameter. For JSON the path to it, such as user.id. For a path segment, its
+    /// present value.
+    pub parameter: String,
+    /// "query", "form", "json", "path" or "header". Only needed if the name is not clear.
+    #[serde(default)]
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckTimingInput {
+    /// A recorded request with a normal value in the parameter, such as r12.
+    pub request_id: String,
+    /// Name of the parameter, as in check_sqli.
+    pub parameter: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    /// The whole value to send, with {delay} where the seconds go, such as
+    /// `1' AND SLEEP({delay})-- -`, `1;SELECT pg_sleep({delay})--` or `x;sleep {delay}`.
+    pub payload: String,
+    /// The shorter of the two delays, 2 to 5. Default 3.
+    #[serde(default)]
+    pub delay_seconds: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckJwtInput {
+    /// A recorded request that needs a session and carried a JWT, best a GET sent with
+    /// as_identity.
+    pub request_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckGraphqlInput {
+    /// The GraphQL endpoint.
+    pub url: String,
+    /// Ask as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
 }
@@ -336,10 +385,31 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
             "Test a race condition: send identical copies of one request so they reach the server \
-             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
+             at the same moment (in one packet over HTTP/2 where the server speaks it, else with \
+             last-byte synchronisation over HTTP/1.1). Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<CheckSqliInput>("check_sqli").description(
+            "Test one parameter for SQL injection with up to 14 fixed requests, compared by code: \
+             database errors after a quote, and true and false conditions. Harmless payloads. Says \
+             what to cite if it is shown. Use it before hand-made payloads or sqlmap.",
+        ),
+        BetaTool::for_type::<CheckTimingInput>("check_timing").description(
+            "Test whether a payload that waits really runs on the target, for injections whose \
+             answer never changes (SQL, command, template). Code compares a delay of 0, the delay \
+             and twice the delay in turns, about 14 requests and half a minute. The result can be \
+             cited, and then a timing-only finding can be confirmed.",
+        ),
+        BetaTool::for_type::<CheckJwtInput>("check_jwt").description(
+            "Test whether the target checks the JWT it accepts: no token, a wrong signature, alg \
+             none, and a token signed with a well-known secret if the real one uses such a secret. \
+             Up to 6 requests; you never see the real token.",
+        ),
+        BetaTool::for_type::<CheckGraphqlInput>("check_graphql").description(
+            "Map a GraphQL endpoint: its operations if introspection is open, field-name hints, \
+             several operations in one request, and form posts. Sends only queries, at most 6.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
@@ -421,7 +491,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DispatchIntentInput {
-    /// Node that motivates this intent: 0 for the goal, or a fact's number.
+    /// Node that motivates this intent: 0 for the goal, or the number of a fact or finding.
     pub from_node: usize,
     /// One concrete line of testing for one worker.
     pub title: String,
@@ -444,6 +514,9 @@ pub struct DispatchIntentInput {
     /// The test account the worker should act as, if the intent is about one.
     #[serde(default)]
     pub identity: Option<String>,
+    /// The step under NEXT STEPS this intent takes, such as "n12-login".
+    #[serde(default)]
+    pub chain: Option<String>,
     /// Only to retry a dead end: what changed since it was disproved.
     #[serde(default)]
     pub reopen_reason: Option<String>,

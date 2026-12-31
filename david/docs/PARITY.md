@@ -53,15 +53,18 @@ Status: **done**, **partial**, or **missing**.
 | Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
 | Browser for DOM XSS and JavaScript apps | Real vulnerabilities stay unverified | **done**: `open_in_browser` uses the probe sandbox's Chromium; code decides from a calculation whether injected script ran, and the proof check opens the page again; `browser.rs`, `browse.py` |
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
-| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`); passive signals and blind diffs missing |
-| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
+| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done**: identity diffs (`compare_identities`), passive signals (`signals.rs`) shown to the planner, blind diffs by condition (`check_sqli`) and by time (`check_timing`) |
+| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` sends 2 to 20 copies in a single packet where the server speaks HTTP/2 (`race_h2.rs`), else with last-byte sync over HTTP/1.1 and TLS; every copy recorded |
 
 ## Prowl features to carry over
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Timing bugs are measured again with a control (`check_timing`), blind SQL injection by conditions. Missing: a check for race bugs, which stay unverified |
 | Scoped race probe with canaries and readback | missing |
+| Checks decided in code for one class | partial: SQL injection, timing, JWT, GraphQL (`checks/`). JWT key confusion and `kid`/`jku`/`jwk` missing |
+| Attack-chain suggestions | **done**: `chains.rs`, a fixed table from confirmed findings to next steps with what each still needs |
+| Memory across runs (Judah's per-asset app graph) | missing: David starts each run from nothing but its target |
 | Specialists with skill packs and tool allowlists | missing |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 

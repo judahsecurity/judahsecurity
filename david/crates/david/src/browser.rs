@@ -349,6 +349,7 @@ pub async fn open(
         elapsed_ms: started.elapsed().as_millis() as u64,
         identity: who.map(|i| i.name.clone()),
         replay: Some(Replayable::default()),
+        timing: None,
         visit: Some(Visit {
             recipe: recipe.clone(),
             changes_data,

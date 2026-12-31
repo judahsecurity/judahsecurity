@@ -120,6 +120,7 @@ pub struct Plan {
 fn shows(p: &Proof, ex: &Exchange) -> bool {
     p.quotes.iter().all(|q| ex.contains(q))
         && (!p.original.script_ran() || ex.script_ran())
+        && (!p.original.delay_shown() || ex.delay_shown())
         && p.original.received.is_some() == ex.received.is_some()
 }
 
@@ -154,6 +155,7 @@ fn same_request(a: &Exchange, b: &Exchange) -> bool {
         && a.identity == b.identity
         && replay == b.replay
         && a.visit.as_ref().map(|v| &v.recipe) == b.visit.as_ref().map(|v| &v.recipe)
+        && a.timing.as_ref().map(|t| t.control) == b.timing.as_ref().map(|t| t.control)
 }
 
 const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, or it was \
@@ -562,6 +564,7 @@ mod tests {
             identity: identity.map(str::to_string),
             replay: Some(Replayable::default()),
             visit: None,
+            timing: None,
             callback: None,
             received: None,
             at: Utc::now(),

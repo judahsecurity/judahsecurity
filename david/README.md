@@ -48,7 +48,8 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `list_endpoints`,
+  `http_request`, `race_requests`, `check_sqli`, `check_timing`, `check_jwt`,
+  `check_graphql`, `read_response`, `list_endpoints`,
   `sweep_endpoints`, `dns_lookup`, `search_graph`,
   `graph_detail`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
@@ -77,6 +78,17 @@ API that Aegis Vanguard uses.
   with the run. It is read from text, not by running the scripts, so it can miss
   an endpoint or name one that does not exist; "requested" does not mean
   "tested".
+- **Signals.** Before each planner round, fixed rules read the traffic recorded
+  since the last one: database errors, values that come back unescaped, a value
+  that makes the server fail where another does not, redirects and URL
+  parameters, foreign origins allowed with credentials, objects only one account
+  asked for, leaked secrets (the kind, never the value), JWTs and GraphQL. This
+  sends nothing and asks no model. A signal is a lead, never a finding, and goes
+  away once an intent, a dead end or a finding covers its class and endpoint.
+- **Next steps.** A fixed table says what a confirmed finding makes possible,
+  such as an open redirect in an OAuth sign-in, and what is still missing for it
+  (a login endpoint, a second account, permission to write). The planner may
+  queue a step by its name; it is tested and proved like any other intent.
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
   characters copied from those responses. If the finding passes the proof check
@@ -112,8 +124,23 @@ pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
 Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
-reported as unverified with the reason, so a person can judge them.
+coupon, a missing header. They are reported as unverified with the reason, so a
+person can judge them.
+
+### Checks decided in code
+
+Four tools send a small fixed set of requests and compare the answers in code.
+Each result names the requests to cite, and the finding is then proved like any
+other. "Not shown" covers only what the check tries.
+
+| Tool | What it does |
+|---|---|
+| `check_sqli` | One parameter, at most 14 requests. A quote that brings a database error, or conditions in the value: true ones must leave the answer as it was and false ones change it, twice each. A page that changes by itself is inconclusive. No payload uses `OR`. |
+| `check_timing` | A payload that waits, for a bug whose answer never changes. Delays of 0, N and 2N seconds take turns. It counts only if every delayed answer is late compared with its neighbours and the double delay takes about twice as long. The measurement is recorded as an exchange of its own, with a control that never waits, and the proof check and `david retest` measure again. It can confirm SQL, NoSQL, command and template injection and unsafe deserialization, nothing else. |
+| `check_jwt` | No token, a signature of zeros, `alg: none`, and a token signed with a well-known secret if the real one is (found without a request). Not covered: RS256 to HS256, and the `kid`, `jku` and `jwk` fields. |
+| `check_graphql` | Introspection and the operations it lists, field-name hints, several operations in one request, form posts. Sends queries only; with `--writes deny`, only as GET. |
+
+A check on a request that may change data asks once for the whole set.
 
 ## Safety controls
 
@@ -124,7 +151,7 @@ reported as unverified with the reason, so a person can judge them.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` sends 2 to 20 copies. Where the server speaks HTTP/2, all are streams of one connection and their last frames leave in a single packet; otherwise last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -456,7 +483,7 @@ main model. The report lists calls, tokens and list-price cost per model.
 
 | Crate | Contents |
 |---|---|
-| `crates/david-core` | Scope, exploration graph, traffic ledger, evidence and proof checks, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
+| `crates/david-core` | Scope, exploration graph, traffic ledger, evidence and proof checks, passive signals, next steps after a finding, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
 | `crates/david-judah` | Client for Judah's ingest API, and the mapping to `UnifiedFinding`. |
 | `crates/david` | The binary: planner, workers, guarded HTTP client, run loop, CLI. |
 

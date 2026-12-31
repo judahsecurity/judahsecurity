@@ -8,6 +8,9 @@
 //! starts processing them concurrently. That is what exposes check-then-act
 //! bugs such as a single-use coupon redeemed twice.
 //!
+//! Where the server speaks HTTP/2, the copies are sent in a single packet
+//! instead (see `race_h2`), which also removes differences in network delay.
+//!
 //! Connections go straight to the target, not through an HTTP proxy, because
 //! the technique needs raw control of each socket. Names are resolved with
 //! the same internal-address block as every other request.
@@ -26,7 +29,34 @@ use crate::net::{BODY_STORE_MAX, is_internal};
 
 pub const MAX_COPIES: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (compatible; JudahDavid/",
+    env!("CARGO_PKG_VERSION"),
+    "; authorized security test)"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Technique {
+    /// A single packet if the server speaks HTTP/2, else the last byte.
+    Auto,
+    SinglePacket,
+    LastByte,
+}
+
+impl Technique {
+    pub fn parse(s: Option<&str>) -> Result<Self, String> {
+        match s.map(str::trim).unwrap_or_default() {
+            "" | "auto" => Ok(Self::Auto),
+            "single_packet" => Ok(Self::SinglePacket),
+            "last_byte" => Ok(Self::LastByte),
+            other => Err(format!(
+                "technique {other:?} is not single_packet or last_byte"
+            )),
+        }
+    }
+}
 
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -42,8 +72,8 @@ pub struct RaceSpec {
 
 pub struct RaceOutcome {
     pub exchanges: Vec<Exchange>,
-    /// Time between the first and the last final byte being written.
-    pub release_spread: Duration,
+    /// How the copies were let go, for the result.
+    pub released: String,
 }
 
 /// The request exactly as it goes on the wire.
@@ -77,11 +107,7 @@ pub fn build_request(spec: &RaceSpec) -> Result<Vec<u8>, String> {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     if !has("user-agent") {
-        req.push_str(concat!(
-            "User-Agent: Mozilla/5.0 (compatible; JudahDavid/",
-            env!("CARGO_PKG_VERSION"),
-            "; authorized security test)\r\n"
-        ));
+        req.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
     }
     if !has("accept-encoding") {
         // Plain bodies, so responses can be quoted as evidence.
@@ -116,19 +142,27 @@ async fn resolve(
         .ok_or_else(|| format!("{host} resolves only to internal addresses, which are not allowed"))
 }
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+fn tls_config(h2: bool) -> Result<Arc<rustls::ClientConfig>, String> {
     use rustls_platform_verifier::BuilderVerifierExt;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_platform_verifier()
         .map_err(|e| e.to_string())?
         .with_no_client_auth();
+    if h2 {
+        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    }
     Ok(Arc::new(cfg))
 }
 
-async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn Io>, String> {
+/// Connects, offering HTTP/2 if `h2`. Also says whether the server took it.
+async fn connect(
+    spec: &RaceSpec,
+    addr: std::net::SocketAddr,
+    h2: bool,
+) -> Result<(Box<dyn Io>, bool), String> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| format!("connecting to {addr} timed out"))?
@@ -137,13 +171,15 @@ async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn 
     if spec.url.scheme() == "https" {
         let name = rustls::pki_types::ServerName::try_from(spec.host.clone())
             .map_err(|e| format!("invalid TLS name {}: {e}", spec.host))?;
-        let tls = tokio_rustls::TlsConnector::from(tls_config()?)
+        let tls = tokio_rustls::TlsConnector::from(tls_config(h2)?)
             .connect(name, tcp)
             .await
             .map_err(|e| format!("TLS handshake with {} failed: {e}", spec.host))?;
-        Ok(Box::new(tls))
+        let took = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+        Ok((Box::new(tls), took))
     } else {
-        Ok(Box::new(tcp))
+        // Nothing is negotiated without TLS; the handshake tells.
+        Ok((Box::new(tcp), h2))
     }
 }
 
@@ -192,9 +228,10 @@ pub fn dechunk(mut b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `spec.copies` copies with last-byte synchronisation.
+/// Sends `spec.copies` copies so that they are complete at the same moment.
 pub async fn race(
     spec: &RaceSpec,
+    technique: Technique,
     allow_internal: bool,
     intent: Option<usize>,
 ) -> Result<RaceOutcome, String> {
@@ -211,11 +248,28 @@ pub async fn race(
         Err(_) => resolve(&spec.host, port, allow_internal).await?,
     };
 
+    // Without TLS a server cannot say that it speaks HTTP/2, so there it is
+    // only used when asked for.
+    let try_h2 = match technique {
+        Technique::SinglePacket => true,
+        Technique::Auto => spec.url.scheme() == "https",
+        Technique::LastByte => false,
+    };
+    if try_h2 {
+        let (io, h2) = connect(spec, addr, true).await?;
+        if h2 {
+            return single_packet(spec, io, &wire, intent).await;
+        }
+        if technique == Technique::SinglePacket {
+            return Err("the server does not speak HTTP/2; use last_byte".into());
+        }
+    }
+
     // Prime every connection with all but the final byte.
     let (prefix, last) = wire.split_at(wire.len() - 1);
     let mut conns = Vec::with_capacity(spec.copies);
     for _ in 0..spec.copies {
-        let mut c = connect(spec, addr).await?;
+        let (mut c, _) = connect(spec, addr, false).await?;
         c.write_all(prefix)
             .await
             .map_err(|e| format!("priming failed: {e}"))?;
@@ -281,26 +335,8 @@ pub async fn race(
     for t in tasks {
         let (released, sent_at, res) = t.await.map_err(|e| format!("race task failed: {e}"))?;
         releases.push(released);
-        let mut ex = Exchange {
-            id: String::new(),
-            intent,
-            method: spec.method.trim().to_ascii_uppercase(),
-            url: spec.url.to_string(),
-            host: spec.host.clone(),
-            request_raw: request_raw.clone(),
-            status: None,
-            response_head: String::new(),
-            response_body: String::new(),
-            body_truncated: false,
-            error: None,
-            elapsed_ms: 0,
-            identity: None,
-            replay: None,
-            visit: None,
-            callback: None,
-            received: None,
-            at: sent_at,
-        };
+        let mut ex = blank(spec, &request_raw, intent);
+        ex.at = sent_at;
         match res {
             Ok((raw, elapsed)) => {
                 ex.elapsed_ms = elapsed.as_millis() as u64;
@@ -327,7 +363,57 @@ pub async fn race(
     };
     Ok(RaceOutcome {
         exchanges,
-        release_spread,
+        released: format!(
+            "with last-byte synchronisation within {} us",
+            release_spread.as_micros()
+        ),
+    })
+}
+
+fn blank(spec: &RaceSpec, request_raw: &str, intent: Option<usize>) -> Exchange {
+    Exchange {
+        intent,
+        request_raw: request_raw.to_string(),
+        ..Exchange::blank(
+            &spec.method.trim().to_ascii_uppercase(),
+            spec.url.as_str(),
+            &spec.host,
+        )
+    }
+}
+
+async fn single_packet(
+    spec: &RaceSpec,
+    io: Box<dyn Io>,
+    wire: &[u8],
+    intent: Option<usize>,
+) -> Result<RaceOutcome, String> {
+    let answers = crate::race_h2::race(io, spec).await?;
+    // Written down as HTTP/1.1, like every other request.
+    let request_raw =
+        crate::net::recorded(wire)
+            .replace("\r\n", "\n")
+            .replacen("\nConnection: close\n", "\n", 1);
+    let exchanges = answers
+        .into_iter()
+        .map(|(took, got)| {
+            let mut ex = blank(spec, &request_raw, intent);
+            ex.elapsed_ms = took.as_millis() as u64;
+            match got {
+                Ok((status, head, body, truncated)) => {
+                    ex.status = Some(status);
+                    ex.response_head = head;
+                    ex.response_body = String::from_utf8_lossy(&body).into_owned();
+                    ex.body_truncated = truncated;
+                }
+                Err(e) => ex.error = Some(e),
+            }
+            ex
+        })
+        .collect();
+    Ok(RaceOutcome {
+        exchanges,
+        released: "in a single packet over HTTP/2".into(),
     })
 }
 

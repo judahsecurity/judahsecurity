@@ -8,21 +8,25 @@
 pub mod boundary;
 pub mod budget;
 pub mod callback;
+pub mod chains;
 pub mod dedup;
 pub mod evidence;
 pub mod finding;
 pub mod graph;
+pub mod inputs;
 pub mod loop_guard;
 pub mod proof;
 pub mod scope;
 mod shown;
+pub mod signals;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
 pub use dedup::{DeadEnd, DeadEnds, Lease, MutationLeases, Target};
-pub use evidence::{Exchange, Replayable, TrafficLedger, VISIT, Visit};
+pub use evidence::{Exchange, Replayable, TIMING, Timing, TrafficLedger, VISIT, Visit};
 pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
 pub use loop_guard::{LoopGuard, Verdict};
 pub use proof::{Plan, Receipt};
 pub use scope::{SandboxRules, Scope};
+pub use signals::Signals;

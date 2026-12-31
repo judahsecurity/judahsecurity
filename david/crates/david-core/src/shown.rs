@@ -6,17 +6,8 @@ use crate::dedup::normalize_class;
 use crate::evidence::{Exchange, TrafficLedger};
 use crate::proof::Proof;
 
-fn header<'a>(ex: &'a Exchange, name: &str) -> Option<&'a str> {
-    ex.response_head
-        .lines()
-        .skip(1)
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.trim())
-}
-
 fn content_type(ex: &Exchange) -> String {
-    header(ex, "content-type")
+    ex.header("content-type")
         .unwrap_or_default()
         .to_ascii_lowercase()
 }
@@ -44,6 +35,18 @@ pub fn control_says_nothing(proofs: &[Proof], control: &Exchange) -> Option<Stri
         }
         if let Some(e) = &control.error {
             return Some(format!("the visit did not work: {e}"));
+        }
+    }
+    if proofs.iter().any(|p| p.original.timing.is_some()) {
+        if !control.timing.as_ref().is_some_and(|t| t.control) {
+            return Some(
+                "the proof is a measurement of response times; give the control measurement that \
+                 check_timing named with it"
+                    .into(),
+            );
+        }
+        if let Some(e) = &control.error {
+            return Some(format!("the measurement did not work: {e}"));
         }
     }
     if proofs.iter().any(|p| p.original.received.is_some()) {
@@ -115,6 +118,23 @@ pub fn class_is_shown(
     proofs: &[Proof],
     vuln_type: &str,
 ) -> Result<(), String> {
+    if proofs.iter().any(|p| p.original.timing.is_some()) {
+        let runs_input = matches!(
+            normalize_class(vuln_type).as_deref(),
+            Some("sqli" | "nosqli" | "rce" | "ssti" | "deserialization")
+        );
+        if !runs_input {
+            return Err(
+                "a delay that follows the payload shows that the target runs the input: SQL or \
+                 NoSQL injection, command or code execution, or template injection. It does not \
+                 show any other class"
+                    .into(),
+            );
+        }
+        if !proofs.iter().any(|p| p.original.delay_shown()) {
+            return Err("the cited measurement did not show a delay".into());
+        }
+    }
     if is_xss(vuln_type) {
         return xss_is_shown(ledger, proofs);
     }
@@ -164,7 +184,8 @@ fn xss_is_shown(ledger: &TrafficLedger, proofs: &[Proof]) -> Result<(), String> 
 /// Whether a browser would show the response as a page.
 fn is_page(ex: &Exchange) -> bool {
     let t = content_type(ex);
-    let attached = header(ex, "content-disposition")
+    let attached = ex
+        .header("content-disposition")
         .is_some_and(|d| d.to_ascii_lowercase().starts_with("attachment"));
     !attached && (t.contains("html") || t.contains("svg") || t.contains("xml"))
 }
@@ -279,6 +300,7 @@ mod tests {
             identity: None,
             replay: Some(Replayable::default()),
             visit: None,
+            timing: None,
             callback: None,
             received: None,
             at: Utc::now(),

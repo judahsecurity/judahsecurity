@@ -46,6 +46,10 @@ pub struct Exchange {
     /// Set when this is a page opened in a browser and not one request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visit: Option<Visit>,
+    /// Set when this is a measurement of how long answers take, and not one
+    /// request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
     /// The callback address this request carried. On a recorded callback, the
     /// address that was contacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +63,30 @@ pub struct Exchange {
 
 /// Method of a page opened in a browser.
 pub const VISIT: &str = "BROWSER";
+
+/// Method of a measurement of response times.
+pub const TIMING: &str = "TIMING";
+
+/// A measurement of whether a payload's delay shows in the response time: what
+/// to send to make it again, and what it showed. `url` and `replay` of its
+/// exchange are those of the request with the delay in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timing {
+    pub method: String,
+    /// The request before the payload was put in.
+    pub url: String,
+    pub request: Replayable,
+    pub place: crate::inputs::Place,
+    pub parameter: String,
+    /// Holds `{delay}` where the seconds go.
+    pub payload: String,
+    pub delay: u64,
+    /// The control: the same payload, but only ever with a delay of 0.
+    pub control: bool,
+    /// The answers were late by the delay each time, and by twice the delay
+    /// when it was doubled.
+    pub follows: bool,
+}
 
 /// A page opened in a browser: what to do to open it again, and whether
 /// injected script ran.
@@ -166,6 +194,46 @@ impl Exchange {
         }
     }
 
+    /// A response header.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.response_head
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    }
+
+    /// Whether this is a measurement that showed the payload's delay.
+    pub fn delay_shown(&self) -> bool {
+        self.timing.as_ref().is_some_and(|t| t.follows)
+    }
+
+    /// An exchange with nothing in it but where it went.
+    pub fn blank(method: &str, url: &str, host: &str) -> Self {
+        Self {
+            id: String::new(),
+            intent: None,
+            method: method.into(),
+            url: url.into(),
+            host: host.into(),
+            request_raw: String::new(),
+            status: None,
+            response_head: String::new(),
+            response_body: String::new(),
+            body_truncated: false,
+            error: None,
+            elapsed_ms: 0,
+            identity: None,
+            replay: None,
+            visit: None,
+            timing: None,
+            callback: None,
+            received: None,
+            at: Utc::now(),
+        }
+    }
+
     /// Whether this is a visit in which injected script ran.
     pub fn script_ran(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())
@@ -173,9 +241,10 @@ impl Exchange {
 
     /// Method of the request that a repeat of this sends.
     pub fn sent_method(&self) -> &str {
-        match &self.received {
-            Some(r) => &r.method,
-            None => &self.method,
+        match (&self.received, &self.timing) {
+            (Some(r), _) => &r.method,
+            (_, Some(t)) => &t.method,
+            _ => &self.method,
         }
     }
 
@@ -260,6 +329,12 @@ impl TrafficLedger {
     pub fn map<T>(&self, f: impl FnMut(&Exchange) -> T) -> Vec<T> {
         let v = self.inner.lock().expect("ledger poisoned");
         v.iter().map(f).collect()
+    }
+
+    /// Calls `f` with every exchange from position `from` on.
+    pub fn each_from(&self, from: usize, f: impl FnMut(&Exchange)) {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().skip(from).for_each(f);
     }
 
     /// For an access-control finding: the cited requests must have been made
@@ -406,6 +481,7 @@ mod tests {
             identity: None,
             replay: None,
             visit: None,
+            timing: None,
             callback: None,
             received: None,
             at: Utc::now(),

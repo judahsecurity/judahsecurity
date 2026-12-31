@@ -251,6 +251,9 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         _ if ex.received.is_some() => {
             "[redacted: carried an address of David's callback server; retest this finding with David]".into()
         }
+        _ if ex.timing.is_some() => {
+            "[redacted: a measurement of response times; retest this finding with David]".into()
+        }
         _ if ex.visit.is_some() => {
             "[redacted: a page opened in a browser; retest this finding with David]".into()
         }
@@ -418,6 +421,7 @@ mod tests {
             identity: None,
             replay: Some(david_core::Replayable::default()),
             visit: None,
+            timing: None,
             callback: None,
             received: None,
             at: Utc::now(),
@@ -489,6 +493,7 @@ mod tests {
                 ..Default::default()
             }),
             visit: None,
+            timing: None,
             callback: None,
             received: None,
             at: Utc::now(),

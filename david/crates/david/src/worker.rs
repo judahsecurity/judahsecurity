@@ -553,6 +553,17 @@ async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> R
     }
 }
 
+/// Asks for the host's write lock and the operator's leave, in that order.
+pub async fn leave_to_write(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+    what: String,
+) -> Result<(), String> {
+    acquire_mutation_lease(run, intent, host).await?;
+    run.approver.approve(what).await
+}
+
 /// Ends the leases a finished turn no longer needs; see
 /// [`david_core::MutationLeases`].
 fn end_lease_turn(run: &Run, intent: NodeId) {
@@ -657,7 +668,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     // Only http_request fills in an address; elsewhere the text would be sent.
     if matches!(
         call.name.as_str(),
-        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+        "race_requests" | "compare_identities" | "run_command" | "open_in_browser" | "check_timing"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -685,6 +696,30 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_sqli" => {
+            let i = input!(CheckSqliInput);
+            let r = crate::checks::sqli::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_timing" => {
+            let i = input!(CheckTimingInput);
+            let r = crate::checks::timing::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_jwt" => {
+            let i = input!(CheckJwtInput);
+            let r = crate::checks::jwt::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_graphql" => {
+            let i = input!(CheckGraphqlInput);
+            let r = crate::checks::graphql::check(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1519,6 +1554,7 @@ async fn race_requests(
             crate::race::MAX_COPIES
         ));
     }
+    let technique = crate::race::Technique::parse(i.technique.as_deref())?;
     let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     let crate::forms::Built {
         mut headers,
@@ -1552,7 +1588,7 @@ async fn race_requests(
         body,
         copies: i.copies,
     };
-    let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
+    let out = crate::race::race(&spec, technique, run.net.allow_internal(), Some(intent)).await?;
     let gov = run.net.governor();
     gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
 
@@ -1595,11 +1631,11 @@ async fn race_requests(
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        "race: {} copies of {} {} released {}; {} distinct outcome(s):\n",
         groups.iter().map(|g| g.2.len()).sum::<usize>(),
         spec.method.to_ascii_uppercase(),
         spec.url,
-        out.release_spread.as_micros(),
+        out.released,
         groups.len()
     );
     for (status, _, ids) in &groups {

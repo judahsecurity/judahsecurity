@@ -62,6 +62,9 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the attack-chain step it was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -126,6 +129,7 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            chain: None,
             at: Utc::now(),
         });
         id
@@ -139,8 +143,8 @@ impl ExplorationGraph {
         self.nodes.get(id)
     }
 
-    /// Adds a queued intent spawned by `from` (the goal or a fact).
-    /// Returns `None` if `from` is not a goal or fact.
+    /// Adds a queued intent spawned by `from`: the goal, a fact, or a finding
+    /// it builds on. Returns `None` if `from` is another intent.
     pub fn add_intent(
         &mut self,
         from: NodeId,
@@ -149,7 +153,7 @@ impl ExplorationGraph {
         asset: Option<String>,
     ) -> Option<NodeId> {
         let parent = self.nodes.get(from)?;
-        if !matches!(parent.kind, NodeKind::Goal | NodeKind::Fact) {
+        if parent.kind == NodeKind::Intent {
             return None;
         }
         let id = self.push(
@@ -170,6 +174,34 @@ impl ExplorationGraph {
         {
             n.target = Some(target);
         }
+    }
+
+    /// Records which attack-chain step an intent takes.
+    pub fn set_chain(&mut self, intent: NodeId, chain: &str) {
+        if let Some(n) = self.nodes.get_mut(intent) {
+            n.chain = Some(chain.to_string());
+        }
+    }
+
+    /// Attack-chain steps that intents were made from.
+    pub fn chains_taken(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .filter(|n| !matches!(n.status, Some(IntentStatus::Failed | IntentStatus::Skipped)))
+            .filter_map(|n| n.chain.clone())
+            .collect()
+    }
+
+    /// What every intent and dead end is about.
+    pub fn targets(&self) -> Vec<Target> {
+        // An intent that never got to its work covers nothing.
+        let intents = self
+            .nodes
+            .iter()
+            .filter(|n| !matches!(n.status, Some(IntentStatus::Failed | IntentStatus::Skipped)))
+            .filter_map(|n| n.target.clone());
+        let dead = self.dead_ends.items.iter().map(|d| d.target.clone());
+        intents.chain(dead).collect()
     }
 
     /// A queued or running intent doing the same work, if any.

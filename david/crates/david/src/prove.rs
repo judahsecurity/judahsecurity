@@ -51,6 +51,49 @@ pub struct Sender<'a> {
     pub intent: Option<NodeId>,
 }
 
+/// Sends a request as `identity`, without recording it.
+async fn transmit(
+    s: &Sender<'_>,
+    method: &str,
+    url: &str,
+    recipe: &Replayable,
+    identity: Option<&str>,
+) -> Result<Exchange, String> {
+    let identity = s.identities.resolve_name(identity)?;
+    let mut headers = recipe.headers.clone();
+    if let Some(id) = &identity {
+        id.apply(&mut headers);
+    }
+    let call = HttpCall {
+        method: method.to_string(),
+        url: url.to_string(),
+        headers,
+        body: recipe.bytes()?,
+        redact: s.identities.secrets(),
+    };
+    let mut ex = s.net.send(&call, s.intent).await?;
+    if let Some(id) = &identity {
+        settle_identity(s.identities, id, &mut ex);
+    }
+    ex.replay = Some(recipe.clone());
+    Ok(ex)
+}
+
+/// Sends a request as `identity` and records it.
+pub async fn deliver(
+    s: &Sender<'_>,
+    method: &str,
+    url: &str,
+    recipe: &Replayable,
+    identity: Option<&str>,
+) -> Result<Exchange, String> {
+    let mut ex = transmit(s, method, url, recipe, identity).await?;
+    // A session set by hand and saved as an account since then is a secret now.
+    ex.replay = replayable(s.identities, &recipe.headers, recipe.bytes()?.as_deref());
+    ex.id = s.ledger.record(ex.clone());
+    Ok(ex)
+}
+
 /// Sends one recorded request again, or opens the page again. A request that
 /// carried a callback address gets a new one. With `wait`, the result is the
 /// callback that reaches it in that time, one with all of `quotes` if there is.
@@ -71,11 +114,12 @@ async fn repeat(
         .await?;
         return s.ledger.get(&id).ok_or("the visit was not recorded".into());
     }
+    if let Some(t) = &original.timing {
+        return crate::checks::timing::measure(s, t, original.identity.as_deref()).await;
+    }
     let Sender {
-        net,
         identities,
         ledger,
-        intent,
         callbacks,
         ..
     } = *s;
@@ -98,23 +142,8 @@ async fn repeat(
         recipe = old.swap_request(&new, &recipe)?;
         address = Some((callbacks, new));
     }
-    let identity = identities.resolve_name(original.identity.as_deref())?;
-    let mut headers = recipe.headers.clone();
-    if let Some(id) = &identity {
-        id.apply(&mut headers);
-    }
-    let call = HttpCall {
-        method: original.sent_method().to_string(),
-        url,
-        headers,
-        body: recipe.bytes()?,
-        redact: identities.secrets(),
-    };
-    let mut ex = net.send(&call, intent).await?;
-    if let Some(id) = &identity {
-        settle_identity(identities, id, &mut ex);
-    }
-    ex.replay = Some(recipe);
+    let who = original.identity.as_deref();
+    let mut ex = transmit(s, original.sent_method(), &url, &recipe, who).await?;
     ex.callback = address.as_ref().map(|(_, a)| a.clone());
     ex.id = ledger.record(ex.clone());
     let Some((callbacks, address)) = address else {

@@ -806,6 +806,7 @@ mod tests {
             identity: None,
             replay: None,
             visit: None,
+            timing: None,
             callback: None,
             received: None,
             at: chrono::Utc::now(),
