@@ -13,6 +13,7 @@ fast claim/wait within a single API worker process.
 
 from __future__ import annotations
 
+import hmac
 import asyncio
 import logging
 import os
@@ -47,7 +48,7 @@ def worker_token_ok(token: Optional[str]) -> bool:
     if not expected:
         # No shared worker secret configured — rely on analyst JWT instead.
         return False
-    return (token or "").strip() == expected
+    return hmac.compare_digest((token or "").strip().encode(), expected.encode())
 
 
 def get_worker_token_from_header(authorization: Optional[str], x_worker_token: Optional[str]) -> Optional[str]:
@@ -299,16 +300,19 @@ def claim_next_job(
     *,
     worker_kind: str,
     worker_id: str,
+    organization_id: Optional[int] = None,
 ) -> Optional[JobView]:
+    """Claim the next queued job, limited to one organization when given."""
     if worker_kind not in WORKER_KINDS:
         raise ValueError(f"worker_kind must be one of {WORKER_KINDS}")
     db = SessionLocal()
     try:
         # Prefer jobs that list this kind first in prefer order.
+        queued = db.query(ReconJob).filter(ReconJob.status == "queued")
+        if organization_id is not None:
+            queued = queued.filter(ReconJob.organization_id == organization_id)
         candidates = (
-            db.query(ReconJob)
-            .filter(ReconJob.status == "queued")
-            .order_by(ReconJob.created_at.asc())
+            queued.order_by(ReconJob.created_at.asc())
             .limit(50)
             .all()
         )

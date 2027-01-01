@@ -738,7 +738,7 @@ initialize_database() {
     log "Initializing database..."
     docker compose -f docker-compose.prod.yml exec -T backend python -m app.scripts.init_db
     
-    log "Database initialized with default users"
+    log "Database initialized. Save the admin password printed above."
 }
 
 # =============================================================================
@@ -799,13 +799,10 @@ main() {
     echo "Your ASM platform is now running!"
     echo
     echo "Access the API:"
-    echo "  - API Docs: http://$(curl -s ifconfig.me):80/docs"
     echo "  - Health:   http://$(curl -s ifconfig.me):80/health"
     echo
-    echo "Default credentials (CHANGE THESE!):"
-    echo "  - Admin:   admin / changeme123"
-    echo "  - Analyst: analyst / analyst123"
-    echo "  - Viewer:  viewer / viewer123"
+    echo "First login: user 'admin' with the one-time password printed above by"
+    echo "the database initialization step. You will be asked to change it."
     echo
     echo "Useful commands:"
     echo "  - View logs:    docker compose -f docker-compose.prod.yml logs -f"

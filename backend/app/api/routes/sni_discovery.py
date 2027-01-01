@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_current_user
+from app.api.deps import get_db, get_current_user, require_analyst, required_organization_id
 from app.models.user import User
 from app.services.sni_scanner_service import (
     get_sni_service,
@@ -156,7 +156,7 @@ async def get_stats(
 async def sync_sni_data(
     request: SNISyncRequest,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Sync SNI data from kaeferjaeger.gay.
@@ -205,7 +205,7 @@ async def sync_sni_data(
 @router.post("/sync/foreground")
 async def sync_sni_data_foreground(
     request: SNISyncRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Sync SNI data synchronously (blocking).
@@ -322,7 +322,7 @@ async def import_sni_results_to_assets(
     request: SNIOrgSearchRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Search SNI data and import discovered domains/IPs as assets.
@@ -350,10 +350,18 @@ async def import_sni_results_to_assets(
     if not result.success:
         raise HTTPException(status_code=500, detail=result.error)
     
-    # Get or create organization
-    org = db.query(Organization).filter(
-        Organization.name.ilike(f"%{request.organization_name}%")
-    ).first()
+    # Superusers pick (or create) the organization by name. Everyone else imports
+    # into their own, whatever name they searched for.
+    if current_user.is_superuser:
+        org = db.query(Organization).filter(
+            Organization.name.ilike(f"%{request.organization_name}%")
+        ).first()
+    else:
+        org = db.query(Organization).filter(
+            Organization.id == required_organization_id(current_user, None)
+        ).first()
+        if not org:
+            raise HTTPException(status_code=404, detail="Organization not found")
     
     if not org:
         # Create organization if it doesn't exist
@@ -491,7 +499,7 @@ async def get_s3_stats(
 @router.post("/s3/sync")
 async def sync_s3_index(
     force: bool = False,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Sync the S3 index to local cache.
@@ -587,7 +595,7 @@ async def search_s3_organization(
 async def build_s3_index(
     providers: Optional[List[str]] = None,
     background_tasks: BackgroundTasks = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Build the S3 index from source data (kaeferjaeger.gay).

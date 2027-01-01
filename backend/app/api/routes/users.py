@@ -8,9 +8,31 @@ from app.db.database import get_db
 from app.models.user import User
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
 from app.core.security import get_password_hash
-from app.api.deps import get_current_active_user, require_admin
+from app.api.deps import (
+    get_current_active_user,
+    identity_in_use,
+    require_admin,
+    required_organization_id,
+)
 
 router = APIRouter(prefix="/users", tags=["Users"])
+
+
+def _require_manageable(current_user: User, user: User) -> None:
+    """403 unless the caller may administer this account.
+
+    Org admins manage only their own organization, and never a superuser:
+    changing a superuser's email or password would hand them the platform.
+    """
+    if current_user.is_superuser:
+        return
+    if (
+        current_user.role.value != "admin"
+        or not current_user.organization_id
+        or user.organization_id != current_user.organization_id
+        or user.is_superuser
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
 
 @router.get("/", response_model=List[UserResponse])
@@ -38,18 +60,17 @@ def create_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin)
 ):
-    """Create a new user (admin only)."""
-    # Check if email already exists
-    existing_email = db.query(User).filter(User.email == user_data.email).first()
-    if existing_email:
+    """Create a new user. Org admins can only add users to their own organization."""
+    organization_id = user_data.organization_id
+    if not current_user.is_superuser:
+        organization_id = required_organization_id(current_user, organization_id)
+
+    if identity_in_use(db, user_data.email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email already registered"
         )
-    
-    # Check if username already exists
-    existing_username = db.query(User).filter(User.username == user_data.username).first()
-    if existing_username:
+    if identity_in_use(db, user_data.username):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Username already taken"
@@ -63,7 +84,7 @@ def create_user(
         hashed_password=get_password_hash(user_data.password),
         full_name=user_data.full_name,
         role=user_data.role,
-        organization_id=user_data.organization_id,
+        organization_id=organization_id,
         is_active=True,
         is_superuser=False,
         must_change_password=user_data.must_change_password,
@@ -122,31 +143,29 @@ def update_user(
     current_user: User = Depends(get_current_active_user)
 ):
     """Update user. Users update themselves; org admins update users in their own org; superusers update all."""
-    is_superuser = current_user.is_superuser
-    is_org_admin = (not is_superuser and current_user.role.value == "admin")
-    is_self = current_user.id == user_id
-
     # Fetch target user first so we can check org membership
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    if not is_superuser and not is_self:
-        if is_org_admin and current_user.organization_id:
-            # Org admins can only modify users within their own organization
-            if user.organization_id != current_user.organization_id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-        else:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-
-    # Non-superusers (including org admins) cannot change role, active status, or org membership
-    if not is_superuser:
-        user_data.role = None
-        user_data.is_active = None
-        user_data.organization_id = None
+    if current_user.id != user_id:
+        _require_manageable(current_user, user)
 
     # Update fields
     update_data = user_data.model_dump(exclude_unset=True)
+
+    # Non-superusers (including org admins) cannot change role, active status, or
+    # org membership. Drop the keys: setting them to None would be written back.
+    if not current_user.is_superuser:
+        for field in ("role", "is_active", "organization_id"):
+            update_data.pop(field, None)
+
+    for field in ("email", "username"):
+        if update_data.get(field) and identity_in_use(db, update_data[field], exclude_user_id=user.id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"That {field} is already in use",
+            )
 
     # Hash password if being updated
     if "password" in update_data and update_data["password"]:
@@ -191,6 +210,7 @@ def force_password_reset(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found"
         )
+    _require_manageable(current_user, user)
 
     user.must_change_password = True
     db.add(user)
@@ -223,6 +243,7 @@ def delete_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found"
         )
+    _require_manageable(current_user, user)
     
     target = user.email or user.username or str(user.id)
     org_id = user.organization_id

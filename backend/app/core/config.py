@@ -68,6 +68,17 @@ class Settings(BaseSettings):
     RATE_LIMIT_LOGIN: str = "5/minute"
     RATE_LIMIT_REGISTER: str = "5/hour"
     RATE_LIMIT_REFRESH: str = "20/minute"
+    # Ceiling for every HTTP API route combined, per client IP. Empty disables it.
+    RATE_LIMIT_GLOBAL: str = "1200/minute"
+
+    # Proxies whose X-Forwarded-For / X-Forwarded-Proto we believe (IPs or CIDRs,
+    # comma-separated). Anyone else's headers are ignored, so a client can't fake
+    # its address to dodge rate limits. Add your CDN's ranges if one is in front.
+    TRUSTED_PROXIES: str = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"
+
+    # Serve /api/docs, /api/redoc and /api/openapi.json. Off by default: they
+    # hand anonymous visitors a full map of the API. DEBUG=true also enables them.
+    ENABLE_API_DOCS: bool = False
 
     # CORS
     CORS_ORIGINS: list[str] = [
@@ -75,10 +86,6 @@ class Settings(BaseSettings):
         "http://localhost:80",
         "http://localhost:3000",
         "http://localhost:8080",
-        "http://3.88.137.29",
-        "http://3.88.137.29:80",
-        "http://3.88.137.29:3000",
-        "http://3.88.137.29:8000",
         "https://aegis.theforcesecurity.io",
         "https://www.aegis.theforcesecurity.io",
         "https://aegis.judahsecurity.io",

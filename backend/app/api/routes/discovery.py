@@ -24,7 +24,7 @@ from app.services.discovery_service import DiscoveryService
 from app.services.dns_service import DNSService
 from app.services.subdomain_service import SubdomainService
 from app.services.wappalyzer_service import WappalyzerService
-from app.api.deps import get_current_active_user, require_analyst
+from app.api.deps import get_current_active_user, require_analyst, required_organization_id
 from app.api.roe_guard import enforce_rules_of_engagement
 from app.services.scan_guardrails import scope_checker
 
@@ -409,7 +409,7 @@ def _count_asset_types(assets: list) -> dict:
 @router.post("/login-portals")
 async def detect_login_portals(
     domain: str,
-    organization_id: int = 1,
+    organization_id: Optional[int] = None,
     include_subdomains: bool = True,
     use_wayback: bool = True,
     db: Session = Depends(get_db),
@@ -432,6 +432,8 @@ async def detect_login_portals(
     - Pattern matching for login-related paths
     """
     from app.services.login_portal_service import scan_domain_for_login_portals
+
+    organization_id = required_organization_id(current_user, organization_id)
     
     # Verify organization exists
     org = db.query(Organization).filter(Organization.id == organization_id).first()
@@ -524,6 +526,9 @@ async def get_login_portals(
     """
     Get all detected login portals for an organization.
     """
+    if not check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+
     portals = db.query(Asset).filter(
         Asset.organization_id == organization_id,
         Asset.metadata_.contains({"is_login_portal": True})

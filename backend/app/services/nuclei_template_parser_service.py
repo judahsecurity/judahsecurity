@@ -309,7 +309,11 @@ class NucleiTemplateParser:
         base_path = self.templates_path
         
         if subdirectory:
-            base_path = os.path.join(base_path, subdirectory)
+            root_path = os.path.realpath(base_path)
+            base_path = os.path.realpath(os.path.join(root_path, subdirectory))
+            if os.path.commonpath([root_path, base_path]) != root_path:
+                logger.warning("Refusing template subdirectory outside the templates path")
+                return templates
         
         if not os.path.exists(base_path):
             logger.warning(f"Templates path does not exist: {base_path}")

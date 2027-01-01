@@ -9,7 +9,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst
 from app.models.user import User
 from app.services.mcp.server import get_mcp_server
 
@@ -46,6 +46,26 @@ class ToolDefinition(BaseModel):
     phase: str
 
 
+def _authorize_tool(tool, current_user: User) -> None:
+    """Gate exploitation tools to admins and bind the call to the caller's tenant.
+
+    The tenant context is what the scope hook uses to check a target against the
+    organization's rules of engagement.
+    """
+    if (
+        tool.phase in ("exploitation", "post_exploitation")
+        and not current_user.is_superuser
+        and current_user.role.value != "admin"
+    ):
+        raise HTTPException(status_code=403, detail="Exploitation tools require an admin")
+    if current_user.organization_id is None and not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="User is not assigned to an organization")
+
+    from app.services.agent.tools import set_tenant_context
+
+    set_tenant_context(current_user.id, current_user.organization_id)
+
+
 # =============================================================================
 # ENDPOINTS
 # =============================================================================
@@ -74,7 +94,7 @@ async def list_tools(
 @router.post("/call", response_model=ToolCallResponse)
 async def call_tool(
     request: ToolCallRequest,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Call an MCP tool.
@@ -95,11 +115,7 @@ async def call_tool(
             detail=f"Tool '{request.tool_name}' not found"
         )
     
-    # Check phase restrictions for exploitation tools
-    if tool.phase == "exploitation" and not current_user.is_superuser:
-        # Require admin for exploitation tools unless in appropriate context
-        logger.warning(f"Non-admin user {current_user.id} attempted to use exploitation tool {request.tool_name}")
-    
+    _authorize_tool(tool, current_user)
     result = await server.call_tool(request.tool_name, request.arguments)
     
     return ToolCallResponse(
@@ -141,7 +157,7 @@ async def get_tool_details(
 async def execute_tool(
     tool_name: str,
     args: str = "",
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Convenience endpoint to execute a tool with CLI-style arguments.
@@ -158,6 +174,8 @@ async def execute_tool(
             detail=f"Tool '{tool_name}' not found"
         )
     
+    _authorize_tool(tool, current_user)
+
     # Build arguments based on tool requirements
     arguments = {}
     if "args" in tool.required_params or "args" in tool.parameters:
@@ -173,7 +191,7 @@ async def execute_tool(
     }
 
 
-@router.get("/health")
+@router.get("/health", dependencies=[Depends(get_current_user)])
 async def mcp_health():
     """
     Check MCP server health and tool availability.

@@ -41,8 +41,11 @@ def user(uid=1, org=7, admin=True, superuser=False):
 
 
 def test_record_redacts_and_never_raises(factory):
-    request = SimpleNamespace(headers={"x-forwarded-for": "203.0.113.9, 10.0.0.1",
-                                       "user-agent": "pytest"}, client=None)
+    # The peer address (resolved by ProxyHeadersMiddleware) wins over the raw
+    # header, which a client can forge.
+    request = SimpleNamespace(headers={"x-forwarded-for": "198.51.100.1, 10.0.0.1",
+                                       "user-agent": "pytest"},
+                              client=SimpleNamespace(host="203.0.113.9"))
     platform_audit.record("settings.update", user=user(), target="agent", request=request,
                           detail={"changed": {"anthropic_api_key": "sk-ant-123", "llm_model": "x"}})
     [row] = _rows(factory)

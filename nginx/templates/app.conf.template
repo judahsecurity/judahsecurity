@@ -107,6 +107,9 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    # Blocks plugins, <base> hijacking, framing and off-site form posts. No
+    # script-src: Next.js inlines its bootstrap scripts without nonces.
+    add_header Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'" always;
 
     # Allow large scan result uploads / screenshots
     client_max_body_size 100M;

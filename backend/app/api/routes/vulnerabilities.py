@@ -1885,9 +1885,7 @@ def get_related_findings(
     """
     from app.services.finding_deduplication_service import get_deduplication_service
     
-    vuln = db.query(Vulnerability).filter(Vulnerability.id == vulnerability_id).first()
-    if not vuln:
-        raise HTTPException(status_code=404, detail="Vulnerability not found")
+    vuln = _review_finding(db, current_user, vulnerability_id)
     
     if not vuln.asset:
         return {
@@ -1897,6 +1895,9 @@ def get_related_findings(
             "message": "No asset associated with this finding"
         }
     
+    def same_org(other: Vulnerability) -> bool:
+        return bool(other.asset) and other.asset.organization_id == vuln.asset.organization_id
+
     # Get linked findings from metadata
     linked_findings = []
     if vuln.metadata_ and vuln.metadata_.get("linked_findings"):
@@ -1904,7 +1905,7 @@ def get_related_findings(
             linked_vuln = db.query(Vulnerability).filter(
                 Vulnerability.id == link["finding_id"]
             ).first()
-            if linked_vuln:
+            if linked_vuln and same_org(linked_vuln):
                 linked_findings.append({
                     "id": linked_vuln.id,
                     "title": linked_vuln.title,
@@ -1919,7 +1920,7 @@ def get_related_findings(
         primary = db.query(Vulnerability).filter(
             Vulnerability.id == vuln.metadata_["primary_finding_id"]
         ).first()
-        if primary:
+        if primary and same_org(primary):
             linked_findings.append({
                 "id": primary.id,
                 "title": primary.title,

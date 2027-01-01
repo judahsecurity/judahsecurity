@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst
 from app.models.user import User
 from app.services.github_secret_service import get_github_secret_service
 from app.core.config import settings
@@ -67,7 +67,7 @@ class ScanResult(BaseModel):
 # ENDPOINTS
 # =============================================================================
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(get_current_user)])
 async def get_service_status():
     """
     Check if GitHub secret scanning is available.
@@ -86,7 +86,7 @@ async def get_service_status():
 async def scan_organization(
     request: ScanOrganizationRequest,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Scan a GitHub organization for exposed secrets.
@@ -133,7 +133,7 @@ async def scan_organization(
 @router.post("/scan/repository", response_model=ScanResult)
 async def scan_repository(
     request: ScanRepositoryRequest,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Scan a specific GitHub repository for exposed secrets.
@@ -173,7 +173,7 @@ async def scan_repository(
 @router.post("/scan/user", response_model=ScanResult)
 async def scan_user_repos(
     request: ScanUserRequest,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Scan a GitHub user's public repositories for exposed secrets.

@@ -10,7 +10,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst
 from app.models.asset import AssetStatus
 from app.models.user import User
 from app.services.graph_service import get_graph_service
@@ -134,7 +134,7 @@ async def get_graph_status(current_user: User = Depends(get_current_user)):
 @router.post("/sync")
 async def sync_organization_graph(
     organization_id: Optional[int] = Query(default=None),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Sync organization's assets to the graph database.

@@ -1,0 +1,16 @@
+# Keep secrets and local state out of the image (build context is backend/)
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+.git
+__pycache__/
+**/__pycache__/
+*.py[cod]
+venv/
+.venv/
+.pytest_cache/
+.coverage
+*.log

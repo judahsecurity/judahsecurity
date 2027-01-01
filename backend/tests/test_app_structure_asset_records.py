@@ -50,7 +50,7 @@ async def test_url_asset_shows_first_party_js_outside_its_stored_path(monkeypatc
     response = await get_app_structure_by_asset(
         7, db=_DB(asset),
         current_user=SimpleNamespace(
-            role=SimpleNamespace(value="analyst"), organization_id=3,
+            role=SimpleNamespace(value="analyst"), organization_id=3, is_superuser=False,
         ),
     )
 

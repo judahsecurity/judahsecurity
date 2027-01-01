@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user, get_db, require_analyst, require_org_access
 from app.api.roe_guard import enforce_rules_of_engagement
 from app.models.user import User
 from app.db.database import SessionLocal
@@ -111,7 +111,7 @@ async def list_payloads(
 async def discover_endpoints(
     request: DiscoverEndpointsRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """Discover chatbot/AI endpoints on a target URL."""
     enforce_rules_of_engagement(db, current_user.organization_id, [request.target_url], ScanType.LLM_RED_TEAM.value)
@@ -145,7 +145,7 @@ async def run_llm_red_team_scan(
     request: LLMRedTeamRequest,
     background_tasks: BackgroundTasks,
     guard_db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """
     Run an LLM red team scan against chatbot/AI endpoints.
@@ -261,6 +261,7 @@ async def get_scan_results(
         ).first()
         if not scan:
             raise HTTPException(status_code=404, detail="Scan not found")
+        require_org_access(current_user, scan.organization_id)
 
         vulns = db.query(Vulnerability).filter(
             Vulnerability.scan_id == scan_id,

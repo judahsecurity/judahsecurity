@@ -1,5 +1,6 @@
 """Authentication routes."""
 
+import secrets
 from datetime import datetime
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
@@ -19,9 +20,11 @@ from app.core.security import (
     create_refresh_token,
     decode_token
 )
-from app.api.deps import get_current_active_user, get_current_user_active_only
+from app.api.deps import get_current_user_active_only, identity_in_use
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+_UNKNOWN_USER_HASH = get_password_hash(secrets.token_urlsafe(32))
 
 
 @router.get("/config")
@@ -62,11 +65,7 @@ def register_user(request: Request, user_data: UserCreate, db: Session = Depends
     )
 
     # Check if user already exists
-    existing_user = db.query(User).filter(
-        (User.email == user_data.email) | (User.username == user_data.username)
-    ).first()
-    
-    if existing_user:
+    if identity_in_use(db, user_data.email) or identity_in_use(db, user_data.username):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="User with this email or username already exists"
@@ -108,7 +107,11 @@ def login(
         (User.username == form_data.username) | (User.email == form_data.username)
     ).first()
     
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    # Always spend one bcrypt check so timing doesn't reveal which accounts exist
+    password_ok = verify_password(
+        form_data.password, user.hashed_password if user else _UNKNOWN_USER_HASH
+    )
+    if not user or not password_ok:
         from app.services.platform_audit import record as audit
 
         audit("auth.login_failed", actor=str(form_data.username or "")[:255],
@@ -202,7 +205,9 @@ def get_current_user_info(current_user: User = Depends(get_current_user_active_o
 
 
 @router.post("/change-password", response_model=UserResponse)
+@limiter.limit(settings.RATE_LIMIT_LOGIN)
 def change_password(
+    request: Request,
     payload: PasswordChange,
     current_user: User = Depends(get_current_user_active_only),
     db: Session = Depends(get_db),
