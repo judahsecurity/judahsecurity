@@ -288,25 +288,26 @@ def accept_roe(
 def seed_config(
     organization_name: str, seeds: Iterable[str], actor: str, reference: str = ""
 ) -> dict:
-    """RoE that limits a new organization to the seeds its customer authorized.
+    """RoE recording the ownership acknowledgement made at onboarding.
 
-    Limits targets only: scan types and agent approvals keep working as they
-    do for an organization without an RoE.
+    Customers may scan what they want; the acknowledgement is the control, so
+    enforcement is off. The seeds are kept as the scope an admin can choose to
+    enforce, which then limits targets only, not scan types or agent approvals.
     """
     scope_in = _dedupe(seeds)
     now = datetime.utcnow().isoformat()
     text = "\n".join([
-        "# Authorized scope",
+        "# Ownership acknowledgement",
         "",
-        f"On {now} UTC, {actor} confirmed that {organization_name} authorized "
-        "security testing of the targets below, supplied during organization setup.",
+        f"On {now} UTC, {actor} acknowledged for {organization_name} that it will only "
+        "scan assets it owns or is authorized to test.",
         *([f"Authorization reference: {reference}"] if reference else []),
         "",
-        "## In scope",
-        *[f"- {seed}" for seed in scope_in],
+        "## Supplied during organization setup",
+        *([f"- {seed}" for seed in scope_in] or ["- None"]),
     ])
     return {
-        "enabled": True,
+        "enabled": False,
         "document_name": "Organization setup",
         "document_text": text,
         "document_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),

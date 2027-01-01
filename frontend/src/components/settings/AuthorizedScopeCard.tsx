@@ -86,8 +86,8 @@ export function AuthorizedScopeCard({ orgId }: { orgId: number | null }) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5" /> Authorized scope</CardTitle>
         <CardDescription>
-          The domains and IPs this customer authorized you to scan. Add a target only once the customer has
-          approved it. Admins can change this.
+          Optional. Off, this customer can scan any asset they acknowledge owning. On, scans are limited to the
+          list below. Admins can change this.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

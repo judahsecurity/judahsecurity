@@ -185,7 +185,7 @@ class OrganizationOnboard(BaseModel):
     run_initial_discovery: bool = True
     port_schedule: Optional[OnboardPortSchedule] = None
     authorization_confirmed: bool = Field(
-        False, description="The customer authorized testing of every domain and IP listed; required when any is given"
+        False, description="Required: the customer will only scan assets it owns or is authorized to test"
     )
     authorization_reference: Optional[str] = Field(
         None, max_length=500, description="Contract, ticket or contact that evidences the authorization"
@@ -193,8 +193,8 @@ class OrganizationOnboard(BaseModel):
 
     @model_validator(mode="after")
     def require_authorization(self):
-        if (self.domains or self.ip_ranges) and not self.authorization_confirmed:
-            raise ValueError("Confirm that the customer authorized scanning of these domains and IP addresses")
+        if not self.authorization_confirmed:
+            raise ValueError("Acknowledge that the customer will only scan assets it owns or is authorized to test")
         return self
 
     @field_validator("name")
