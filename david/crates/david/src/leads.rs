@@ -246,7 +246,8 @@ impl Leads {
 
     fn take(&mut self, ex: &Exchange) {
         self.read += 1;
-        let (Some(status), None, None) = (ex.status, &ex.visit, &ex.received) else {
+        let (Some(status), None, None, None) = (ex.status, &ex.visit, &ex.received, &ex.test)
+        else {
             return;
         };
         let Ok(url) = Url::parse(&ex.url) else { return };
@@ -724,6 +725,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: chrono::Utc::now(),
         }
     }

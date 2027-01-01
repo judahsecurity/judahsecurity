@@ -9,18 +9,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use david_core::{Exchange, NodeId};
+use david_core::{Exchange, NodeId, Replayable};
 use rand::RngExt as _;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 use url::form_urlencoded::{byte_serialize, parse as parse_form};
 
-use crate::identities::Identity;
-use crate::net::HttpCall;
-use crate::prove::{replayable, settle_identity};
+use crate::identities::{Identities, Identity};
+use crate::net::{HttpCall, Net};
+use crate::prove::{Sender, replayable, settle_identity};
 use crate::run::{Run, is_safe_method};
-use crate::tools::{BatchProbeInput, MineParametersInput, VerifySqliInput, VerifyTimingInput};
+use crate::tools::{BatchProbeInput, MineParametersInput, VerifySqliInput};
 
 /// Bytes of a response that are compared.
 const COMPARE_MAX: usize = 256 * 1024;
@@ -30,7 +31,8 @@ const WORDS_SHOWN: usize = 12;
 
 // ---------- the request to probe ----------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Place {
     Query,
     Form,
@@ -40,7 +42,7 @@ pub enum Place {
 }
 
 impl Place {
-    fn parse(s: &str) -> Result<Self, String> {
+    pub fn parse(s: &str) -> Result<Self, String> {
         Ok(match s.trim().to_ascii_lowercase().as_str() {
             "query" => Self::Query,
             "form" => Self::Form,
@@ -76,7 +78,7 @@ const FIXED_HEADERS: &[&str] = &[
     "transfer-encoding",
 ];
 
-fn encoded(v: &str) -> String {
+pub fn encoded(v: &str) -> String {
     byte_serialize(v.as_bytes())
         .collect::<String>()
         .replace('+', "%20")
@@ -89,39 +91,67 @@ impl Base {
             .ledger
             .get(rid)
             .ok_or_else(|| format!("request {rid} does not exist"))?;
-        if ex.visit.is_some() || ex.received.is_some() || ex.callback.is_some() {
+        if ex.visit.is_some() || ex.received.is_some() || ex.callback.is_some() || ex.test.is_some()
+        {
             return Err(format!(
-                "{rid} is a browser visit or belongs to a callback; give a plain request"
+                "{rid} is a browser visit, a test or belongs to a callback; give a plain request"
             ));
         }
-        let replay = ex.replay.as_ref().ok_or_else(|| {
-            format!("{rid} was not recorded in a form that can be sent again; send it with http_request first")
-        })?;
-        let base = Self {
-            method: ex.method.to_ascii_uppercase(),
-            url: run.net.check_url(&ex.url)?.0,
-            headers: replay.headers.clone(),
-            body: replay.bytes()?,
-            identity: run.identities.resolve_name(ex.identity.as_deref())?,
-        };
+        let base = Self::of(&run.net, &run.identities, &ex)?;
         if base.method == "DELETE" {
             return Err("a DELETE request is not repeated by a probe".into());
         }
         Ok(base)
     }
 
-    fn header(&self, name: &str) -> Option<&str> {
+    /// The request of an exchange.
+    pub fn of(net: &Net, identities: &Identities, ex: &Exchange) -> Result<Self, String> {
+        let replay = ex.replay.as_ref().ok_or_else(|| {
+            format!(
+                "{} was not recorded in a form that can be sent again; send it with http_request \
+                 first",
+                ex.id
+            )
+        })?;
+        Self::from_parts(
+            net,
+            identities,
+            &ex.method,
+            &ex.url,
+            replay,
+            ex.identity.as_deref(),
+        )
+    }
+
+    pub fn from_parts(
+        net: &Net,
+        identities: &Identities,
+        method: &str,
+        url: &str,
+        replay: &Replayable,
+        identity: Option<&str>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            method: method.to_ascii_uppercase(),
+            url: net.check_url(url)?.0,
+            headers: replay.headers.clone(),
+            body: replay.bytes()?,
+            identity: identities.resolve_name(identity)?,
+        })
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    fn json(&self) -> Option<Value> {
+    pub fn json(&self) -> Option<Value> {
         serde_json::from_slice(self.body.as_deref()?).ok()
     }
 
-    fn form(&self) -> Option<Vec<(String, String)>> {
+    pub fn form(&self) -> Option<Vec<(String, String)>> {
         let body = self.body.as_deref()?;
         let typed = self
             .header("content-type")
@@ -134,7 +164,7 @@ impl Base {
     }
 
     /// Value of `param` at `place` now.
-    fn current(&self, place: Place, param: &str) -> Option<String> {
+    pub fn current(&self, place: Place, param: &str) -> Option<String> {
         let named = |v: Vec<(String, String)>| v.into_iter().find(|(k, _)| k == param).map(|p| p.1);
         match place {
             Place::Query => named(self.pairs()),
@@ -155,7 +185,7 @@ impl Base {
     }
 
     /// Where `param` is, and its value.
-    fn find(&self, param: &str, place: Option<&str>) -> Result<(Place, String), String> {
+    pub fn find(&self, param: &str, place: Option<&str>) -> Result<(Place, String), String> {
         let places = match place {
             Some(p) => vec![Place::parse(p)?],
             None => vec![Place::Query, Place::Form, Place::Json],
@@ -172,7 +202,7 @@ impl Base {
     }
 
     /// The request with `param` set to `value`, encoded for its place.
-    fn with(&self, place: Place, param: &str, value: &str) -> Result<Self, String> {
+    pub fn with(&self, place: Place, param: &str, value: &str) -> Result<Self, String> {
         let mut b = self.clone();
         let set = |mut v: Vec<(String, String)>| {
             match v.iter_mut().find(|(k, _)| k == param) {
@@ -262,7 +292,17 @@ pub async fn fire(run: &Run, intent: NodeId, b: &Base) -> Result<Exchange, Strin
     if run.control.stopping() {
         return Err("the run is stopping".into());
     }
-    let replay = replayable(&run.identities, &b.headers, b.body.as_deref());
+    let ex = send(&run.sender(intent), b).await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&ex.host, Some(intent));
+    Ok(ex)
+}
+
+/// The same where no run is going on, as in a retest.
+pub async fn send(s: &Sender<'_>, b: &Base) -> Result<Exchange, String> {
+    let replay = replayable(s.identities, &b.headers, b.body.as_deref());
     let mut headers = b.headers.clone();
     if let Some(id) = &b.identity {
         id.apply(&mut headers);
@@ -272,18 +312,14 @@ pub async fn fire(run: &Run, intent: NodeId, b: &Base) -> Result<Exchange, Strin
         url: b.url.to_string(),
         headers,
         body: b.body.clone(),
-        redact: run.identities.secrets(),
+        redact: s.identities.secrets(),
     };
-    let mut ex = run.net.send(&call, Some(intent)).await?;
+    let mut ex = s.net.send(&call, s.intent).await?;
     ex.replay = replay;
     if let Some(id) = &b.identity {
-        settle_identity(&run.identities, id, &mut ex);
+        settle_identity(s.identities, id, &mut ex);
     }
-    run.graph
-        .lock()
-        .expect("graph poisoned")
-        .touch_asset(&ex.host, Some(intent));
-    ex.id = run.ledger.record(ex.clone());
+    ex.id = s.ledger.record(ex.clone());
     Ok(ex)
 }
 
@@ -308,7 +344,7 @@ pub fn db_error(text: &str) -> Option<String> {
 }
 
 /// Statuses a filter in front of the application answers with.
-fn filtered(status: Option<u16>) -> bool {
+pub fn filtered(status: Option<u16>) -> bool {
     matches!(status, Some(403 | 406 | 429))
 }
 
@@ -353,6 +389,22 @@ fn passing(w: &str) -> bool {
 }
 
 impl Answer {
+    /// Leaves words out of the comparison.
+    pub fn without(mut self, words: &[&str]) -> Self {
+        self.words.retain(|w| !words.contains(&w.as_str()));
+        self
+    }
+
+    /// Whether two answers are alike but for what changes by itself.
+    pub fn alike(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.location == other.location
+            && self
+                .words
+                .symmetric_difference(&other.words)
+                .all(|w| w.bytes().any(|b| b.is_ascii_digit()))
+    }
+
     /// `sent` are values the request carried and what stands for each, so a
     /// page that only repeats its input reads as unchanged.
     pub fn of(ex: &Exchange, sent: &[(&str, &str)]) -> Self {
@@ -392,15 +444,15 @@ impl Answer {
 }
 
 /// The unchanged request, answered twice or more.
-struct Normal {
+pub struct Normal {
     answers: Vec<Answer>,
 }
 
 impl Normal {
-    async fn ask(run: &Run, intent: NodeId, b: &Base) -> Result<Self, String> {
+    pub async fn ask(s: &Sender<'_>, b: &Base) -> Result<Self, String> {
         let mut answers = Vec::new();
         for _ in 0..2 {
-            let ex = fire(run, intent, b).await?;
+            let ex = send(s, b).await?;
             if ex.status.is_none() {
                 return Err(format!("the unchanged request {} got no answer", ex.id));
             }
@@ -409,16 +461,16 @@ impl Normal {
         Ok(Self { answers })
     }
 
-    fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.answers[0].id
     }
 
-    fn status(&self) -> Option<u16> {
+    pub fn status(&self) -> Option<u16> {
         self.answers[0].status
     }
 
     /// Why answers cannot be compared, if they cannot.
-    fn unstable(&self) -> Option<String> {
+    pub fn unstable(&self) -> Option<String> {
         let (a, b) = (&self.answers[0], &self.answers[1]);
         let changed = a.words.symmetric_difference(&b.words).count();
         let all = a.words.union(&b.words).count();
@@ -431,7 +483,7 @@ impl Normal {
     }
 
     /// Words no normal answer has, and words all of them have and `a` lacks.
-    fn diff(&self, a: &Answer) -> (Vec<String>, Vec<String>) {
+    pub fn diff(&self, a: &Answer) -> (Vec<String>, Vec<String>) {
         let new = a
             .words
             .iter()
@@ -443,7 +495,7 @@ impl Normal {
         (new.cloned().collect(), gone.cloned().collect())
     }
 
-    fn same(&self, a: &Answer) -> bool {
+    pub fn same(&self, a: &Answer) -> bool {
         let (new, gone) = self.diff(a);
         new.is_empty()
             && gone.is_empty()
@@ -454,11 +506,11 @@ impl Normal {
     }
 }
 
-fn code(status: Option<u16>) -> String {
+pub fn code(status: Option<u16>) -> String {
     status.map_or("no answer".into(), |s| s.to_string())
 }
 
-fn some(words: &[String]) -> String {
+pub fn some(words: &[String]) -> String {
     let mut s = words
         .iter()
         .take(WORDS_SHOWN)
@@ -485,7 +537,7 @@ pub async fn batch(run: &Arc<Run>, intent: NodeId, i: BatchProbeInput) -> Result
         .map(|v| Ok((v.clone(), base.with(place, &i.param, v)?)))
         .collect::<Result<_, String>>()?;
     clear(run, intent, &base, &format!("batch_probe of {}", i.param)).await?;
-    let normal = Normal::ask(run, intent, &base).await?;
+    let normal = Normal::ask(&run.sender(intent), &base).await?;
 
     let mut alike = Vec::new();
     // What an answer looked like -> the values that got it.
@@ -549,7 +601,7 @@ pub async fn sqli(run: &Arc<Run>, intent: NodeId, i: VerifySqliInput) -> Result<
     let base = Base::load(run, &i.request_id)?;
     let (place, now) = base.find(&i.param, i.place.as_deref())?;
     clear(run, intent, &base, &format!("verify_sqli of {}", i.param)).await?;
-    let normal = Normal::ask(run, intent, &base).await?;
+    let normal = Normal::ask(&run.sender(intent), &base).await?;
     if let Some(e) = &normal.answers[0].error {
         return Ok(format!(
             "verdict: inconclusive. The normal answer {} already shows a database error: {}",
@@ -564,6 +616,7 @@ pub async fn sqli(run: &Arc<Run>, intent: NodeId, i: VerifySqliInput) -> Result<
 
     let mut blocked = None;
     let mut broke = false;
+    let mut likely: Option<String> = None;
     let unstable = normal.unstable();
     // What breaks a statement, and what should mean the original value again.
     let mut tries: Vec<(String, Vec<String>)> = vec![(
@@ -619,15 +672,47 @@ pub async fn sqli(run: &Arc<Run>, intent: NodeId, i: VerifySqliInput) -> Result<
                 ));
             }
             if blind && !normal.same(&a2) && normal.same(&b2) {
-                return Ok(format!(
-                    "verdict: likely, twice. {bad:?} in {} changes the answer ({}, {}), and \
-                     {good:?}, which equals the original value only if it is evaluated, does not \
-                     ({}, {}). No database error is shown. Show it with a condition that is true \
-                     and one that is false, with verify_timing, or with sqlmap if you have it.",
+                likely.get_or_insert(format!(
+                    "{bad:?} in {} changes the answer ({}, {}), and {good:?}, which equals the \
+                     original value only if it is evaluated, does not ({}, {})",
                     i.param, a.id, a2.id, b.id, b2.id
                 ));
+                break;
             }
         }
+        if likely.is_some() {
+            break;
+        }
+    }
+    if unstable.is_none()
+        && let Some(ex) = crate::measure::find_condition(
+            run,
+            intent,
+            &i.request_id,
+            &base,
+            place,
+            &i.param,
+            &normal,
+        )
+        .await?
+    {
+        return Ok(format!(
+            "verdict: confirmed, recorded as {}. A true condition in {} leaves the answer as it \
+             is and a false one changes it, three times each. To record a finding, cite {}, quote \
+             {:?}, and give {} as control.\n{}",
+            ex.id,
+            i.param,
+            ex.id,
+            crate::measure::CONDITION_DECIDES,
+            normal.id(),
+            ex.response_head
+        ));
+    }
+    if let Some(why) = likely {
+        return Ok(format!(
+            "verdict: likely, twice. {why}. No database error is shown and no condition decided \
+             the answer. Try verify_timing, or sqlmap if you have it."
+        ));
     }
     Ok(if let Some(id) = blocked {
         format!("verdict: filtered. {id} looks like the answer of a filter, not the application")
@@ -642,117 +727,6 @@ pub async fn sqli(run: &Arc<Run>, intent: NodeId, i: VerifySqliInput) -> Result<
          verify_timing"
             .into()
     })
-}
-
-// ---------- verify_timing ----------
-
-#[derive(Debug, PartialEq, Eq)]
-enum Timing {
-    Confirmed,
-    NotDelayed,
-    Noisy(u64),
-    Inconclusive,
-}
-
-/// Judges times taken as control, delayed, control, delayed, ..., control.
-/// `extra` is the delay in ms each delayed request asked for.
-fn judge_times(controls: &[u64], delayed: &[(u64, u64)]) -> Timing {
-    // Each is compared with the controls next to it, so a target that gets
-    // slower on the way does not look like a delay.
-    let near = |k: usize| (controls[k] + controls[k + 1]) / 2;
-    let noise = controls
-        .windows(2)
-        .map(|w| w[0].abs_diff(w[1]))
-        .max()
-        .unwrap_or(0);
-    let least = delayed.iter().map(|d| d.0).min().unwrap_or(0);
-    if noise * 2 >= least {
-        return Timing::Noisy(noise * 2);
-    }
-    let late: Vec<bool> = delayed
-        .iter()
-        .enumerate()
-        .map(|(k, (asked, took))| took.saturating_sub(near(k)) * 10 >= asked * 8)
-        .collect();
-    // A target that hangs on the payload is late by the same time whatever it asks for.
-    let grew = |k: usize| delayed[k].1.saturating_sub(near(k)) <= delayed[k].0 * 2 - least / 2;
-    if late.iter().all(|l| *l) && (0..delayed.len()).all(grew) {
-        Timing::Confirmed
-    } else if late.iter().filter(|l| !**l).count() >= 2 {
-        Timing::NotDelayed
-    } else {
-        Timing::Inconclusive
-    }
-}
-
-pub async fn timing(
-    run: &Arc<Run>,
-    intent: NodeId,
-    i: VerifyTimingInput,
-) -> Result<String, String> {
-    const MARK: &str = "{delay}";
-    if !i.payload.contains(MARK) {
-        return Err("payload must contain {delay} where the number of seconds goes".into());
-    }
-    let d = u64::from(i.delay_seconds.unwrap_or(2).clamp(1, 5));
-    let base = Base::load(run, &i.request_id)?;
-    let (place, _) = base.find(&i.param, i.place.as_deref())?;
-    clear(run, intent, &base, &format!("verify_timing of {}", i.param)).await?;
-    let ask = async |secs: u64| -> Result<Exchange, String> {
-        let value = i.payload.replace(MARK, &secs.to_string());
-        fire(run, intent, &base.with(place, &i.param, &value)?).await
-    };
-    ask(0).await?; // Warms up the connection and any cache.
-    let mut ids = Vec::new();
-    let mut controls = Vec::new();
-    let mut delayed = Vec::new();
-    let mut plan = vec![0];
-    plan.extend([d, 0, d, 0, d, 0, 2 * d, 0, 2 * d, 0]);
-    for secs in plan {
-        let ex = ask(secs).await?;
-        if ex.status.is_none() {
-            return Ok(format!(
-                "verdict: inconclusive. {} got no answer with a delay of {secs} s",
-                ex.id
-            ));
-        }
-        if secs > 0 && filtered(ex.status) {
-            return Ok(format!(
-                "verdict: filtered. {} looks like the answer of a filter",
-                ex.id
-            ));
-        }
-        ids.push(format!("{} {secs}s: {} ms", ex.id, ex.elapsed_ms));
-        if secs == 0 {
-            controls.push(ex.elapsed_ms);
-        } else {
-            delayed.push((secs * 1000, ex.elapsed_ms));
-            // Two answers that were not late settle it.
-            let quick = delayed.iter().filter(|(a, t)| t * 2 < *a).count();
-            if quick >= 2 {
-                return Ok(format!(
-                    "verdict: not_delayed. The payload did not run as sent. {}",
-                    ids.join(", ")
-                ));
-            }
-        }
-    }
-    let verdict = match judge_times(&controls, &delayed) {
-        Timing::Confirmed => {
-            "confirmed. Every delayed answer was late, and twice the delay took twice as long. A \
-             finding shown only by time stays unverified: record it with these ids, or extract \
-             something harmless, such as the database version, to prove it"
-                .to_string()
-        }
-        Timing::NotDelayed => "not_delayed. The payload did not run as sent".into(),
-        Timing::Noisy(ms) => {
-            format!("noisy. The target varies by up to {ms} ms; raise delay_seconds or try later")
-        }
-        Timing::Inconclusive => {
-            "inconclusive. Some answers were late, but not in step with the delay".into()
-        }
-    };
-    Ok(format!("verdict: {verdict}. {}", ids.join(", ")))
 }
 
 // ---------- mine_parameters ----------
@@ -834,7 +808,7 @@ const COMMON_HEADERS: &[&str] = &[
     "X-Client-IP",
 ];
 
-fn token() -> String {
+pub fn token() -> String {
     const LETTERS: &[u8] = b"abcdefghijkmnpqrstuvwxyz";
     let mut r = rand::rng();
     (0..9)
@@ -874,7 +848,10 @@ impl Miner<'_> {
         let marked: Vec<String> = names.iter().map(|(n, _)| n.clone()).collect();
         sent.extend(marked.iter().map(|n| (n.as_str(), n.as_str())));
         let mut a = Answer::of(&ex, &sent);
-        a.words.retain(|w| !marked.contains(w));
+        // A name the page shows anyway is no news either, and not gone.
+        let normal = &self.normal.answers[0].words;
+        a.words
+            .retain(|w| !marked.contains(w) || normal.contains(w));
         Ok((a, back))
     }
 }
@@ -915,7 +892,7 @@ pub async fn mine(
         base.with(place, n, "x")?;
     }
     clear(run, intent, &base, "mine_parameters").await?;
-    let normal = Normal::ask(run, intent, &base).await?;
+    let normal = Normal::ask(&run.sender(intent), &base).await?;
     if let Some(why) = normal.unstable() {
         return Ok(format!("nothing decided: {why}"));
     }
@@ -1051,39 +1028,6 @@ mod tests {
         assert_eq!(
             body(&j.with(Place::Json, "new", "1").unwrap()),
             r#"{"a":{"b":[5]},"s":"t","new":"1"}"#
-        );
-    }
-
-    #[test]
-    fn times_are_judged_next_to_their_controls() {
-        let at = |t: [u64; 5]| -> Vec<(u64, u64)> {
-            [2000, 2000, 2000, 4000, 4000].into_iter().zip(t).collect()
-        };
-        let calm = [50, 60, 55, 50, 70, 60];
-        assert_eq!(
-            judge_times(&calm, &at([2050, 2060, 2055, 4060, 4070])),
-            Timing::Confirmed
-        );
-        // It hangs for as long whatever it is asked for.
-        assert_eq!(
-            judge_times(&calm, &at([5000, 5000, 5000, 5000, 5000])),
-            Timing::Inconclusive
-        );
-        assert_eq!(
-            judge_times(&calm, &at([60, 60, 60, 60, 60])),
-            Timing::NotDelayed
-        );
-        assert!(matches!(
-            judge_times(&[50, 2500, 60, 50, 50, 50], &at([2050; 5])),
-            Timing::Noisy(_)
-        ));
-        // A target that slows down over time.
-        assert_eq!(
-            judge_times(
-                &[100, 600, 1100, 1600, 2100, 2600],
-                &at([400, 900, 1400, 1900, 2400])
-            ),
-            Timing::NotDelayed
         );
     }
 

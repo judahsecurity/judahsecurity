@@ -79,13 +79,23 @@ API that Aegis Vanguard uses.
   "tested".
   Requests a page makes in the browser are added too.
 - **Checks decided by code.** `batch_probe`, `verify_sqli`, `verify_timing`,
-  `mine_parameters`, `verify_jwt` and `verify_graphql` send a fixed, bounded set of
-  requests with controls and return a verdict, so the model neither sends them one
+  `verify_race`, `mine_parameters`, `probe_body`, `probe_filter`, `verify_jwt`,
+  `verify_graphql` and `access_matrix` send a bounded set of requests with
+  controls and return a verdict or a table, so the model neither sends them one
   by one nor judges the difference by eye. They follow the scope, write policy and
   pacing of every other request, and everything they send is recorded. A verdict
-  is a lead until the proof check below confirms the finding. `raw_request` sends
-  bytes as written, for request smuggling, and needs leave to write; every request
-  line and Host header in them must be in scope.
+  is a lead until the proof check below confirms the finding.
+- **Tests as evidence.** A delay, a condition, a race, a raw conversation or a
+  WebSocket conversation cannot be shown by one request. Each is recorded as a test
+  with an id of its own, and the proof check and `david retest` repeat the whole
+  test. A race needs a setup request that makes the action possible again, such as
+  creating a new code.
+- **Raw requests.** `raw_request` sends bytes as written, for request smuggling,
+  and needs leave to write; every request line and Host header in them must be in
+  scope.
+- **Login guard.** A login to an account the operator gave, recognised by its name
+  or markers, is not sent after two refusals in a row, for 30 minutes, so the
+  account is not locked. Commands run in the sandbox are not covered.
 - **Leads from traffic.** Code reads each recorded exchange once and notes what is
   worth testing: an id one endpoint gives and another takes, routes only one
   account tried, reflected input, errors, exposed keys, source maps. The planner

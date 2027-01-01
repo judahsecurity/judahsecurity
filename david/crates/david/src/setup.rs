@@ -222,6 +222,8 @@ fn assemble(
     events: Events,
 ) -> Result<Arc<Run>> {
     let control = Control::with_events(events);
+    let net = Net::new(scope.clone(), p.allow_internal, p.noise.limits())?;
+    net.logins().protect(p.identities.login_names());
     *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
         id: p.id,
@@ -242,7 +244,7 @@ fn assemble(
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
-        net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
+        net,
         llm,
         decider,
         sandbox: p.sandbox,

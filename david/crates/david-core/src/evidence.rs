@@ -54,7 +54,22 @@ pub struct Exchange {
     /// `replay` and `status` are those of the request that caused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<Received>,
+    /// Set when this is the result of a test that code carried out, or one
+    /// answer in a conversation that only makes sense as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<Test>,
     pub at: DateTime<Utc>,
+}
+
+/// A procedure of several requests, which is repeated as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Test {
+    /// What to do, as the code that carries it out reads it.
+    pub recipe: serde_json::Value,
+    pub changes_data: bool,
+    /// Whether the result shows what was tested for. Always true where the
+    /// answer itself has to be judged.
+    pub passed: bool,
 }
 
 /// Method of a page opened in a browser.
@@ -415,6 +430,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: Utc::now(),
         }
     }

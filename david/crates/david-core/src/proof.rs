@@ -121,6 +121,7 @@ fn shows(p: &Proof, ex: &Exchange) -> bool {
     p.quotes.iter().all(|q| ex.contains(q))
         && (!p.original.script_ran() || ex.script_ran())
         && p.original.received.is_some() == ex.received.is_some()
+        && (p.original.test.is_none() || ex.test.as_ref().is_some_and(|t| t.passed))
 }
 
 fn first_segment(url: &url::Url) -> Option<String> {
@@ -154,6 +155,7 @@ fn same_request(a: &Exchange, b: &Exchange) -> bool {
         && a.identity == b.identity
         && replay == b.replay
         && a.visit.as_ref().map(|v| &v.recipe) == b.visit.as_ref().map(|v| &v.recipe)
+        && a.test.as_ref().map(|t| &t.recipe) == b.test.as_ref().map(|t| &t.recipe)
 }
 
 const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, or it was \
@@ -227,6 +229,15 @@ impl Plan {
                 );
             }
         }
+        if let Some(p) = proofs
+            .iter()
+            .find(|p| p.original.test.as_ref().is_some_and(|t| !t.passed))
+        {
+            return Err(format!(
+                "the test {} did not show the vulnerability",
+                p.original.id
+            ));
+        }
         let control = control.map(str::trim).filter(|c| !c.is_empty()).ok_or(
             "no control request cited: give control_request_id, a harmless version of the request \
              whose response does not show the vulnerability",
@@ -271,7 +282,7 @@ impl Plan {
             ));
         }
         for ex in proofs.iter().map(|p| &p.original).chain([&control]) {
-            if ex.replay.is_none() {
+            if ex.replay.is_none() && ex.test.is_none() {
                 return Err(format!("request {} {NOT_REPEATABLE}", ex.id));
             }
         }
@@ -564,6 +575,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: Utc::now(),
         }
     }

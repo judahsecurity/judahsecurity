@@ -78,6 +78,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let callbacks =
         crate::callbacks::Callbacks::new(req.callbacks.as_ref(), &scope, &TrafficLedger::new());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
+    net.logins().protect(req.identities.login_names());
     let approver = Approver::new(p.writes);
     let number = (1..)
         .find(|n| !req.dir.join(format!("retest-{n}.json")).exists())

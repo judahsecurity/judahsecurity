@@ -46,9 +46,10 @@ impl WritePolicy {
 
 /// Whether repeating a recorded exchange may change data on the target.
 pub fn changes_data(ex: &david_core::Exchange) -> bool {
-    match &ex.visit {
-        Some(v) => v.changes_data,
-        None => !is_safe_method(ex.sent_method()),
+    match (&ex.visit, &ex.test) {
+        (Some(v), _) => v.changes_data,
+        (_, Some(t)) => t.changes_data,
+        _ => !is_safe_method(ex.sent_method()),
     }
 }
 

@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod body;
 mod browser;
 mod callbacks;
 mod checkpoint;
@@ -14,6 +15,7 @@ mod e2e_tests;
 mod endpoints;
 mod engine;
 mod events;
+mod filter;
 mod forms;
 mod governor;
 mod graphql;
@@ -21,7 +23,10 @@ mod identities;
 mod jwt;
 mod leads;
 mod llm;
+mod logins;
 mod mapper;
+mod matrix;
+mod measure;
 mod net;
 mod planner;
 mod pricing;
@@ -37,6 +42,7 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod socket;
 mod sweep;
 mod tools;
 mod worker;

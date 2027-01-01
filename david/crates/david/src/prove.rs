@@ -71,6 +71,9 @@ async fn repeat(
         .await?;
         return s.ledger.get(&id).ok_or("the visit was not recorded".into());
     }
+    if original.test.is_some() {
+        return crate::measure::again(s, original).await;
+    }
     let Sender {
         net,
         identities,

@@ -9,12 +9,15 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use david_core::{Exchange, NodeId};
+use david_core::{Exchange, NodeId, Test};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::Instant;
 
+use crate::measure::Recipe;
 use crate::net::BODY_STORE_MAX;
+use crate::prove::Sender;
 use crate::run::Run;
 use crate::tools::RawRequestInput;
 
@@ -26,6 +29,18 @@ const ANSWER_WAIT: Duration = Duration::from_secs(12);
 /// can be trusted to say where it ends.
 const QUIET: Duration = Duration::from_millis(1_500);
 const SHOWN: usize = 1_500;
+
+/// Where an account's session goes, as a line of its own.
+const SESSION: &str = "{{session}}";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Raw {
+    requests: Vec<String>,
+    /// Each over a connection of its own.
+    separate: bool,
+    /// Which answer the exchange holds.
+    index: usize,
+}
 
 static REQUEST_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)([!-~]+)[ \t\x0b\x0c]+([^\s]+)[ \t\x0b\x0c]+HTTP/\d").expect("valid pattern")
@@ -69,74 +84,88 @@ fn check(text: &str, allowed: impl Fn(&str) -> bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends the requests on one connection, each after the answer to the one
-/// before. Returns for each what came back and how long the first byte took.
-async fn converse(
-    url: &url::Url,
-    host: &str,
-    allow_internal: bool,
-    requests: &[String],
-) -> Result<Vec<(Vec<u8>, Option<u64>, bool)>, String> {
-    let addr = crate::race::address(url, host, allow_internal).await?;
-    let mut c = crate::race::connect(url, host, addr).await?;
-    let mut out = Vec::new();
-    for text in requests {
-        let sent = Instant::now();
-        let write = async {
-            c.write_all(text.as_bytes()).await?;
-            c.flush().await
-        };
-        let (mut got, mut first, mut closed) = (Vec::new(), None, write.await.is_err());
-        let mut buf = [0u8; 16 * 1024];
-        while !closed && got.len() < BODY_STORE_MAX {
-            let wait = if got.is_empty() { ANSWER_WAIT } else { QUIET };
-            match tokio::time::timeout(wait, c.read(&mut buf)).await {
-                Err(_) => break,
-                Ok(Ok(0) | Err(_)) => closed = true,
-                Ok(Ok(n)) => {
-                    first.get_or_insert(sent.elapsed().as_millis() as u64);
-                    got.extend_from_slice(&buf[..n]);
-                }
+type Answered = (Vec<u8>, Option<u64>, bool);
+
+/// Sends one request and reads until the server is quiet. Returns what came
+/// back, how long the first byte took, and whether the connection closed.
+async fn ask(c: &mut Box<dyn crate::race::Io>, text: &str) -> Answered {
+    let sent = Instant::now();
+    let write = async {
+        c.write_all(text.as_bytes()).await?;
+        c.flush().await
+    };
+    let (mut got, mut first, mut closed) = (Vec::new(), None, write.await.is_err());
+    let mut buf = [0u8; 16 * 1024];
+    while !closed && got.len() < BODY_STORE_MAX {
+        let wait = if got.is_empty() { ANSWER_WAIT } else { QUIET };
+        match tokio::time::timeout(wait, c.read(&mut buf)).await {
+            Err(_) => break,
+            Ok(Ok(0) | Err(_)) => closed = true,
+            Ok(Ok(n)) => {
+                first.get_or_insert(sent.elapsed().as_millis() as u64);
+                got.extend_from_slice(&buf[..n]);
             }
         }
-        out.push((got, first, closed));
-        if closed {
+    }
+    (got, first, closed)
+}
+
+/// Sends the requests, each after the answer to the one before, and records
+/// them. Says for each how long the first byte took and whether it closed.
+async fn converse(
+    s: &Sender<'_>,
+    url: &str,
+    identity: Option<&str>,
+    r: &Raw,
+) -> Result<Vec<(Exchange, Option<u64>, bool, usize)>, String> {
+    let (url, host) = s.net.check_url(url)?;
+    let id = s.identities.resolve_name(identity)?;
+    let session = id.as_ref().map(|id| {
+        let mut h = Vec::new();
+        id.apply(&mut h);
+        let lines: Vec<String> = h.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        lines.join("\r\n")
+    });
+    let wire: Vec<String> = r
+        .requests
+        .iter()
+        .map(|t| t.replace(SESSION, session.as_deref().unwrap_or("X-Session: none")))
+        .collect();
+    // Together as well: a line may begin in one and end in the next.
+    check(&wire.concat(), |h| s.net.scope().allows(h))?;
+    for t in &wire {
+        check(t, |h| s.net.scope().allows(h))?;
+    }
+    let logins = wire
+        .iter()
+        .map(|t| s.net.logins().begin_raw(&host, t))
+        .collect::<Result<Vec<_>, String>>()?;
+    let _ticket = s.net.governor().acquire(&host).await?;
+    let addr = crate::race::address(&url, &host, s.net.allow_internal()).await?;
+    let mut c = crate::race::connect(&url, &host, addr).await?;
+    let mut got: Vec<Answered> = Vec::new();
+    // Kept open, as a front end may reuse its own connection only then.
+    let mut kept = Vec::new();
+    for (k, text) in wire.iter().enumerate() {
+        if k > 0 && r.separate {
+            let next = crate::race::connect(&url, &host, addr).await?;
+            kept.push(std::mem::replace(&mut c, next));
+        }
+        let a = ask(&mut c, text).await;
+        let closed = a.2;
+        got.push(a);
+        if closed && !r.separate {
             break;
         }
     }
-    Ok(out)
-}
-
-pub async fn send(run: &Arc<Run>, intent: NodeId, i: RawRequestInput) -> Result<String, String> {
-    let (url, host) = run.net.check_url(&i.url)?;
-    if i.requests.is_empty() || i.requests.len() > REQUESTS_MAX {
-        return Err(format!("give 1 to {REQUESTS_MAX} requests"));
-    }
-    if i.requests.iter().map(String::len).sum::<usize>() > BYTES_MAX {
-        return Err(format!("at most {BYTES_MAX} bytes in all"));
-    }
-    // Together as well: a line may begin in one and end in the next.
-    check(&i.requests.concat(), |h| run.scope.allows(h))?;
-    for r in &i.requests {
-        check(r, |h| run.scope.allows(h))?;
-    }
-    crate::worker::acquire_mutation_lease(run, intent, &host).await?;
-    run.approver
-        .approve(format!(
-            "worker n{intent}: {} raw request(s) to {url}",
-            i.requests.len()
-        ))
-        .await?;
-    let _ticket = run.net.governor().acquire(&host).await?;
-    let got = converse(&url, &host, run.net.allow_internal(), &i.requests).await?;
-    let gov = run.net.governor();
+    let gov = s.net.governor();
     gov.note_burst(&host, got.len().saturating_sub(1) as u64);
 
-    let secrets = run.identities.secrets();
+    let secrets = s.identities.secrets();
     let clean = |t: &str| crate::identities::scrub(t, &secrets);
-    let mut shown = String::new();
-    for (k, (raw, first, closed)) in got.iter().enumerate() {
-        let text = &i.requests[k];
+    let mut out = Vec::new();
+    for (index, (raw, first, closed)) in got.into_iter().enumerate() {
+        let text = &wire[index];
         let mut first_line = text.lines().next().unwrap_or_default().split_whitespace();
         let method = first_line.next().unwrap_or("RAW").to_ascii_uppercase();
         let at = first_line
@@ -154,9 +183,10 @@ pub async fn send(run: &Arc<Run>, intent: NodeId, i: RawRequestInput) -> Result<
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse::<u16>().ok());
-        let ex = Exchange {
+        let recipe = Recipe::Raw(Raw { index, ..r.clone() });
+        let mut ex = Exchange {
             id: String::new(),
-            intent: Some(intent),
+            intent: s.intent,
             method,
             url: at.to_string(),
             host: host.clone(),
@@ -179,13 +209,89 @@ pub async fn send(run: &Arc<Run>, intent: NodeId, i: RawRequestInput) -> Result<
             visit: None,
             callback: None,
             received: None,
+            test: Some(Test {
+                recipe: serde_json::to_value(recipe).expect("plain data"),
+                changes_data: true,
+                passed: true,
+            }),
             at: chrono::Utc::now(),
         };
+        if let Some(id) = id.as_ref().filter(|_| r.requests[index].contains(SESSION)) {
+            crate::prove::settle_identity(s.identities, id, &mut ex);
+        }
         gov.record(&host, ex.status, None);
-        let id = run.ledger.record(ex.clone());
-        let answers = String::from_utf8_lossy(raw).matches("HTTP/1.").count();
+        if let Some(l) = &logins[index] {
+            l.answered(ex.status);
+        }
+        ex.id = s.ledger.record(ex.clone());
+        let answers = String::from_utf8_lossy(&raw).matches("HTTP/1.").count();
+        out.push((ex, first, closed, answers));
+    }
+    Ok(out)
+}
+
+pub async fn again(s: &Sender<'_>, ex: &Exchange, r: Raw) -> Result<Exchange, String> {
+    let all = converse(s, &ex.url, ex.identity.as_deref(), &r).await?;
+    all.into_iter()
+        .nth(r.index)
+        .map(|a| a.0)
+        .ok_or("the connection closed before this request".into())
+}
+
+pub async fn send(run: &Arc<Run>, intent: NodeId, i: RawRequestInput) -> Result<String, String> {
+    let (url, host) = run.net.check_url(&i.url)?;
+    if i.requests.is_empty() || i.requests.len() > REQUESTS_MAX {
+        return Err(format!("give 1 to {REQUESTS_MAX} requests"));
+    }
+    if i.requests.iter().map(String::len).sum::<usize>() > BYTES_MAX {
+        return Err(format!("at most {BYTES_MAX} bytes in all"));
+    }
+    if i.as_identity.is_some() != i.requests.iter().any(|r| r.contains(SESSION)) {
+        return Err(format!(
+            "as_identity and a line {SESSION} where its session goes belong together"
+        ));
+    }
+    // Kept in the recipe, so it must not hold an operator's session.
+    let held = run.identities.configured_secrets();
+    if i.requests
+        .iter()
+        .any(|r| held.iter().any(|(s, _)| r.contains(s.as_str())))
+    {
+        return Err("use as_identity instead of copying an account's session".into());
+    }
+    // Before leave is asked for; checked again with the session in place.
+    check(&i.requests.concat(), |h| run.scope.allows(h))?;
+    for r in &i.requests {
+        check(r, |h| run.scope.allows(h))?;
+    }
+    crate::worker::acquire_mutation_lease(run, intent, &host).await?;
+    run.approver
+        .approve(format!(
+            "worker n{intent}: {} raw request(s) to {url}",
+            i.requests.len()
+        ))
+        .await?;
+    let r = Raw {
+        requests: i.requests,
+        separate: i.separate_connections,
+        index: 0,
+    };
+    let got = converse(
+        &run.sender(intent),
+        url.as_str(),
+        i.as_identity.as_deref(),
+        &r,
+    )
+    .await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&host, Some(intent));
+    let mut shown = String::new();
+    for (ex, first, closed, answers) in &got {
         shown.push_str(&format!(
-            "--- {id}: {}, {answers} answer(s){} ---\n{}\n",
+            "--- {}: {}, {answers} answer(s){} ---\n{}\n",
+            ex.id,
             match first {
                 Some(ms) => format!("first byte after {ms} ms"),
                 None if *closed => "closed without an answer".into(),
@@ -198,15 +304,11 @@ pub async fn send(run: &Arc<Run>, intent: NodeId, i: RawRequestInput) -> Result<
                 .collect::<String>()
         ));
     }
-    run.graph
-        .lock()
-        .expect("graph poisoned")
-        .touch_asset(&host, Some(intent));
     let mut s = run.boundary.wrap(url.as_str(), &shown);
-    if got.len() < i.requests.len() {
+    if got.len() < r.requests.len() {
         s.push_str(&format!(
             "\nThe connection closed, so {} request(s) were not sent.",
-            i.requests.len() - got.len()
+            r.requests.len() - got.len()
         ));
     }
     Ok(s)

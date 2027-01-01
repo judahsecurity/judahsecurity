@@ -281,6 +281,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: Utc::now(),
         }
     }

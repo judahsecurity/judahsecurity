@@ -212,6 +212,10 @@ fn window<'a>(body: &'a str, quote: &str) -> &'a str {
 
 /// One request of a confirmed proof, in the form Judah needs to send it again.
 fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
+    // A test is several requests, which Judah cannot repeat.
+    if ex.test.is_some() {
+        return None;
+    }
     let replay = ex.replay.as_ref()?;
     let secret = |k: &str| {
         CREDENTIAL_HEADERS
@@ -420,6 +424,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: Utc::now(),
         });
         let f = Finding {
@@ -491,6 +496,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: Utc::now(),
         };
         let ledger = TrafficLedger::new();

@@ -19,7 +19,7 @@ use crate::probe::{Base, fire};
 use crate::run::{Run, WritePolicy};
 use crate::tools::*;
 
-type Params = Query<std::collections::BTreeMap<String, String>>;
+pub(super) type Params = Query<std::collections::BTreeMap<String, String>>;
 
 const SIGNATURE: &str = "c2lnbmF0dXJlLW9mLXRoZS1yZWFsLXRva2Vu";
 
@@ -31,7 +31,7 @@ fn token() -> String {
     )
 }
 
-fn page(text: &str) -> Response {
+pub(super) fn page(text: &str) -> Response {
     // Every page has a number of its own, as real ones do.
     Html(format!(
         "<h1>Shop</h1><p>{text}</p><i>{}</i>",
@@ -57,6 +57,20 @@ async fn sql_error(q: Params) -> Response {
 
 async fn sql_blind(q: Params) -> Response {
     if reads_as_one(&q["id"]) {
+        page("A red chair, in stock")
+    } else {
+        page("Nothing was found here")
+    }
+}
+
+/// Evaluates a condition the way a database would, and shows no error.
+async fn sql_condition(q: Params) -> Response {
+    let id = q["id"].as_str();
+    let holds = match id.split_once(" AND ").and_then(|(_, c)| c.split_once('=')) {
+        Some((a, b)) => a == b,
+        None => reads_as_one(id),
+    };
+    if holds {
         page("A red chair, in stock")
     } else {
         page("Nothing was found here")
@@ -128,16 +142,20 @@ async fn graphql(Json(q): Json<Value>) -> Response {
     .into_response()
 }
 
-async fn target() -> String {
+pub(super) async fn target() -> String {
     let app = axum::Router::new()
         .route("/error", get(sql_error))
         .route("/blind", get(sql_blind))
+        .route("/cond", get(sql_condition))
         .route("/safe", get(safe))
         .route("/slow", get(slow))
         .route("/hidden", get(hidden))
         .route("/none", get(takes_none))
         .route("/sound", get(sound))
-        .route("/public", get(|| async { "hello" }))
+        .route(
+            "/public",
+            get(|| async { "hello, your email and id: debug role" }),
+        )
         .route("/graphql", post(graphql));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -145,14 +163,14 @@ async fn target() -> String {
     url
 }
 
-fn run(writes: WritePolicy) -> Arc<Run> {
+pub(super) fn run(writes: WritePolicy) -> Arc<Run> {
     let mut s = Setup::new(MockHttpClient::new().client());
     s.writes = writes;
     make_run(s)
 }
 
 /// Records a GET, as `http_request` would, and returns its id.
-async fn sent(run: &Run, url: &str, auth: bool) -> String {
+pub(super) async fn sent(run: &Run, url: &str, auth: bool) -> String {
     let b = Base {
         method: "GET".into(),
         url: Url::parse(url).unwrap(),
@@ -173,6 +191,7 @@ async fn sql_injection_is_told_from_input_checks() {
     for (path, want) in [
         ("error", "verdict: confirmed, twice."),
         ("blind", "verdict: likely, twice."),
+        ("cond", "verdict: confirmed, recorded as"),
         ("safe", "verdict: not_detected."),
         ("public", "verdict: not_detected. Quotes change nothing"),
     ] {
@@ -185,7 +204,7 @@ async fn sql_injection_is_told_from_input_checks() {
         };
         let got = crate::probe::sqli(&run, 0, i).await.unwrap();
         assert!(got.contains(want), "{path}: {got}");
-        assert!(run.ledger.len() - before <= 20, "{path}");
+        assert!(run.ledger.len() - before <= 40, "{path}");
     }
 }
 
@@ -222,10 +241,10 @@ async fn a_delay_is_told_from_a_slow_page() {
             payload: "1 AND SLEEP({delay})".into(),
             delay_seconds: Some(1),
         };
-        crate::probe::timing(&run, 0, i).await.unwrap()
+        crate::measure::timing(&run, 0, i).await.unwrap()
     };
     let (slow, safe) = tokio::join!(ask("slow"), ask("safe"));
-    assert!(slow.contains("verdict: confirmed."), "{slow}");
+    assert!(slow.contains("verdict: confirmed, recorded"), "{slow}");
     assert!(safe.contains("verdict: not_delayed."), "{safe}");
 }
 
@@ -386,6 +405,8 @@ async fn raw_requests_go_out_as_written() {
             hidden.into(),
             format!("GET /two HTTP/1.1\r\nHost: {host}\r\n\r\n"),
         ],
+        separate_connections: false,
+        as_identity: None,
     };
     // Even a GET needs leave, and a host out of scope is never sent.
     let denied = run(WritePolicy::Deny);

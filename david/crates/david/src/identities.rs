@@ -465,6 +465,15 @@ impl Identities {
         }
     }
 
+    /// What the operator's accounts may log in as: their names and markers.
+    pub fn login_names(&self) -> Vec<String> {
+        self.all()
+            .iter()
+            .filter(|i| i.account.is_none())
+            .flat_map(|i| i.markers.iter().cloned().chain([i.name.clone()]))
+            .collect()
+    }
+
     /// What the model is told: names, notes and markers. Never values.
     pub fn describe(&self) -> String {
         self.describe_where(|i| i.account.is_none())
@@ -808,6 +817,7 @@ mod tests {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: chrono::Utc::now(),
         }
     }

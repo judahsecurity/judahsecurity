@@ -130,6 +130,9 @@ pub struct RaceRequestsInput {
     pub form: Vec<FormPartInput>,
     /// Copies to send at the same moment, 2 to 20.
     pub copies: usize,
+    /// true for HTTP/2, false for HTTP/1.1. Default: what the server speaks.
+    #[serde(default)]
+    pub http2: Option<bool>,
     /// Send every copy as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
@@ -305,6 +308,44 @@ pub struct MineParametersInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProbeBodyInput {
+    /// A recorded request with a JSON body that works. Use an object of your own.
+    pub request_id: String,
+    /// Object inside the body to look at, as a.b. Default: the body itself.
+    #[serde(default)]
+    pub object: Option<String>,
+    /// Up to 12 names to add, such as role. Leave out for common ones.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Fields that must be new in each request, such as email when it registers an account.
+    #[serde(default)]
+    pub unique: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProbeFilterInput {
+    /// A recorded request that works, with a normal value in the parameter.
+    pub request_id: String,
+    /// Parameter that carries the payload, as in batch_probe.
+    pub param: String,
+    /// Where it is, as in batch_probe.
+    #[serde(default, rename = "in")]
+    pub place: Option<String>,
+    /// The harmless payload that is refused.
+    pub payload: String,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AccessMatrixInput {
+    /// 2 to 4 accounts, "anonymous" included. Default: the first three and anonymous.
+    #[serde(default)]
+    pub identities: Vec<String>,
+    /// Only URLs that contain this text.
+    #[serde(default)]
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct VerifyJwtInput {
     /// A recorded request that carries a JWT and only works when logged in.
     pub request_id: String,
@@ -325,8 +366,55 @@ pub struct RawRequestInput {
     pub url: String,
     /// 1 to 4 complete requests, sent exactly as written: put \r\n at the end of each header line,
     /// a Host header, and lengths, yourself. They go over one connection, each after the answer to
-    /// the one before.
+    /// the one before. A line {{session}} is replaced by the headers of as_identity.
     pub requests: Vec<String>,
+    /// Send each over a connection of its own. Needed to show smuggling: a second answer on the
+    /// same connection can be plain pipelining, while a changed answer on another one cannot.
+    #[serde(default)]
+    pub separate_connections: bool,
+    /// Test account whose session replaces {{session}}.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WebsocketInput {
+    /// ws, wss, http or https URL of the endpoint.
+    pub url: String,
+    /// Extra headers of the handshake, such as an Origin of another site to test whether it is
+    /// checked.
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// Up to 20 text messages, each sent after the server went quiet. None: only listen.
+    #[serde(default)]
+    pub messages: Vec<String>,
+    /// Seconds to listen after the last message, 1 to 30. Default 3.
+    #[serde(default)]
+    pub listen_seconds: Option<u64>,
+    /// Connect as this test account.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VerifyRaceInput {
+    /// The recorded request to race, such as redeeming a code.
+    pub request_id: String,
+    /// Text in the answer of a copy that worked, and of no other.
+    pub success: String,
+    /// A recorded request that makes it possible again, such as creating a new code. It is sent
+    /// before each round, so the race can be repeated.
+    #[serde(default)]
+    pub setup_request_id: Option<String>,
+    /// Pattern with one group that finds in the setup's answer the value request_id carries, such
+    /// as "code\":\"([A-Z0-9]+)\"". The new value replaces the old one.
+    #[serde(default)]
+    pub take: Option<String>,
+    /// Copies, 2 to 10.
+    pub copies: usize,
+    /// true for HTTP/2, false for HTTP/1.1. Default: what the server speaks.
+    #[serde(default)]
+    pub http2: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -459,10 +547,19 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
             "Test a race condition: send identical copies of one request so they reach the server \
-             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
+             at the same moment (one packet over HTTP/2, else last-byte synchronisation). Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<VerifyRaceInput>("verify_race").description(
+            "Show a race condition in a way that can be confirmed: count how many copies succeed one \
+             after another, then at the same moment, each time after a setup request that resets \
+             the state. Use it once race_requests or your understanding suggests a race.",
+        ),
+        BetaTool::for_type::<WebsocketInput>("websocket").description(
+            "Open a WebSocket, send messages and read what comes back. Sending needs leave to write; \
+             listening does not.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \
@@ -488,7 +585,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<VerifySqliInput>("verify_sqli").description(
             "Test one parameter for SQL injection with harmless values, decided by code: an \
-             unbalanced quote against a balanced one, each twice. At most about 20 requests. The \
+             unbalanced quote against a balanced one, each twice, then true against false conditions. At most about 40 requests. The \
              verdict names the requests to cite.",
         ),
         BetaTool::for_type::<VerifyTimingInput>("verify_timing").description(
@@ -500,9 +597,19 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
             "Find parameters the target reads although no page shows them, by adding names in \
              groups and narrowing down to those that change the answer. At most 30 requests.",
         ),
+        BetaTool::for_type::<ProbeBodyInput>("probe_body").description(
+            "Learn what a JSON endpoint checks: which fields it needs, which other types it takes, \
+             and which added names (mass assignment) it knows. At most 60 requests, and an endpoint \
+             that creates something does so each time.",
+        ),
+        BetaTool::for_type::<ProbeFilterInput>("probe_filter").description(
+            "When a payload gets 403, 406 or a block page: find which part a filter refuses and \
+             which spellings or framings of the same payload reach the application. Stops when the \
+             filter starts to block everything.",
+        ),
         BetaTool::for_type::<VerifyJwtInput>("verify_jwt").description(
             "Test whether the server checks the signature of a JWT, by repeating a request with \
-             the same claims and a forged signature (none, random, empty key), and whether its key \
+             the same claims and a forged signature (none, random, empty key, a key of our own, the provider's published key as HS256 secret), and whether its key \
              is a well-known one. Use it once per application, instead of forging tokens by hand.",
         ),
         BetaTool::for_type::<VerifyGraphqlInput>("verify_graphql").description(
@@ -514,7 +621,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              correct: conflicting Content-Length and Transfer-Encoding, doubled headers, odd paths. \
              Shows when each answer began and whether more answers came than requests went. Needs \
              leave to write, since a smuggled request can reach another visitor: use a harmless \
-             prefix, and send your own follow-up request on the same connection.",
+             prefix, and send your own follow-up request right after it.",
         ),
         BetaTool::for_type::<TrafficLeadsInput>("traffic_leads").description(TRAFFIC_LEADS),
         BetaTool::for_type::<SearchTrafficInput>("search_traffic").description(
@@ -545,6 +652,13 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              cookies are taken from the response. Saving an account that is already known \
              replaces its session.",
         ));
+        tools.push(
+            BetaTool::for_type::<AccessMatrixInput>("access_matrix").description(
+                "Show every recorded GET route against every account: what worked for one account \
+                 is sent as the others that never tried it, 80 requests at most. Marks answers \
+                 that hold another account's marker or the same content.",
+            ),
+        );
         tools.push(BetaTool::for_type::<CompareIdentitiesInput>("compare_identities").description(
             "Test access control: send the same request as several test accounts (and anonymous), \
              record each response with its own request id, and compare them with the owner's: \

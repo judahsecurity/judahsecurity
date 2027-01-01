@@ -90,6 +90,7 @@ pub struct Net {
     scope: Arc<Scope>,
     allow_internal: bool,
     governor: Governor,
+    logins: crate::logins::LoginGuard,
 }
 
 impl Net {
@@ -110,6 +111,7 @@ impl Net {
             scope,
             allow_internal,
             governor: Governor::new(limits),
+            logins: Default::default(),
         })
     }
 
@@ -156,6 +158,10 @@ impl Net {
         &self.governor
     }
 
+    pub fn logins(&self) -> &crate::logins::LoginGuard {
+        &self.logins
+    }
+
     /// Sends the request. Out-of-scope requests return `Err` without any
     /// network traffic; network failures still produce an `Exchange`.
     pub async fn send(&self, call: &HttpCall, intent: Option<usize>) -> Result<Exchange, String> {
@@ -173,6 +179,14 @@ impl Net {
         let method =
             reqwest::Method::from_bytes(call.method.trim().to_ascii_uppercase().as_bytes())
                 .map_err(|_| format!("invalid HTTP method {:?}", call.method))?;
+
+        let login = self.logins.begin(
+            &host,
+            url.query().unwrap_or_default(),
+            &call.headers,
+            call.body.as_deref(),
+            1,
+        )?;
 
         let mut req = self.client.request(method.clone(), url.clone());
         let mut raw_headers = String::new();
@@ -219,6 +233,7 @@ impl Net {
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: Utc::now(),
         };
 
@@ -267,6 +282,9 @@ impl Net {
             }
         }
         ex.elapsed_ms = started.elapsed().as_millis() as u64;
+        if let Some(l) = login {
+            l.answered(ex.status);
+        }
         if !call.redact.is_empty() {
             let scrub = |t: &str| crate::identities::scrub(t, &call.redact);
             ex.request_raw = scrub(&ex.request_raw);

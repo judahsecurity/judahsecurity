@@ -22,20 +22,20 @@ sections below.
 | ARTEX | David |
 |---|---|
 | `batch_probe`: many values, grouped by answer | **done**: `batch_probe`; `probe.rs` |
-| `verify_sqli`: verdict by code from quote pairs | **done**: `verify_sqli`; no condition pairs (true against false) yet |
-| `verify_timing` | **done**: `verify_timing`. The proof check does not repeat delays, so a finding shown only by time stays unverified |
+| `verify_sqli`: verdict by code from quote pairs | **done**: `verify_sqli`, and true against false conditions, which confirm a blind injection |
+| `verify_timing` | **done**: `verify_timing`; the proof check and retests repeat the whole test; `measure.rs` |
 | `param_mine` | **done**: `mine_parameters` |
-| `verify_jwt_oidc` | partial: `verify_jwt` covers missing, random and empty-key signatures, alg none and well-known keys; no RS256/HS256 confusion with a published key, no kid/jku, no OIDC metadata |
+| `verify_jwt_oidc` | **done**: `verify_jwt`: missing, random and empty-key signatures, alg none, well-known keys, the published key as HS256 secret, a key of our own in the header, kid naming an empty file, and remarks on the provider's metadata. No jku or x5u |
 | `verify_graphql` | **done**: `verify_graphql`, queries only |
-| `probe_body_contract`: learn which fields a body needs | missing |
-| `RawHTTP` | partial: `raw_request` sends up to 4 requests over HTTP/1.1, anonymous only; the proof check cannot repeat them, so such findings stay unverified |
-| `RaceHTTP` | partial: HTTP/1.1 last byte; HTTP/2 single packet missing |
-| `AuthMatrix`, `diff_identity` | partial: `compare_identities` and `sweep_endpoints` as up to three accounts; no stored matrix of every route and account |
-| WebSocket messages | missing |
-| WAF evasion | missing |
+| `probe_body_contract`: learn which fields a body needs | **done**: `probe_body`; `body.rs` |
+| `RawHTTP` | **done**: `raw_request`, up to 4 requests over one or several HTTP/1.1 connections, as a test account if wanted; repeated as a whole by the proof check. No raw HTTP/2 frames |
+| `RaceHTTP` | **done**: one HTTP/2 connection with the last frames sent together, else last byte over HTTP/1.1, up to 20 copies (ARTEX 32); `verify_race` proves a race by repeating it with a setup request. HTTP/2 was tested against a local server without TLS only |
+| `AuthMatrix`, `diff_identity` | **done**: `access_matrix` (GET routes) and `compare_identities` (any request) |
+| WebSocket messages | **done**: `websocket`, text messages; `socket.rs`. Messages that pages send in the browser are not recorded |
+| WAF differential | **done**: `probe_filter`: refused parts, other spellings and framings, stops when the sender gets blocked; `filter.rs` |
 | `oob_probe`, `oob_check` | **done**: callback server |
 | Browser with operator takeover, session vault from a browser extension | partial: `open_in_browser`; no takeover, no extension |
-| Login guard (stops before an account locks) | missing |
+| Login guard (stops before an account locks) | **done** for David's own requests: an operator's account is held after two refusals; `logins.rs`. Commands in the sandbox are not covered |
 
 ### Reading recorded traffic
 
@@ -105,7 +105,7 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 26 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 32 tools, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
@@ -130,14 +130,14 @@ sections below.
 | Browser for DOM XSS and JavaScript apps | Real vulnerabilities stay unverified | **done**: `open_in_browser` uses the probe sandbox's Chromium; code decides from a calculation whether injected script ran, and the proof check opens the page again; `browser.rs`, `browse.py` |
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
 | Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`), passive signals (`traffic_leads`); blind diffs missing |
-| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | partial: `race_requests` does last-byte sync over HTTP/1.1 and TLS, 2 to 20 copies, every copy recorded; HTTP/2 single-packet missing |
+| Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` and `verify_race`, 2 to 20 copies, every copy recorded |
 
 ## Prowl features to carry over
 
 | Feature | Status |
 |---|---|
-| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Missing: checks for blind, timing and race bugs, which stay unverified |
-| Scoped race probe with canaries and readback | missing |
+| Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Timing, blind SQL injection, races, raw requests and WebSockets are repeated as whole tests, which Judah's own Validate cannot replay |
+| Scoped race probe with canaries and readback | partial: `verify_race` compares copies one after another and at once, with a fresh setup each time; no readback request |
 | Specialists with skill packs and tool allowlists | missing |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 

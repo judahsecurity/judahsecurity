@@ -8,6 +8,9 @@
 //! starts processing them concurrently. That is what exposes check-then-act
 //! bugs such as a single-use coupon redeemed twice.
 //!
+//! Over HTTP/2 the copies share one connection and their last frames go out
+//! together, which the network cannot pull apart.
+//!
 //! Connections go straight to the target, not through an HTTP proxy, because
 //! the technique needs raw control of each socket. Names are resolved with
 //! the same internal-address block as every other request.
@@ -38,12 +41,15 @@ pub struct RaceSpec {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub copies: usize,
+    /// Over HTTP/2, over HTTP/1.1, or whichever the server speaks.
+    pub http2: Option<bool>,
 }
 
 pub struct RaceOutcome {
     pub exchanges: Vec<Exchange>,
     /// Time between the first and the last final byte being written.
     pub release_spread: Duration,
+    pub protocol: &'static str,
 }
 
 /// The request exactly as it goes on the wire.
@@ -116,15 +122,18 @@ async fn resolve(
         .ok_or_else(|| format!("{host} resolves only to internal addresses, which are not allowed"))
 }
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+fn tls_config(h2: bool) -> Result<Arc<rustls::ClientConfig>, String> {
     use rustls_platform_verifier::BuilderVerifierExt;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_platform_verifier()
         .map_err(|e| e.to_string())?
         .with_no_client_auth();
+    if h2 {
+        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    }
     Ok(Arc::new(cfg))
 }
 
@@ -149,6 +158,16 @@ pub async fn connect(
     host: &str,
     addr: std::net::SocketAddr,
 ) -> Result<Box<dyn Io>, String> {
+    Ok(connect_as(url, host, addr, false).await?.0)
+}
+
+/// `connect`, offering HTTP/2 if wanted. Says whether the server took it.
+async fn connect_as(
+    url: &url::Url,
+    host: &str,
+    addr: std::net::SocketAddr,
+    h2: bool,
+) -> Result<(Box<dyn Io>, bool), String> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| format!("connecting to {addr} timed out"))?
@@ -157,13 +176,15 @@ pub async fn connect(
     if url.scheme() == "https" {
         let name = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| format!("invalid TLS name {}: {e}", host))?;
-        let tls = tokio_rustls::TlsConnector::from(tls_config()?)
+        let tls = tokio_rustls::TlsConnector::from(tls_config(h2)?)
             .connect(name, tcp)
             .await
             .map_err(|e| format!("TLS handshake with {} failed: {e}", host))?;
-        Ok(Box::new(tls))
+        let took = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+        Ok((Box::new(tls), took))
     } else {
-        Ok(Box::new(tcp))
+        // Without TLS there is nothing to ask; the server is taken at its word.
+        Ok((Box::new(tcp), h2))
     }
 }
 
@@ -212,18 +233,18 @@ pub fn dechunk(mut b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `spec.copies` copies with last-byte synchronisation.
-pub async fn race(
-    spec: &RaceSpec,
-    allow_internal: bool,
-    intent: Option<usize>,
-) -> Result<RaceOutcome, String> {
-    if !(2..=MAX_COPIES).contains(&spec.copies) {
-        return Err(format!("copies must be between 2 and {MAX_COPIES}"));
-    }
-    let wire = build_request(spec)?;
-    let addr = address(&spec.url, &spec.host, allow_internal).await?;
+type Copied = (
+    Instant,
+    chrono::DateTime<Utc>,
+    Result<((u16, String, Vec<u8>), Duration), String>,
+);
 
+/// Last-byte synchronisation, one connection per copy.
+async fn over_http1(
+    spec: &RaceSpec,
+    addr: std::net::SocketAddr,
+    wire: &[u8],
+) -> Result<Vec<Copied>, String> {
     // Prime every connection with all but the final byte.
     let (prefix, last) = wire.split_at(wire.len() - 1);
     let mut conns = Vec::with_capacity(spec.copies);
@@ -282,17 +303,177 @@ pub async fn race(
             let res = match read {
                 Err(_) if buf.is_empty() => Err("no response before the timeout".to_string()),
                 Ok(Err(e)) if buf.is_empty() => Err(format!("reading the response failed: {e}")),
-                _ => Ok((buf, released.elapsed())),
+                _ => parse_response(&buf)
+                    .map(|r| (r, released.elapsed()))
+                    .ok_or_else(|| "the response could not be parsed as HTTP".to_string()),
             };
             (released, sent_at, res)
         }));
     }
+    let mut out = Vec::with_capacity(tasks.len());
+    for t in tasks {
+        out.push(t.await.map_err(|e| format!("race task failed: {e}"))?);
+    }
+    Ok(out)
+}
+
+/// Bodies of all copies together that fit the first flow-control window.
+const H2_BODIES_MAX: usize = 60_000;
+
+/// All copies as streams of one HTTP/2 connection. Each is sent but for its
+/// last frame, and the last frames go out together, usually in one packet, so
+/// the network cannot pull them apart. `None` if the server declines HTTP/2.
+async fn over_http2(
+    spec: &RaceSpec,
+    addr: std::net::SocketAddr,
+) -> Result<Option<Vec<Copied>>, String> {
+    let body = spec.body.clone().unwrap_or_default();
+    if body.len() * spec.copies > H2_BODIES_MAX {
+        return Ok(None);
+    }
+    let (io, h2) = connect_as(&spec.url, &spec.host, addr, true).await?;
+    if !h2 {
+        return Ok(None);
+    }
+    let err = |e: h2::Error| format!("HTTP/2 failed: {e}");
+    let (mut client, conn) = tokio::time::timeout(CONNECT_TIMEOUT, h2::client::handshake(io))
+        .await
+        .map_err(|_| "the HTTP/2 handshake timed out")?
+        .map_err(err)?;
+    let conn = tokio::spawn(conn);
+    let _close = Abort(conn.abort_handle());
+
+    let mut req = axum::http::Request::builder()
+        .method(spec.method.trim().to_ascii_uppercase().as_str())
+        .uri(spec.url.as_str());
+    let has = |n: &str| spec.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
+    for (k, v) in &spec.headers {
+        // These belong to one HTTP/1.1 connection.
+        let hop = [
+            "connection",
+            "transfer-encoding",
+            "content-length",
+            "upgrade",
+        ];
+        if !hop.iter().any(|h| k.eq_ignore_ascii_case(h)) {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    if !has("user-agent") {
+        req = req.header(
+            "user-agent",
+            concat!(
+                "Mozilla/5.0 (compatible; JudahDavid/",
+                env!("CARGO_PKG_VERSION"),
+                "; authorized security test)"
+            ),
+        );
+    }
+    if !has("accept-encoding") {
+        req = req.header("accept-encoding", "identity");
+    }
+    if !body.is_empty() {
+        req = req.header("content-length", body.len());
+    }
+    let req = req.body(()).map_err(|e| format!("invalid request: {e}"))?;
+
+    let split = body.len().saturating_sub(1);
+    let mut streams = Vec::with_capacity(spec.copies);
+    for _ in 0..spec.copies {
+        client = tokio::time::timeout(CONNECT_TIMEOUT, client.ready())
+            .await
+            .map_err(|_| "the server allows fewer streams at once than copies")?
+            .map_err(err)?;
+        let (answer, mut stream) = client.send_request(req.clone(), false).map_err(err)?;
+        if split > 0 {
+            let first = axum::body::Bytes::copy_from_slice(&body[..split]);
+            stream.send_data(first, false).map_err(err)?;
+        }
+        streams.push((answer, stream));
+    }
+    // Everything but the last frames must have arrived first.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let mut tasks = Vec::with_capacity(spec.copies);
+    let mut released = Vec::with_capacity(spec.copies);
+    for (_, stream) in &mut streams {
+        let last = axum::body::Bytes::copy_from_slice(&body[split..]);
+        released.push((Instant::now(), Utc::now(), stream.send_data(last, true)));
+    }
+    for ((answer, stream), (at, sent_at, sent)) in streams.into_iter().zip(released) {
+        tasks.push(tokio::spawn(async move {
+            let _open = stream;
+            let read = async {
+                sent?;
+                let (head, mut data) = answer.await?.into_parts();
+                let mut text = format!("HTTP/2 {}", head.status);
+                for (k, v) in &head.headers {
+                    text.push_str(&format!("\n{k}: {}", String::from_utf8_lossy(v.as_bytes())));
+                }
+                let mut got = Vec::new();
+                while let Some(part) = data.data().await {
+                    let part = part?;
+                    let _ = data.flow_control().release_capacity(part.len());
+                    got.extend_from_slice(&part);
+                    if got.len() > BODY_STORE_MAX {
+                        break;
+                    }
+                }
+                Ok((head.status.as_u16(), text, got))
+            };
+            let res = match tokio::time::timeout(RESPONSE_TIMEOUT, read).await {
+                Err(_) => Err("no response before the timeout".to_string()),
+                Ok(Err(e)) => Err(err(e)),
+                Ok(Ok(r)) => Ok((r, at.elapsed())),
+            };
+            (at, sent_at, res)
+        }));
+    }
+    let mut out = Vec::with_capacity(tasks.len());
+    for t in tasks {
+        out.push(t.await.map_err(|e| format!("race task failed: {e}"))?);
+    }
+    Ok(Some(out))
+}
+
+/// Ends the connection's task when the race is over, also when it is cut off.
+struct Abort(tokio::task::AbortHandle);
+
+impl Drop for Abort {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Sends `spec.copies` copies so they arrive together.
+pub async fn race(
+    spec: &RaceSpec,
+    allow_internal: bool,
+    intent: Option<usize>,
+) -> Result<RaceOutcome, String> {
+    if !(2..=MAX_COPIES).contains(&spec.copies) {
+        return Err(format!("copies must be between 2 and {MAX_COPIES}"));
+    }
+    let wire = build_request(spec)?;
+    let addr = address(&spec.url, &spec.host, allow_internal).await?;
+
+    let want_h2 = spec.http2.unwrap_or(spec.url.scheme() == "https");
+    let over_h2 = if want_h2 {
+        over_http2(spec, addr).await?
+    } else {
+        None
+    };
+    if over_h2.is_none() && spec.http2 == Some(true) {
+        return Err("the server does not speak HTTP/2".into());
+    }
+    let (protocol, copies) = match over_h2 {
+        Some(c) => ("HTTP/2", c),
+        None => ("HTTP/1.1", over_http1(spec, addr, &wire).await?),
+    };
 
     let request_raw = crate::net::recorded(&wire).replace("\r\n", "\n");
     let mut exchanges = Vec::with_capacity(spec.copies);
     let mut releases = Vec::with_capacity(spec.copies);
-    for t in tasks {
-        let (released, sent_at, res) = t.await.map_err(|e| format!("race task failed: {e}"))?;
+    for (released, sent_at, res) in copies {
         releases.push(released);
         let mut ex = Exchange {
             id: String::new(),
@@ -312,23 +493,19 @@ pub async fn race(
             visit: None,
             callback: None,
             received: None,
+            test: None,
             at: sent_at,
         };
         match res {
-            Ok((raw, elapsed)) => {
+            Ok(((status, head, mut body), elapsed)) => {
                 ex.elapsed_ms = elapsed.as_millis() as u64;
-                match parse_response(&raw) {
-                    Some((status, head, mut body)) => {
-                        ex.status = Some(status);
-                        ex.response_head = head;
-                        if body.len() > BODY_STORE_MAX {
-                            body.truncate(BODY_STORE_MAX);
-                            ex.body_truncated = true;
-                        }
-                        ex.response_body = String::from_utf8_lossy(&body).into_owned();
-                    }
-                    None => ex.error = Some("the response could not be parsed as HTTP".into()),
+                ex.status = Some(status);
+                ex.response_head = head;
+                if body.len() > BODY_STORE_MAX {
+                    body.truncate(BODY_STORE_MAX);
+                    ex.body_truncated = true;
                 }
+                ex.response_body = String::from_utf8_lossy(&body).into_owned();
             }
             Err(e) => ex.error = Some(e),
         }
@@ -341,6 +518,7 @@ pub async fn race(
     Ok(RaceOutcome {
         exchanges,
         release_spread,
+        protocol,
     })
 }
 
@@ -357,6 +535,7 @@ mod tests {
             headers: vec![("Cookie".into(), "s=1".into())],
             body: body.map(|b| b.as_bytes().to_vec()),
             copies: 2,
+            http2: None,
         }
     }
 

@@ -678,6 +678,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             | "open_in_browser"
             | "batch_probe"
             | "raw_request"
+            | "websocket"
             | "verify_timing"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
@@ -703,7 +704,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         "verify_timing" => {
             let r =
-                crate::probe::timing(run, intent, input!(crate::tools::VerifyTimingInput)).await;
+                crate::measure::timing(run, intent, input!(crate::tools::VerifyTimingInput)).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -726,6 +727,36 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         "search_traffic" => {
             let r = crate::leads::search(run, input!(crate::tools::SearchTrafficInput));
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "probe_body" => {
+            let i = input!(crate::tools::ProbeBodyInput);
+            let r = crate::body::probe(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "probe_filter" => {
+            let i = input!(crate::tools::ProbeFilterInput);
+            let r = crate::filter::probe(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "access_matrix" => {
+            let i = input!(crate::tools::AccessMatrixInput);
+            let r = crate::matrix::run_matrix(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "verify_race" => {
+            let i = input!(crate::tools::VerifyRaceInput);
+            let r = crate::measure::race(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "websocket" => {
+            let i = input!(crate::tools::WebsocketInput);
+            let r = crate::socket::open(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1399,7 +1430,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
 /// Identities compared in one call.
 const COMPARE_MAX: usize = 6;
 /// Similarity at which two responses count as the same content.
-const SAME_CONTENT: f64 = 0.95;
+pub const SAME_CONTENT: f64 = 0.95;
 
 async fn compare_identities(
     run: &Arc<Run>,
@@ -1580,7 +1611,7 @@ async fn compare_identities(
     Ok(out)
 }
 
-async fn race_requests(
+pub async fn race_requests(
     run: &Arc<Run>,
     intent: NodeId,
     i: RaceRequestsInput,
@@ -1624,8 +1655,22 @@ async fn race_requests(
         headers,
         body,
         copies: i.copies,
+        http2: i.http2,
     };
+    let login = run.net.logins().begin(
+        &host,
+        spec.url.query().unwrap_or_default(),
+        &spec.headers,
+        spec.body.as_deref(),
+        spec.copies,
+    )?;
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
+    for (l, ex) in login
+        .iter()
+        .flat_map(|l| out.exchanges.iter().map(move |e| (l, e)))
+    {
+        l.answered(ex.status);
+    }
     let gov = run.net.governor();
     gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
 
@@ -1668,10 +1713,11 @@ async fn race_requests(
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        "race: {} copies of {} {} over {} released within {} us; {} distinct outcome(s):\n",
         groups.iter().map(|g| g.2.len()).sum::<usize>(),
         spec.method.to_ascii_uppercase(),
         spec.url,
+        out.protocol,
         out.release_spread.as_micros(),
         groups.len()
     );

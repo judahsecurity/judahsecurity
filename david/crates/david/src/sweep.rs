@@ -57,6 +57,10 @@ const ACTS: &[&str] = &[
     "upgrade",
 ];
 
+pub fn may_sweep(path: &str) -> bool {
+    !may_act(path)
+}
+
 fn may_act(path: &str) -> bool {
     let p: String = path
         .chars()
