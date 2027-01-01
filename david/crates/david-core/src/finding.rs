@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::NodeId;
 use crate::proof::Receipt;
+use crate::trial::Trial;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -79,6 +80,10 @@ pub struct Finding {
     /// A harmless version of the request, whose response does not show it.
     #[serde(default)]
     pub control_id: Option<String>,
+    /// The controlled test it rests on instead of quotes: a blind injection
+    /// or a race.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Trial>,
     pub verification: Verification,
     /// The check that confirmed it, or the last one that failed to.
     #[serde(default)]

@@ -16,9 +16,13 @@ into a server-rendered template. One parameter at a time.
 - **SQL / NoSQL:** compare a true condition against a false one. If a value and
   a form that should mean the same thing return the same page, and a form that
   should mean nothing returns a different one, the input is being parsed, not
-  bound. A timing form confirms blind cases: a short delay you asked for and a
-  matching control that asks for none. Keep any delay small.
-- **OS command:** a blind callback is cleanest — put a harmless marker after a
+  bound. When the page shows no data and no error, do not judge by eye: put
+  `{{condition}}` in your payload and call `check_blind`. If the page never
+  changes at all, put `{{delay}}` inside the database's own sleep call. Close
+  the quote or bracket you broke, and comment out the rest. NOT SHOWN rules out
+  that payload only: try the other quote and number forms first.
+- **OS command:** `{{delay}}` after `sleep` works where nothing can call out.
+  Otherwise a blind callback is cleanest — put a harmless marker after a
   callback address and see whether the server runs it (see blind-and-callbacks).
   Never run a destructive command or anything that could remove data.
 - **Template (SSTI):** send an arithmetic expression the template language
@@ -26,7 +30,8 @@ into a server-rendered template. One parameter at a time.
   the literal text. A result that is the sum, not the text, is evaluation.
 
 ## Prove it
-Cite the request whose response shows the controlled behaviour and a control
+A blind injection: record the finding with the `measurement_id` of
+`check_blind`. Anything else: cite the request whose response shows the controlled behaviour and a control
 request with a harmless value whose response does not. Read one record to show
 reach if you must; do not dump tables, and change nothing. `sqlmap` in the
 sandbox is fine for a single parameter when hand requests are slow — its

@@ -140,6 +140,71 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlainRequestInput {
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckBlindInput {
+    pub method: String,
+    /// Absolute URL on an in-scope host. Put the marker where your payload needs it, here, in a
+    /// header or in the body, such as `?id=7%20AND%20{{condition}}` or
+    /// `?id=7%3BSELECT%20pg_sleep({{delay}})`. Encode the rest of the payload yourself.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// Set the Content-Type header too, so that the marker's value is encoded for it.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// How the injected language writes "equals" in {{condition}}: `=` (SQL, XPath; the default)
+    /// or `==` (JavaScript and most template and script languages).
+    #[serde(default)]
+    pub equals: Option<String>,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConfirmRaceInput {
+    /// The request to race, as in race_requests. {{fresh}} in the url, a header or the body is
+    /// replaced with something unused in every round.
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Requests per round, 2 to 10. More than the limit allows.
+    pub copies: usize,
+    /// Text that the answer holds only when the request took effect, such as "coupon applied".
+    pub success: String,
+    /// Requests sent before every round that reset what the race uses up or make a new one, such
+    /// as creating a cart or removing your own vote.
+    #[serde(default)]
+    pub prepare: Vec<PlainRequestInput>,
+    /// JSON field in the answer to the last prepare request that {{fresh}} takes, such as "code".
+    #[serde(default)]
+    pub take: Option<String>,
+    /// Instead of prepare: at least 4 unused values for {{fresh}}, such as coupon codes. Each
+    /// round uses one up; 8 allow all the races.
+    #[serde(default)]
+    pub values: Vec<String>,
+    /// Send everything as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// auto, http1 or http2, as in race_requests.
+    #[serde(default)]
+    pub protocol: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
     /// Tools: curl, wget, jq, sqlmap, ffuf, httpx, katana, python3, nmap (TCP connect scans via
@@ -295,10 +360,16 @@ pub struct RecordFindingInput {
     pub reproduction: String,
     #[serde(default)]
     pub remediation: Option<String>,
+    /// For a blind injection or a race: the id that check_blind or confirm_race gave, such as
+    /// "m1". It replaces request_ids, quotes and control_request_id.
+    #[serde(default)]
+    pub measurement_id: Option<String>,
     /// Ids of the requests whose responses prove the finding, such as ["r4", "r5"].
+    #[serde(default)]
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
+    #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
@@ -442,6 +513,20 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<CheckBlindInput>("check_blind").description(
+            "Prove or rule out a blind injection, where the response shows no error and no data. \
+             Give a request with {{condition}} or {{delay}} inside your payload. {{condition}}: \
+             code sends conditions it makes up, half true and half false, in random order, and \
+             checks that the response follows them. {{delay}}: code sends 0 to 6 seconds in \
+             random order and checks that the response is as late as asked. Returns an id for \
+             record_finding. Find a payload that seems to work with http_request first.",
+        ),
+        BetaTool::for_type::<ConfirmRaceInput>("confirm_race").description(
+            "Confirm a race that race_requests suggests. Code sends the copies one after another, \
+             which shows the limit, and then at the same moment, starting from something unused \
+             each time, until two races have let more through than the limit or four have been \
+             tried. Returns an id for record_finding.",
         ),
         BetaTool::for_type::<ReadResponseInput>("read_response").description(
             "Read more of a recorded response: a byte range of the body, or every match of some \

@@ -100,6 +100,8 @@ pub struct State {
     #[serde(default)]
     pub endpoints: crate::endpoints::EndpointMap,
     pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub trials: Vec<david_core::Trial>,
     /// Findings that Judah has not accepted yet.
     pub unsent: Vec<NodeId>,
     pub tokens_used: u64,
@@ -428,6 +430,7 @@ impl Checkpoint {
         // Copied here, not in the literal below, which would hold each lock
         // until the whole state is built.
         let endpoints = run.endpoints.lock().expect("endpoints poisoned").clone();
+        let trials = run.trials.lock().expect("trials poisoned").clone();
         let steering = run
             .control
             .steering
@@ -450,6 +453,7 @@ impl Checkpoint {
             graph,
             endpoints,
             findings,
+            trials,
             unsent,
             tokens_used: run.budget.tokens_used(),
             turns_used: run.budget.turns_used(),

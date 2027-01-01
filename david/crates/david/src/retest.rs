@@ -152,6 +152,19 @@ async fn check(
     sender: &crate::prove::Sender<'_>,
     approver: &Approver,
 ) -> Receipt {
+    if let Some(t) = &f.trial {
+        if let Err(e) = sender.identities.resolve_name(t.spec.identity.as_deref()) {
+            return Receipt::inconclusive(format!("{} needs its test account: {e}", t.id));
+        }
+        if crate::trials::changes_data(&t.spec) {
+            let r = &t.spec.request;
+            let what = format!("retest of n{}: {} {}, repeatedly", f.node, r.method, r.url);
+            if let Err(e) = approver.approve(what).await {
+                return Receipt::inconclusive(format!("{} was not made again: {e}", t.id));
+            }
+        }
+        return crate::trials::again(sender, t).await;
+    }
     let plan = match Plan::for_class(
         recorded,
         &f.request_ids,

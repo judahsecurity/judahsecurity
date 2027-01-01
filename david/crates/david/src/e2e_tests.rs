@@ -246,6 +246,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         ledger: TrafficLedger::new(),
         endpoints: Default::default(),
         findings: Mutex::new(Vec::new()),
+        trials: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
         leases: Mutex::new(MutationLeases::default()),
@@ -3828,6 +3829,8 @@ async fn leads_handoff_and_skills_flow() {
         "check_jwt",
         "check_graphql",
         "check_fields",
+        "check_blind",
+        "confirm_race",
         "discover_paths",
     ] {
         assert!(tool_names.contains(&t.to_string()), "{t} is offered");
@@ -3841,6 +3844,9 @@ async fn leads_handoff_and_skills_flow() {
 
 #[path = "resume_tests.rs"]
 mod resume;
+
+#[path = "trial_tests.rs"]
+mod trials;
 
 #[path = "proof_tests.rs"]
 mod proof;

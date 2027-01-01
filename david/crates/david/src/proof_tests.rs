@@ -198,6 +198,40 @@ async fn saved_run(name: &str) -> (PathBuf, Mode, Arc<Mutex<Vec<(String, String)
     (dir, mode, seen)
 }
 
+/// Runs these worker steps in a run that is saved, and returns its directory
+/// and the text of each request the worker made to the model.
+pub async fn saved_run_of(name: &str, mut steps: Vec<Reply>) -> (PathBuf, Vec<String>) {
+    let dir = fresh_dir(name);
+    let mock = MockHttpClient::new();
+    steps.push(finish_worker("last"));
+    script(
+        &mock,
+        vec![
+            dispatch("p1", "Test it", "127.0.0.1"),
+            reply(end_turn("p2", "ok")),
+            reply(tool_use("p3", "conclude", json!({ "summary": "done" }))),
+        ],
+        steps,
+    );
+    let run = build_run(
+        params(name, &dir, WritePolicy::Deny),
+        llm(&mock),
+        None,
+        dry(),
+        crate::events::Events::none(),
+    )
+    .await
+    .unwrap();
+    run_to_end(&run).await;
+    crate::engine::write_artifacts(&run).await.unwrap();
+    let seen = requests_of(&mock, "You are a worker");
+    (dir, seen.iter().map(Value::to_string).collect())
+}
+
+pub async fn retest_of(dir: &std::path::Path) -> (david_core::Finding, david_core::Receipt) {
+    retest(request(dir, &[])).await.unwrap().remove(0)
+}
+
 fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
     Request {
         dir: dir.into(),

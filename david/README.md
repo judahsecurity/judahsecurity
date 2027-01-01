@@ -176,9 +176,31 @@ verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
-Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
-reported as unverified with the reason, so a person can judge them.
+### Blind injections and races
+
+These have nothing to quote, so code measures them (`trial.rs`, `trials.rs`) and
+a finding cites the result with `measurement_id`:
+
+- **`check_blind` with `{{condition}}`** sends 14 conditions that code makes up,
+  half true and half false, in random order. The status or a word of the page
+  must follow them every time. They are sums such as `5120-340=4780`, because a
+  filter that blocks `1=1` would answer the two sides differently by itself.
+- **`check_blind` with `{{delay}}`** asks for 2, 3, 5 and 6 seconds between four
+  requests without a delay, in random order. The answers must be late by what
+  was asked, or by the same multiple of it. A page that is just slow fails.
+- **`confirm_race`** sends the copies one after another, which shows the limit,
+  then at the same moment, each round from something unused. Two races must let
+  more through than the limit, which must hold every time in turn.
+
+A result only confirms a finding of a fitting class on the tested path. A retest
+makes the same test again; a race that is not won is inconclusive, never fixed,
+and one confirmed with single-use values is not sent again. Judah's Validate
+button cannot repeat these, so it asks for a retest by David. `confirm_race`
+counts answers that say the request took effect; it does not read the result
+back.
+
+What is left, such as a missing header or a result that happens only once, is
+reported as unverified with the reason, so a person can judge it.
 
 ## Safety controls
 

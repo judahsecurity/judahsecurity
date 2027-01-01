@@ -642,6 +642,7 @@ mod tests {
             request_ids: vec![],
             quotes: vec![],
             control_id: None,
+            trial: None,
             verification: if ok {
                 Verification::Verified
             } else {

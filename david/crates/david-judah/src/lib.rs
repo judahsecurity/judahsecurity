@@ -212,7 +212,13 @@ fn window<'a>(body: &'a str, quote: &str) -> &'a str {
 
 /// One request of a confirmed proof, in the form Judah needs to send it again.
 fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
-    let replay = ex.replay.as_ref()?;
+    // The copies of a race cannot be sent again one by one, but are shown.
+    let none = david_core::Replayable::default();
+    let replay = match &ex.replay {
+        Some(r) => r,
+        None if f.trial.is_some() => &none,
+        None => return None,
+    };
     let secret = |k: &str| {
         CREDENTIAL_HEADERS
             .iter()
@@ -250,6 +256,11 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
     let request_body = match replay.bytes() {
         _ if ex.received.is_some() => {
             "[redacted: carried an address of David's callback server; retest this finding with David]".into()
+        }
+        _ if f.trial.is_some() => {
+            "[redacted: one of many requests whose answers only count together; retest this \
+             finding with David]"
+                .into()
         }
         _ if ex.visit.is_some() => {
             "[redacted: a page opened in a browser; retest this finding with David]".into()
@@ -340,6 +351,14 @@ pub fn to_unified(
     };
 
     let evidence: Vec<Value> = match &f.proof {
+        // One of each kind is enough to look at; neither proves it alone.
+        _ if verified && let Some(t) = &f.trial => [Role::Proof, Role::Control]
+            .into_iter()
+            .filter_map(|role| {
+                let c = t.receipt.checks.iter().find(|c| c.role == role)?;
+                evidence(f, role, &traffic(&c.request)?)
+            })
+            .collect(),
         Some(r) if verified => r
             .checks
             .iter()
@@ -437,6 +456,7 @@ mod tests {
             request_ids: vec![id.clone()],
             quotes: vec!["error in your SQL syntax".into()],
             control_id: Some("r2".into()),
+            trial: None,
             verification: Verification::Verified,
             proof: None,
             retests: Vec::new(),
@@ -458,6 +478,35 @@ mod tests {
         );
         assert_eq!(v["raw_data"]["exchanges"][0]["id"], id);
         assert_eq!(v["raw_data"]["evidence"], json!([]), "no proof, no replay");
+
+        // A controlled test: Judah shows a request of it, but must not take
+        // one answer for the proof.
+        let trial = json!({
+            "id": "m1",
+            "spec": {
+                "request": { "method": "GET", "url": "https://app.example.com/item" },
+                "identity": null, "test": "delay"
+            },
+            "receipt": {
+                "verdict": "reproduced", "reason": "late as asked", "at": Utc::now(),
+                "checks": [{
+                    "role": "proof", "request": id, "repeat": id, "identity": null,
+                    "status": 500, "outcome": "shown", "note": ""
+                }]
+            }
+        });
+        let trial: david_core::Trial = serde_json::from_value(trial).unwrap();
+        let f = Finding {
+            proof: Some(trial.receipt.clone()),
+            trial: Some(trial),
+            quotes: Vec::new(),
+            ..f
+        };
+        let v = to_unified(&f, "app.example.com", &|i| ledger.get(i), "run1");
+        let e = &v["raw_data"]["evidence"][0];
+        assert_eq!(e["role"], "proof");
+        let body = e["request"]["body"].as_str().unwrap();
+        assert!(body.starts_with("[redacted"), "{body}");
     }
 
     #[test]
@@ -525,6 +574,7 @@ mod tests {
             request_ids: ids,
             quotes: quotes.clone(),
             control_id: Some("r2".into()),
+            trial: None,
             verification: Verification::Verified,
             proof: Some(plan.judge(&again)),
             retests: Vec::new(),

@@ -163,6 +163,8 @@ pub struct Run {
     /// Endpoints named by the target's pages and scripts.
     pub endpoints: Mutex<crate::endpoints::EndpointMap>,
     pub findings: Mutex<Vec<Finding>>,
+    /// Controlled tests made so far; `m1` is the first.
+    pub trials: Mutex<Vec<david_core::Trial>>,
     /// Findings not yet sent to Judah.
     pub outbox: Mutex<Vec<Finding>>,
     /// Signalled when the planner queues an intent, so a free worker slot

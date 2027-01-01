@@ -42,6 +42,7 @@ mod signals;
 mod skills;
 mod sweep;
 mod tools;
+mod trials;
 mod worker;
 
 use std::path::PathBuf;

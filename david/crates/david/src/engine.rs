@@ -276,7 +276,13 @@ pub fn receipt_line(r: &david_core::Receipt) -> String {
     let sent: Vec<String> = r
         .checks
         .iter()
-        .filter_map(|c| c.repeat.as_ref().map(|id| format!("{} as {id}", c.request)))
+        .filter_map(|c| {
+            c.repeat.as_ref().map(|id| match c.request == *id {
+                // Part of a controlled test, which repeats nothing.
+                true => id.clone(),
+                false => format!("{} as {id}", c.request),
+            })
+        })
         .collect();
     let sent = if sent.is_empty() {
         "nothing was sent".to_string()

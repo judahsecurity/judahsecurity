@@ -795,6 +795,8 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     if matches!(
         call.name.as_str(),
         "race_requests"
+            | "confirm_race"
+            | "check_blind"
             | "compare_identities"
             | "run_command"
             | "open_in_browser"
@@ -883,6 +885,18 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "race_requests" => {
             let i = input!(RaceRequestsInput);
             let r = race_requests(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_blind" => {
+            let i = input!(CheckBlindInput);
+            let r = crate::trials::check_blind(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "confirm_race" => {
+            let i = input!(ConfirmRaceInput);
+            let r = crate::trials::confirm_race(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1916,10 +1930,32 @@ async fn prove(
     Ok(receipt)
 }
 
+/// The controlled test a finding names. Its result stands in for the proof,
+/// since code made it with its own controls and more than once.
+fn cited_trial(
+    run: &Run,
+    i: &RecordFindingInput,
+    host: &str,
+) -> Result<Option<david_core::Trial>, String> {
+    let given = i.measurement_id.as_deref().map(str::trim);
+    let Some(id) = given.filter(|m| !m.is_empty()) else {
+        return Ok(None);
+    };
+    let trials = run.trials.lock().expect("trials poisoned");
+    let trial = trials
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or(format!("there is no measurement {id}"))?;
+    match trial.misfit(&i.vuln_type, host, i.url.as_deref()) {
+        Some(why) => Err(why),
+        None => Ok(Some(trial.clone())),
+    }
+}
+
 async fn record_finding(
     run: &Arc<Run>,
     intent: NodeId,
-    i: RecordFindingInput,
+    mut i: RecordFindingInput,
 ) -> (String, bool, Step) {
     let Some(severity) = parse_severity(&i.severity) else {
         return (
@@ -1939,7 +1975,23 @@ async fn record_finding(
             Step::Continue,
         );
     }
-    let (verification, proof) = match prove(run, intent, &i).await {
+    let trial = match cited_trial(run, &i, &host) {
+        Ok(t) => t,
+        Err(why) => return (format!("not recorded: {why}"), false, Step::Continue),
+    };
+    let checked = match &trial {
+        Some(t) => {
+            i.request_ids = t.requests();
+            i.quotes.clear();
+            i.control_request_id = None;
+            if i.url.is_none() {
+                i.url = Some(t.spec.request.url.clone());
+            }
+            Ok(t.receipt.clone())
+        }
+        None => prove(run, intent, &i).await,
+    };
+    let (verification, proof) = match checked {
         Ok(r) if r.verdict == david_core::proof::Verdict::Reproduced => {
             (david_core::Verification::Verified, Some(r))
         }
@@ -2066,6 +2118,7 @@ async fn record_finding(
         request_ids: i.request_ids,
         quotes: i.quotes,
         control_id: i.control_request_id,
+        trial,
         verification: verification.clone(),
         proof,
         retests: Vec::new(),

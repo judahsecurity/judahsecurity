@@ -18,6 +18,7 @@ pub mod objective;
 pub mod proof;
 pub mod scope;
 mod shown;
+pub mod trial;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
@@ -30,3 +31,4 @@ pub use loop_guard::{LoopGuard, Verdict};
 pub use objective::{GoalKind, GoalProof, Holds, Objective, Objectives};
 pub use proof::{Plan, Receipt};
 pub use scope::{SandboxRules, Scope};
+pub use trial::Trial;
