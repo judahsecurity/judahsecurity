@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import and_, case, extract, func, or_
 
+from app.core.cache import cached_json
+from app.core.config import settings
 from app.db.database import get_db
 from app.models.vulnerability import Vulnerability, Severity, VulnerabilityStatus
 from app.models.finding_validation import FindingValidation, ValidationStatus
@@ -1181,6 +1183,7 @@ def get_prioritization_funnel(
 
     Shows how custom scoring demotes scanner Critical/High into a smaller
     actionable set. Returns Recharts-ready ``nodes`` / ``links`` plus summary.
+    Cached per organization for ``FUNNEL_CACHE_SECONDS``.
     """
     empty = {
         "stages": ["Scanner", "Delphi", "OPES", "Priority"],
@@ -1245,9 +1248,15 @@ def get_prioritization_funnel(
             Vulnerability.last_validation_verdict,
             Vulnerability.id,
         )
-        .all()
     )
-    return build_prioritization_funnel(rows)
+    # The key must name every filter above, above all the organization. Only a
+    # superuser reaches "all"; everyone else is pinned to their own organization.
+    org = organization_id if current_user.is_superuser else current_user.organization_id
+    return cached_json(
+        f"funnel:org={org or 'all'}:out_of_scope={int(include_out_of_scope)}",
+        settings.FUNNEL_CACHE_SECONDS,
+        lambda: build_prioritization_funnel(rows.all()),
+    )
 
 
 def _reduction_pct(total: int, kept: int) -> float:
