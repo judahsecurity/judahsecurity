@@ -889,7 +889,7 @@ services:
   #   OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006/v1/traces
   # Bound to loopback so pentest spans never hit a public interface.
   phoenix:
-    image: arizephoenix/phoenix:latest@sha256:1da28a01ffc354d504210ba015c8feed2830691ba3b7d7142c55fd803e13aa21
+    image: arizephoenix/phoenix:latest@sha256:73fa68ce4f8351c7dd51a94c0bae78ddad7ee9a8808c26041e7c6a8a3f489bfc
     container_name: asm_phoenix
     restart: unless-stopped
     ports:
