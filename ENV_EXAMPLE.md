@@ -123,6 +123,10 @@ RATE_LIMIT_LOGIN=5/minute
 RATE_LIMIT_REGISTER=5/hour
 RATE_LIMIT_REFRESH=20/minute
 
+# --- Dashboard cache ---
+# Seconds the prioritization funnel is cached in Redis, per organization. 0 = off.
+FUNNEL_CACHE_SECONDS=60
+
 # AWS Configuration (optional)
 AWS_REGION=us-east-1
 SQS_QUEUE_URL=

@@ -8,8 +8,10 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, extract, func, or_
 
+from app.core.cache import cached_json
+from app.core.config import settings
 from app.db.database import get_db
 from app.models.vulnerability import Vulnerability, Severity, VulnerabilityStatus
 from app.models.finding_validation import FindingValidation, ValidationStatus
@@ -1181,6 +1183,7 @@ def get_prioritization_funnel(
 
     Shows how custom scoring demotes scanner Critical/High into a smaller
     actionable set. Returns Recharts-ready ``nodes`` / ``links`` plus summary.
+    Cached per organization for ``FUNNEL_CACHE_SECONDS``.
     """
     empty = {
         "stages": ["Scanner", "Delphi", "OPES", "Priority"],
@@ -1245,9 +1248,15 @@ def get_prioritization_funnel(
             Vulnerability.last_validation_verdict,
             Vulnerability.id,
         )
-        .all()
     )
-    return build_prioritization_funnel(rows)
+    # The key must name every filter above, above all the organization. Only a
+    # superuser reaches "all"; everyone else is pinned to their own organization.
+    org = organization_id if current_user.is_superuser else current_user.organization_id
+    return cached_json(
+        f"funnel:org={org or 'all'}:out_of_scope={int(include_out_of_scope)}",
+        settings.FUNNEL_CACHE_SECONDS,
+        lambda: build_prioritization_funnel(rows.all()),
+    )
 
 
 def _reduction_pct(total: int, kept: int) -> float:
@@ -1559,23 +1568,17 @@ def get_remediation_efficiency(
         Vulnerability.first_detected >= cutoff_date
     ).count()
     
-    # Resolved in period
-    resolved_in_period = query.filter(
+    # Resolved in period, averaged in SQL. Rows with a missing or later
+    # first_detected count as resolved but are left out of the average.
+    resolution_seconds = extract("epoch", Vulnerability.resolved_at - Vulnerability.first_detected)
+    resolved_count, avg_seconds = query.filter(
         Vulnerability.resolved_at >= cutoff_date,
         Vulnerability.status == VulnerabilityStatus.RESOLVED
-    ).all()
-    
-    resolved_count = len(resolved_in_period)
-    
-    # Calculate average resolution time
-    resolution_times = []
-    for vuln in resolved_in_period:
-        if vuln.first_detected and vuln.resolved_at:
-            time_to_resolve = (vuln.resolved_at - vuln.first_detected).total_seconds() / 86400  # days
-            if time_to_resolve >= 0:
-                resolution_times.append(time_to_resolve)
-    
-    avg_resolution_time = sum(resolution_times) / len(resolution_times) if resolution_times else None
+    ).with_entities(
+        func.count(Vulnerability.id),
+        func.avg(resolution_seconds).filter(Vulnerability.resolved_at >= Vulnerability.first_detected),
+    ).one()
+    avg_resolution_time = float(avg_seconds) / 86400 if avg_seconds is not None else None  # days
     
     # Currently open critical and high
     open_critical = query.filter(

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 from fastapi.responses import Response, JSONResponse
 from sqlalchemy.orm import Session, joinedload, selectinload, noload
-from sqlalchemy import func, case, inspect as sa_inspect
+from sqlalchemy import and_, case, func, inspect as sa_inspect, text, true
 
 from app.db.database import get_db
 from app.models.asset import Asset, AssetType, AssetStatus
@@ -807,27 +807,39 @@ def get_assets_geo_stats_early(
             return {"total": 0, "with_geo": 0, "without_geo": 0, "by_country": {}, "by_region": {}}
         query = query.filter(Asset.organization_id == current_user.organization_id)
 
-    assets = query.all()
+    # Count in SQL: loading every asset would also pull its large JSON columns.
+    # Empty strings count as missing, like NULL.
+    located = and_(func.coalesce(Asset.latitude, "") != "", func.coalesce(Asset.longitude, "") != "")
+    country_name = func.coalesce(func.nullif(Asset.country, ""), func.nullif(Asset.country_code, ""), "Unknown")
+    region_name = func.coalesce(func.nullif(Asset.region, ""), "Unknown")
 
-    total = len(assets)
+    total = query.count()
+    rows = (
+        query.filter(located)
+        .with_entities(
+            country_name.label("country"),
+            region_name.label("region"),
+            Asset.city.label("city"),
+            func.count(Asset.id).label("assets"),
+        )
+        # By position: repeating the expressions would bind "Unknown" as separate
+        # parameters, which Postgres does not treat as the same expression.
+        .group_by(text("1"), text("2"), text("3"))
+        .all()
+    )
+
     with_geo = 0
-    without_geo = 0
-    by_country = {}
-    by_city = {}
-    by_region = {}
-
-    for asset in assets:
-        if asset.latitude and asset.longitude:
-            with_geo += 1
-            country = asset.country or asset.country_code or "Unknown"
-            by_country[country] = by_country.get(country, 0) + 1
-            region = asset.region or "Unknown"
-            by_region[region] = by_region.get(region, 0) + 1
-            if asset.city:
-                city_key = asset.city + ", " + country
-                by_city[city_key] = by_city.get(city_key, 0) + 1
-        else:
-            without_geo += 1
+    by_country: Dict[str, int] = {}
+    by_city: Dict[str, int] = {}
+    by_region: Dict[str, int] = {}
+    for country, region, city, count in rows:
+        with_geo += count
+        by_country[country] = by_country.get(country, 0) + count
+        by_region[region] = by_region.get(region, 0) + count
+        if city:
+            city_key = city + ", " + country
+            by_city[city_key] = by_city.get(city_key, 0) + count
+    without_geo = total - with_geo
 
     return {
         "total": total,
@@ -958,7 +970,9 @@ def list_geo_assets(
     }
 
 
-@router.get("/{asset_id}", response_model=AssetResponse)
+# ``:int`` keeps this from catching literal paths declared further down, such as
+# /regions and /technology-stats.
+@router.get("/{asset_id:int}", response_model=AssetResponse)
 def get_asset(
     asset_id: int,
     db: Session = Depends(get_db),
@@ -1756,15 +1770,15 @@ def get_available_regions(
     from app.services.geolocation_service import get_all_regions
     
     # Get regions that actually have assets
-    query = db.query(Asset.region, db.func.count(Asset.id).label('count'))
+    query = db.query(Asset.region, func.count(Asset.id).label('asset_count'))
     
-    if not current_user.is_superuser and current_user.organization_id:
+    if not current_user.is_superuser:
         query = query.filter(Asset.organization_id == current_user.organization_id)
     
     query = query.filter(Asset.region.isnot(None))
     results = query.group_by(Asset.region).all()
     
-    regions_with_assets = {r.region: r.count for r in results}
+    regions_with_assets = {r.region: r.asset_count for r in results}
     all_regions = get_all_regions()
     
     return {
@@ -1949,8 +1963,8 @@ def import_httpx_results(
     }
 
 
-@router.post("/probe-live")
-async def probe_assets_live(
+@router.post("/probe-live", status_code=status.HTTP_202_ACCEPTED)
+def probe_assets_live(
     organization_id: int,
     asset_type: Optional[AssetType] = Query(None, description="Filter by asset type"),
     limit: int = Query(50, ge=1, le=500, description="Max assets to probe"),
@@ -1958,19 +1972,34 @@ async def probe_assets_live(
     current_user: User = Depends(require_analyst)
 ):
     """
-    Probe assets to check if they're live and get HTTP status.
-    Updates is_live, http_status, and http_title fields.
-    Uses Python httpx library for reliability.
+    Queue a check of which assets answer over HTTP.
+
+    Returns at once with a ``scan_id``; the scanner worker updates is_live,
+    http_status and http_title. Follow it with GET /scans/{scan_id}. While a
+    probe of the same assets is waiting or running, its id is returned instead
+    of queuing another.
     """
-    import httpx
-    import asyncio
-    import re
-    
+    from app.services.roe_service import check_targets
+
     if not check_org_access(current_user, organization_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied to this organization"
         )
+
+    config = {"live_status": True, "asset_type": asset_type.value if asset_type else None}
+    unfinished = db.query(Scan).filter(
+        Scan.organization_id == organization_id,
+        Scan.scan_type == ScanType.HTTP_PROBE,
+        Scan.status.in_([ScanStatus.PENDING, ScanStatus.RUNNING]),
+    ).all()
+    for scan in unfinished:
+        if all((scan.config or {}).get(key) == value for key, value in config.items()):
+            return {
+                "scan_id": scan.id, "already_running": True,
+                "queued": len(scan.targets or []), "skipped": 0,
+                "message": f"A probe of {len(scan.targets or [])} assets has not finished yet.",
+            }
     
     # Get assets to probe
     query = db.query(Asset).filter(Asset.organization_id == organization_id)
@@ -1984,73 +2013,36 @@ async def probe_assets_live(
     assets = query.limit(limit).all()
     
     if not assets:
-        return {"probed": 0, "live": 0, "message": "No assets to probe"}
-    
-    # Probe each asset using Python httpx
-    async def probe_single(asset):
-        """Probe a single asset for HTTP response."""
-        hostname = asset.value
-        result = {"asset_id": asset.id, "is_live": False, "status": None, "title": None}
-        
-        for protocol in ["https", "http"]:
-            url = f"{protocol}://{hostname}"
-            try:
-                async with httpx.AsyncClient(
-                    timeout=10.0,
-                    follow_redirects=True,
-                    verify=False  # Don't fail on self-signed certs
-                ) as client:
-                    response = await client.get(url)
-                    result["is_live"] = True
-                    result["status"] = response.status_code
-                    
-                    # Extract title from HTML
-                    content_type = response.headers.get("content-type", "")
-                    if "text/html" in content_type:
-                        html = response.text[:5000]  # Only look at first 5KB
-                        title_match = re.search(r'<title[^>]*>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
-                        if title_match:
-                            result["title"] = title_match.group(1).strip()[:200]
-                    
-                    break  # Success, don't try other protocol
-            except Exception:
-                continue  # Try next protocol
-        
-        return result
-    
-    # Run probes concurrently (limit concurrency to avoid overwhelming)
-    semaphore = asyncio.Semaphore(20)  # Max 20 concurrent requests
-    
-    async def probe_with_limit(asset):
-        async with semaphore:
-            return await probe_single(asset)
-    
-    results = await asyncio.gather(*[probe_with_limit(asset) for asset in assets])
-    
-    # Create lookup map
-    results_map = {r["asset_id"]: r for r in results}
-    
-    # Update assets in database
-    live_count = 0
-    for asset in assets:
-        result = results_map.get(asset.id)
-        if result and result["is_live"]:
-            asset.is_live = True
-            asset.http_status = result["status"]
-            asset.http_title = result["title"]
-            asset.last_seen = datetime.utcnow()
-            live_count += 1
-        else:
-            # Mark as not live if probe failed
-            asset.is_live = False
-    
+        return {"scan_id": None, "already_running": False, "queued": 0, "skipped": 0,
+                "message": "No assets to probe"}
+
+    # Leave out what the Rules of Engagement exclude; refuse only if that is everything.
+    targets = list(dict.fromkeys(asset.value for asset in assets))
+    _, reason, rejected = check_targets(db, organization_id, targets, scan_type=ScanType.HTTP_PROBE.value)
+    excluded = set(rejected)
+    targets = [target for target in targets if target not in excluded]
+    if not targets:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+
+    scan = Scan(
+        name=f"Live probe - {len(targets)} assets",
+        scan_type=ScanType.HTTP_PROBE,
+        organization_id=organization_id,
+        targets=targets,
+        config=config,
+        status=ScanStatus.PENDING,
+        started_by=current_user.username,
+    )
+    db.add(scan)
     db.commit()
-    
-    return {
-        "probed": len(assets),
-        "live": live_count,
-        "message": f"Found {live_count} live assets out of {len(assets)} probed"
-    }
+    db.refresh(scan)
+    send_scan_to_sqs(scan)
+
+    message = f"Checking {len(targets)} assets in the background."
+    if excluded:
+        message += f" Skipped {len(excluded)} outside the Rules of Engagement."
+    return {"scan_id": scan.id, "already_running": False, "queued": len(targets),
+            "skipped": len(excluded), "message": message}
 
 
 @router.post("/resolve-dns")
@@ -2816,7 +2808,6 @@ def get_technology_statistics(
     
     Returns counts of technologies grouped by category and name.
     """
-    from sqlalchemy import func
     from app.models.technology import Technology, asset_technologies
     
     # Build query based on organization access
@@ -2827,37 +2818,38 @@ def get_technology_statistics(
     elif not current_user.is_superuser:
         org_filter = Asset.organization_id == current_user.organization_id
     else:
-        org_filter = True
+        org_filter = true()
     
-    # Get all assets with technologies for this org
-    assets_with_tech = db.query(Asset).filter(
-        org_filter,
-        Asset.technologies.any()
-    ).all()
-    
-    # Count technologies
+    # One row per technology; the primary key on asset_technologies means each
+    # asset is counted once.
+    tech_rows = (
+        db.query(
+            Technology.name, Technology.slug, Technology.categories,
+            func.count(asset_technologies.c.asset_id),
+        )
+        .join(asset_technologies, asset_technologies.c.technology_id == Technology.id)
+        .join(Asset, Asset.id == asset_technologies.c.asset_id)
+        .filter(org_filter)
+        .group_by(Technology.id)
+        .all()
+    )
+    assets_with_tech = db.query(func.count(Asset.id)).filter(
+        org_filter, Asset.technologies.any()
+    ).scalar()
+
     tech_counts = {}
     category_counts = {}
-    
-    for asset in assets_with_tech:
-        for tech in asset.technologies:
-            # Count by tech name
-            if tech.name not in tech_counts:
-                tech_counts[tech.name] = {"count": 0, "slug": tech.slug, "categories": tech.categories or []}
-            tech_counts[tech.name]["count"] += 1
-            
-            # Count by category
-            for cat in (tech.categories or ["Other"]):
-                if cat not in category_counts:
-                    category_counts[cat] = 0
-                category_counts[cat] += 1
+    for name, slug, categories, count in tech_rows:
+        tech_counts[name] = {"count": count, "slug": slug, "categories": categories or []}
+        for cat in (categories or ["Other"]):
+            category_counts[cat] = category_counts.get(cat, 0) + count
     
     # Sort by count
     sorted_techs = sorted(tech_counts.items(), key=lambda x: x[1]["count"], reverse=True)
     sorted_categories = sorted(category_counts.items(), key=lambda x: x[1], reverse=True)
     
     return {
-        "total_assets_with_technology": len(assets_with_tech),
+        "total_assets_with_technology": assets_with_tech,
         "unique_technologies": len(tech_counts),
         "technologies": [
             {"name": name, **data}
