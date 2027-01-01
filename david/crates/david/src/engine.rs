@@ -407,6 +407,11 @@ pub async fn write_artifacts(run: &Run) -> Result<Artifacts> {
         md.push_str("\n\n## Objectives\n\n");
         md.push_str(&graph.objectives.lines().join("\n"));
     }
+    if let Some(hosts) = run.honeypot_lines() {
+        md.push_str(&format!(
+            "\n\n## Possible honeypots\n\nFindings on these hosts may be bait.\n\n{hosts}"
+        ));
+    }
     md.push_str("\n\n## Findings\n\n");
     if findings.is_empty() {
         md.push_str("None.\n");

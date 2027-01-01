@@ -18,6 +18,7 @@ pub mod finding;
 pub mod fingerprint;
 pub mod follow;
 pub mod graph;
+pub mod honeypot;
 pub mod ignored;
 pub mod js;
 pub mod login_form;

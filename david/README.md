@@ -143,6 +143,25 @@ The model decides what to try. Code decides what it may not forget or claim:
   hosts that take most requests for few results.
 - **Playbooks.** 25 short notes in `crates/david/playbooks`, one per class.
 
+### Possible honeypots
+
+David's own code watches the recorded traffic for content no real server would
+have, and sends nothing extra for it. A host is named as a possible honeypot when:
+
+- it serves the page a known honeypot ships with (Conpot, Glastopf);
+- its pages claim to be five or more rival gateway products at once; or
+- a login page asked for an HTTP Basic login, then took three or more different
+  made-up ones and refused none. A broken login check does this too, and the
+  reason says so.
+
+An exposed `.git`, `.env` or backup is never a sign, because it is usually a real
+finding. The planner is told to spend little more on such a host and not to have
+files or code from it run. The host is named in `report.md` and in the final
+answer. Nothing is blocked, and findings are still recorded.
+
+On the /agent page, David is also told at the start which hosts in scope Judah's
+own scans suspect (`backend/app/services/honeypot_service.py`).
+
 ## Safety controls
 
 | Control | What it does |

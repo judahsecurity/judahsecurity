@@ -142,6 +142,8 @@ pub struct Run {
     pub ledger: TrafficLedger,
     /// Endpoints named by the target's pages and scripts.
     pub endpoints: Mutex<crate::endpoints::EndpointMap>,
+    /// Signs that a host is a honeypot, from the traffic so far.
+    pub honeypots: Mutex<david_core::honeypot::Watch>,
     pub findings: Mutex<Vec<Finding>>,
     /// Findings not yet sent to Judah.
     pub outbox: Mutex<Vec<Finding>>,
@@ -263,6 +265,30 @@ impl Run {
             callbacks: self.callbacks.as_ref(),
             intent: Some(intent),
         }
+    }
+
+    /// Hosts whose traffic so far looks like a honeypot's.
+    pub fn honeypots(&self) -> Vec<david_core::honeypot::Suspect> {
+        let mut watch = self.honeypots.lock().expect("honeypots poisoned");
+        let mut skip = watch.seen();
+        self.ledger.map(|ex| {
+            if skip > 0 {
+                skip -= 1;
+            } else {
+                watch.read(ex);
+            }
+        });
+        watch.suspects()
+    }
+
+    /// One line per such host, for the planner, the report and the answer.
+    pub fn honeypot_lines(&self) -> Option<String> {
+        let lines: Vec<String> = self
+            .honeypots()
+            .iter()
+            .map(|s| format!("- {}: {}", s.host, s.reasons.join("; ")))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {

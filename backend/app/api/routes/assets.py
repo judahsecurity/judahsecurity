@@ -25,6 +25,7 @@ from app.api.deps import get_current_active_user, require_analyst
 from app.api.roe_guard import enforce_rules_of_engagement, in_scope_assets, in_scope_inventory
 from app.services.scan_guardrails import scope_checker, validate_rules_of_engagement
 from app.api.routes.scans import send_scan_to_sqs
+from app.services import honeypot_service
 from app.services.geolocation_service import (
     GeoProvider,
     get_geolocation_service_for_org,
@@ -418,6 +419,7 @@ def build_asset_response(
         "technologies": tech_summaries,
         "open_ports_count": len([p for p in port_summaries if hasattr(p, 'state') and p.state == 'open']),
         "risky_ports_count": len([p for p in port_summaries if hasattr(p, 'is_risky') and p.is_risky]),
+        "honeypot": honeypot_service.assess_asset(asset),
         # Vulnerability counts
         "vulnerability_count": vuln_count,
         "critical_vuln_count": critical_vulns,

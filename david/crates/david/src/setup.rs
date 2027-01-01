@@ -253,6 +253,7 @@ fn assemble(
         callbacks: crate::callbacks::Callbacks::new(p.callbacks.as_ref(), &scope, &start.ledger),
         ledger: start.ledger,
         endpoints: Mutex::new(start.endpoints),
+        honeypots: Default::default(),
         findings: Mutex::new(start.findings),
         outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),
@@ -293,6 +294,7 @@ fn assemble(
 /// The run's answer for the page: the planner's conclusion, the findings and
 /// what it cost.
 pub fn final_answer(run: &Run) -> String {
+    let honeypots = run.honeypot_lines();
     let g = run.graph.lock().expect("graph poisoned");
     let mut s = String::new();
     if run.control.stopping() {
@@ -317,6 +319,11 @@ pub fn final_answer(run: &Run) -> String {
             f.host,
             f.confidence().as_str(),
             f.request_ids.join(", ")
+        ));
+    }
+    if let Some(hosts) = honeypots {
+        s.push_str(&format!(
+            "\n\n**Possible honeypots** (findings on these hosts may be bait)\n{hosts}"
         ));
     }
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();

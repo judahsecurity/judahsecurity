@@ -27,6 +27,7 @@ from app.models.user import User
 from app.models.organization import Organization
 from app.models.agent_conversation import AgentConversation
 from app.models.asset import Asset
+from app.services import honeypot_service
 from app.services.agent.prowl_service_bridge import provision_run
 from app.services.agent.orchestrator import get_agent_orchestrator
 from app.services.agent.state import InvokeResponse
@@ -2030,13 +2031,17 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                             known = await asyncio.to_thread(
                                 david_inventory.load, org_id, tgt, hosts[:david_bridge.MAX_SCOPE_HOSTS],
                             ) if pentest else None
+                            trap_note = await asyncio.to_thread(
+                                honeypot_service.briefing, org_id,
+                                [h for h in map(david_bridge.target_host, [tgt, *hosts]) if h],
+                            )
                             await david_bridge.start(
                                 session_id=session_id,
                                 organization_id=org_id,
                                 user_id=user_id,
                                 authorized_by=who,
                                 target=tgt,
-                                goal=q,
+                                goal=f"{q}\n\n{trap_note}" if trap_note else q,
                                 scope=hosts,
                                 writes=w,
                                 identities=accts,

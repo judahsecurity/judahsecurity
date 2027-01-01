@@ -251,6 +251,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         graph: Mutex::new(graph),
         ledger: TrafficLedger::new(),
         endpoints: Default::default(),
+        honeypots: Default::default(),
         findings: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -4284,3 +4285,72 @@ mod raw_tests;
 mod sweep_inputs_tests;
 #[path = "takeover_tests.rs"]
 mod takeover_tests;
+
+/// A host that poses as many products is named to the planner, in the report
+/// and in the answer, and the run is not held up.
+#[tokio::test]
+async fn a_possible_honeypot_is_named_and_not_blocked() {
+    let (url, _) = serve(|_| {
+        (
+            200,
+            "text/html",
+            "<title>GlobalProtect Portal</title> /dana-na/ /remote/fgt_lang /+CSCOE+/ /tmui/"
+                .into(),
+        )
+    })
+    .await;
+    let mock = MockHttpClient::new();
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "Map the start page", "rationale": "Start", "host": "127.0.0.1" }),
+            )),
+            reply(end_turn("p2", "Dispatched.")),
+            reply(tool_use(
+                "p3",
+                "prove_goal",
+                json!({ "summary": "Looks like bait." }),
+            )),
+        ],
+        vec![
+            reply(tool_use(
+                "w1",
+                "http_request",
+                json!({ "method": "GET", "url": format!("{url}/") }),
+            )),
+            reply(tool_use(
+                "w2",
+                "finish_intent",
+                json!({ "summary": "Mapped.", "status": "done" }),
+            )),
+        ],
+    );
+    let out_dir = std::env::temp_dir().join(format!("david-honeypot-{}", std::process::id()));
+    let run = make_run(Setup {
+        out_dir: out_dir.clone(),
+        ..Setup::new(mock.client())
+    });
+    run_to_end(&run).await;
+    assert_eq!(mock.remaining(), 0);
+
+    let rounds = requests_of(&mock, "You are the planner");
+    assert!(!rounds[0].to_string().contains("POSSIBLE HONEYPOTS"));
+    assert!(
+        rounds
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("POSSIBLE HONEYPOTS")
+    );
+    // Asking again reads nothing twice.
+    assert_eq!(run.honeypots().len(), 1);
+    assert_eq!(run.honeypots().len(), 1);
+    assert!(crate::setup::final_answer(&run).contains("5 rival gateway products"));
+    crate::engine::write_artifacts(&run).await.unwrap();
+    let report = std::fs::read_to_string(out_dir.join("report.md")).unwrap();
+    assert!(report.contains("## Possible honeypots"));
+    std::fs::remove_dir_all(&out_dir).unwrap();
+}
