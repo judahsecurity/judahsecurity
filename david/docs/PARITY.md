@@ -105,7 +105,7 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 32 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 31 tools, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
