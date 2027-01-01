@@ -1963,8 +1963,8 @@ def import_httpx_results(
     }
 
 
-@router.post("/probe-live")
-async def probe_assets_live(
+@router.post("/probe-live", status_code=status.HTTP_202_ACCEPTED)
+def probe_assets_live(
     organization_id: int,
     asset_type: Optional[AssetType] = Query(None, description="Filter by asset type"),
     limit: int = Query(50, ge=1, le=500, description="Max assets to probe"),
@@ -1972,19 +1972,34 @@ async def probe_assets_live(
     current_user: User = Depends(require_analyst)
 ):
     """
-    Probe assets to check if they're live and get HTTP status.
-    Updates is_live, http_status, and http_title fields.
-    Uses Python httpx library for reliability.
+    Queue a check of which assets answer over HTTP.
+
+    Returns at once with a ``scan_id``; the scanner worker updates is_live,
+    http_status and http_title. Follow it with GET /scans/{scan_id}. While a
+    probe of the same assets is waiting or running, its id is returned instead
+    of queuing another.
     """
-    import httpx
-    import asyncio
-    import re
-    
+    from app.services.roe_service import check_targets
+
     if not check_org_access(current_user, organization_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied to this organization"
         )
+
+    config = {"live_status": True, "asset_type": asset_type.value if asset_type else None}
+    unfinished = db.query(Scan).filter(
+        Scan.organization_id == organization_id,
+        Scan.scan_type == ScanType.HTTP_PROBE,
+        Scan.status.in_([ScanStatus.PENDING, ScanStatus.RUNNING]),
+    ).all()
+    for scan in unfinished:
+        if all((scan.config or {}).get(key) == value for key, value in config.items()):
+            return {
+                "scan_id": scan.id, "already_running": True,
+                "queued": len(scan.targets or []), "skipped": 0,
+                "message": f"A probe of {len(scan.targets or [])} assets has not finished yet.",
+            }
     
     # Get assets to probe
     query = db.query(Asset).filter(Asset.organization_id == organization_id)
@@ -1998,73 +2013,36 @@ async def probe_assets_live(
     assets = query.limit(limit).all()
     
     if not assets:
-        return {"probed": 0, "live": 0, "message": "No assets to probe"}
-    
-    # Probe each asset using Python httpx
-    async def probe_single(asset):
-        """Probe a single asset for HTTP response."""
-        hostname = asset.value
-        result = {"asset_id": asset.id, "is_live": False, "status": None, "title": None}
-        
-        for protocol in ["https", "http"]:
-            url = f"{protocol}://{hostname}"
-            try:
-                async with httpx.AsyncClient(
-                    timeout=10.0,
-                    follow_redirects=True,
-                    verify=False  # Don't fail on self-signed certs
-                ) as client:
-                    response = await client.get(url)
-                    result["is_live"] = True
-                    result["status"] = response.status_code
-                    
-                    # Extract title from HTML
-                    content_type = response.headers.get("content-type", "")
-                    if "text/html" in content_type:
-                        html = response.text[:5000]  # Only look at first 5KB
-                        title_match = re.search(r'<title[^>]*>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
-                        if title_match:
-                            result["title"] = title_match.group(1).strip()[:200]
-                    
-                    break  # Success, don't try other protocol
-            except Exception:
-                continue  # Try next protocol
-        
-        return result
-    
-    # Run probes concurrently (limit concurrency to avoid overwhelming)
-    semaphore = asyncio.Semaphore(20)  # Max 20 concurrent requests
-    
-    async def probe_with_limit(asset):
-        async with semaphore:
-            return await probe_single(asset)
-    
-    results = await asyncio.gather(*[probe_with_limit(asset) for asset in assets])
-    
-    # Create lookup map
-    results_map = {r["asset_id"]: r for r in results}
-    
-    # Update assets in database
-    live_count = 0
-    for asset in assets:
-        result = results_map.get(asset.id)
-        if result and result["is_live"]:
-            asset.is_live = True
-            asset.http_status = result["status"]
-            asset.http_title = result["title"]
-            asset.last_seen = datetime.utcnow()
-            live_count += 1
-        else:
-            # Mark as not live if probe failed
-            asset.is_live = False
-    
+        return {"scan_id": None, "already_running": False, "queued": 0, "skipped": 0,
+                "message": "No assets to probe"}
+
+    # Leave out what the Rules of Engagement exclude; refuse only if that is everything.
+    targets = list(dict.fromkeys(asset.value for asset in assets))
+    _, reason, rejected = check_targets(db, organization_id, targets, scan_type=ScanType.HTTP_PROBE.value)
+    excluded = set(rejected)
+    targets = [target for target in targets if target not in excluded]
+    if not targets:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+
+    scan = Scan(
+        name=f"Live probe - {len(targets)} assets",
+        scan_type=ScanType.HTTP_PROBE,
+        organization_id=organization_id,
+        targets=targets,
+        config=config,
+        status=ScanStatus.PENDING,
+        started_by=current_user.username,
+    )
+    db.add(scan)
     db.commit()
-    
-    return {
-        "probed": len(assets),
-        "live": live_count,
-        "message": f"Found {live_count} live assets out of {len(assets)} probed"
-    }
+    db.refresh(scan)
+    send_scan_to_sqs(scan)
+
+    message = f"Checking {len(targets)} assets in the background."
+    if excluded:
+        message += f" Skipped {len(excluded)} outside the Rules of Engagement."
+    return {"scan_id": scan.id, "already_running": False, "queued": len(targets),
+            "skipped": len(excluded), "message": message}
 
 
 @router.post("/resolve-dns")

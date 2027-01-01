@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -72,6 +72,7 @@ import {
   Hash,
 } from 'lucide-react';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { runLiveProbe } from '@/lib/live-probe';
 import { useAuth } from '@/store/auth';
 import { domainInventoryContext, prepareDomainInventoryCsv } from './domain-inventory';
 import EmailDnsHealth, { type EmailDnsSnapshot } from './EmailDnsHealth';
@@ -472,20 +473,19 @@ function OrganizationDomains({ organizationId, canWrite }: { organizationId: num
     }
   };
 
+  // The probe outlives this render; reload with whatever search is set by then.
+  const reloadRef = useRef<() => void>(() => {});
+  reloadRef.current = () => { void fetchDomains(debouncedSearch || undefined); };
+  const probeAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => probeAbort.current?.abort(), []);
+
   const handleProbeLive = async () => {
     if (!canUseLegacyActions) return;
+    const controller = new AbortController();
+    probeAbort.current = controller;
     try {
       setProbingLive(true);
-      // Probe assets to check if they're live (HTTP/HTTPS responding)
-      const response = await api.post('/assets/probe-live?organization_id=1&limit=500');
-      
-      if (response.data) {
-        toast({
-          title: 'Live Probe Complete',
-          description: `Probed ${response.data.probed ?? 0} assets. ${response.data.live ?? 0} are live.`,
-        });
-        fetchDomains(debouncedSearch || undefined); // Refresh to show updated is_live status
-      }
+      if (await runLiveProbe(organizationId, toast, controller.signal)) reloadRef.current();
     } catch (error: any) {
       console.error('Error probing assets:', error);
       const message = error?.response?.data?.detail || error?.message || 'Failed to probe assets';

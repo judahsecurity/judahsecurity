@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { AssetInventoryToolbar, BulkEditButton } from '@/components/assets/AssetInventoryToolbar';
 import { useRouter } from 'next/navigation';
 import { MainLayout } from '@/components/layout/MainLayout';
@@ -71,6 +71,7 @@ import {
 } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { api } from '@/lib/api';
+import { runLiveProbe } from '@/lib/live-probe';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate, downloadCSV } from '@/lib/utils';
 import Link from 'next/link';
@@ -228,23 +229,21 @@ export default function AssetsPage() {
 
   const [probingLive, setProbingLive] = useState(false);
 
+  // The probe outlives this render; reload with whatever filters are set by then.
+  const fetchDataRef = useRef<() => void>(() => {});
+  const probeAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => probeAbort.current?.abort(), []);
+
   const handleProbeLive = async () => {
     if (orgFilter === 'all') {
       toast({ title: 'Select an organization', description: 'Choose one organization before probing live status.' });
       return;
     }
+    const controller = new AbortController();
+    probeAbort.current = controller;
     try {
       setProbingLive(true);
-      const orgId = parseInt(orgFilter);
-      const response = await api.post(`/assets/probe-live?organization_id=${orgId}&limit=500`);
-      
-      if (response.data) {
-        toast({
-          title: 'Live Probe Complete',
-          description: `Probed ${response.data.probed ?? 0} assets. ${response.data.live ?? 0} are live.`,
-        });
-        fetchData();
-      }
+      if (await runLiveProbe(parseInt(orgFilter), toast, controller.signal)) fetchDataRef.current();
     } catch (error: any) {
       console.error('Error probing assets:', error);
       toast({
@@ -321,6 +320,7 @@ export default function AssetsPage() {
       setLoading(false);
     }
   };
+  fetchDataRef.current = () => { void fetchData(); };
 
   useEffect(() => {
     setCurrentPage(1);

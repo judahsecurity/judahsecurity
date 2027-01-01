@@ -46,6 +46,7 @@ from app.services.port_findings_service import PortFindingsService
 from app.services.discovery_service import DiscoveryService
 from app.services.dns_resolution_service import DNSResolutionService
 from app.services.geolocation_service import get_geolocation_service_for_org
+from app.services.http_probe_service import update_live_status
 from app.services.scan_registry import job_type_for_scan_type
 from app.services.graph_sync_scope import graph_asset_values_for_hosts
 from app.services.scan_runtime import (
@@ -3984,8 +3985,18 @@ class ScannerWorker:
             
             dns_service = DNSResolutionService(db)
             
+            if config.get('live_status'):
+                # "Probe live" button: also records hosts that stopped answering.
+                def on_progress(done: int, total: int) -> None:
+                    if scan:
+                        scan.progress = int(done * 100 / total)
+                        scan.current_step = f"Probed {done} of {total} hosts"
+
+                result_summary = await update_live_status(
+                    db, organization_id=organization_id, targets=targets, on_progress=on_progress,
+                )
             # If specific targets provided, probe just those
-            if targets:
+            elif targets:
                 logger.info(f"Probing {len(targets)} specified targets")
                 probe_results = await dns_service.probe_http(targets, timeout=timeout)
                 
