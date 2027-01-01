@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use david_core::dedup::normalize_endpoint;
 use david_core::{Exchange, NodeId, Route, Target, Verification};
 use regex::Regex;
 use serde_json::Value;
@@ -313,7 +314,12 @@ pub fn offer(run: &Run) {
     let mut n = 0;
     let mut signals: Vec<Signal> = Vec::new();
     let mut reads = Vec::new();
+    let mut public: BTreeSet<(String, String)> = BTreeSet::new();
     run.ledger.map(|ex| {
+        let open = matches!(ex.status, Some(200..=299)) && ex.party() == Some("anonymous");
+        if open && let Some(p) = normalize_endpoint(&ex.url) {
+            public.insert((ex.host.clone(), p));
+        }
         n += 1;
         if n > start {
             signals.extend(in_exchange(ex));
@@ -330,8 +336,11 @@ pub fn offer(run: &Run) {
             .into_iter()
             .filter(|(e, _)| writes || e.method.as_deref().is_none_or(is_safe_method))
             .filter_map(|(e, _)| {
+                let host = Url::parse(&e.origin).ok()?.host_str()?.to_string();
                 Some(Route {
-                    host: Url::parse(&e.origin).ok()?.host_str()?.to_string(),
+                    public: normalize_endpoint(&e.path)
+                        .is_some_and(|p| public.contains(&(host.clone(), p))),
+                    host,
                     method: e.method.clone(),
                     path: e.path.clone(),
                     params: e.params.iter().cloned().collect(),

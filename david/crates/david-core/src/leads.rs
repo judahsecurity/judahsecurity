@@ -90,6 +90,8 @@ pub struct Route {
     /// With ids as `{...}`.
     pub path: String,
     pub params: Vec<String>,
+    /// Answered without a session, so there is no access to control.
+    pub public: bool,
 }
 
 fn segments(path: &str) -> Vec<String> {
@@ -431,6 +433,7 @@ impl ExplorationGraph {
                 .iter()
                 .filter(|r| crate::scope::normalize_host(&r.host) == host)
                 .filter(|r| !named.contains(&&name(r)))
+                .filter(|r| !(r.public && crate::dedup::is_access_control(&class)))
                 .map(|r| (kinship(&path, param.as_deref(), r), r))
                 .filter(|(n, _)| *n >= 2)
                 .filter(|(_, r)| {
@@ -747,6 +750,7 @@ mod tests {
             method: Some(method.into()),
             path: path.into(),
             params: params.iter().map(|p| p.to_string()).collect(),
+            public: false,
         }
     }
 
@@ -764,6 +768,10 @@ mod tests {
             route("GET", "/api/orders/{id}/invoice", &[]),
             route("GET", "/api/users/{id}", &[]),
             route("GET", "/about", &[]),
+            Route {
+                public: true,
+                ..route("GET", "/api/items/{id}", &[])
+            },
         ];
         let done = g.add_intent(0, "users", "", None).unwrap();
         let t = Target::new(
@@ -779,7 +787,7 @@ mod tests {
         assert_eq!(
             l.routes,
             ["GET /api/orders/{id}/invoice"],
-            "not itself, not one that is tested, not an unrelated page"
+            "not itself, not one that is tested, not an unrelated or a public page"
         );
 
         // The same again adds nothing; a route that comes to light does.
