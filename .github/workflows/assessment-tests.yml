@@ -24,6 +24,29 @@ permissions:
   contents: read
 
 jobs:
+  # The test jobs run a newer Python than the images, so syntax the images
+  # reject would otherwise only fail in production, on first (lazy) import.
+  compile-on-image-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the Python version from the backend Dockerfiles
+        id: image
+        run: |
+          for f in backend/Dockerfile backend/Dockerfile.scanner; do
+            grep -qE '^FROM python:[0-9]+\.[0-9]+' "$f" || { echo "No python base image in $f" >&2; exit 1; }
+          done
+          versions=$(sed -nE 's/^FROM python:([0-9]+\.[0-9]+).*/\1/p' backend/Dockerfile backend/Dockerfile.scanner | sort -u)
+          if [ "$(wc -l <<< "$versions")" -ne 1 ]; then
+            echo "Backend Dockerfiles use different Python versions:" $versions >&2; exit 1
+          fi
+          echo "python=$versions" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.image.outputs.python }}
+      - name: Compile the backend
+        run: python -m compileall -q -f backend
+
   test:
     runs-on: ubuntu-latest
     env:
