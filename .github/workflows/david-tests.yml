@@ -22,14 +22,14 @@ jobs:
       run:
         working-directory: david
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: |
           rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy
           rustup default 1.97
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
