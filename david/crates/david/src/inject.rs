@@ -69,11 +69,15 @@ impl<'a> Ready<'a> {
         }
         if !is_safe_method(&method) {
             crate::worker::acquire_mutation_lease(run, intent, &host).await?;
+            // No `Write`: a list of permitted writes cannot vet requests this tool varies.
             run.approver
-                .approve(format!(
-                    "worker n{intent}: up to {count} x {} {url} {what}",
-                    method.to_ascii_uppercase(),
-                ))
+                .approve(
+                    format!(
+                        "worker n{intent}: up to {count} x {} {url} {what}",
+                        method.to_ascii_uppercase(),
+                    ),
+                    None,
+                )
                 .await?;
         }
         run.graph

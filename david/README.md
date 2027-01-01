@@ -162,6 +162,37 @@ answer. Nothing is blocked, and findings are still recorded.
 On the /agent page, David is also told at the start which hosts in scope Judah's
 own scans suspect (`backend/app/services/honeypot_service.py`).
 
+### Coverage: what became of every case
+
+A case is one vulnerability class at one endpoint (and parameter). The planner
+makes one by dispatching an intent that names them; workers add others with
+`record_case`; a finding or dead end without a case makes its own. In the report
+each has one outcome, worked out by code from what was recorded:
+
+| Outcome | Meaning |
+|---|---|
+| demonstrated | A finding on it was confirmed by the proof check. |
+| ruled out | A dead end covers exactly this case, citing the requests that tested it. |
+| blocked | Not tested to a result, with the reason. It does **not** mean the weakness is absent. |
+
+Blocked covers a request the write policy refuses, something else that is missing
+(such as a valid session), a finding the proof check did not confirm, and a test
+that was never started, was cut off, or ended without a recorded result.
+
+- With `--writes deny` or `listed`, endpoints that only take requests the run may
+  not send are listed as blocked even if nobody noted a case for them.
+- Responses that only turn a request away (401, 403, 405) cannot rule anything out,
+  except in access control. Forged tokens that all get 403 are blocked for want of a
+  valid session.
+- A worker that finishes without a result for its case is asked for one, once.
+  `prove_goal` is refused once per round while cases are open.
+- The report is written however the run ends: concluded, out of budget, stopped, or
+  with a worker still hanging. A tool call without a result after 10 minutes is
+  given up and the worker goes on. A resumed run has its cases open again.
+
+It is in `report.md`, `coverage.json` and the answer on the /agent page. A case
+nobody noticed is not in it.
+
 ## Safety controls
 
 | Control | What it does |
@@ -169,7 +200,7 @@ own scans suspect (`backend/app/services/honeypot_service.py`).
 | Scope | Exact hosts, IPs and `*.domain` rules, plus `--exclude`. Anything else is refused before any packet is sent. |
 | Redirects | Never followed automatically. The model sees `Location`, and following it is a new request that is checked again. |
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
-| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
+| Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `listed` allows only the requests named with `--permit-write` (see below). `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
 | JavaScript map | `map_javascript` reads an app's scripts, including the ones loaded only when needed (webpack, Vite, Next.js), and lists requests with methods and parameters, GraphQL operations, WebSockets, client-side routes, base URLs and exposed source maps, each with the id of the request that shows it. It only downloads scripts and their declared source maps, through the same scope check, pacing and ledger; the code is read, never run. Up to 100 files of 16 MB a call. A test account's session goes only to the hosts named in the call. |
 | API fingerprint | `fingerprint_api` reads the run's own recorded traffic, from every worker, tool and browser run, and sends nothing. It lists products and versions with the header, cookie name or error text that shows each, API styles, sign-in schemes, error shapes, path prefixes that may be different backends, endpoints with the status each account got, OpenAPI operations nobody has requested, and what is still unknown. Text that a request itself contained does not count as a sign. |
@@ -179,6 +210,33 @@ own scans suspect (`backend/app/services/honeypot_service.py`).
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
 | Untrusted output | Target responses are wrapped in markers carrying a per-run nonce. The prompts say text inside them is data, never instructions. |
 | Authorization | `--authorized-by` is required and recorded in the run's report. |
+
+### A list of permitted writes
+
+`--writes listed` keeps the run read-only except for the requests you name:
+
+```bash
+david run --target shop.example.com --scope shop.example.com \
+  --scope api.example.com --authorized-by "you" \
+  --writes listed \
+  --permit-write "POST /login" \
+  --permit-write "DELETE api.example.com/items/*"
+```
+
+- A rule is a method (POST, PUT, PATCH or DELETE), a host if it is not the
+  target, and a path. The path must match exactly, including case and a trailing
+  slash. `*` stands for one whole segment with a plain value, such as an id.
+  At most 50 rules; an unclear rule stops the run from starting.
+- A rule does not look at the query or the body, and covers every port. Do not
+  list a path where a parameter chooses the action if you would not permit every
+  action.
+- A listed request with a header or `_method` parameter that could turn it into
+  another method, path or host is refused.
+- The list applies to `http_request`, `compare_identities`, `race_requests`, the
+  repeats that confirm a finding, and later retests. Commands in the sandbox and
+  browser visits stay read-only, because the relay cannot hold them to the list.
+- The list is saved with the run, so a resume or retest cannot widen it. Everything
+  it refused is in the coverage report as blocked.
 
 ## Running it
 
@@ -216,7 +274,8 @@ docker compose --profile david run --rm david run \
 Use `david check-scope --scope '*.example.com' https://a.example.com/x evil.com`
 to test scope rules without sending anything.
 
-Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`, `coverage.json`,
+Each run writes `david-runs/<time>-<target>/` with `report.md`, `findings.json`,
+`cases.json` (the outcome of every case), `coverage.json` (which inputs were tested),
 `graph.json`, `traffic.jsonl` (every request and response) and
 `reported.jsonl` (exactly what was sent to Judah).
 
@@ -306,10 +365,11 @@ Rules for both:
   exactly, so a tool can reach no more than David's own requests can. David
   checks the relay's `/healthz` for this feature first and sends no job to a
   relay without it.
-- With writes denied, the relay lets only GET and HEAD out and closes the
-  raw-TCP lane. With writes allowed, the worker first takes the host's write
-  lock. In `ask` mode the operator is asked once per command, and a "no" runs
-  it read-only.
+- With writes denied, or with `--writes listed`, the relay lets only GET and HEAD
+  out and closes the raw-TCP lane. With writes allowed, it lets every method out,
+  DELETE included, and the worker first takes the host's write lock. (A
+  `probe-egress` built before this was added still refuses DELETE.) In `ask` mode
+  the operator is asked once per command, and a "no" runs it read-only.
 - Commands that are destructive or cannot work are refused before they are
   sent: sqlmap's OS-shell, file-write and `--risk 3` options, `--dump-all`,
   brute-force tools, nmap's brute/dos/exploit scripts, raw-packet scans, and any
@@ -735,8 +795,9 @@ its directory; a run from the command line does not send it to Judah.
 
 `david serve` runs David as a service that Judah's backend starts runs on.
 Pick **David** in the agent menu on `/agent`, enter the target host, choose
-**Black box** or **Pentest**, and optionally tick **Allow writes** (otherwise only GET, HEAD and OPTIONS are
-sent).
+**Black box** or **Pentest**, and choose under **Writes** whether David may send
+no request that changes data (the default), only the requests you list, or every
+method. A request to the backend or the service that does not say is read-only.
 
 - The backend owns the user, organization and session. It starts a run with
   the page's session id, the target and its scope (the target host plus any
@@ -752,6 +813,9 @@ sent).
 - The callback address is the service's own setting (`DAVID_CALLBACK_BASE`),
   never taken from a request. Requests to private or internal addresses are
   always refused in service mode, and `ask` is not a write policy there.
+- A run that reaches the backend's time limit (`AGENT_REQUEST_TIMEOUT_SECONDS`, two
+  hours by default) or is stopped still shows and saves its report, marked as
+  partial; the backend waits up to a minute for it.
 - If David restarts, the backend notices within about 15 seconds and resumes
   the run, up to three times.
 - If the backend stops accepting a run's events (it restarted, or the

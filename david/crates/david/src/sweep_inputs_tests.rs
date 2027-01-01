@@ -484,7 +484,7 @@ async fn code_changes_only_what_the_run_made() {
             visit(&run, n, method, format!("{url}{path}"), body).await;
         }
         crate::worker::give_back_leases(&run, n);
-        Arc::get_mut(&mut run).unwrap().approver = Approver::new(writes);
+        Arc::get_mut(&mut run).unwrap().approver = Approver::new(writes, Default::default());
         let before = seen.lock().unwrap().len();
         let went = crate::sweep_inputs::by_code(&run).await;
         let sent: Vec<String> = seen.lock().unwrap()[before..]

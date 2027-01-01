@@ -325,12 +325,13 @@ pub async fn test_smuggling(
     let https = url.scheme() == "https";
     let todo = variants(i.http, https);
     crate::worker::acquire_mutation_lease(run, intent, &host).await?;
+    // No `Write`: a list of permitted writes cannot vet requests this tool varies.
     run.approver
         .approve(format!(
             "worker n{intent}: up to {} x POST {url} with conflicting lengths. On a site that is \
              open to request smuggling this can break single requests of other visitors",
             todo.len() + FULL_TESTS * ROUNDS.len(),
-        ))
+        ), None)
         .await?;
     run.graph
         .lock()

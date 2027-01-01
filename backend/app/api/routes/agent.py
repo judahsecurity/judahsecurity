@@ -1921,6 +1921,21 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
             await ws_manager.send_message(session_id, payload)
             await offer_david_resume()
 
+        async def settle_stopped_david():
+            """Saves and shows the report David writes when it is stopped, then
+            offers to resume the run."""
+            from app.services import david_bridge
+
+            done = await david_bridge.stopped_report(session_id)
+            if done and done.get("answer"):
+                payload = david_bridge.response_payload(done)
+                _save_conversation(None, session_id, user_id, org_id, "agent",
+                                   payload["answer"], mode="david")
+                # A run started in the meantime has the page now.
+                if not run_in_progress():
+                    await ws_manager.send_message(session_id, payload)
+            await offer_david_resume(wait_s=10)
+
         async def offer_david_resume(wait_s: int = 0):
             """Tells the page if this session's David run can be resumed. A run
             that was just stopped needs up to ``wait_s`` seconds to settle."""
@@ -1992,9 +2007,11 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if not isinstance(scope_hosts, list) or not all(isinstance(h, str) for h in scope_hosts):
                         await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
                         continue
-                    writes = data.get("writes") or "deny"
-                    if writes not in ("deny", "allow"):
-                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                    try:
+                        writes, permitted = david_bridge.clean_writes(
+                            data.get("writes"), data.get("permitted_writes"))
+                    except david_bridge.DavidError as exc:
+                        await websocket.send_json({"type": "error", "message": str(exc)})
                         continue
                     # Black box: David gets the target and scope only. Pentest:
                     # also what Judah knows about the hosts in scope.
@@ -2025,7 +2042,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
-                        accts=accounts, pentest=engagement == "pentest",
+                        accts=accounts, pentest=engagement == "pentest", rules=permitted,
                     ):
                         try:
                             known = await asyncio.to_thread(
@@ -2044,6 +2061,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 goal=f"{q}\n\n{trap_note}" if trap_note else q,
                                 scope=hosts,
                                 writes=w,
+                                permitted_writes=rules,
                                 identities=accts,
                                 inventory=known,
                             )
@@ -2056,7 +2074,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                             await finish_david()
                         except asyncio.CancelledError:
                             await asyncio.shield(david_bridge.stop(session_id))
-                            run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
+                            run_holder["david_offer"] = asyncio.create_task(settle_stopped_david())
                             raise
                         except david_bridge.DavidError as exc:
                             await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
@@ -2346,7 +2364,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await finish_david()
                     except asyncio.CancelledError:
                         await asyncio.shield(david_bridge.stop(session_id))
-                        run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
+                        run_holder["david_offer"] = asyncio.create_task(settle_stopped_david())
                         raise
                     except david_bridge.DavidError as exc:
                         await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})

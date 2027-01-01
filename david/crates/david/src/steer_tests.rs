@@ -121,7 +121,8 @@ async fn findings_lead_to_the_next_work_and_hold_the_conclusion() {
                     )),
                 ],
             ),
-            ("", vec![done("x1")]),
+            // Asked once for the result of its case before it may finish.
+            ("", vec![done("x1"), done("x2")]),
         ],
     );
     let mut setup = Setup::new(mock.client());

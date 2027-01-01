@@ -9,6 +9,7 @@ pub mod boundary;
 pub mod budget;
 pub mod callback;
 pub mod claims;
+pub mod coverage;
 pub mod cve;
 pub mod dedup;
 pub mod delay;
@@ -32,9 +33,11 @@ pub mod scope;
 mod shown;
 pub mod signals;
 pub mod variant;
+pub mod writes;
 
 pub use boundary::Boundary;
 pub use budget::{Budget, BudgetLimits};
+pub use coverage::{Cause, Coverage, Outcome};
 pub use dedup::{DeadEnd, DeadEnds, Lease, MutationLeases, Target};
 pub use evidence::{Exchange, Replayable, TrafficLedger, VISIT, Visit};
 pub use finding::{Confidence, Finding, Severity, Verification};
@@ -42,3 +45,4 @@ pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits
 pub use loop_guard::{LoopGuard, Verdict};
 pub use proof::{Plan, Receipt};
 pub use scope::{SandboxRules, Scope};
+pub use writes::PermittedWrites;

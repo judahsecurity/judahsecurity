@@ -276,11 +276,15 @@ pub async fn raw_request(
     let (_, host) = run.net.check_url(&i.url)?;
     if !is_safe_method(&reading.method) {
         crate::worker::acquire_mutation_lease(run, intent, &host).await?;
+        // No `Write`: a list of permitted writes cannot vet requests this tool varies.
         run.approver
-            .approve(format!(
-                "worker n{intent}: raw {} {} to {}",
-                reading.method, reading.target, i.url
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: raw {} {} to {}",
+                    reading.method, reading.target, i.url
+                ),
+                None,
+            )
             .await?;
     }
     let ex = send(&sender, &i.url, &wire, i.as_identity.as_deref()).await?;

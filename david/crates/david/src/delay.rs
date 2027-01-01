@@ -52,12 +52,16 @@ pub async fn test_delay(
     }
     if !is_safe_method(&i.method) {
         crate::worker::acquire_mutation_lease(run, intent, &host).await?;
+        // No `Write`: a list of permitted writes cannot vet requests this tool varies.
         run.approver
-            .approve(format!(
-                "worker n{intent}: up to {} x {} {url} with a delay",
-                SCHEDULE.len(),
-                i.method.to_ascii_uppercase(),
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: up to {} x {} {url} with a delay",
+                    SCHEDULE.len(),
+                    i.method.to_ascii_uppercase(),
+                ),
+                None,
+            )
             .await?;
     }
     let name = identity.as_ref().map(|id| id.name.as_str());

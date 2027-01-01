@@ -235,6 +235,9 @@ mod tests {
             .map(|a| format!("Authorization: Basic {a}\n"))
             .unwrap_or_default();
         Exchange {
+            timed: None,
+            probe: None,
+            desync: None,
             id: String::new(),
             intent: None,
             method: "GET".into(),

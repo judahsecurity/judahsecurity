@@ -21,7 +21,7 @@ use crate::identities::scrub;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::prove::{replayable, settle_identity};
-use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
+use crate::run::{Run, Write, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -631,7 +631,7 @@ pub fn give_back_leases(run: &Run, intent: NodeId) {
     }
 }
 
-fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
+pub fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
     give_back_leases(run, intent);
     {
         let mut g = run.graph.lock().expect("graph poisoned");
@@ -659,6 +659,28 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
     }
 }
 
+/// Reports the end of a tool call that is cancelled with its worker, so the
+/// page does not show it as running for ever.
+struct Started<'a> {
+    run: &'a Run,
+    who: &'a str,
+    tool: &'a str,
+    ended: bool,
+}
+
+impl Drop for Started<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.run.control.events.tool_complete(
+                self.who,
+                self.tool,
+                false,
+                "cut off: the worker was stopped",
+            );
+        }
+    }
+}
+
 async fn run_tool(
     run: &Arc<Run>,
     intent: NodeId,
@@ -681,7 +703,32 @@ async fn run_tool(
     }
     let who = format!("n{intent}");
     run.control.events.tool_start(&who, &call.name, &input);
-    let (result, ok, step) = dispatch(run, intent, call).await;
+    let mut started = Started {
+        run,
+        who: &who,
+        tool: &call.name,
+        ended: false,
+    };
+    let work = dispatch(run, intent, call);
+    let (result, ok, step) = if run.approver.policy() == WritePolicy::Ask {
+        // An operator may take any time to answer.
+        work.await
+    } else {
+        match tokio::time::timeout(run.cfg.tool_time, work).await {
+            Ok(done) => done,
+            Err(_) => {
+                tracing::warn!(intent, tool = %call.name, "a tool call took too long");
+                let why = format!(
+                    "{} gave no result within {} s and was abandoned. What it sent may have taken \
+                     effect: check with a read-only request before you repeat it.",
+                    call.name,
+                    run.cfg.tool_time.as_secs()
+                );
+                (why, false, Step::Continue)
+            }
+        }
+    };
+    started.ended = true;
     run.control
         .events
         .tool_complete(&who, &call.name, ok, &result);
@@ -949,6 +996,14 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let i = input!(RecordFindingInput);
             record_finding(run, intent, i).await
         }
+        "record_case" => {
+            let i = input!(RecordCaseInput);
+            let (text, ok) = match record_case(run, i) {
+                Ok(t) => (t, true),
+                Err(e) => (e, false),
+            };
+            (text, ok, Step::Continue)
+        }
         "record_dead_end" => {
             let i = input!(RecordDeadEndInput);
             record_dead_end(run, intent, i)
@@ -960,6 +1015,11 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             } else {
                 IntentStatus::Done
             };
+            if status == IntentStatus::Done
+                && let Some(ask) = crate::report::ask_for_result(run, intent)
+            {
+                return (ask, false, Step::Continue);
+            }
             let mut summary = i.summary;
             if let Some(class) = david_core::claims::overbroad(&summary) {
                 summary.push_str(&format!(
@@ -985,6 +1045,31 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     }
 }
 
+/// Asks for leave to send a state-changing request. A refusal is kept for the
+/// coverage report: what the request would have tested is blocked, not absent.
+async fn approve_write(
+    run: &Run,
+    intent: NodeId,
+    write: &Write<'_>,
+    what: String,
+) -> Result<(), String> {
+    let refused = run.approver.approve(what, Some(write)).await;
+    if refused.is_err()
+        && let Ok(u) = url::Url::parse(write.url)
+        && let Some(host) = u.host_str()
+        // A listed request refused for how it was written can be sent properly.
+        && (run.approver.policy() != WritePolicy::Listed
+            || run.approver.rules_out(write.method, host, u.path()))
+    {
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .coverage
+            .write_refused(intent, write.method, host, u.path());
+    }
+    refused
+}
+
 pub async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
@@ -1007,13 +1092,18 @@ pub async fn http_request(
     } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: {} {}{files}",
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
-            .await?;
+        let what = format!(
+            "worker n{intent}: {} {}{files}",
+            i.method.to_ascii_uppercase(),
+            i.url
+        );
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
     let mut identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     // A saved account's token pasted in by hand is still that account.
@@ -1324,9 +1414,12 @@ async fn open_in_browser(
             .and_then(|u| u.host_str().map(str::to_string))
             .ok_or("url is not valid")?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: open {url} in a browser, with requests that change data"
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: open {url} in a browser, with requests that change data"
+                ),
+                None,
+            )
             .await?;
         acquire_mutation_lease(run, intent, &host).await?;
     }
@@ -1366,14 +1459,17 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
 
     let mut note = String::new();
     let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
+        WritePolicy::Deny | WritePolicy::Listed => false,
         WritePolicy::Allow => true,
         WritePolicy::Ask => match run
             .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: run_command may send state-changing requests: {}",
+                    i.command
+                ),
+                None,
+            )
             .await
         {
             Ok(()) => true,
@@ -1604,14 +1700,19 @@ async fn compare_identities(
     } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: {} {}{files} as {}",
-                i.method.to_ascii_uppercase(),
-                i.url,
-                names.join(", ")
-            ))
-            .await?;
+        let what = format!(
+            "worker n{intent}: {} {}{files} as {}",
+            i.method.to_ascii_uppercase(),
+            i.url,
+            names.join(", ")
+        );
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &base,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
 
     let secrets = run.identities.secrets();
@@ -1759,14 +1860,19 @@ async fn race_requests(
     } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: race of {} x {} {}{files}",
-                i.copies,
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
-            .await?;
+        let what = format!(
+            "worker n{intent}: race of {} x {} {}{files}",
+            i.copies,
+            i.method.to_ascii_uppercase(),
+            i.url
+        );
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
@@ -1945,8 +2051,7 @@ async fn prove(
             ex.sent_method(),
             ex.url
         );
-        run.approver
-            .approve(what)
+        crate::run::approve_repeat(&run.approver, ex, what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
@@ -1958,6 +2063,11 @@ async fn prove(
         }
     }
     Ok(receipt)
+}
+
+/// A case whose attempt was taken for a finding confirmed elsewhere.
+fn not_proved_here(node: NodeId) -> String {
+    format!("it was judged the same as confirmed finding n{node}, and not proved separately")
 }
 
 async fn record_finding(
@@ -2013,6 +2123,16 @@ async fn record_finding(
         _ => None,
     };
 
+    let file = |node: NodeId, unproven: Option<&str>| {
+        run.graph.lock().expect("graph poisoned").coverage.found(
+            node,
+            intent,
+            (&i.title, &i.vuln_type, &host, i.url.as_deref()),
+            i.case_id,
+            unproven,
+        );
+    };
+
     // A retry under the same title replaces the earlier attempt. Otherwise the
     // decision model may judge it the same vulnerability as a finding of the
     // same class on the same host, so Judah is not sent a duplicate.
@@ -2061,6 +2181,7 @@ async fn record_finding(
                 if c.verification == david_core::Verification::Verified
                     && verification != david_core::Verification::Verified
                 {
+                    file(c.node, Some(&not_proved_here(c.node)));
                     return (
                         format!(
                             "not recorded: judged the same vulnerability as finding n{} ({}), \
@@ -2088,6 +2209,7 @@ async fn record_finding(
             Some(f.node) == merge_into && f.verification == david_core::Verification::Verified
         })
     {
+        file(f.node, Some(&not_proved_here(f.node)));
         return (
             format!(
                 "not recorded: finding n{} is already confirmed, and this attempt was not: {why}",
@@ -2106,6 +2228,13 @@ async fn record_finding(
             Some(host.clone()),
         ),
     };
+    file(
+        node,
+        match &verification {
+            david_core::Verification::Verified => None,
+            david_core::Verification::Unverified(why) => Some(why),
+        },
+    );
     let finding = Finding {
         node,
         intent: Some(intent),
@@ -2241,6 +2370,40 @@ async fn second_look(
     (!v.shown).then(|| v.reason.trim().chars().take(400).collect())
 }
 
+/// Notes a case, or that one is blocked. Used by workers and the planner.
+pub fn record_case(run: &Run, i: RecordCaseInput) -> Result<String, String> {
+    let host = i.host.trim().to_ascii_lowercase();
+    if !run.scope.allows(&host) {
+        return Err(format!("{host} is out of scope"));
+    }
+    let target = Target::new(
+        Some(&i.vuln_class),
+        Some(&host),
+        Some(&i.endpoint),
+        i.parameter.as_deref(),
+        &i.title,
+    );
+    let mut g = run.graph.lock().expect("graph poisoned");
+    let before = g.coverage.cases.len();
+    let id = g
+        .coverage
+        .case_for(&i.title, &target)
+        .ok_or("not recorded: a case names a vuln_class, a host and an endpoint")?;
+    let blocked = i.blocked_reason.as_deref().map(str::trim);
+    if let Some(why) = blocked {
+        if why.len() < 10 {
+            return Err("blocked_reason must say what is missing".into());
+        }
+        g.coverage.block(id, david_core::Cause::Missing, why);
+        return Ok(format!("case c{id} recorded as blocked"));
+    }
+    Ok(if id > before {
+        format!("recorded case c{id}")
+    } else {
+        format!("case c{id} was known already")
+    })
+}
+
 fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String, bool, Step) {
     let host = i.host.trim().to_ascii_lowercase();
     if !run.scope.allows(&host) {
@@ -2262,6 +2425,11 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
             .get(id)
             .is_some_and(|e| e.status.is_some() && e.host == host)
     };
+    let refused = |id: &str| {
+        run.ledger
+            .get(id)
+            .is_some_and(|e| matches!(e.status, Some(401 | 403 | 405)))
+    };
     let mut g = run.graph.lock().expect("graph poisoned");
     match g.dead_ends.record(
         target,
@@ -2270,15 +2438,19 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
         i.request_ids,
         intent,
         evidence_ok,
+        refused,
     ) {
-        Ok(d) => (
-            format!(
-                "recorded dead end d{} ({}); intents repeating it will be refused",
-                d.id, d.fingerprint
-            ),
-            true,
-            Step::Continue,
-        ),
+        Ok(d) => {
+            let (id, fingerprint, target) = (d.id, d.fingerprint.clone(), d.target.clone());
+            g.coverage.ruled_out(id, &i.claim, &target, i.case_id);
+            (
+                format!(
+                    "recorded dead end d{id} ({fingerprint}); intents repeating it will be refused"
+                ),
+                true,
+                Step::Continue,
+            )
+        }
         Err(e) => (format!("not recorded: {e}"), false, Step::Continue),
     }
 }

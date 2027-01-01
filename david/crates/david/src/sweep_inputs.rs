@@ -114,7 +114,10 @@ fn made_up(e: &Entry) -> Option<Template> {
 fn job(run: &Run, e: &Entry, i: &SweepInputsInput, by_code: bool) -> Result<Job, &'static str> {
     let method = e.method.clone().unwrap_or_else(|| "GET".into());
     if !is_safe_method(&method) {
-        if run.approver.policy() == WritePolicy::Deny {
+        if matches!(
+            run.approver.policy(),
+            WritePolicy::Deny | WritePolicy::Listed
+        ) {
             return Err("changes data, which this run may not");
         }
         if !i.changes_data {

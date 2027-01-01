@@ -7,8 +7,8 @@ use std::time::Duration;
 use anthropic::types::beta::messages::BetaEffortLevel;
 use anyhow::{Result, bail};
 use david_core::{
-    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases, Scope,
-    TrafficLedger,
+    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases,
+    PermittedWrites, Scope, TrafficLedger,
 };
 use david_judah::JudahClient;
 
@@ -35,6 +35,9 @@ pub struct RunParams {
     #[serde(default)]
     pub inventory: Option<crate::inventory::Inventory>,
     pub writes: WritePolicy,
+    /// For [`WritePolicy::Listed`], such as `POST /login`.
+    #[serde(default)]
+    pub permitted_writes: Vec<String>,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
     pub max_workers: usize,
@@ -60,6 +63,20 @@ pub struct RunParams {
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
+}
+
+impl RunParams {
+    /// The write policy with its list. A list that is empty, or that the policy
+    /// would not use, is refused: the run would not do what was asked.
+    pub fn approver(&self) -> Result<Approver> {
+        let list = PermittedWrites::parse(&self.permitted_writes, &self.target)
+            .map_err(anyhow::Error::msg)?;
+        match (self.writes, list.is_empty()) {
+            (WritePolicy::Listed, true) => bail!("list at least one permitted write"),
+            (WritePolicy::Listed, false) | (_, true) => Ok(Approver::new(self.writes, list)),
+            (_, false) => bail!("permitted writes are used only when writes are set to listed"),
+        }
+    }
 }
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
@@ -225,6 +242,12 @@ fn check(p: &RunParams) -> Result<Arc<Scope>> {
             scope.describe()
         );
     }
+    let list =
+        PermittedWrites::parse(&p.permitted_writes, &p.target).map_err(anyhow::Error::msg)?;
+    if let Some(host) = list.hosts().find(|h| !scope.allows(h)) {
+        bail!("permitted write on {host}, which is not inside the scope");
+    }
+    p.approver()?;
     Ok(scope)
 }
 
@@ -239,6 +262,7 @@ fn assemble(
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
+    let approver = p.approver()?;
     let control = Control::with_events(events);
     *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
@@ -272,12 +296,13 @@ fn assemble(
         exposures: Default::default(),
         sandbox_nonce: start.sandbox_nonce,
         judah,
-        approver: Approver::new(p.writes),
+        approver,
         cfg: RunConfig {
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
             lease_wait: p.lease_wait,
+            tool_time: Duration::from_secs(crate::run::TOOL_TIME_SECS),
             get_cache_ttl: p.get_cache_ttl,
             sweep_inputs: p.sweep_inputs,
             planner_effort: p.planner_effort,
@@ -305,6 +330,7 @@ pub fn final_answer(run: &Run) -> String {
             .as_deref()
             .unwrap_or("The planner did not write a conclusion."),
     );
+    let coverage = crate::report::coverage(run, &g);
     let mut findings = run.findings.lock().expect("findings poisoned").clone();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     s.push_str(&format!("\n\n**Findings ({})**\n", findings.len()));
@@ -326,6 +352,7 @@ pub fn final_answer(run: &Run) -> String {
             "\n\n**Possible honeypots** (findings on these hosts may be bait)\n{hosts}"
         ));
     }
+    s.push_str(&format!("\n\n{}", crate::report::for_page(&coverage)));
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();
     s.push_str(&format!(
         "\n\n{} requests sent; {}; model cost {}.",
@@ -342,6 +369,7 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
     match s.trim().to_ascii_lowercase().as_str() {
         "deny" => Some(WritePolicy::Deny),
         "allow" => Some(WritePolicy::Allow),
+        "listed" => Some(WritePolicy::Listed),
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }

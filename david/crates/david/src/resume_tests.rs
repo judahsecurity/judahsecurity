@@ -15,6 +15,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         goal: Some("Test the shop".into()),
         inventory: None,
         writes,
+        permitted_writes: vec![],
         noise: crate::governor::NoiseProfile::Aggressive,
         allow_internal: true,
         max_workers: 1,

@@ -88,10 +88,11 @@ fn is_xss(vuln_type: &str) -> bool {
             .any(|w| w.eq_ignore_ascii_case("xss"))
 }
 
-/// Classes whose vulnerability can be that a file's text is readable.
+/// Classes whose vulnerability can be that a file's text is readable, or that
+/// the file is there: a library names its version in its own source.
 fn is_about_reading(vuln_type: &str) -> bool {
     let class = normalize_class(vuln_type).unwrap_or_default();
-    class == "lfi"
+    matches!(class.as_str(), "lfi" | "vulnerable-component")
         || [
             "disclosure",
             "exposure",
@@ -406,6 +407,7 @@ mod tests {
         refused("misconfig", sink, list(), "script files");
         assert!(plan("info-disclosure", sink, list()).is_ok());
         assert!(plan("hardcoded-secret", sink, list()).is_ok());
+        assert!(plan("outdated library", sink, list()).is_ok());
     }
 
     #[test]

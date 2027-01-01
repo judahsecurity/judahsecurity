@@ -179,9 +179,13 @@ pub struct StartRun {
     pub goal: Option<String>,
     /// Who authorized the run, as the backend records it (user and organization).
     pub authorized_by: String,
-    /// "deny" (default) or "allow". "ask" needs a terminal and is refused here.
+    /// "deny" (default), "listed" or "allow". "ask" needs a terminal and is
+    /// refused here.
     #[serde(default)]
     pub writes: Option<String>,
+    /// The requests "listed" permits, such as "POST /login".
+    #[serde(default)]
+    pub permitted_writes: Vec<String>,
     /// "quiet", "balanced" (default) or "aggressive".
     #[serde(default)]
     pub noise: Option<String>,
@@ -222,11 +226,16 @@ async fn start_run(
         Some(Some(WritePolicy::Ask)) => {
             return err(
                 StatusCode::BAD_REQUEST,
-                "writes=ask needs a terminal; use deny or allow",
+                "writes=ask needs a terminal; use deny, listed or allow",
             );
         }
         Some(Some(w)) => w,
-        Some(None) => return err(StatusCode::BAD_REQUEST, "writes must be deny or allow"),
+        Some(None) => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "writes must be deny, listed or allow",
+            );
+        }
     };
     let noise = match req.noise.as_deref() {
         None | Some("balanced") => NoiseProfile::Balanced,
@@ -268,6 +277,7 @@ async fn start_run(
         goal: req.goal,
         inventory: req.inventory,
         writes,
+        permitted_writes: req.permitted_writes,
         noise,
         allow_internal: false,
         max_workers,
@@ -426,12 +436,17 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
                 .into();
             (usage, costs.total_usd())
         };
+        let coverage = {
+            let g = run.graph.lock().expect("graph poisoned");
+            crate::report::summary(&crate::report::coverage(&run, &g))
+        };
         let done = json!({
             "type": "done",
             "answer": answer,
             "task_complete": proved && !run.control.stopping(),
             "stopped": run.control.stopping(),
             "findings": run.findings.lock().expect("findings poisoned").len(),
+            "coverage": coverage,
             "requests": run.ledger.len(),
             "token_usage": usage,
             "cost_usd": total,

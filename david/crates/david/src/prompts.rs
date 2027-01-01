@@ -6,7 +6,7 @@ pub struct PromptContext<'a> {
     pub scope: &'a str,
     pub authorized_by: &'a str,
     pub boundary_rule: &'a str,
-    pub writes_policy: &'a str,
+    pub writes_policy: String,
     pub sandbox: bool,
     /// There is a callback server; `true` if it also sees DNS lookups.
     pub callbacks: Option<bool>,
@@ -48,9 +48,11 @@ not reached. An objective that asks for an effect needs a confirmed finding.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
+- record_case notes a possible vulnerability nobody is testing yet, or, with blocked_reason, one \
+this run cannot test.
 - prove_goal ends the engagement with a summary of what was established. It is refused while \
-objectives, follow-ups, never requested endpoints or untested inputs are open, unless leave_open says why they \
-are not worth testing.
+cases, objectives, follow-ups, never requested endpoints or untested inputs are open, unless \
+leave_open says why they are not worth testing.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
 - list_endpoints shows every known endpoint, most of them named in the site's own code. Each round lists those never \
@@ -86,6 +88,13 @@ the same mistake, finish an intent that was cut off, search a host for paths tha
 (discover). Follow-ups usually pay off more than new ground, so dispatch them first, with \
 their id in follow_up. LEFT UNTESTED lists what workers did not get to. What is listed under NOT \
 WORKING will fail for every worker.
+
+Every case (c1, c2, ...) must end demonstrated, ruled out or blocked. An intent that names \
+vuln_class, host and endpoint makes a case or takes up an open one; workers note others they come \
+across. Dispatch the open ones, and before you conclude, record those this run cannot test as \
+blocked, with exactly what is missing. A test that needs a method the write policy refuses is \
+blocked, not absent: do not send workers to try it, and say in your summary that it was not \
+tested. The same holds for a test that needs a session nobody has.
 
 Dead ends in the graph were disproved with evidence. Do not dispatch around them by rewording: \
 a matching intent is refused unless reopen_reason explains what changed and new_evidence cites \
@@ -233,6 +242,15 @@ name the place you tested; \"no SQL injection\" for a whole site is refused.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
 saves every later worker from repeating it.
+- record_case for a possible vulnerability outside your intent, so that it is not lost, and with \
+blocked_reason for one this run cannot test: it needs a method the write policy refuses, a \
+session you do not have, or a tool that is missing. A request that is turned away (401, 403, 405) \
+or an invalid session disproves nothing behind it: record that as blocked, not as a dead end. \
+A forged token says something only next to a valid one.
+- For a library with known vulnerabilities, record a finding with vuln_type vulnerable-component: \
+quote its version from the file that contains it, name the CVEs you are sure of, and use a path \
+next to that file that does not exist as the control.
+- Before you finish, your own case needs a result: a finding, a dead end, or a block.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
 control_request_id: a harmless version of the same request, such as a normal value in the same \

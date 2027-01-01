@@ -50,10 +50,15 @@ BROWSER_ACTIONS = {"status", "open", "act", "close", "decline"}
 MAX_BROWSER_INPUTS = 200
 MAX_EVENTS_PER_POST = 200
 MAX_SCOPE_HOSTS = 50
+# State-changing requests: none, only the ones listed, or all.
+WRITE_POLICIES = ("deny", "listed", "allow")
+MAX_PERMITTED_WRITES = 50
 # How often ``wait`` asks David whether the run is still in progress, and how
 # many times in one ``wait`` it resumes a run that David's restart cut off.
 STATUS_POLL_S = 15.0
 MAX_AUTO_RESUMES = 3
+# How long a run that was told to stop has to send its report.
+STOP_REPORT_S = 60.0
 
 
 class DavidError(Exception):
@@ -181,6 +186,28 @@ def _headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {settings.DAVID_SERVICE_TOKEN}"}
 
 
+def clean_writes(writes: Any, permitted: Any) -> tuple[str, List[str]]:
+    """The write policy and, for "listed", the requests it permits.
+
+    David reads the rules and refuses unclear ones; here only the shape is
+    checked, and that a list is never sent with a policy that ignores it.
+    """
+    writes = writes or "deny"
+    if writes not in WRITE_POLICIES:
+        raise DavidError("writes must be 'deny', 'listed' or 'allow'")
+    permitted = [] if permitted is None else permitted
+    if not isinstance(permitted, list) or not all(isinstance(r, str) for r in permitted):
+        raise DavidError("permitted_writes must be a list such as [\"POST /login\"]")
+    rules = [r.strip() for r in permitted if r.strip()]
+    if len(rules) > MAX_PERMITTED_WRITES or any(len(r) > 512 for r in rules):
+        raise DavidError(f"at most {MAX_PERMITTED_WRITES} permitted writes of 512 characters can be given")
+    if writes == "listed" and not rules:
+        raise DavidError("List at least one permitted request, such as POST /login")
+    if writes != "listed" and rules:
+        raise DavidError("permitted_writes needs writes set to 'listed'")
+    return writes, rules
+
+
 async def start(
     *,
     session_id: str,
@@ -191,6 +218,7 @@ async def start(
     goal: str,
     scope: Optional[List[str]] = None,
     writes: str = "deny",
+    permitted_writes: Any = None,
     identities: Any = None,
     inventory: Optional[Dict[str, Any]] = None,
     client: Optional[httpx.AsyncClient] = None,
@@ -203,8 +231,7 @@ async def start(
     if not host:
         raise DavidError("David needs a target host")
     hosts = [h for h in (target_host(s) for s in (scope or [])) if h][:MAX_SCOPE_HOSTS]
-    if writes not in ("deny", "allow"):
-        raise DavidError("writes must be 'deny' or 'allow'")
+    writes, rules = clean_writes(writes, permitted_writes)
     accounts = clean_identities(identities)
 
     run = DavidRun(
@@ -224,6 +251,8 @@ async def start(
         "writes": writes,
         "callback_token": run.token,
     }
+    if rules:
+        body["permitted_writes"] = rules
     if accounts:
         body["identities"] = accounts
         run.identities = accounts
@@ -372,6 +401,30 @@ async def _recover(run: DavidRun, resumes: int) -> int:
     return resumes
 
 
+async def stopped_report(session_id: str, wait_s: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The report of a run that was just told to stop: its findings, and what
+    became of every case so far. ``None`` if David does not send one in time."""
+    run = _runs.get(session_id)
+    if run is None:
+        return None
+    deadline = time.monotonic() + (STOP_REPORT_S if wait_s is None else wait_s)
+    while not run.finished.is_set():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        try:
+            await asyncio.wait_for(run.finished.wait(), timeout=min(left, STATUS_POLL_S))
+        except asyncio.TimeoutError:
+            # The event may have been lost; David keeps the report as well.
+            s = await status(session_id)
+            if s and isinstance(s.get("done"), dict) and not run.finished.is_set():
+                run.done = s["done"]
+                run.finished.set()
+    if _runs.get(session_id) is run:
+        _runs.pop(session_id, None)
+    return run.done
+
+
 async def wait(session_id: str, timeout_s: float) -> Dict[str, Any]:
     run = _runs.get(session_id)
     if run is None:
@@ -383,9 +436,16 @@ async def wait(session_id: str, timeout_s: float) -> Dict[str, Any]:
             left = deadline - time.monotonic()
             if left <= 0:
                 await stop(session_id)
+                done = await stopped_report(session_id)
+                if done is not None:
+                    note = (
+                        f"**Time limit reached after {int(timeout_s)} s. This report is partial:** "
+                        "progress is saved, and the run can be resumed from the page.\n\n"
+                    )
+                    return {**done, "answer": note + str(done.get("answer") or "")}
                 raise DavidError(
-                    f"David run timed out after {int(timeout_s)}s and was stopped. "
-                    "Its progress is saved: resume it from the page."
+                    f"David run timed out after {int(timeout_s)}s and was stopped, but sent no "
+                    "report. Its progress is saved: resume it from the page."
                 )
             try:
                 await asyncio.wait_for(run.finished.wait(), timeout=min(left, STATUS_POLL_S))
@@ -395,9 +455,15 @@ async def wait(session_id: str, timeout_s: float) -> Dict[str, Any]:
                 except DavidError:
                     _runs.pop(session_id, None)
                     raise
-    finally:
+    except asyncio.CancelledError:
+        # Stopped: the report may be here already, and ``stopped_report``
+        # takes it from the run.
+        raise
+    except BaseException:
         if run.finished.is_set():
             _runs.pop(session_id, None)
+        raise
+    _runs.pop(session_id, None)
     return run.done or {}
 
 

@@ -732,8 +732,10 @@ function AgentPageContent() {
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
-  // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
-  const [davidWrites, setDavidWrites] = useState(false);
+  // David only: state-changing requests (POST, PUT, DELETE). Off unless the
+  // operator allows them; 'listed' permits only the requests in davidPermitted, one per line.
+  const [davidWrites, setDavidWrites] = useState<'deny' | 'listed' | 'allow'>('deny');
+  const [davidPermitted, setDavidPermitted] = useState('');
   // David only: black box knows just the target; pentest also gets Judah's
   // assets and known vulnerabilities for the hosts in scope.
   const [davidEngagement, setDavidEngagement] = useState<'blackbox' | 'pentest'>('blackbox');
@@ -1401,6 +1403,11 @@ function AgentPageContent() {
         return;
       }
     }
+    if (!loading && mode === 'david' && davidWrites === 'listed' && !permittedWrites(davidPermitted).length) {
+      toast({ variant: 'destructive', title: 'Permitted requests',
+        description: 'List at least one request, such as POST /login.' });
+      return;
+    }
     if (!loading && mode === 'pilot' && !target.trim()) {
       toast({ variant: 'destructive', title: 'Pilot preflight incomplete',
         description: 'Enter one FQDN or HTTPS URL with a public IP.' });
@@ -1482,7 +1489,8 @@ function AgentPageContent() {
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
-          wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          wsMsg.writes = davidWrites;
+          if (davidWrites === 'listed') wsMsg.permitted_writes = permittedWrites(davidPermitted);
           wsMsg.engagement = davidEngagement;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
@@ -1828,7 +1836,9 @@ function AgentPageContent() {
     if (!loading && liveSteps.length === 0) return null;
 
     const toolStepCount = liveSteps.filter(s => s.type === 'tool_start').length;
-    const completedCount = liveSteps.filter(s => s.type === 'tool_complete' && s.success).length;
+    const toolEnds = liveSteps.filter(s => s.type === 'tool_complete');
+    const failedCount = toolEnds.filter(s => !s.success).length;
+    const runningCount = Math.max(0, toolStepCount - toolEnds.length);
     const latestStep = liveSteps[liveSteps.length - 1];
 
     return (
@@ -1848,7 +1858,9 @@ function AgentPageContent() {
             <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
               {toolStepCount > 0 && (
                 <span className="flex items-center gap-1">
-                  <Terminal className="h-3 w-3" /> {completedCount}/{toolStepCount} tools
+                  <Terminal className="h-3 w-3" /> {toolStepCount} tools
+                  {failedCount > 0 && ` · ${failedCount} failed`}
+                  {runningCount > 0 && ` · ${runningCount} running`}
                 </span>
               )}
               <span>{liveSteps.filter(s => s.type === 'thinking').length} thoughts</span>
@@ -1986,6 +1998,9 @@ function AgentPageContent() {
       </div>
     );
   };
+
+  // The requests David may send in 'listed' mode. David itself checks each rule.
+  const permittedWrites = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
 
   // Parses David's test accounts: one per line,
   // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text", or
@@ -2553,16 +2568,34 @@ function AgentPageContent() {
         )}
 
         {mode === 'david' && (
-          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
-            <input
-              type="checkbox"
-              checked={davidWrites}
-              onChange={(event) => setDavidWrites(event.target.checked)}
+          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Requests that can change data, such as POST, PUT and DELETE">
+            Writes
+            <select
+              value={davidWrites}
+              onChange={(event) => setDavidWrites(event.target.value as 'deny' | 'listed' | 'allow')}
               disabled={loading}
-              aria-label="Allow David to send state-changing requests"
-            />
-            Allow writes
+              aria-label="State-changing requests David may send"
+              className="h-7 rounded-md border border-input bg-background px-1 text-xs"
+            >
+              <option value="deny">Off (read-only)</option>
+              <option value="listed">Only listed requests</option>
+              <option value="allow">Allow all</option>
+            </select>
           </label>
+        )}
+        {mode === 'david' && davidWrites === 'listed' && (
+          <div className="w-96 space-y-1 text-xs text-muted-foreground">
+            <p>One request per line: <code>POST /login</code> or <code>DELETE api.example.com/items/*</code>. The path must match exactly; <code>*</code> stands for one path segment, such as an id. Commands and browser visits stay read-only.</p>
+            <Textarea
+              aria-label="Requests David may send"
+              placeholder={'POST /login\nPOST /catalog/product/stock'}
+              value={davidPermitted}
+              onChange={(event) => setDavidPermitted(event.target.value)}
+              disabled={loading}
+              spellCheck={false}
+              className="min-h-[60px] font-mono text-xs"
+            />
+          </div>
         )}
 
         {davidResumable?.sessionId === sessionId && !loading && (

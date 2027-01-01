@@ -488,7 +488,8 @@ def policy_proxy(monkeypatch):
             self.end_headers()
             self.wfile.write(b"ok")
 
-        do_GET = do_POST = do_PUT = do_DELETE = _reply
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _reply
+        do_TRACE = do_PROPFIND = _reply
 
     target = _HTTPServer(("127.0.0.1", 0), Target)
     proxy = _HTTPServer(("127.0.0.1", 0), egress.ProxyHandler)
@@ -527,6 +528,17 @@ def test_egress_enforces_method_policy_end_to_end(policy_proxy):
     assert ("POST", "/checkout") not in seen and ("PUT", "/cart") not in seen
     denied = [e for e in job["log"] if e.get("allowed") is False]
     assert any("operator-approved" in e.get("reason", "") for e in denied)
+
+
+def test_every_method_gets_through_when_all_are_allowed(policy_proxy):
+    proxy_port, target_port, job, seen = policy_proxy
+    methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "PROPFIND"]
+    # Under a narrower policy the unusual ones are refused, not unsupported.
+    assert _via_proxy(proxy_port, target_port, "PROPFIND", "/x") == 403 and not seen
+    job["policy"] = egress.parse_method_policy({"allow_writes": True, "allow_deletes": True})
+    for method in methods:
+        assert _via_proxy(proxy_port, target_port, method, "/x") == 200, method
+    assert [m for m, _ in seen] == methods
 
 
 def test_socks_lane_closed_under_method_policy(socks):

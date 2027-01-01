@@ -41,6 +41,7 @@ mod prove;
 mod provider;
 mod race;
 mod raw;
+mod report;
 mod retest;
 mod run;
 mod sandbox;
@@ -166,6 +167,10 @@ struct RunArgs {
     /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
     #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
     writes: WritePolicy,
+    /// A request `--writes listed` lets out, such as "POST /login" or
+    /// "DELETE api.example.com/items/*". Repeat it for more.
+    #[arg(long = "permit-write", value_name = "METHOD PATH")]
+    permitted_writes: Vec<String>,
     /// Workers running at the same time.
     #[arg(long, default_value_t = 2)]
     max_workers: usize,
@@ -401,6 +406,7 @@ async fn run(args: RunArgs) -> Result<()> {
             goal: args.goal,
             inventory,
             writes: args.writes,
+            permitted_writes: args.permitted_writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
