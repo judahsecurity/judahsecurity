@@ -14,6 +14,8 @@ from app.core.cache import cached_json
 from app.core.config import settings
 from app.db.database import get_db
 from app.models.vulnerability import Vulnerability, Severity, VulnerabilityStatus
+from app.models.jira_integration import JiraTicket
+from app.models.servicenow_integration import ServiceNowDelivery
 from app.models.finding_validation import FindingValidation, ValidationStatus
 from app.models.asset import Asset
 from app.models.organization import Organization
@@ -27,6 +29,123 @@ from app.services.vulnerability_proof import classify_vulnerability_proof
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/vulnerabilities", tags=["Vulnerabilities"])
+
+
+def _worklist_bucket(vulnerability: Vulnerability) -> str:
+    """Keep remediation state separate from the latest exploit proof."""
+    if vulnerability.status not in (None, VulnerabilityStatus.OPEN, VulnerabilityStatus.IN_PROGRESS):
+        return "closed"
+    if (vulnerability.last_validation_verdict or "").lower() == "false_positive":
+        return "refuted"
+    if (vulnerability.detected_by or "").lower() in {"port_scanner", "portscan"} or vulnerability.severity == Severity.INFO:
+        return "exposure"
+    return "work"
+
+
+@router.get("/worklist")
+def get_vulnerability_worklist(
+    queue: str = Query("work", pattern="^(work|exposure|refuted|closed|all)$"),
+    severity: Optional[str] = Query(None, pattern="^(critical|high|medium|low|info|exposure)$"),
+    origin: Optional[str] = Query(None, max_length=100),
+    status_filter: Optional[str] = Query(None, alias="status", pattern="^(detected|demonstrated|resolved|accepted|refuted)$"),
+    search: Optional[str] = Query(None, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """A paginated analyst worklist with inventory-wide queue counts and linked tickets."""
+    base = db.query(Vulnerability).join(Asset).options(joinedload(Vulnerability.asset))
+    if not current_user.is_superuser:
+        if not current_user.organization_id:
+            return {"counts": {key: 0 for key in ("work", "exposure", "refuted", "closed")},
+                    "origins": [], "total": 0, "items": []}
+        base = base.filter(Asset.organization_id == current_user.organization_id)
+    base = base.filter(Asset.in_scope.is_(True))
+
+    active = or_(Vulnerability.status.is_(None),
+                 Vulnerability.status.in_((VulnerabilityStatus.OPEN, VulnerabilityStatus.IN_PROGRESS)))
+    refuted = func.lower(func.coalesce(Vulnerability.last_validation_verdict, "")) == "false_positive"
+    exposure = or_(
+        func.lower(func.coalesce(Vulnerability.detected_by, "")).in_(("port_scanner", "portscan")),
+        Vulnerability.severity == Severity.INFO,
+    )
+    buckets = {
+        "work": and_(active, ~refuted, ~exposure),
+        "exposure": and_(active, ~refuted, exposure),
+        "refuted": and_(active, refuted),
+        "closed": ~active,
+    }
+    counts = {key: base.filter(predicate).count() for key, predicate in buckets.items()}
+    origins = [value for (value,) in base.with_entities(Vulnerability.detected_by).distinct().all() if value]
+
+    query = base if queue == "all" else base.filter(buckets[queue])
+    if severity == "exposure":
+        query = query.filter(func.lower(Vulnerability.detected_by).in_(("port_scanner", "portscan")))
+    elif severity:
+        query = query.filter(Vulnerability.severity == Severity(severity))
+        if severity == "info":
+            query = query.filter(or_(Vulnerability.detected_by.is_(None),
+                                     ~func.lower(Vulnerability.detected_by).in_(("port_scanner", "portscan"))))
+    if origin:
+        query = query.filter(func.lower(Vulnerability.detected_by) == origin.strip().lower())
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        query = query.filter(or_(Vulnerability.title.ilike(pattern), Vulnerability.cve_id.ilike(pattern),
+                                 Asset.name.ilike(pattern), Asset.value.ilike(pattern)))
+    if status_filter == "resolved":
+        query = query.filter(Vulnerability.status.in_((VulnerabilityStatus.RESOLVED, VulnerabilityStatus.MITIGATED)))
+    elif status_filter == "accepted":
+        query = query.filter(Vulnerability.status == VulnerabilityStatus.ACCEPTED)
+    elif status_filter == "refuted":
+        query = query.filter(active, refuted)
+    elif status_filter in ("detected", "demonstrated"):
+        # Proof classification has several legacy signals; filter after query would
+        # break pagination, so use the same stored signals in SQL.
+        no_newer_verdict = or_(Vulnerability.last_validation_verdict.is_(None),
+                              Vulnerability.last_validation_verdict == "")
+        demonstrated = or_(
+            Vulnerability.last_validation_verdict == "confirmed",
+            and_(no_newer_verdict,
+                 or_(Vulnerability.verification_level == "exploit_verified",
+                     and_(or_(Vulnerability.verification_level.is_(None),
+                              Vulnerability.verification_level != "source_verified"),
+                          or_(Vulnerability.detection_confidence == "exploit_confirmed",
+                              func.json_array_length(Vulnerability.metadata_[("agent_detection", "chain")]) > 0)))),
+        )
+        query = query.filter(active, demonstrated if status_filter == "demonstrated"
+                             else and_(~func.coalesce(demonstrated, False), ~refuted))
+
+    total = query.count()
+    rows = query.order_by(
+        case((Vulnerability.severity == Severity.CRITICAL, 0),
+             (Vulnerability.severity == Severity.HIGH, 1),
+             (Vulnerability.severity == Severity.MEDIUM, 2),
+             (Vulnerability.severity == Severity.LOW, 3), else_=4),
+        Vulnerability.last_detected.desc(), Vulnerability.id.desc(),
+    ).offset(skip).limit(limit).all()
+    ids = [row.id for row in rows]
+    tickets: Dict[int, List[dict]] = {id_: [] for id_ in ids}
+    if ids:
+        for ticket in db.query(JiraTicket).filter(JiraTicket.vulnerability_id.in_(ids),
+                                                   JiraTicket.disconnected_at.is_(None)).all():
+            tickets[ticket.vulnerability_id].append({"system": "Jira", "key": ticket.jira_issue_key,
+                                                      "url": ticket.jira_issue_url, "status": ticket.jira_status})
+        for delivery in db.query(ServiceNowDelivery).filter(
+            ServiceNowDelivery.vulnerability_id.in_(ids), ServiceNowDelivery.disconnected_at.is_(None),
+            ServiceNowDelivery.snow_number.isnot(None)).all():
+            tickets[delivery.vulnerability_id].append({"system": "ServiceNow", "key": delivery.snow_number,
+                                                        "url": delivery.snow_url, "status": delivery.snow_state_label})
+
+    items = []
+    for row in rows:
+        proof, basis = classify_vulnerability_proof(row)
+        items.append({"id": row.id, "title": row.title, "asset": row.asset.name or row.asset.value,
+                      "severity": "exposure" if (row.detected_by or "").lower() in ("port_scanner", "portscan") else row.severity.value,
+                      "origin": row.detected_by, "status": row.status.value if row.status else "open",
+                      "proof_state": proof, "proof_basis": basis, "queue": _worklist_bucket(row),
+                      "last_detected": row.last_detected, "tickets": tickets[row.id]})
+    return {"counts": counts, "origins": sorted(origins, key=str.lower), "total": total, "items": items}
 
 VULN_SUMMARY_GROUP_BY = {
     "severity",
