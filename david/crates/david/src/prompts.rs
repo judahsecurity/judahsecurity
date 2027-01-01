@@ -16,6 +16,8 @@ pub struct PromptContext<'a> {
     pub accounts: bool,
     /// Judah gave the run its inventory; otherwise the run is black box.
     pub informed: bool,
+    /// Code starts the first tests on new inputs by itself.
+    pub sweeps: bool,
     /// Names, notes and markers of the configured test accounts, if any.
     pub identities: Option<String>,
 }
@@ -59,9 +61,7 @@ one step. The list then shows what each answered. Plan tests from that, first wh
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
 - INPUTS lists, from the recorded traffic, which inputs were never tested for what fits them. \
-Once the endpoints have been swept and the application was used a little, dispatch one intent \
-that calls sweep_inputs until nothing is left: it does the cheap first tests on all of them in \
-a few turns. Repeat it when many new inputs have turned up, such as after a login. Dispatch \
+{sweeps}Dispatch \
 workers of their own for what looks like a hit and for what a sweep cannot judge: access \
 control, business logic, uploads, stored values, blocked inputs. The list is a help and not a \
 quota: a promising route goes first.
@@ -105,6 +105,17 @@ Write policy for workers: {writes}.
         target = c.target,
         scope = c.scope,
         writes = c.writes_policy,
+        sweeps = if c.sweeps {
+            "David's code runs the cheap first tests by itself on every input as soon as somebody \
+has sent it, also as an account once there is one; do not dispatch an intent for that. It needs \
+a normal request to start from, so have the application used early and fully: each form submitted \
+once, each function tried once. What it leaves to workers is what nobody has submitted, what \
+reaches people or costs something, and changes to objects that the run did not make. "
+        } else {
+            "Once the endpoints have been swept and the application was used a little, dispatch one intent \
+that calls sweep_inputs until nothing is left: it does the cheap first tests on all of them in \
+a few turns. Repeat it when many new inputs have turned up, such as after a login. "
+        },
         boundary = c.boundary_rule,
         knowledge = if c.informed {
             "This is a pentest with knowledge of the target. Judah's inventory of the in-scope \

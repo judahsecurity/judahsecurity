@@ -275,6 +275,7 @@ async fn start_run(
         planner_debounce: state.0.cfg.planner_debounce,
         lease_wait: Duration::from_secs(crate::run::LEASE_WAIT_SECS),
         get_cache_ttl: Duration::from_secs(15),
+        sweep_inputs: noise != NoiseProfile::Quiet,
         planner_effort: effort_from_str("high").expect("valid"),
         worker_effort: effort_from_str("high").expect("valid"),
         limits: BudgetLimits {

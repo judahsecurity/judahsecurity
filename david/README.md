@@ -458,6 +458,20 @@ NoSQL, uploads or stored XSS.
   when three inputs in a row give no usable answer. Each input is tried once per
   account, also after a resume.
 
+David also starts these sweeps itself, without a model call: each time a worker
+ends, the inputs it brought get their first tests beside the running workers.
+The planner is woken when something looks like a hit and has a worker prove it.
+Nobody has looked at these requests first, so more is left to a worker:
+
+- With `--writes allow`, requests that add objects are varied, and changes only
+  to objects this run created. Accounts, deletions and whatever may reach people
+  or cost something (mail, messages, orders, payments) are not touched, and an
+  endpoint gets about 150 such requests at most. With `ask` and `deny`, only reads.
+- A read that refused visitors is tried again as an ordinary account once there
+  is one. A form nobody has submitted gives no request to start from; the planner
+  sees a list of those and is asked to have each submitted once.
+- `--no-input-sweep` turns it off; it is always off with `--noise quiet`.
+
 ### How it steers the run
 
 Each round the planner sees the 25 most valuable gaps: hits that nobody

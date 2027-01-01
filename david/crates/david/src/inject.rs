@@ -186,13 +186,23 @@ pub async fn test_injection(
     Ok(out.trim_start().to_string())
 }
 
+/// Whether a value made the server fail that answers the normal one.
+fn breaks(ex: &Exchange, normal: &Exchange) -> bool {
+    let fails = |e: &Exchange| e.status.is_some_and(|s| s >= 500);
+    fails(ex) && !fails(normal)
+}
+
 pub async fn test_sql(
     r: &Ready<'_>,
     normal: &str,
     contexts: &[(&str, &str)],
 ) -> Result<String, String> {
     let first = r.send_value(normal).await?;
-    if matches!(first.status, Some(400 | 401 | 403 | 406)) {
+    let closed = match first.status {
+        Some(401) => !crate::coverage::signs_in(&first),
+        s => matches!(s, Some(400 | 403 | 406)),
+    };
+    if closed {
         return Err(format!(
             "the normal value itself is refused ({}) [{}], so nothing reaches the application",
             status(&first),
@@ -202,7 +212,7 @@ pub async fn test_sql(
     let second = r.send_value(normal).await?;
     let shapes = [&first, &second].map(|e| Shape::of(e, normal, normal));
     // Only a guide for which contexts to try; the full test compares again.
-    let base = Normal::new(shapes.to_vec())?;
+    let base = Normal::new(shapes.to_vec());
     let mut out = format!(
         "SQL, normal value {} ({}, {} words):\n",
         first.id,
@@ -210,6 +220,8 @@ pub async fn test_sql(
         shapes[0].len()
     );
 
+    // Said only where nothing stronger is shown.
+    let mut hint = String::new();
     let one = r.send_value(&format!("{normal}'")).await?;
     let two = r.send_value(&format!("{normal}''")).await?;
     if database_error(&first).is_none()
@@ -224,8 +236,34 @@ pub async fn test_sql(
              works, cite {} with quote {quote:?} and control {}.\n",
             one.id, two.id, one.id, first.id
         ));
+    } else if breaks(&one, &first) && !breaks(&two, &first) {
+        // Without the database's name it may be chance, so once more.
+        let again = r.send_value(&format!("{normal}'")).await?;
+        let whole = r.send_value(&format!("{normal}''")).await?;
+        if breaks(&again, &first) && !breaks(&whole, &first) {
+            r.run
+                .endpoints
+                .lock()
+                .expect("endpoints poisoned")
+                .note_sign(&again.id);
+            hint.push_str(&format!(
+                "One quote gives a server error twice ({}, {}); two quotes do not ({}), so the \
+                 quote most likely ends a string in a statement. No proof yet: show what the \
+                 injection does. Where no condition below changes the answer, as in a login that \
+                 finds nobody, try one that is true for every row.\n",
+                one.id, again.id, whole.id
+            ));
+        }
     }
 
+    let base = match base {
+        Ok(b) => b,
+        // An error of the database shows all the same.
+        Err(why) => {
+            out.push_str(&format!("{hint}UNCLEAR: {why}."));
+            return Ok(out);
+        }
+    };
     let sender = r.run.sender(r.intent);
     let identity = r.identity.as_deref();
     let mut unclear = Vec::new();
@@ -286,6 +324,7 @@ pub async fn test_sql(
             break;
         }
     }
+    out.push_str(&hint);
     if unclear.is_empty() && refused > 0 {
         out.push_str(&format!(
             "UNCLEAR: {refused} of {} conditions were refused, so a filter may stand in front and \

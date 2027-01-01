@@ -42,6 +42,10 @@ pub struct RunParams {
     pub planner_debounce: Duration,
     pub lease_wait: Duration,
     pub get_cache_ttl: Duration,
+    /// Code starts the first tests on new inputs by itself. Off for runs saved
+    /// before there was a choice.
+    #[serde(default)]
+    pub sweep_inputs: bool,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub limits: BudgetLimits,
@@ -274,6 +278,7 @@ fn assemble(
             planner_debounce: p.planner_debounce,
             lease_wait: p.lease_wait,
             get_cache_ttl: p.get_cache_ttl,
+            sweep_inputs: p.sweep_inputs,
             planner_effort: p.planner_effort,
             worker_effort: p.worker_effort,
             out_dir: p.out_dir,

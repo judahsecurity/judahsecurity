@@ -210,3 +210,18 @@ fn what_a_condition_finding_must_cite() {
     let login = plan.judge(&all("Please sign in with your email address first"));
     assert_eq!(login.verdict, Verdict::Inconclusive, "{}", login.reason);
 }
+
+#[test]
+fn a_time_in_the_answer_is_no_change() {
+    let shape = |body: &str| Shape::of(&answer(201, body), "x", "x");
+    let a = shape(r#"{"id":7,"at":"2027-01-01T10:20:30.123Z","by":"2027-01-01 10:20:30 +00:00"}"#);
+    let b = shape(r#"{"id":7,"at":"2026-12-31T23:59:59.9Z","by":"2026-12-31 23:59:59 +00:00"}"#);
+    assert_eq!(a.distance(&b), 0);
+    // A day alone may be what was asked for, and other numbers are kept.
+    assert!(shape("born 1999-01-02").distance(&shape("born 1999-03-04")) > 0);
+    assert!(shape("12027-01-01t10:20").distance(&shape("12027-01-01t10:21")) > 0);
+    assert_eq!(
+        shape("é2027-01-01T10:20:30é").distance(&shape("é2027-01-01T10:20:31é")),
+        0
+    );
+}

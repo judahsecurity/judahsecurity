@@ -15,7 +15,11 @@ use crate::checkpoint::{self, Status};
 use crate::planner::RoundResult;
 use crate::run::Run;
 use crate::scheduler::{Idle, Scheduler};
+use crate::sweep_inputs::{self, Went};
 use crate::worker::{WorkerOutcome, run_intent};
+
+/// How long sweeps by code leave a target alone that limited the rate.
+const SWEEP_PAUSE: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn queued(run: &Run) -> usize {
     run.graph
@@ -47,7 +51,15 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     // Workers that a restart cut off go on from their last saved turn.
     if let Some(cp) = &run.checkpoint {
         let cut_off = std::mem::take(&mut *cp.interrupted.lock().expect("interrupted poisoned"));
+        let by_code = |id: usize| {
+            let g = run.graph.lock().expect("graph poisoned");
+            g.node(id).is_some_and(|n| n.title == sweep_inputs::BY_CODE)
+        };
         for (intent, saved) in cut_off {
+            if by_code(intent) {
+                sweep_inputs::settle(&run);
+                continue;
+            }
             let affinity = run.llm.next_worker_affinity();
             workers.spawn(run_intent(run.clone(), intent, affinity, saved, true));
         }
@@ -55,6 +67,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     flush(&run).await;
     checkpoint::save(&run).await;
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
+    // Code runs the first tests on new inputs beside the workers. Each worker
+    // that ends may have brought some.
+    let mut sweeping: Option<JoinHandle<Option<Went>>> = None;
+    let mut sweep_due = rounds_done > 0;
+    let mut sweep_from = Instant::now();
     let mut told_exhausted = false;
     let mut planned_in_reserve = false;
 
@@ -68,6 +85,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             workers.abort_all();
             if let Some(p) = planner.take() {
                 p.abort();
+            }
+            if let Some(s) = sweeping.take() {
+                s.abort();
+                let _ = s.await;
+                sweep_inputs::settle(&run);
             }
             break;
         }
@@ -93,9 +115,16 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             }
         }
 
+        if sweep_due && sweeping.is_none() && now >= sweep_from && sweep_inputs::may_start(&run) {
+            sweep_due = false;
+            let r = run.clone();
+            sweeping = Some(tokio::spawn(async move { sweep_inputs::by_code(&r).await }));
+        }
+        let busy = workers.len() + usize::from(sweeping.is_some());
+
         // The last round concludes, so it waits for what the workers still
         // record on their way out.
-        let hold_planner = run.budget.in_reserve() && !workers.is_empty();
+        let hold_planner = run.budget.in_reserve() && busy > 0;
         if sched.should_start_planner(now, !exhausted && !hold_planner) {
             planned_in_reserve = run.budget.in_reserve();
             let round = sched.planner_started();
@@ -106,7 +135,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
 
         let can_start = sched.may_claim() && !exhausted && run.budget.can_start_worker();
-        match sched.idle(workers.len(), queued(&run), can_start) {
+        match sched.idle(busy, queued(&run), can_start) {
             Idle::Finish => break,
             Idle::WakePlanner if !exhausted => {
                 sched.wake_now(now);
@@ -136,6 +165,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 flush(&run).await;
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
+                sweep_due = true;
                 checkpoint::save(&run).await;
                 if let Some(intent) = ended {
                     checkpoint::forget_worker(&run, intent).await;
@@ -164,6 +194,27 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 }
                 keep_rounds(&run, &sched);
                 checkpoint::save(&run).await;
+            }
+            res = async { sweeping.as_mut().expect("guarded").await }, if sweeping.is_some() => {
+                sweeping = None;
+                match res {
+                    Ok(Some(went)) => {
+                        sweep_due |= went.more || went.limited;
+                        if went.limited {
+                            sweep_from = Instant::now() + SWEEP_PAUSE;
+                        }
+                        // Without a worker the planner may be waiting for this.
+                        if went.hits || workers.is_empty() {
+                            sched.on_event(Instant::now());
+                        }
+                        checkpoint::save(&run).await;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!("the sweep of inputs failed: {e}");
+                        sweep_inputs::settle(&run);
+                    }
+                }
             }
             // The planner queued an intent mid-round: claim it now.
             _ = run.intent_ready.notified() => {}

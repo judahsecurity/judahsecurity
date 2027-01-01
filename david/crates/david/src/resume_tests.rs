@@ -22,6 +22,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         planner_debounce: Duration::from_millis(10),
         lease_wait: Duration::from_millis(50),
         get_cache_ttl: Duration::from_secs(15),
+        sweep_inputs: false,
         planner_effort: effort_from_str("high").unwrap(),
         worker_effort: effort_from_str("high").unwrap(),
         limits: BudgetLimits::default(),

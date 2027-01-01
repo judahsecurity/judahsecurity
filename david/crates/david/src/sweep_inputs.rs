@@ -3,12 +3,18 @@
 //! What to test comes from the checklist (`coverage`), how from the tests that
 //! `test_injection` runs, so a hit here is evidence like any other. It costs a
 //! model turn for many inputs. Each input is taken once per account.
+//!
+//! The engine also starts sweeps by itself as inputs turn up (`by_code`). Then
+//! nobody has looked at the request first, so more is left to a worker.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use david_core::dedup::normalize_endpoint;
 use david_core::probe::{CONTEXTS, Runs, Template, VALUE};
-use david_core::{Exchange, NodeId};
+use david_core::{Exchange, ExplorationGraph, IntentStatus, NodeId};
+use regex::Regex;
+use url::Url;
 
 use crate::coverage::{Entry, State};
 use crate::endpoints::HOLE;
@@ -22,6 +28,8 @@ use crate::tools::{HeaderInput, HttpRequestInput, SweepInputsInput};
 const REQUESTS_MAX: usize = 200;
 /// Requests of all sweeps of a run, so that they stay its smaller part.
 const RUN_REQUESTS_MAX: usize = 2_000;
+/// Requests that code alone sends to one endpoint that changes data.
+const WRITES_MAX: usize = 150;
 const TIME_MAX: Duration = Duration::from_secs(120);
 /// Inputs in a row that get no usable answer before a call gives up.
 const FAILURES: usize = 3;
@@ -49,6 +57,16 @@ struct Job {
     normal: String,
     identity: Option<String>,
     classes: Vec<&'static str>,
+}
+
+impl Job {
+    fn key(&self) -> String {
+        format!(
+            "{} as {}",
+            self.title,
+            self.identity.as_deref().unwrap_or("-")
+        )
+    }
 }
 
 /// Classes of an input that nobody has tested and a sweep can.
@@ -91,8 +109,9 @@ fn made_up(e: &Entry) -> Option<Template> {
     })
 }
 
-/// The job for an input, or why a sweep leaves it to a worker.
-fn job(run: &Run, e: &Entry, i: &SweepInputsInput) -> Result<Job, &'static str> {
+/// The job for an input, or why a sweep leaves it to a worker. `by_code` when
+/// no worker asked for it.
+fn job(run: &Run, e: &Entry, i: &SweepInputsInput, by_code: bool) -> Result<Job, &'static str> {
     let method = e.method.clone().unwrap_or_else(|| "GET".into());
     if !is_safe_method(&method) {
         if run.approver.policy() == WritePolicy::Deny {
@@ -112,9 +131,15 @@ fn job(run: &Run, e: &Entry, i: &SweepInputsInput) -> Result<Job, &'static str> 
     if crate::coverage::is_secret(&e.name) {
         return Err("a password or another secret");
     }
-    let (template, normal, sender) = match &e.request {
+    let (template, normal, mut sender) = match &e.request {
         Some(id) => {
             let ex = run.ledger.get(id).ok_or("its request is gone")?;
+            if by_code
+                && !is_safe_method(&method)
+                && let Some(why) = hands_off(run, &ex, e.path())
+            {
+                return Err(why);
+            }
             let (t, had) = inputs::template(&ex, e.path(), e.place, &e.name)
                 .ok_or("a request of this form needs a worker")?;
             (t, had, ex.identity)
@@ -126,6 +151,9 @@ fn job(run: &Run, e: &Entry, i: &SweepInputsInput) -> Result<Job, &'static str> 
         ),
         None => return Err("nobody has sent it yet"),
     };
+    if by_code && !e.works && sender.is_none() && is_safe_method(&method) {
+        sender = ordinary(run);
+    }
     if normal.len() > NORMAL_MAX {
         return Err("its value is long");
     }
@@ -148,17 +176,23 @@ fn sent(run: &Run, intent: NodeId) -> usize {
     mine.into_iter().filter(|m| *m).count()
 }
 
-pub async fn sweep(run: &Arc<Run>, intent: NodeId, i: SweepInputsInput) -> Result<String, String> {
-    run.identities.resolve_name(i.as_identity.as_deref())?;
-    let want = i
-        .filter
-        .clone()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+/// Requests of an intent that may have changed data at the endpoint of a job.
+fn writes(run: &Run, intent: NodeId, j: &Job) -> usize {
+    let at = normalize_endpoint(&j.template.url);
+    let same = run.ledger.map(|e| {
+        e.intent == Some(intent) && e.method == j.method && normalize_endpoint(&e.url) == at
+    });
+    same.into_iter().filter(|s| *s).count()
+}
+
+/// Inputs to test, and why the others are left to a worker.
+type Todo = (Vec<Job>, Vec<(&'static str, String)>);
+
+fn todo(run: &Run, i: &SweepInputsInput, by_code: bool) -> Todo {
+    let want = i.filter.as_deref().unwrap_or_default();
+    let want = want.trim().to_ascii_lowercase();
     let list = crate::coverage::of(run);
-    let mut jobs = Vec::new();
-    let mut left: Vec<(&'static str, String)> = Vec::new();
+    let (mut jobs, mut left) = (Vec::new(), Vec::new());
     // The most valuable first: a call may not get to all.
     for g in crate::coverage::gaps(run, &list) {
         let e = g.input;
@@ -173,79 +207,140 @@ pub async fn sweep(run: &Arc<Run>, intent: NodeId, i: SweepInputsInput) -> Resul
         {
             continue;
         }
-        match job(run, e, &i) {
+        match job(run, e, i, by_code) {
             Ok(j) => jobs.push(j),
             Err(why) => left.push((why, title)),
         }
     }
-    let key = |j: &Job| format!("{} as {}", j.title, j.identity.as_deref().unwrap_or("-"));
-    let before = {
-        let map = run.endpoints.lock().expect("endpoints poisoned");
-        jobs.retain(|j| !map.input_claimed(&key(j)));
-        map.probe_requests
-    };
+    let map = run.endpoints.lock().expect("endpoints poisoned");
+    jobs.retain(|j| !map.input_claimed(&j.key()));
+    (jobs, left)
+}
 
+/// An input taken by one sweep. It is free again unless it was tested, also
+/// when the sweep is aborted.
+struct Claim<'a> {
+    run: &'a Run,
+    key: String,
+    keep: bool,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if !self.keep
+            && let Ok(mut map) = self.run.endpoints.lock()
+        {
+            map.free_input(&self.key);
+        }
+    }
+}
+
+/// What one pass over the inputs did.
+#[derive(Default)]
+struct Pass {
+    swept: usize,
+    requests: usize,
+    rest: usize,
+    stopped: Option<&'static str>,
+    limited: bool,
+    signs: Vec<String>,
+    quiet: Vec<String>,
+    unclear: Vec<String>,
+}
+
+async fn pass(run: &Arc<Run>, intent: NodeId, jobs: &[Job], by_code: bool) -> Pass {
+    let mut p = Pass::default();
+    let before = run
+        .endpoints
+        .lock()
+        .expect("endpoints poisoned")
+        .probe_requests;
     let started = tokio::time::Instant::now();
     let start = sent(run, intent);
-    let (mut done, mut others, mut failures) = (0, 0, 0);
-    let (mut signs, mut quiet, mut unclear) = (Vec::new(), Vec::new(), Vec::new());
-    let mut stopped = None;
-    for j in &jobs {
+    let (mut done, mut failures) = (0, 0);
+    for j in jobs {
         let used = sent(run, intent) - start;
         if before + used >= RUN_REQUESTS_MAX {
-            stopped = Some(
+            p.stopped = Some(
                 "the sweeps of this run have sent all the requests they may; test what is left one by one",
             );
             break;
         }
-        if used >= REQUESTS_MAX || started.elapsed() > TIME_MAX || run.control.stopping() {
+        if used >= REQUESTS_MAX
+            || started.elapsed() > TIME_MAX
+            || run.control.stopping()
+            || (by_code && !may_start(run))
+        {
             break;
         }
-        // Another worker may be sweeping too.
-        let mine = {
-            let mut map = run.endpoints.lock().expect("endpoints poisoned");
-            map.claim_input(key(j))
-        };
         done += 1;
-        if !mine {
-            others += 1;
+        if by_code && !is_safe_method(&j.method) && writes(run, intent, j) >= WRITES_MAX {
             continue;
         }
+        // Another worker may be sweeping too.
+        if !run
+            .endpoints
+            .lock()
+            .expect("endpoints poisoned")
+            .claim_input(j.key())
+        {
+            continue;
+        }
+        let mut claim = Claim {
+            run,
+            key: j.key(),
+            keep: false,
+        };
+        p.swept += 1;
         let r = test(run, intent, j).await;
-        signs.extend(r.signs.iter().map(|s| format!("{}: {s}", j.title)));
-        match r.trouble {
-            Some(why) if r.limited => {
-                unclear.push(format!("{}: {why}", j.title));
-                stopped = Some("the target limits the rate, so wait before you go on");
-                break;
+        if by_code && !is_safe_method(&j.method) {
+            // Workers wait for their turn to change data.
+            crate::worker::give_back_leases(run, intent);
+        }
+        p.signs
+            .extend(r.signs.iter().map(|s| format!("{}: {s}", j.title)));
+        p.unclear
+            .extend(r.unclear.iter().map(|s| format!("{}: {s}", j.title)));
+        let Some(why) = r.trouble else {
+            claim.keep = true;
+            failures = 0;
+            if r.signs.is_empty() && r.unclear.is_empty() {
+                p.quiet
+                    .push(format!("{}: {}", j.title, j.classes.join(", ")));
             }
-            Some(why) => {
-                failures += 1;
-                unclear.push(format!("{}: {why}", j.title));
-                if failures == FAILURES {
-                    stopped = Some("several inputs in a row got no usable answer");
-                    break;
-                }
-            }
-            None => {
-                failures = 0;
-                if r.signs.is_empty() {
-                    quiet.push(format!("{}: {}", j.title, j.classes.join(", ")));
-                }
-            }
+            continue;
+        };
+        p.unclear.push(format!("{}: {why}", j.title));
+        if r.limited {
+            p.limited = true;
+            p.stopped = Some("the target limits the rate, so wait before you go on");
+            break;
+        }
+        // Its turn to change data did not come: later.
+        claim.keep = !why.contains(crate::worker::NOT_ITS_TURN);
+        failures += 1;
+        if failures == FAILURES {
+            p.stopped = Some("several inputs in a row got no usable answer");
+            break;
         }
     }
-    let requests = sent(run, intent) - start;
+    p.rest = jobs.len() - done;
+    p.requests = sent(run, intent) - start;
     run.endpoints
         .lock()
         .expect("endpoints poisoned")
-        .probe_requests += requests;
+        .probe_requests += p.requests;
+    p
+}
 
-    let mut s = format!(
-        "swept {} input(s) with {requests} request(s)",
-        done - others
-    );
-    match (jobs.len() - done, stopped) {
+/// The `sweep_inputs` tool.
+pub async fn sweep(run: &Arc<Run>, intent: NodeId, i: SweepInputsInput) -> Result<String, String> {
+    run.identities.resolve_name(i.as_identity.as_deref())?;
+    let (jobs, mut left) = todo(run, &i, false);
+    let p = pass(run, intent, &jobs, false).await;
+
+    let mut s = format!("swept {} input(s) with {} request(s)", p.swept, p.requests);
+    match (p.rest, p.stopped) {
         (rest, Some(why)) => s.push_str(&format!("; stopped: {why} ({rest} are left)")),
         (0, None) => {}
         (rest, None) => s.push_str(&format!("; {rest} are left, call again to go on")),
@@ -266,12 +361,12 @@ pub async fn sweep(run: &Arc<Run>, intent: NodeId, i: SweepInputsInput) -> Resul
     };
     block(
         "LOOKS LIKE A HIT. Check each and record it as a finding, or say why it is none:",
-        &signs,
+        &p.signs,
     );
-    block("NO CLEAR ANSWER, so not tested:", &unclear);
+    block("NO CLEAR ANSWER, so not tested:", &p.unclear);
     block(
         "NO SIGN of what was tried. A first pass, not proof that the input is safe:",
-        &quiet,
+        &p.quiet,
     );
     left.sort();
     let left: Vec<String> = left
@@ -282,9 +377,243 @@ pub async fn sweep(run: &Arc<Run>, intent: NodeId, i: SweepInputsInput) -> Resul
     Ok(s)
 }
 
+// ---------- sweeps that code starts ----------
+
+/// The intent that all sweeps started by code belong to.
+pub const BY_CODE: &str = "First tests on new inputs, sent by David's code without a worker";
+/// Hits listed in its outcome.
+const HITS: usize = 30;
+
+/// How a sweep that code started went.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Went {
+    /// Something looks like a hit, so the planner should look.
+    pub hits: bool,
+    /// Inputs are left that the next pass can take.
+    pub more: bool,
+    /// The target asked for a pause.
+    pub limited: bool,
+}
+
+/// Whether there is still somebody to follow up what a sweep finds.
+pub fn may_start(run: &Run) -> bool {
+    let concluded = || {
+        let g = run.graph.lock().expect("graph poisoned");
+        g.goal_proved.is_some()
+    };
+    run.cfg.sweep_inputs
+        && !run.control.stopping()
+        && !run.budget.exhausted()
+        && !run.budget.in_reserve()
+        && !concluded()
+}
+
+/// Ends the intent of the sweeps by code if it is still marked as running, as
+/// after a stop or a restart. It has no worker that could go on.
+pub fn settle(run: &Run) {
+    let mut g = run.graph.lock().expect("graph poisoned");
+    let node = g.nodes.iter().find(|n| n.title == BY_CODE).map(|n| n.id);
+    if let Some(id) = node {
+        g.set_status(id, IntentStatus::Done);
+        drop(g);
+        crate::worker::give_back_leases(run, id);
+    }
+}
+
+/// One pass over the inputs nobody has tested, started by the engine. No
+/// model takes part. `None` when there was nothing to test.
+pub async fn by_code(run: &Arc<Run>) -> Option<Went> {
+    let input = SweepInputsInput {
+        changes_data: run.approver.policy() == WritePolicy::Allow,
+        ..SweepInputsInput::default()
+    };
+    let (jobs, _) = todo(run, &input, true);
+    if jobs.is_empty() {
+        return None;
+    }
+    let (intent, earlier) = {
+        let mut g = run.graph.lock().expect("graph poisoned");
+        let known = g.nodes.iter().find(|n| n.title == BY_CODE);
+        let (id, earlier) = match known {
+            Some(n) => (n.id, n.outcome.clone().unwrap_or_default()),
+            None => {
+                let why = "Each input that turns up gets the cheap tests for injection once.";
+                let id = g.add_intent(ExplorationGraph::GOAL, BY_CODE, why, None)?;
+                (id, String::new())
+            }
+        };
+        // Under the same lock, so that no worker takes it.
+        g.set_status(id, IntentStatus::Running);
+        (id, earlier)
+    };
+    let p = pass(run, intent, &jobs, true).await;
+    tracing::info!(
+        inputs = p.swept,
+        requests = p.requests,
+        hits = p.signs.len(),
+        left = p.rest,
+        "first tests on new inputs"
+    );
+    let mut hits: Vec<String> = earlier
+        .lines()
+        .filter(|l| l.starts_with("- "))
+        .map(str::to_string)
+        .collect();
+    hits.extend(p.signs.iter().map(|s| format!("- {s}")));
+    hits.truncate(HITS);
+    let mut outcome = format!(
+        "{} request(s) so far; the last pass took {} input(s).",
+        sent(run, intent),
+        p.swept
+    );
+    if let Some(why) = p.stopped {
+        outcome.push_str(&format!(" It stopped: {why}."));
+    }
+    if hits.is_empty() {
+        outcome.push_str(" Nothing looked like a hit, which is no proof that the inputs are safe.");
+    } else {
+        outcome.push_str(&format!(
+            "\nLooked like a hit, for a worker to check and record:\n{}",
+            hits.join("\n")
+        ));
+    }
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .set_outcome(intent, &outcome);
+    settle(run);
+    Some(Went {
+        hits: !p.signs.is_empty(),
+        more: p.rest > 0 && p.stopped.is_none(),
+        limited: p.limited,
+    })
+}
+
+/// Words in a path whose requests may reach people or cost something.
+const REACHES: &[&str] = &[
+    "mail",
+    "email",
+    "sms",
+    "message",
+    "messages",
+    "chat",
+    "notify",
+    "notification",
+    "notifications",
+    "invite",
+    "invites",
+    "invitation",
+    "invitations",
+    "contact",
+    "support",
+    "ticket",
+    "tickets",
+    "pay",
+    "payment",
+    "payments",
+    "checkout",
+    "purchase",
+    "buy",
+    "order",
+    "orders",
+    "transfer",
+    "transfers",
+    "withdraw",
+    "withdrawal",
+    "payout",
+    "refund",
+    "donate",
+    "charge",
+    "publish",
+    "deploy",
+    "import",
+];
+/// Words in a path whose objects are accounts, which other tests need.
+const ACCOUNTS: &[&str] = &[
+    "user",
+    "users",
+    "account",
+    "accounts",
+    "profile",
+    "member",
+    "members",
+    "me",
+    "customer",
+    "customers",
+    "settings",
+    "passkey",
+    "2fa",
+    "mfa",
+];
+
+/// Why code alone does not vary a request that changes data. Adding objects is
+/// what the run allows; changing one is only right if the run made it.
+fn hands_off(run: &Run, ex: &Exchange, path: &str) -> Option<&'static str> {
+    let any = |list: &[&str]| {
+        path.split('/')
+            .any(|s| list.contains(&s.to_ascii_lowercase().as_str()))
+    };
+    let parts = |list: &[&str]| {
+        let w = inputs::words(path);
+        w.iter().any(|w| list.contains(&w.as_str()))
+    };
+    // "order-history" orders nothing.
+    let looks = parts(&["history", "search", "list", "find", "filter", "query"]);
+    if any(REACHES) || (parts(REACHES) && !looks) {
+        return Some("it may reach people or cost something");
+    }
+    match ex.method.as_str() {
+        "POST" => None,
+        "PUT" | "PATCH" if any(ACCOUNTS) => Some("it changes an account"),
+        "PUT" | "PATCH" if made_here(run, ex) => None,
+        _ => Some("it changes an object that this run did not make"),
+    }
+}
+
+/// Whether the object that a request changes came from a POST of the same
+/// sender in this run.
+fn made_here(run: &Run, ex: &Exchange) -> bool {
+    let parsed = Url::parse(&ex.url).ok();
+    let Some((parent, id)) = parsed.as_ref().and_then(|u| u.path().rsplit_once('/')) else {
+        return false;
+    };
+    if id.is_empty() {
+        return false;
+    }
+    let id = regex::escape(id);
+    let Ok(named) = Regex::new(&format!(r#"(?i)"_?id"\s*:\s*(?:{id}\b|"{id}")"#)) else {
+        return false;
+    };
+    let mut made = false;
+    run.ledger.each(|e| {
+        made = made
+            || (e.method == "POST"
+                && e.identity == ex.identity
+                && e.host == ex.host
+                && e.status.is_some_and(|s| (200..300).contains(&s))
+                && Url::parse(&e.url).is_ok_and(|u| u.path().trim_end_matches('/') == parent)
+                && named.is_match(&e.response_body));
+    });
+    made
+}
+
+/// An account to ask for what visitors are refused: the first that does not
+/// sound like an administrator.
+fn ordinary(run: &Run) -> Option<String> {
+    let high = ["admin", "root", "super", "staff", "operator"];
+    let low = |n: &String| !high.iter().any(|h| n.to_ascii_lowercase().contains(h));
+    run.identities
+        .names()
+        .into_iter()
+        .filter(low)
+        .find(|n| matches!(run.identities.known(Some(n)), Ok(Some(i)) if i.signed_in()))
+}
+
 #[derive(Default)]
 struct Tested {
     signs: Vec<String>,
+    /// Classes that gave no clear answer; the others were tested.
+    unclear: Vec<String>,
     /// Why nothing more could be tried.
     trouble: Option<String>,
     limited: bool,
@@ -292,7 +621,7 @@ struct Tested {
 
 async fn test(run: &Arc<Run>, intent: NodeId, j: &Job) -> Tested {
     let mut out = Tested::default();
-    if let Err(why) = tests(run, intent, j, &mut out.signs).await {
+    if let Err(why) = tests(run, intent, j, &mut out).await {
         out.limited = why.contains("the server answered 429");
         out.trouble = Some(why);
     }
@@ -314,12 +643,8 @@ fn contexts(normal: &str) -> Vec<(&'static str, &'static str)> {
     CONTEXTS.iter().filter(|c| fits(c.0)).copied().collect()
 }
 
-async fn tests(
-    run: &Arc<Run>,
-    intent: NodeId,
-    j: &Job,
-    signs: &mut Vec<String>,
-) -> Result<(), String> {
+async fn tests(run: &Arc<Run>, intent: NodeId, j: &Job, out: &mut Tested) -> Result<(), String> {
+    let signs = &mut out.signs;
     let t = &j.template;
     let headers = t.headers.iter().map(|(k, v)| HeaderInput {
         name: k.clone(),
@@ -340,7 +665,11 @@ async fn tests(
     let has = |c: &str| j.classes.contains(&c);
     // What refuses the normal value lets nothing be tested.
     let first = r.send_value(&j.normal).await?;
-    if matches!(first.status, Some(401 | 403 | 406)) {
+    let closed = match first.status {
+        Some(401) => !crate::coverage::signs_in(&first),
+        s => matches!(s, Some(403 | 406)),
+    };
+    if closed {
         return Err(format!(
             "the normal value is refused ({}) [{}]",
             status(&first),
@@ -353,6 +682,8 @@ async fn tests(
             // The first line only repeats the normal value.
             let said = said.split_once('\n').map_or("", |s| s.1);
             signs.push(format!("sqli: {}", said.replace('\n', " ")));
+        } else if let Some((_, why)) = said.split_once("UNCLEAR: ") {
+            out.unclear.push(format!("sqli: {why}"));
         }
     }
     let mut echoes = false;

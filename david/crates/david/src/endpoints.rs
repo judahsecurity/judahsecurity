@@ -799,6 +799,11 @@ impl EndpointMap {
         self.probed.insert(input)
     }
 
+    /// Lets another sweep take an input that was not tested after all.
+    pub fn free_input(&mut self, input: &str) {
+        self.probed.remove(input);
+    }
+
     pub fn input_claimed(&self, input: &str) -> bool {
         self.probed.contains(input)
     }

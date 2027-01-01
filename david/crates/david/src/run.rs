@@ -122,6 +122,8 @@ pub struct RunConfig {
     /// How long an identical GET or HEAD is answered from the earlier
     /// exchange. Zero turns the cache off.
     pub get_cache_ttl: std::time::Duration,
+    /// Code starts the first tests on new inputs by itself.
+    pub sweep_inputs: bool,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
@@ -275,6 +277,7 @@ impl Run {
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
             informed: self.inventory.is_some(),
+            sweeps: self.cfg.sweep_inputs,
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

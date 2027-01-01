@@ -186,6 +186,10 @@ struct RunArgs {
     /// instead of being sent again. 0 turns this off.
     #[arg(long, default_value_t = 15)]
     get_cache_secs: u64,
+    /// Do not let code start the first tests on new inputs by itself. Always
+    /// off with --noise quiet. Workers can still sweep.
+    #[arg(long)]
+    no_input_sweep: bool,
     /// Allow requests to loopback, private and link-local addresses (for lab targets).
     #[arg(long)]
     allow_internal: bool,
@@ -404,6 +408,7 @@ async fn run(args: RunArgs) -> Result<()> {
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
             get_cache_ttl: Duration::from_secs(args.get_cache_secs),
+            sweep_inputs: !args.no_input_sweep && args.noise != NoiseProfile::Quiet,
             planner_effort,
             worker_effort,
             limits: BudgetLimits {

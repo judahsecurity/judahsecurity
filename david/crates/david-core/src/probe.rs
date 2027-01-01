@@ -238,6 +238,43 @@ fn plain(text: &str) -> String {
     })
 }
 
+/// Length of the time that `b` starts with, such as 2027-01-01T10:20:30.123Z.
+fn time_len(b: &[u8]) -> Option<usize> {
+    let form = b"dddd-dd-ddtdd:dd";
+    let fits = |(c, f): (&u8, &u8)| match f {
+        b'd' => c.is_ascii_digit(),
+        b't' => matches!(c, b't' | b' '),
+        f => c == f,
+    };
+    if b.len() < form.len() || !b.iter().zip(form).all(fits) {
+        return None;
+    }
+    let rest = b[form.len()..].iter();
+    let more = rest.take_while(|c| c.is_ascii_digit() || matches!(c, b':' | b'.' | b'z' | b'+'));
+    Some(form.len() + more.count())
+}
+
+/// Times differ in every answer.
+fn without_times(text: &str) -> String {
+    let b = text.as_bytes();
+    let (mut out, mut from, mut i) = (String::with_capacity(text.len()), 0, 0);
+    while i < b.len() {
+        let starts = b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+        match starts.then(|| time_len(&b[i..])).flatten() {
+            // Only ASCII was read, so these are character boundaries.
+            Some(n) => {
+                out.push_str(&text[from..i]);
+                out.push_str(" # ");
+                i += n;
+                from = i;
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
 impl Shape {
     /// `sent` is the value in the request. Where the answer repeats it, it
     /// counts as `normal`, so a page that only shows its input stays the same.
@@ -256,9 +293,10 @@ impl Shape {
                 text = text.replace(&form, &normal);
             }
         }
+        let text = without_times(&text);
         let mut words = BTreeMap::new();
         for w in text
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !c.is_alphanumeric() && c != '#')
             .filter(|w| !w.is_empty())
         {
             // Tokens, hashes and times differ in every answer.

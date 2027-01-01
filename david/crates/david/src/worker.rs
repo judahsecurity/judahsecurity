@@ -528,6 +528,9 @@ impl Drop for Queued<'_> {
     }
 }
 
+/// How a write is refused whose turn did not come.
+pub const NOT_ITS_TURN: &str = "nothing was sent";
+
 /// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
 /// for up to `lease_wait`. [`end_lease_turn`] gives it back.
 pub async fn acquire_mutation_lease(
@@ -578,7 +581,7 @@ pub async fn acquire_mutation_lease(
         }
         if tokio::time::timeout_at(deadline, released).await.is_err() {
             return Err(format!(
-                "nothing was sent: intent n{ahead} is changing state on {host}, one intent may do \
+                "{NOT_ITS_TURN}: intent n{ahead} is changing state on {host}, one intent may do \
                  that at a time, and your turn did not come within {} s. Go on with read-only \
                  requests and try this one again after them",
                 run.cfg.lease_wait.as_secs()
@@ -616,15 +619,20 @@ fn cut_off(run: &Run, intent: NodeId, why: String) -> WorkerOutcome {
     finish(run, intent, IntentStatus::Failed, why)
 }
 
-fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
-    if run
+/// Lets others change state on every host `intent` held.
+pub fn give_back_leases(run: &Run, intent: NodeId) {
+    let held = run
         .leases
         .lock()
         .expect("leases poisoned")
-        .release_all(intent)
-    {
+        .release_all(intent);
+    if held {
         run.lease_released.notify_waiters();
     }
+}
+
+fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
+    give_back_leases(run, intent);
     {
         let mut g = run.graph.lock().expect("graph poisoned");
         g.set_status(intent, status);

@@ -211,6 +211,7 @@ struct Setup {
     writes: WritePolicy,
     judah_url: Option<String>,
     max_workers: usize,
+    sweep_inputs: bool,
     out_dir: PathBuf,
 }
 
@@ -228,6 +229,7 @@ impl Setup {
             writes: WritePolicy::Deny,
             judah_url: None,
             max_workers: 1,
+            sweep_inputs: false,
             out_dir: std::env::temp_dir(),
         }
     }
@@ -296,6 +298,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             planner_debounce: Duration::from_millis(10),
             lease_wait: Duration::from_millis(50),
             get_cache_ttl: Duration::from_secs(15),
+            sweep_inputs: s.sweep_inputs,
             planner_effort: effort_from_str("high").unwrap(),
             worker_effort: effort_from_str("medium").unwrap(),
             out_dir: s.out_dir,
@@ -400,6 +403,7 @@ async fn planner_worker_evidence_and_report() {
         writes: WritePolicy::Deny,
         judah_url: Some(judah_url),
         max_workers: 1,
+        sweep_inputs: false,
         out_dir: out_dir.clone(),
     });
 
@@ -543,6 +547,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
+        sweep_inputs: false,
         out_dir: std::env::temp_dir(),
     });
     crate::engine::execute(run.clone()).await.unwrap();
@@ -614,6 +619,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 2,
+        sweep_inputs: false,
         out_dir: std::env::temp_dir(),
     });
     tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
@@ -659,6 +665,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
+        sweep_inputs: false,
         out_dir: std::env::temp_dir(),
     });
     // Exactly the three scripted turns, and no reserve to conclude with.
@@ -729,6 +736,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         writes: WritePolicy::Deny,
         judah_url: None,
         max_workers: 1,
+        sweep_inputs: false,
         out_dir: std::env::temp_dir(),
     });
     // Release the worker once the planner has concluded.

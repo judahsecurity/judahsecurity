@@ -155,6 +155,13 @@ pub fn is_secret(name: &str) -> bool {
     .any(|s| w.contains(s))
 }
 
+/// Whether a request carries a password, so that a 401 is an answer to what was
+/// sent and not a closed door.
+pub fn signs_in(ex: &Exchange) -> bool {
+    let names = |i: &Input| words(&i.name).concat().contains("passw");
+    Url::parse(&ex.url).is_ok_and(|u| inputs::of(ex, &u).iter().any(names))
+}
+
 /// How the target treats an input.
 #[derive(Debug, Clone, Default)]
 struct Treats {
@@ -1187,11 +1194,54 @@ pub fn for_planner(run: &Run) -> Option<String> {
         0 => String::new(),
         n => format!("\n{n} more; list_inputs shows them."),
     };
+    let forms = match never_submitted(run, &gaps) {
+        f if f.is_empty() => String::new(),
+        f => format!(
+            "\nNever submitted, so no test has a request to start from. Have a worker submit each \
+             once with ordinary values, several in one intent:\n{}",
+            run.boundary.wrap("forms of the target", &f.join("\n"))
+        ),
+    };
     Some(format!(
         "INPUTS. {sum}\nMost valuable gaps, each with a request that works and the classes that were \
-         not tested on it:\n{}{more}",
+         not tested on it:\n{}{more}{forms}",
         run.boundary.wrap("inputs of the target", &lines.join("\n"))
     ))
+}
+
+/// Calls shown that only the site's code names.
+const FORM_LINES: usize = 12;
+
+/// Calls with a body that the site's code names and nobody has made, with
+/// their fields. A sweep cannot make them up.
+fn never_submitted(run: &Run, gaps: &[Gap<'_>]) -> Vec<String> {
+    if run.approver.policy() == crate::run::WritePolicy::Deny {
+        return Vec::new();
+    }
+    let mut calls: Vec<(String, Vec<&str>)> = Vec::new();
+    for e in gaps.iter().map(|g| g.input) {
+        let Some(method) = e.method.as_deref() else {
+            continue;
+        };
+        if e.request.is_some() || !matches!(method, "POST" | "PUT" | "PATCH") {
+            continue;
+        }
+        let call = format!("{method} {}", e.url);
+        match calls.iter_mut().find(|(c, _)| *c == call) {
+            Some((_, names)) => names.push(&e.name),
+            None => calls.push((call, vec![&e.name])),
+        }
+    }
+    let more = calls.len().saturating_sub(FORM_LINES);
+    let mut out: Vec<String> = calls
+        .iter()
+        .take(FORM_LINES)
+        .map(|(call, names)| format!("- {call}: {}", names.join(", ")))
+        .collect();
+    if more > 0 {
+        out.push(format!("{more} more; list_inputs shows them"));
+    }
+    out
 }
 
 /// What the run should not end without: at most two points, so that inputs
