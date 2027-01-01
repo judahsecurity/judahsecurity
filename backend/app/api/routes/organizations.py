@@ -224,8 +224,8 @@ def onboard_organization(
     Creates the organization, its root domains (DOMAIN assets), IP addresses
     (IP_ADDRESS assets) and CIDR ranges (owned, in-scope netblocks), stores
     the company search terms used by CommonCrawl and SNI discovery, and
-    optionally a recurring port discovery schedule. The domains and IPs become
-    the enforced Rules of Engagement scope. All rows are written in a
+    optionally a recurring port discovery schedule. The ownership
+    acknowledgement is recorded in the Rules of Engagement. All rows are written in a
     single transaction, so a failure leaves nothing half-created. Discovery
     scans are queued only after the commit.
     """
@@ -286,7 +286,7 @@ def onboard_organization(
         schedule = None
         if data.port_schedule is not None:
             ps = data.port_schedule
-            # Targets are resolved, and limited to the seeds, on every run.
+            # Targets are resolved, and checked against any RoE, on every run.
             schedule = ScanSchedule(
                 name=f"{org.name} - {CONTINUOUS_SCAN_TYPES[ps.scan_type]['name']}",
                 description="Created by the organization setup wizard. "
@@ -307,17 +307,16 @@ def onboard_organization(
             schedule.next_run_at = schedule.calculate_next_run()
             db.add(schedule)
 
-        # The seeds are what the customer authorized. Anything discovery finds
-        # beyond them waits until someone adds it to the scope.
-        if data.domains or data.ip_ranges:
-            ProjectSettings.set_config(
-                db, org.id, MODULE_RULES_OF_ENGAGEMENT,
-                roe_service.seed_config(
-                    org.name, [*data.domains, *data.ip_ranges],
-                    getattr(current_user, "email", None) or current_user.username,
-                    (data.authorization_reference or "").strip(),
-                ),
-            )
+        # Record the ownership acknowledgement. Scans are not limited to the
+        # seeds unless an admin turns that on in Settings.
+        ProjectSettings.set_config(
+            db, org.id, MODULE_RULES_OF_ENGAGEMENT,
+            roe_service.seed_config(
+                org.name, [*data.domains, *data.ip_ranges],
+                getattr(current_user, "email", None) or current_user.username,
+                (data.authorization_reference or "").strip(),
+            ),
+        )
 
         db.flush()
         # ensure_defaults commits, which also commits everything above.

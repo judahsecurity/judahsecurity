@@ -19,6 +19,7 @@ from app.db.database import Base, get_db
 from app.models.asset import Asset, AssetType
 from app.models.netblock import Netblock
 from app.models.organization import Organization
+from app.models.project_settings import ProjectSettings
 from app.models.scan import Scan, ScanType
 from app.models.scan_schedule import ScanSchedule
 from app.models.user import UserRole
@@ -118,8 +119,27 @@ def _onboard(env, **over):
     return res.json()["organization"]["id"]
 
 
-def test_seeds_become_the_enforced_scope(env):
+def _onboard_limited(env, **over):
+    """An organization whose admin chose to limit scans to its seeds."""
+    org_id = _onboard(env, **over)
+    s = env.session()
+    ProjectSettings.set_config(s, org_id, "rules_of_engagement", {"enabled": True})
+    s.commit()
+    s.close()
+    return org_id
+
+
+def test_acknowledgement_is_recorded_and_scans_are_not_limited(env):
     org_id = _onboard(env)
+    s = env.session()
+    roe = roe_service.load_roe(s, org_id)
+    assert roe["enabled"] is False
+    assert "root acknowledged for Acme Corp" in roe["document_text"] and "MSA-42" in roe["document_text"]
+    assert roe_service.check_targets(s, org_id, ["acme-related.com", "203.0.113.11"], "port_scan")[0]
+
+
+def test_seeds_are_the_scope_once_an_admin_turns_the_limit_on(env):
+    org_id = _onboard_limited(env)
     s = env.session()
     roe = roe_service.load_roe(s, org_id)
     assert roe["enabled"] is True
@@ -140,7 +160,7 @@ def test_seeds_become_the_enforced_scope(env):
 
 
 def test_queued_discovery_and_schedule_run_inside_the_seed_scope(env):
-    org_id = _onboard(env)
+    org_id = _onboard_limited(env)
     s = env.session()
     for scan in s.query(Scan).filter_by(organization_id=org_id):
         validate_saved_scan(s, scan)
@@ -156,7 +176,7 @@ def test_queued_discovery_and_schedule_run_inside_the_seed_scope(env):
 
 @pytest.mark.parametrize("action", ["dns-resolution", "http-probe"])
 def test_quick_actions_skip_discovered_hosts_outside_the_seeds(env, monkeypatch, action):
-    org_id = _onboard(env, domains=["acme.com"])
+    org_id = _onboard_limited(env, domains=["acme.com"])
     s = env.session()
     s.add(Asset(organization_id=org_id, name="other.net", value="other.net",
                 asset_type=AssetType.DOMAIN, in_scope=True))
@@ -169,17 +189,16 @@ def test_quick_actions_skip_discovered_hosts_outside_the_seeds(env, monkeypatch,
     assert res.json()["targets"] == ["acme.com"]
 
 
-def test_unconfirmed_authorization_is_refused(env):
-    res = env.client.post("/organizations/onboard", json={**PAYLOAD, "authorization_confirmed": False})
-    assert res.status_code == 422 and "authorized" in res.text
+def test_missing_acknowledgement_is_refused_with_or_without_seeds(env):
+    for over in ({}, {"domains": [], "ip_ranges": []}):
+        res = env.client.post("/organizations/onboard",
+                              json={**PAYLOAD, **over, "authorization_confirmed": False})
+        assert res.status_code == 422 and "owns" in res.text
     assert env.session().query(Organization).count() == 0
-    # Nothing to authorize without seeds, so nothing is enforced either.
-    org_id = _onboard(env, domains=[], ip_ranges=[], authorization_confirmed=False)
-    assert not roe_service.load_roe(env.session(), org_id)["enabled"]
 
 
 def test_only_admins_can_change_the_scope_through_settings(env):
-    org_id = _onboard(env)
+    org_id = _onboard_limited(env)
     app = env.client.app
     url = f"/organizations/{org_id}/settings/rules_of_engagement"
     member = SimpleNamespace(id=3, username="v", is_superuser=False, organization_id=org_id, role=UserRole.VIEWER)
@@ -189,7 +208,7 @@ def test_only_admins_can_change_the_scope_through_settings(env):
 
 
 def test_admin_extends_scope_and_keeps_the_authorization_record(env):
-    org_id = _onboard(env)
+    org_id = _onboard_limited(env)
     app = env.client.app
     app.include_router(roe_routes.router)
     before = roe_service.load_roe(env.session(), org_id)
@@ -234,8 +253,8 @@ def test_invalid_entries_are_rejected_and_nothing_is_created(env):
 
 
 def test_duplicate_name_is_refused(env):
-    assert env.client.post("/organizations/onboard", json={"name": "Dup"}).status_code == 201
-    res = env.client.post("/organizations/onboard", json={"name": "dup"})
+    assert env.client.post("/organizations/onboard", json={"name": "Dup", "authorization_confirmed": True}).status_code == 201
+    res = env.client.post("/organizations/onboard", json={"name": "dup", "authorization_confirmed": True})
     assert res.status_code == 400
     assert "already exists" in res.json()["detail"]
 
@@ -243,7 +262,7 @@ def test_duplicate_name_is_refused(env):
 def test_non_superuser_is_refused(env):
     env.client.app.dependency_overrides[deps.require_admin] = lambda: SimpleNamespace(
         id=2, username="admin", is_superuser=False, organization_id=7)
-    assert env.client.post("/organizations/onboard", json={"name": "Nope"}).status_code == 403
+    assert env.client.post("/organizations/onboard", json={"name": "Nope", "authorization_confirmed": True}).status_code == 403
 
 
 @pytest.mark.parametrize("raw,expected", [
