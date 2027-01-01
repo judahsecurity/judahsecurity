@@ -715,13 +715,14 @@ def persist_js_findings(
             asset.parameters = merged_params
         try:
             from app.services.sitemap_service import ingest_urls_for_asset
-            ingest_urls_for_asset(
-                db,
-                organization_id,
-                asset,
-                list(endpoints) + list(_asset_js.get(hostname) or []),
-                source="js_recon",
-            )
+            with db.begin_nested():
+                ingest_urls_for_asset(
+                    db,
+                    organization_id,
+                    asset,
+                    list(endpoints) + list(_asset_js.get(hostname) or []),
+                    source="js_recon",
+                )
         except Exception:
             pass
 

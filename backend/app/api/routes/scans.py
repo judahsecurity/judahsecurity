@@ -1977,14 +1977,15 @@ def import_hisac_results(
                         discovered_by=source or "hisac_import",
                     )
                     db.add(port_service)
+                    db.commit()
                     imported += 1
             
             # Add more category handlers as needed
-            
+
+            db.commit()
         except Exception as e:
+            db.rollback()
             errors.append({"index": i, "error": str(e)})
-    
-    db.commit()
     
     return {
         "success": True,

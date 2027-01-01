@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import settings
 from app.core.rate_limit import register_rate_limiting
 from app.db.database import engine, Base, SessionLocal
+from app.db.ddl import run_ddl
 from app.core.security import get_password_hash
 from app.models.user import User, UserRole
 from app.models.scan_profile import ScanProfile, DEFAULT_PROFILES
@@ -421,10 +422,8 @@ def apply_integration_asset_migrations():
     from sqlalchemy import text
 
     with engine.begin() as conn:
-        conn.execute(text(
-            "ALTER TABLE crowdstrike_asset_links "
-            "ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE"
-        ))
+        run_ddl(conn, "ALTER TABLE crowdstrike_asset_links "
+                      "ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE")
     if engine.dialect.name == "postgresql":
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text(
@@ -444,8 +443,6 @@ def apply_oracle_migrations():
     Column names and types exactly match what the Go aegis-oracle service
     reads/writes (see aegis-oracle/internal/store/pg/store.go).
     """
-    from sqlalchemy import text
-
     # Each statement is run independently so one failure does not block others.
     ddl_statements = [
         "CREATE SCHEMA IF NOT EXISTS oracle",
@@ -828,10 +825,10 @@ def apply_oracle_migrations():
         with engine.connect() as conn:
             for stmt in ddl_statements:
                 try:
-                    conn.execute(text(stmt))
+                    with conn.begin():
+                        run_ddl(conn, stmt)
                 except Exception as e:
                     logger.warning("oracle migration stmt skipped: %s", e)
-            conn.commit()
         logger.info("Oracle schema migrations applied.")
     except Exception as exc:
         logger.error("Oracle schema migrations failed (non-fatal): %s", exc)
@@ -839,13 +836,9 @@ def apply_oracle_migrations():
 
 def apply_agent_ledger_migrations():
     """Add optional exact-call fingerprints to existing action receipt tables."""
-    from sqlalchemy import text
-
     with engine.begin() as conn:
-        conn.execute(text(
-            "ALTER TABLE agent_action_receipts "
-            "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)"
-        ))
+        run_ddl(conn, "ALTER TABLE agent_action_receipts "
+                      "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)")
 
 
 def apply_governance_audit_migrations():
@@ -871,22 +864,16 @@ def apply_governance_audit_migrations():
 
 def apply_rbac_migrations():
     """Add the optional custom-role link to existing users tables."""
-    from sqlalchemy import text
-
     try:
         with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_role_id INTEGER "
-                "REFERENCES org_roles(id) ON DELETE SET NULL"
-            ))
+            run_ddl(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_role_id INTEGER "
+                          "REFERENCES org_roles(id) ON DELETE SET NULL")
     except Exception as exc:
         logger.error("RBAC schema migration failed (non-fatal): %s", exc)
 
 
 def apply_scan_profile_migrations():
     """Upgrade legacy global profiles to tenant-aware profiles atomically."""
-    from sqlalchemy import text
-
     statements = [
         "ALTER TABLE scan_profiles ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE",
         "ALTER TABLE scan_profiles ADD COLUMN IF NOT EXISTS created_by VARCHAR(100)",
@@ -900,7 +887,7 @@ def apply_scan_profile_migrations():
     try:
         with engine.begin() as connection:
             for statement in statements:
-                connection.execute(text(statement))
+                run_ddl(connection, statement)
         logger.info("Scan profile schema migrations applied.")
     except Exception as exc:
         logger.error("Scan profile schema migrations failed (non-fatal): %s", exc)

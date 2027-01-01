@@ -1253,12 +1253,12 @@ def bulk_delete_assets(
                 continue
             
             db.delete(asset)
+            db.commit()
             deleted += 1
         except Exception as e:
+            db.rollback()
             failed += 1
             errors.append(f"Asset {asset_id}: {str(e)}")
-    
-    db.commit()
     
     return {
         "deleted": deleted,

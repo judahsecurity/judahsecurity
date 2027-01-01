@@ -466,7 +466,10 @@ def register_hooks() -> None:
         """
         After a successful commit, submit all pending vulnerability IDs to
         the scoring queue. Data is now durable — Oracle can read it safely.
+        Releasing a savepoint also fires this event, but commits nothing yet.
         """
+        if session.in_nested_transaction():
+            return
         with _session_pending_lock:
             pending = _session_pending.pop(session, [])
         if not pending:
@@ -479,7 +482,11 @@ def register_hooks() -> None:
 
     @event.listens_for(_OrmSession, "after_rollback")
     def _on_session_rollback(session: _OrmSession) -> None:
-        """Clear pending IDs — rolled-back rows were never written."""
+        """Clear pending IDs — rolled-back rows were never written. After a
+        savepoint the other rows are still pending; an ID that no longer exists
+        is dropped by the worker."""
+        if session.in_nested_transaction():
+            return
         with _session_pending_lock:
             _session_pending.pop(session, None)
 

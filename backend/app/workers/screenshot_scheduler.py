@@ -102,6 +102,7 @@ class ScreenshotScheduler:
                     db.commit()
                     
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"Error running schedule {schedule.id}: {e}")
                     results["errors"].append(f"Schedule {schedule.id}: {str(e)}")
             

@@ -436,13 +436,14 @@ def persist_jsluice_findings(
             a.parameters = merged_params
         try:
             from app.services.sitemap_service import ingest_urls_for_asset
-            ingest_urls_for_asset(
-                db,
-                organization_id,
-                a,
-                list(_by_host_endpoints[hostname]) + list(_by_host_js[hostname]),
-                source="jsluice",
-            )
+            with db.begin_nested():
+                ingest_urls_for_asset(
+                    db,
+                    organization_id,
+                    a,
+                    list(_by_host_endpoints[hostname]) + list(_by_host_js[hostname]),
+                    source="jsluice",
+                )
         except Exception:
             pass
 
