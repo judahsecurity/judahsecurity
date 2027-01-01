@@ -8,7 +8,7 @@ import asyncio
 import subprocess
 import logging
 import re
-from typing import List, Dict, Any, Optional, Set
+from typing import Callable, List, Dict, Any, Optional, Set
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,8 @@ class LoginPortalService:
         include_subdomains: bool = True,
         use_wayback: bool = True,
         verify_live: bool = True,
-        timeout: int = 300
+        timeout: int = 300,
+        in_scope: Optional[Callable[..., bool]] = None,
     ) -> Dict[str, Any]:
         """
         Detect login portals for a domain.
@@ -83,6 +84,7 @@ class LoginPortalService:
             use_wayback: Whether to check wayback machine for historical URLs
             verify_live: Whether to verify URLs are still accessible
             timeout: Maximum time in seconds
+            in_scope: Skip hosts this returns False for
             
         Returns:
             Dictionary with detected login portals
@@ -102,6 +104,9 @@ class LoginPortalService:
                 subdomains = await self._enumerate_subdomains(domain, timeout=min(60, effective_timeout // 4))
                 targets.extend(subdomains)
                 logger.info(f"Found {len(subdomains)} subdomains for {domain}")
+
+            if in_scope is not None:
+                targets = [t for t in targets if in_scope(t)]
 
             # Step 2: Probe for live hosts
             live_hosts = await self._probe_hosts(targets, timeout=min(60, effective_timeout // 4))
@@ -133,6 +138,9 @@ class LoginPortalService:
                 for path in common_login_paths:
                     login_urls.add(f"{host}{path}")
             
+            if in_scope is not None:
+                login_urls = {u for u in login_urls if in_scope(u)}
+
             # Step 5: Verify live URLs
             verified_portals = []
             if verify_live and login_urls:
@@ -336,7 +344,8 @@ class LoginPortalService:
 async def scan_domain_for_login_portals(
     domain: str,
     include_subdomains: bool = True,
-    use_wayback: bool = True
+    use_wayback: bool = True,
+    in_scope: Optional[Callable[..., bool]] = None,
 ) -> Dict[str, Any]:
     """
     Convenience function to scan a domain for login portals.
@@ -345,6 +354,7 @@ async def scan_domain_for_login_portals(
         domain: Target domain to scan
         include_subdomains: Include subdomain enumeration
         use_wayback: Check wayback machine
+        in_scope: Skip hosts this returns False for
         
     Returns:
         Scan results with detected portals
@@ -353,5 +363,6 @@ async def scan_domain_for_login_portals(
     return await service.detect_login_portals(
         domain=domain,
         include_subdomains=include_subdomains,
-        use_wayback=use_wayback
+        use_wayback=use_wayback,
+        in_scope=in_scope,
     )

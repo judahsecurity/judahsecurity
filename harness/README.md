@@ -510,3 +510,57 @@ python3 -m local_harness.benchmark.david_skills_trial --out-dir runs/skills --ma
   that the skills work where they apply, not that David is better in general.
   Check a wider target too, such as Gin & Juice Shop above. David runs without
   its sandbox here, because the sandbox cannot reach the shop.
+
+## David baseline (Juice Shop)
+
+Runs David several times, each against a fresh Juice Shop container with no
+internet access, scores every run with Juice Shop's own answer key, and reports
+mean and range. Needs Linux with Docker, and cargo to build David.
+
+```bash
+cd harness
+export DEEPSEEK_API_KEY=...
+python -m local_harness.benchmark.david_baseline run --label baseline --runs 3
+```
+
+`--sandbox` gives David the browser and command-line tools of Judah's probe sandbox, in
+two containers per run. Build them first with `docker compose build probe-egress
+probe-runner`, or name others with `--egress-image` and `--runner-image`. The baselines
+below ran without it.
+
+`--callbacks` turns on David's callback server on each run's own network, for
+vulnerabilities that show only when the target contacts an outside address. The baselines
+below ran without it too.
+
+`--provider anthropic` uses Claude instead (`ANTHROPIC_API_KEY`). Results land in
+`runs/david/<label>/summary.md` and `summary.json`. To judge a change, run it
+under another label with the same model and compare:
+
+```bash
+python -m local_harness.benchmark.david_baseline report \
+  local_harness/benchmark/baselines/david-deepseek-2026-12-22 --compare runs/david/with-skills
+```
+
+That folder holds the first baseline (DeepSeek V4 Pro, three runs). Its target was
+Juice Shop v20.5.0 built from source, so a comparison against the Docker Hub image
+says the image differs.
+
+`david-deepseek-accounts-2026-12-23` holds the same three runs after David could log in to
+accounts and had 1,000 turns. Both
+were made before the proof check refused controls without content and XSS shown only in
+source code. Under those rules their confirmed means are 7.67 and 13 instead of 8.67 and
+14.67, so compare confirmed findings with these.
+
+`david-deepseek-endpoint-map-2026-12-23` holds three runs with the endpoint map and that
+stricter proof check, on the same image. Compare newer versions with this one. Ten tasks in
+these runs could not send their main request because another worker held the write lock
+until its task ended; that was changed afterwards.
+
+- A metric counts as changed only when the two ranges do not overlap, and only
+  with at least three counted runs on each side. That is a coarse rule: small
+  real effects need more runs.
+- David reaches the target through a filter that hides Juice Shop's challenge
+  list, hints and code snippets. Without it David reads them within a minute.
+- Runs cut off by model errors or the time limit are listed, not averaged.
+- "Confirmed" means David's own replay passed. Nobody has checked it by hand.
+- Workers have HTTP and DNS only here, not the sandboxed tools.

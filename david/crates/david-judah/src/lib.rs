@@ -22,6 +22,8 @@ pub const AGENT_TYPE: &str = "david";
 
 /// Longest request or response text attached to a finding.
 const EVIDENCE_MAX: usize = 16 * 1024;
+/// Longest request body sent to Judah, which cuts longer ones short.
+const REQUEST_BODY_MAX: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct JudahConfig {
@@ -117,6 +119,8 @@ impl JudahClient {
             for u in &unified {
                 file.write_all(format!("{u}\n").as_bytes()).await?;
             }
+            // Without it the last line may still be on its way when David exits.
+            file.flush().await?;
         }
 
         let payload = json!({
@@ -241,6 +245,25 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         .filter(|(k, _)| !k.trim().eq_ignore_ascii_case("set-cookie"))
         .map(|(k, v)| (k.trim().to_string(), json!(v.trim())))
         .collect();
+    // Judah keeps and sends bodies as text. It does not repeat a request whose
+    // body says it was redacted; a retest by David sends the original bytes.
+    let request_body = match replay.bytes() {
+        _ if ex.received.is_some() => {
+            "[redacted: carried an address of David's callback server; retest this finding with David]".into()
+        }
+        _ if ex.visit.is_some() => {
+            "[redacted: a page opened in a browser; retest this finding with David]".into()
+        }
+        Ok(None) => String::new(),
+        Ok(Some(b)) if replay.body_base64.is_none() && b.len() <= REQUEST_BODY_MAX => {
+            replay.body.clone().unwrap_or_default()
+        }
+        Ok(Some(b)) => format!(
+            "[redacted: {} bytes that are not kept here; retest this finding with David]",
+            b.len()
+        ),
+        Err(_) => return None,
+    };
     Some(json!({
         "id": ex.id,
         "role": match role { Role::Proof => "proof", Role::Control => "baseline" },
@@ -249,10 +272,10 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         "captured_at": ex.at.timestamp(),
         "truncated": ex.body_truncated || body.len() < ex.response_body.len(),
         "request": {
-            "method": ex.method,
+            "method": if ex.visit.is_some() { "GET" } else { ex.sent_method() },
             "url": ex.url,
             "headers": request_headers,
-            "body": replay.body.clone().unwrap_or_default(),
+            "body": request_body,
         },
         "response": {
             "status": ex.status,
@@ -394,6 +417,9 @@ mod tests {
             elapsed_ms: 3,
             identity: None,
             replay: Some(david_core::Replayable::default()),
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         });
         let f = Finding {
@@ -460,8 +486,11 @@ mod tests {
                     .iter()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
-                body: None,
+                ..Default::default()
             }),
+            visit: None,
+            callback: None,
+            received: None,
             at: Utc::now(),
         };
         let ledger = TrafficLedger::new();

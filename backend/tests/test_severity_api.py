@@ -1,6 +1,7 @@
 """Severity evaluation + business application API flow for an analyst."""
 
 import pytest
+from datetime import datetime
 
 pytest.importorskip("fastapi")
 pytest.importorskip("sqlalchemy")
@@ -23,6 +24,9 @@ from app.models.organization import Organization  # noqa: E402
 from app.models.screenshot import Screenshot  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.models.vulnerability import Severity, Vulnerability  # noqa: E402
+from app.models.vulnerability import VulnerabilityStatus  # noqa: E402
+from app.models.jira_integration import JiraIntegration, JiraTicket  # noqa: E402
+from app.models.servicenow_integration import ServiceNowIntegration, ServiceNowDelivery  # noqa: E402
 
 
 @pytest.fixture()
@@ -31,6 +35,8 @@ def client(monkeypatch):
     Base.metadata.create_all(engine, tables=[
         Organization.__table__, Netblock.__table__, BusinessApplication.__table__, Asset.__table__,
         Vulnerability.__table__, FindingSourceEvidence.__table__, Screenshot.__table__,
+        JiraIntegration.__table__, JiraTicket.__table__,
+        ServiceNowIntegration.__table__, ServiceNowDelivery.__table__,
     ])
     Session = sessionmaker(bind=engine)
     import app.db.database as database
@@ -78,6 +84,48 @@ def client(monkeypatch):
     test_client.graph_refreshes = graph_refreshes
     test_client.session_factory = Session
     return test_client
+
+
+def test_worklist_queues_and_ticket_links(client):
+    session = client.session_factory()
+    session.query(Vulnerability).filter(Vulnerability.id == 100).update({"last_validation_verdict": "confirmed"})
+    session.add_all([
+        Vulnerability(id=102, title="Closed critical", severity=Severity.CRITICAL, asset_id=10,
+                      status=VulnerabilityStatus.RESOLVED, metadata_={}),
+        Vulnerability(id=103, title="Refuted high", severity=Severity.HIGH, asset_id=10,
+                      last_validation_verdict="false_positive", metadata_={}),
+        Vulnerability(id=104, title="Open port", severity=Severity.INFO, asset_id=10,
+                      detected_by="port_scanner", metadata_={}),
+        Vulnerability(id=105, title="Other tenant", severity=Severity.CRITICAL, asset_id=20,
+                      metadata_={}),
+        JiraIntegration(id=1, organization_id=1, hostname="acme.atlassian.net",
+                        email="analyst@acme.com", api_token="test"),
+        ServiceNowIntegration(id=1, organization_id=1,
+                              webhook_url="https://acme.service-now.com/api/test"),
+    ])
+    session.flush()
+    session.add_all([
+        JiraTicket(integration_id=1, vulnerability_id=100, jira_issue_key="SEC-42",
+                   jira_issue_url="https://acme.atlassian.net/browse/SEC-42", jira_project_key="SEC"),
+        ServiceNowDelivery(integration_id=1, vulnerability_id=100, snow_number="INC123",
+                           snow_url="https://acme.service-now.com/inc123", http_status=201),
+        JiraTicket(integration_id=1, vulnerability_id=101, jira_issue_key="SEC-OLD",
+                   jira_issue_url="https://acme.atlassian.net/browse/SEC-OLD", jira_project_key="SEC",
+                   disconnected_at=datetime.utcnow()),
+    ])
+    session.commit()
+    session.close()
+
+    work = client.get("/vulnerabilities/worklist").json()
+    assert work["counts"] == {"work": 2, "exposure": 1, "refuted": 1, "closed": 1}
+    assert {row["id"] for row in work["items"]} == {100, 101}
+    assert {ticket["key"] for row in work["items"] for ticket in row["tickets"]} == {"SEC-42", "INC123"}
+    assert client.get("/vulnerabilities/worklist", params={"status": "demonstrated"}).json()["items"][0]["id"] == 100
+    assert client.get("/vulnerabilities/worklist", params={"status": "detected"}).json()["items"][0]["id"] == 101
+    assert client.get("/vulnerabilities/worklist", params={"queue": "refuted"}).json()["items"][0]["id"] == 103
+    assert client.get("/vulnerabilities/worklist", params={"queue": "closed"}).json()["items"][0]["id"] == 102
+    assert client.get("/vulnerabilities/worklist", params={"queue": "exposure", "severity": "exposure"}).json()["items"][0]["id"] == 104
+    assert client.get("/vulnerabilities/worklist", params={"limit": 1, "skip": 1}).json()["total"] == 2
 
 
 def test_analyst_flow(client):

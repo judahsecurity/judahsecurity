@@ -31,6 +31,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
   SelectContent,
@@ -234,6 +235,8 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
   const [terms, setTerms] = useState<string[]>([]);
   const [termInput, setTermInput] = useState('');
   const [runDiscovery, setRunDiscovery] = useState(true);
+  const [authorized, setAuthorized] = useState(false);
+  const [authReference, setAuthReference] = useState('');
   const [scheduleEnabled, setScheduleEnabled] = useState(true);
   const [scanType, setScanType] = useState<ScanTypeValue>('critical_ports');
   const [frequency, setFrequency] = useState('weekly');
@@ -267,6 +270,8 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
     setTerms([]);
     setTermInput('');
     setRunDiscovery(true);
+    setAuthorized(false);
+    setAuthReference('');
     setScheduleEnabled(true);
     setScanType('critical_ports');
     setFrequency('weekly');
@@ -348,6 +353,8 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
         ip_ranges: ips.valid,
         search_terms: allTerms,
         run_initial_discovery: runDiscovery,
+        authorization_confirmed: authorized && !noScope,
+        authorization_reference: noScope ? undefined : authReference.trim() || undefined,
         port_schedule: scheduleEnabled
           ? {
               scan_type: scanType,
@@ -766,6 +773,38 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                     />
                   </div>
 
+                  {!noScope && (
+                    <div className="space-y-3 rounded-lg border p-3">
+                      <div className="flex items-start gap-3">
+                        <Checkbox
+                          id="wiz-authorized"
+                          className="mt-0.5"
+                          checked={authorized}
+                          onCheckedChange={(v) => setAuthorized(v === true)}
+                          aria-describedby="wiz-authorized-help"
+                        />
+                        <div className="space-y-1">
+                          <Label htmlFor="wiz-authorized" className="text-sm font-medium">
+                            The customer authorized scanning of every domain and IP address above *
+                          </Label>
+                          <p id="wiz-authorized-help" className="text-xs text-muted-foreground">
+                            Scans are limited to these domains, their subdomains and these IPs. Anything else
+                            discovery finds is not scanned until an admin adds it under Settings → Authorized scope.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="wiz-auth-ref">Authorization reference (optional)</Label>
+                        <Input
+                          id="wiz-auth-ref"
+                          placeholder="Contract number, ticket or contact"
+                          value={authReference}
+                          onChange={(e) => setAuthReference(e.target.value)}
+                          maxLength={500}
+                        />
+                      </div>
+                    </div>
+                  )}
                   {noScope && (
                     <Warning>
                       No domains or IPs were added. Discovery and port scans will have nothing to start from
@@ -798,7 +837,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                   Step {step + 1} of {STEPS.length}
                 </span>
                 {isReview ? (
-                  <Button onClick={submit} disabled={submitting}>
+                  <Button onClick={submit} disabled={submitting || (!noScope && !authorized)}>
                     {submitting ? (
                       <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Creating…</>
                     ) : (

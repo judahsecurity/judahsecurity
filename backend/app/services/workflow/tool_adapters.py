@@ -20,6 +20,7 @@ from app.services.workflow.artifacts import (
     value_from_artifact_ref,
 )
 from app.services.workflow.tool_catalog import get_tool
+from app.services.scan_guardrails import config_targets, filter_in_scope, validate_rules_of_engagement
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,16 @@ async def run_tool_node(
         "TECHNOLOGY_SCAN": ScanType.TECHNOLOGY,
     }
     scan_type = scan_type_map.get(job_type, ScanType.DISCOVERY)
+
+    # Upstream nodes hand over whole inventories, so drop hosts outside the RoE.
+    # An emptied list must stop here: handlers read [] as "every org asset".
+    validate_rules_of_engagement(db, organization_id, config_targets(params), scan_type.value)
+    requested = targets
+    targets = filter_in_scope(db, organization_id, requested)
+    if len(targets) < len(requested):
+        logs.append(f"Rules of Engagement: skipped {len(requested) - len(targets)} of {len(requested)} targets")
+        if not targets:
+            raise RuntimeError("Every target is outside the Rules of Engagement")
 
     config = dict(params or {})
     config["workflow_run_id"] = run_id

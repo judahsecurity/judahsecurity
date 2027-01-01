@@ -47,6 +47,8 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     flush(&run).await;
     checkpoint::save(&run).await;
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
+    let mut told_exhausted = false;
+    let mut planned_in_reserve = false;
 
     loop {
         if run.control.stopping() {
@@ -64,7 +66,12 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         let now = Instant::now();
         let exhausted = run.budget.exhausted();
         if exhausted {
-            tracing::warn!("run budget exhausted: {}", run.budget.summary());
+            if !std::mem::replace(&mut told_exhausted, true) {
+                tracing::warn!("run budget exhausted: {}", run.budget.summary());
+            }
+            // A round that is due can no longer start; waiting for it would
+            // never end.
+            sched.cancel_wake();
         }
 
         // Fill free worker slots first, whatever the planner is doing.
@@ -78,7 +85,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             }
         }
 
-        if sched.should_start_planner(now, !exhausted) {
+        // The last round concludes, so it waits for what the workers still
+        // record on their way out.
+        let hold_planner = run.budget.in_reserve() && !workers.is_empty();
+        if sched.should_start_planner(now, !exhausted && !hold_planner) {
+            planned_in_reserve = run.budget.in_reserve();
             let round = sched.planner_started();
             let r = run.clone();
             planner = Some(tokio::spawn(async move {
@@ -97,7 +108,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             Idle::Wait => {}
         }
 
-        let wake = sched.next_wake();
+        let wake = sched.next_wake().filter(|_| !hold_planner);
         tokio::select! {
             Some(res) = workers.join_next(), if !workers.is_empty() => {
                 let mut ended = None;
@@ -128,6 +139,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                     Ok(Ok(r)) => {
                         tracing::info!(round = sched.rounds(), dispatched = r.dispatched, proved = r.proved, "planner round done");
                         sched.planner_finished(true, r.proved);
+                        // The budget ran low during a round that did not
+                        // know it: one more round concludes.
+                        if !r.proved && !planned_in_reserve && run.budget.in_reserve() {
+                            sched.wake_now(Instant::now());
+                        }
                     }
                     Ok(Err(e)) => {
                         tracing::error!("planner round {} failed: {e:#}", sched.rounds());
@@ -288,6 +304,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
                 .write_all(format!("{}\n", serde_json::to_string(&ex)?).as_bytes())
                 .await?;
         }
+        traffic.flush().await?;
     }
 
     let mut md = format!(

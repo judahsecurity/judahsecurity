@@ -46,6 +46,14 @@ from app.services.port_findings_service import PortFindingsService
 from app.services.discovery_service import DiscoveryService
 from app.services.dns_resolution_service import DNSResolutionService
 from app.services.geolocation_service import get_geolocation_service_for_org
+from app.services.http_probe_service import update_live_status
+from app.services.scan_guardrails import (
+    config_targets,
+    filter_in_scope,
+    scope_checker,
+    validate_rules_of_engagement,
+    validate_saved_scan,
+)
 from app.services.scan_registry import job_type_for_scan_type
 from app.services.graph_sync_scope import graph_asset_values_for_hosts
 from app.services.scan_runtime import (
@@ -81,25 +89,26 @@ def persist_sitemap(db, organization_id: int, asset, *, urls=None, endpoints=Non
         return
     try:
         from app.services.sitemap_service import ingest_urls_for_asset, persist_crawl_urls
-        if flags:
-            ingest_urls_for_asset(
-                db,
-                organization_id,
-                asset,
-                list(urls or endpoints or []) or [],
-                source=source,
-                **flags,
-            )
-        else:
-            persist_crawl_urls(
-                db,
-                organization_id,
-                asset,
-                urls=urls,
-                endpoints=endpoints,
-                api_urls=api_urls,
-                source=source,
-            )
+        with db.begin_nested():
+            if flags:
+                ingest_urls_for_asset(
+                    db,
+                    organization_id,
+                    asset,
+                    list(urls or endpoints or []) or [],
+                    source=source,
+                    **flags,
+                )
+            else:
+                persist_crawl_urls(
+                    db,
+                    organization_id,
+                    asset,
+                    urls=urls,
+                    endpoints=endpoints,
+                    api_urls=api_urls,
+                    source=source,
+                )
     except Exception as e:
         logger.warning("sitemap persist failed (%s): %s", source, e)
 
@@ -872,6 +881,49 @@ class ScannerWorker:
         
         return auto_resolved_count
 
+    def _enforce_rules_of_engagement(self, body: dict) -> None:
+        """Refuse a queued scan the RoE does not allow, whoever queued it.
+
+        Raises, which marks the scan failed with the reason. Jobs without a
+        scan row (finding validation, workflow runs) check their own targets.
+        """
+        scan_id = body.get('scan_id')
+        if not scan_id:
+            return
+        db = self.get_db_session()
+        if not db:
+            raise RuntimeError("Unable to validate Rules of Engagement: no database connection")
+        try:
+            scan = db.query(Scan).filter(Scan.id == scan_id).first()
+            if scan is None:
+                raise RuntimeError(f"Unable to validate Rules of Engagement: scan {scan_id} not found")
+            validate_saved_scan(db, scan)
+            # Handlers run the message's targets, which may differ from the row's.
+            requested = [*(body.get('targets') or []), body.get('domain'), *config_targets(body.get('config'))]
+            validate_rules_of_engagement(
+                db, scan.organization_id, [t for t in requested if t], None
+            )
+        finally:
+            db.close()
+
+    def _group_ports_by_ip(self, db, organization_id: int, port_records) -> dict:
+        """Group port records by the IP to scan, skipping hosts outside the RoE."""
+        import re as regex_module
+
+        in_scope = scope_checker(db, organization_id)
+        ip_ports = {}
+        for port_record in port_records:
+            asset = port_record.asset
+            ip = port_record.scanned_ip
+            if not ip and asset:
+                if asset.ip_addresses:
+                    ip = asset.ip_addresses[0]
+                elif asset.value and regex_module.match(r'^[\d.]+$', asset.value):
+                    ip = asset.value
+            if ip and in_scope(asset.value if asset else None, ip):
+                ip_ports.setdefault(ip, []).append(port_record)
+        return ip_ports
+
     async def process_message(self, message: dict):
         """Process a single scan job message."""
         message_id = message.get('MessageId')
@@ -893,6 +945,8 @@ class ScannerWorker:
                 return
             
             try:
+                self._enforce_rules_of_engagement(body)
+
                 # Route to appropriate handler
                 if job_type == 'NUCLEI_SCAN':
                     await self.handle_nuclei_scan(body)
@@ -1118,6 +1172,24 @@ class ScannerWorker:
                     vuln.validation_status = "failed"
                     db.commit()
                     return
+
+            # Re-testing a finding touches the target, so the RoE applies here too.
+            roe_asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+            roe_meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
+            roe_names = [roe_asset.value if roe_asset else None] + [
+                roe_meta.get(key) for key in (
+                    "nuclei_matched_at", "nuclei_host", "matched_at", "url", "endpoint",
+                    "location", "request_url", "target", "host", "scanned_ip",
+                )
+                if key == "scanned_ip" or "://" in str(roe_meta.get(key) or "")
+            ]
+            if not scope_checker(db, validation.organization_id)(*roe_names):
+                validation.status = ValidationStatus.FAILED
+                validation.error = "outside_rules_of_engagement"
+                validation.completed_at = datetime.utcnow()
+                vuln.validation_status = "failed"
+                db.commit()
+                return
 
             # Ensure claimed (SQS path may not have gone through the DB poller).
             if validation.status != ValidationStatus.RUNNING:
@@ -1542,6 +1614,7 @@ class ScannerWorker:
                         f"VALIDATE_FINDING: recorded detection feedback for template {vuln.template_id}"
                     )
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"VALIDATE_FINDING: failed to record detection feedback: {e}")
 
             # Close the loop: when a template-logic false positive is confirmed and
@@ -1587,6 +1660,7 @@ class ScannerWorker:
                         f"draft custom template {refined.template_id} (recheck={recheck})"
                     )
                 except Exception as e:
+                    db.rollback()
                     logger.error(f"VALIDATE_FINDING: auto-refine failed: {e}", exc_info=True)
 
             # Re-evaluate the false-positive pattern for this template. A pattern
@@ -1933,8 +2007,10 @@ class ScannerWorker:
                         )
                         db.add(new_asset)
                         assets_created += 1
-                        
+                    db.commit()
+
                 except Exception as e:
+                    db.rollback()
                     logger.warning(f"Failed to create asset for target {target}: {e}")
                     continue
             
@@ -2731,20 +2807,7 @@ class ScannerWorker:
             errors = []
             
             # Process ports - group by IP for efficiency
-            ip_ports = {}
-            for port_record in ports_to_verify:
-                # Get IP address for this port
-                ip = port_record.scanned_ip
-                if not ip and port_record.asset:
-                    if port_record.asset.ip_addresses:
-                        ip = port_record.asset.ip_addresses[0]
-                    elif port_record.asset.value and regex_module.match(r'^[\d.]+$', port_record.asset.value):
-                        ip = port_record.asset.value
-                
-                if ip:
-                    if ip not in ip_ports:
-                        ip_ports[ip] = []
-                    ip_ports[ip].append(port_record)
+            ip_ports = self._group_ports_by_ip(db, organization_id, ports_to_verify)
             
             total_ips = len(ip_ports)
             processed_ips = 0
@@ -2948,19 +3011,7 @@ class ScannerWorker:
             service_results = []
             
             # Group by IP
-            ip_ports = {}
-            for port_record in ports_to_scan:
-                ip = port_record.scanned_ip
-                if not ip and port_record.asset:
-                    if port_record.asset.ip_addresses:
-                        ip = port_record.asset.ip_addresses[0]
-                    elif port_record.asset.value and regex_module.match(r'^[\d.]+$', port_record.asset.value):
-                        ip = port_record.asset.value
-                
-                if ip:
-                    if ip not in ip_ports:
-                        ip_ports[ip] = []
-                    ip_ports[ip].append(port_record)
+            ip_ports = self._group_ports_by_ip(db, organization_id, ports_to_scan)
             
             total_ips = len(ip_ports)
             processed_ips = 0
@@ -3306,12 +3357,12 @@ class ScannerWorker:
                 d = self.get_db_session()
                 try:
                     if d:
-                        port_targets = [a.value for a in d.query(Asset).filter(
+                        port_targets = filter_in_scope(d, organization_id, [a.value for a in d.query(Asset).filter(
                             Asset.organization_id == organization_id,
                             Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN, AssetType.IP_ADDRESS]),
                             Asset.value.isnot(None),
                             Asset.value != "",
-                        ).limit(500).all()]
+                        ).limit(500).all()])
                 except Exception as e:
                     logger.warning(f"Could not get targets for port scan: {e}")
                     port_targets = list(targets) if targets else ([domain] if domain else [])
@@ -3534,6 +3585,7 @@ class ScannerWorker:
                                 url = f"https://{a.value}" if not a.value.startswith(('http://', 'https://')) else a.value
                             if url:
                                 vuln_targets.append(url)
+                        vuln_targets = filter_in_scope(d, organization_id, vuln_targets)
                 except Exception as e:
                     logger.warning(f"Could not get targets for vuln scan: {e}")
                     vuln_targets = [f"https://{t}" for t in (targets or [domain] or []) if t and not t.startswith(('http://', 'https://'))]
@@ -3637,8 +3689,9 @@ class ScannerWorker:
                 .limit(400)
                 .all()
             )
+            in_scope = scope_checker(db, organization_id)
             for ps, asset in rows:
-                if not asset.value or not ps.port:
+                if not asset.value or not ps.port or not in_scope(asset.value):
                     continue
                 pv = getattr(ps.protocol, "value", None) or str(ps.protocol)
                 if pv and str(pv).lower() != "tcp":
@@ -3984,8 +4037,18 @@ class ScannerWorker:
             
             dns_service = DNSResolutionService(db)
             
+            if config.get('live_status'):
+                # "Probe live" button: also records hosts that stopped answering.
+                def on_progress(done: int, total: int) -> None:
+                    if scan:
+                        scan.progress = int(done * 100 / total)
+                        scan.current_step = f"Probed {done} of {total} hosts"
+
+                result_summary = await update_live_status(
+                    db, organization_id=organization_id, targets=targets, on_progress=on_progress,
+                )
             # If specific targets provided, probe just those
-            if targets:
+            elif targets:
                 logger.info(f"Probing {len(targets)} specified targets")
                 probe_results = await dns_service.probe_http(targets, timeout=timeout)
                 
@@ -4119,6 +4182,7 @@ class ScannerWorker:
                             include_subdomains=include_subdomains,
                             use_wayback=use_wayback,
                             timeout=timeout_seconds,
+                            in_scope=scope_checker(db, organization_id),
                         ),
                         timeout=timeout_seconds + 30,  # Slightly over so service can return timeout error
                     )
@@ -4752,7 +4816,7 @@ class ScannerWorker:
                     Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN]),
                     Asset.is_live == True
                 ).all()
-                targets = [a.value for a in domain_assets]
+                targets = filter_in_scope(db, organization_id, [a.value for a in domain_assets])
             
             # Filter to domains ParamSpider can actually mine (drop IPs, CIDRs,
             # wildcards, malformed entries) and dedupe. This avoids wasting scan
@@ -4836,7 +4900,9 @@ class ScannerWorker:
                         logger.info(f"ParamSpider for {result.domain}: {len(result.parameters)} params, {len(result.endpoints)} endpoints")
                     else:
                         logger.warning(f"ParamSpider failed for {result.domain}: {result.error}")
-                        
+                    # One result at a time: the rollback below undoes only this one.
+                    db.commit()
+
                 except Exception as e:
                     logger.warning(f"ParamSpider result processing error: {e}")
                     # Rollback failed transaction to allow subsequent queries
@@ -4938,7 +5004,7 @@ class ScannerWorker:
                     Asset.organization_id == organization_id,
                     Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN])
                 ).limit(config.get('max_domains', 100)).all()
-                targets = [a.value for a in domain_assets]
+                targets = filter_in_scope(db, organization_id, [a.value for a in domain_assets])
             
             logger.info(f"Running WaybackURLs on {len(targets)} targets")
             
@@ -5090,6 +5156,7 @@ class ScannerWorker:
                         Asset.value != ""
                     ).limit(limit).all()
                     targets = [getattr(a, 'live_url', None) or f"https://{a.value}" for a in any_assets]
+                targets = filter_in_scope(db, organization_id, targets)
                 if not targets:
                     logger.warning(
                         "Katana: no targets and no domain/subdomain assets for org %s. "
@@ -5264,8 +5331,10 @@ class ScannerWorker:
                                         api_urls=data["api"],
                                         source="katana",
                                     )
+                                    db.commit()
                                     assets_updated += 1
                                 except Exception as e:
+                                    db.rollback()
                                     logger.warning(f"Batch attribution for {host}: {e}")
                             continue
                         # Per-target result: attribute to single asset
@@ -5321,6 +5390,8 @@ class ScannerWorker:
                         if not first_error and result.error:
                             first_error = result.error
                         logger.warning(f"Katana failed for {result.target}: {result.error}")
+                    # One result at a time: the rollback below undoes only this one.
+                    db.commit()
                 except Exception as e:
                     logger.warning(f"Katana result processing error: {e}")
                     # Rollback failed transaction to allow subsequent queries
@@ -5582,7 +5653,7 @@ class ScannerWorker:
                     )
                 
                 assets = query.limit(max_hosts).all()
-                targets = [a.value for a in assets]
+                targets = filter_in_scope(db, organization_id, [a.value for a in assets])
             
             if not targets:
                 logger.warning(f"No targets found for technology scan {scan_id}")
@@ -7751,6 +7822,40 @@ class ScannerWorker:
         finally:
             db.close()
 
+    def _finish_lookup_scan(self, scan: Scan, results: dict, lookups: dict[str, dict]) -> None:
+        """
+        Store a lookup scan's results and final status.
+
+        ``lookups`` holds every attempted lookup. Failed ones are reported in the
+        results so they are not mistaken for clean, and if all of them failed the
+        scan itself has failed.
+        """
+        errors = {
+            target: r.get("error") or "Lookup failed"
+            for target, r in lookups.items()
+            if not r.get("success")
+        }
+        scan.results = {
+            **results,
+            "lookups_failed": len(errors),
+            "lookup_errors": dict(list(errors.items())[:50]),
+        }
+        scan.completed_at = datetime.utcnow()
+        if errors:
+            logger.warning("Scan %s: %d/%d lookups failed", scan.id, len(errors), len(lookups))
+        if errors and len(errors) == len(lookups):
+            scan.status = ScanStatus.FAILED
+            scan.current_step = "Failed"
+            scan.error_message = (
+                f"All {len(errors)} lookups failed: {next(iter(errors.values()))}"
+            )[:500]
+            return
+        scan.status = ScanStatus.COMPLETED
+        scan.progress = 100
+        scan.current_step = (
+            f"Completed ({len(errors)} lookups failed)" if errors else "Completed"
+        )
+
     # ------------------------------------------------------------------
     # Email Breach handler
     # ------------------------------------------------------------------
@@ -7768,7 +7873,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for email breach scan")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7795,7 +7904,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type == AssetType.OTHER,
+                        Asset.asset_type.in_([AssetType.EMAIL, AssetType.OTHER]),
                         Asset.value.like("%@%"),
                     )
                     .limit(50)
@@ -7809,25 +7918,26 @@ class ScannerWorker:
                     email: r.to_dict() for email, r in email_results.items()
                 }
 
+            lookups = dict(results.get("emails", {}))
+            emails_checked = sum(1 for r in lookups.values() if r.get("success"))
+            if domain:
+                lookups[domain] = results["domain"]
+
             breached_count = sum(
                 1 for r in results.get("emails", {}).values() if r.get("breached")
             )
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
+                self._finish_lookup_scan(scan, {
                     "domain": domain,
                     "breached_emails": breached_count,
-                    "emails_checked": len(explicit_emails),
+                    "emails_checked": emails_checked,
                     "data": results,
-                }
+                }, lookups)
             db.commit()
             logger.info(
                 "Email breach scan %s completed: %d/%d emails breached",
-                scan_id, breached_count, len(explicit_emails),
+                scan_id, breached_count, emails_checked,
             )
 
         except Exception as exc:
@@ -7853,7 +7963,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for DNS threat scan")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7869,7 +7983,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type.in_([AssetType.IP, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
+                        Asset.asset_type.in_([AssetType.IP_ADDRESS, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(max_assets)
@@ -7886,17 +8000,13 @@ class ScannerWorker:
             ]
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
-                    "targets_checked": len(targets),
+                self._finish_lookup_scan(scan, {
+                    "targets_checked": sum(1 for r in results.values() if r.success),
                     "listed_count": len(listed_targets),
                     "high_severity_count": len(high_severity),
                     "listed_targets": listed_targets[:50],
                     "details": {t: r.to_dict() for t, r in results.items() if r.is_listed},
-                }
+                }, {t: r.to_dict() for t, r in results.items()})
             db.commit()
             logger.info(
                 "DNS threat scan %s: %d/%d targets listed on DNSBLs",
@@ -7925,7 +8035,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for URLhaus lookup")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7966,16 +8080,12 @@ class ScannerWorker:
             malicious = {t: r for t, r in results.items() if r.get("is_malicious")}
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
-                    "targets_checked": len(targets),
+                self._finish_lookup_scan(scan, {
+                    "targets_checked": sum(1 for r in results.values() if r.get("success")),
                     "malicious_count": len(malicious),
                     "malicious_targets": list(malicious.keys()),
                     "details": malicious,
-                }
+                }, results)
             db.commit()
             logger.info(
                 "URLhaus scan %s: %d/%d targets flagged",
@@ -8005,7 +8115,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for BGP lookup")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -8020,7 +8134,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type == AssetType.IP,
+                        Asset.asset_type == AssetType.IP_ADDRESS,
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(200)
@@ -8036,6 +8150,8 @@ class ScannerWorker:
             async def _lookup(target: str):
                 async with sem:
                     await asyncio.sleep(0.1)
+                    if re.fullmatch(r"AS\d+", target.strip(), re.IGNORECASE):
+                        return target, await service.lookup_asn(target.strip())
                     return target, await service.lookup_ip(target)
 
             pairs = await asyncio.gather(*[_lookup(t) for t in targets[:200]])
@@ -8055,14 +8171,15 @@ class ScannerWorker:
                         .first()
                     )
                     if asset:
-                        meta = asset.metadata or {}
+                        # Copy: in-place changes to a JSON column are not persisted
+                        meta = dict(asset.metadata_ or {})
                         meta["bgp"] = {
                             "asn": result.asn,
                             "asn_name": result.asn_name,
                             "prefix": result.covering_prefix,
                             "block_name": result.block_name,
                         }
-                        asset.metadata = meta
+                        asset.metadata_ = meta
                 db.commit()
 
             asn_summary: dict[str, int] = {}
@@ -8071,16 +8188,12 @@ class ScannerWorker:
                     asn_summary[r.asn] = asn_summary.get(r.asn, 0) + 1
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
+                self._finish_lookup_scan(scan, {
                     "targets_enriched": len([r for r in results.values() if r.success]),
                     "unique_asns": len(asn_summary),
                     "asn_distribution": asn_summary,
                     "details": {t: r.to_dict() for t, r in results.items() if r.success},
-                }
+                }, {t: r.to_dict() for t, r in results.items()})
             db.commit()
             trigger_graph_sync(organization_id)
             logger.info(

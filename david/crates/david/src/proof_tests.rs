@@ -211,6 +211,8 @@ fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
             sink: Some(dir.join("reported.jsonl")),
         })
         .unwrap(),
+        sandbox: None,
+        callbacks: None,
     }
 }
 

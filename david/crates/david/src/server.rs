@@ -54,6 +54,8 @@ pub struct ServiceConfig {
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Shared by all runs.
+    pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
 }
 
 struct Inner {
@@ -258,7 +260,7 @@ async fn start_run(
         max_workers,
         max_planner_rounds: 30,
         planner_debounce: state.0.cfg.planner_debounce,
-        lease_wait: Duration::from_secs(30),
+        lease_wait: Duration::from_secs(crate::run::LEASE_WAIT_SECS),
         get_cache_ttl: Duration::from_secs(15),
         planner_effort: effort_from_str("high").expect("valid"),
         worker_effort: effort_from_str("high").expect("valid"),
@@ -268,6 +270,7 @@ async fn start_run(
         },
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
+        callbacks: state.0.cfg.callbacks.clone(),
         identities,
     };
     let events = parts.stream.events.clone();
@@ -494,6 +497,7 @@ async fn resume_run(
         saved,
         &req.resumed_by,
         state.0.cfg.sandbox.clone(),
+        state.0.cfg.callbacks.clone(),
         identities,
         parts.llm,
         parts.decider,

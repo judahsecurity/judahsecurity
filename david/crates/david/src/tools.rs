@@ -21,12 +21,77 @@ pub struct HttpRequestInput {
     /// Extra request headers. Host cannot be overridden.
     #[serde(default)]
     pub headers: Vec<HeaderInput>,
-    /// Request body, sent as is.
+    /// Request body, sent exactly as typed: `\r\n` inside it is not turned into a line end.
     #[serde(default)]
     pub body: Option<String>,
+    /// Parts of a multipart/form-data body, instead of body: use this for every file upload. The
+    /// body and its Content-Type header are built for you.
+    #[serde(default)]
+    pub form: Vec<FormPartInput>,
     /// Send as this test account (its session is added for you), or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct FormPartInput {
+    /// Name of the form field, such as "file".
+    pub name: String,
+    /// The field's text, or the file's content as text.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// The content as base64 instead of value, for a file that is not text.
+    #[serde(default)]
+    pub base64: Option<String>,
+    /// Entries of a zip archive to send as the content, instead of value.
+    #[serde(default)]
+    pub zip: Vec<ZipEntryInput>,
+    /// Pads the content with spaces to this many bytes, at most 1048576, to test a size limit.
+    #[serde(default)]
+    pub pad_to: Option<usize>,
+    /// Makes this part a file with this name. Sent as given, so "../x" or "x.php.png" work.
+    #[serde(default)]
+    pub filename: Option<String>,
+    /// Content type claimed for this part. A file without one is application/octet-stream.
+    #[serde(default)]
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ZipEntryInput {
+    /// Path inside the archive, stored as given. To test whether "../" escapes the upload
+    /// folder, use a new harmless file name: extracting may overwrite an existing file.
+    pub name: String,
+    /// Content as text.
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SaveIdentityInput {
+    /// Short name for the account, such as "buyer-a": a-z, 0-9, - or _.
+    pub name: String,
+    /// Email or user name of the account that logged in.
+    pub account: String,
+    /// Id of the login or registration request whose response issued the session.
+    pub request_id: String,
+    /// The token exactly as the response shows it. Leave out unless David could not find it.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Header that carries the token, if not `Authorization: Bearer <token>`.
+    #[serde(default)]
+    pub header_name: Option<String>,
+    /// Cookie that must carry the token as well, if the application reads it from one it does
+    /// not set itself. Cookies the response sets are always kept.
+    #[serde(default)]
+    pub cookie_name: Option<String>,
+    /// Role, what it owns, and how to log in again if you created it.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Text that belongs only to this account, such as an order number. Its email or user name is
+    /// added for you.
+    #[serde(default)]
+    pub markers: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -39,6 +104,9 @@ pub struct CompareIdentitiesInput {
     pub headers: Vec<HeaderInput>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Parts of a multipart/form-data body, instead of body, as in http_request.
+    #[serde(default)]
+    pub form: Vec<FormPartInput>,
     /// Identities to send it as, 2 to 6, such as ["alice", "bob", "anonymous"].
     pub identities: Vec<String>,
     /// The identity that owns the object; its response and markers are the
@@ -57,6 +125,9 @@ pub struct RaceRequestsInput {
     pub headers: Vec<HeaderInput>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Parts of a multipart/form-data body, instead of body, as in http_request.
+    #[serde(default)]
+    pub form: Vec<FormPartInput>,
     /// Copies to send at the same moment, 2 to 20.
     pub copies: usize,
     /// Send every copy as this test account, or "anonymous".
@@ -107,6 +178,78 @@ pub struct SearchGraphInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListEndpointsInput {
+    /// Only lines that contain this text, such as "/api/users" or "POST".
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// Only endpoints no request has gone to yet.
+    #[serde(default)]
+    pub never_requested: bool,
+}
+
+const LIST_ENDPOINTS: &str = "List the endpoints named in the site's pages, scripts and API \
+    description, with methods, parameters and whether they were ever requested. David reads the \
+    scripts itself, in full, when a page is requested.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SweepEndpointsInput {
+    /// Who to send each request as, 1 to 3: saved accounts and "anonymous". Default: anonymous.
+    #[serde(default)]
+    pub identities: Vec<String>,
+    /// Only endpoints whose path contains this text.
+    #[serde(default)]
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckCallbacksInput {
+    /// The request that carried the callback address, such as "r14".
+    pub request_id: String,
+    /// Seconds to wait for a callback that has not come yet. Default 10, at most 60.
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct OpenInBrowserInput {
+    /// Page to open, with its #fragment if it has one.
+    pub url: String,
+    /// Test account to open it as: its cookies and headers are added.
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// What to do on the page, in order, at most 12 steps.
+    #[serde(default)]
+    pub steps: Vec<BrowserStepInput>,
+    /// localStorage entries set before the page loads. {token} in a value becomes the
+    /// account's token, for apps that keep their session there.
+    #[serde(default)]
+    pub local_storage: Vec<HeaderInput>,
+    /// Text to look for in the page as the browser built it; shows the HTML around it.
+    #[serde(default)]
+    pub find: Option<String>,
+    /// Milliseconds to wait at the end, for slow scripts. Default 1500, at most 10000.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+    /// Lets the page send requests that change data, such as submitting a form. Otherwise
+    /// only GET and HEAD leave the browser.
+    #[serde(default)]
+    pub changes_data: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct BrowserStepInput {
+    /// "fill", "click", "press", "select", "goto" or "wait".
+    pub action: String,
+    /// Element for fill, click, press and select: a CSS selector or text=Label.
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// Text for fill, key for press (Enter), option for select, URL for goto, milliseconds
+    /// for wait.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DnsLookupInput {
     /// In-scope host name to resolve.
     pub host: String,
@@ -148,7 +291,9 @@ pub struct RecordFindingInput {
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
-    /// whose normal response does not contain the quotes. Without it a finding stays unverified.
+    /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
+    /// the content. For something exposed to everyone, a path next to it that does not exist.
+    /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
 }
@@ -182,7 +327,7 @@ pub struct FinishIntentInput {
     pub status: String,
 }
 
-pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
+pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
     let mut tools = vec![
         BetaTool::for_type::<HttpRequestInput>("http_request").description(
             "Send one HTTP request to an in-scope host. Redirects are not followed. Returns the \
@@ -205,6 +350,13 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
         ),
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
+        BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<SweepEndpointsInput>("sweep_endpoints").description(
+            "Send one GET to each known read endpoint that nobody has tried, as each identity \
+             given, and return a table of status, type, size and the start of the answer. One \
+             call replaces dozens of requests. Ids in paths are sent as 1. Paths that sound as if \
+             they change something are left out and listed.",
+        ),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
         BetaTool::for_type::<RecordFactInput>("record_fact")
@@ -222,13 +374,28 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
-    if identities {
+    if accounts {
+        tools.push(BetaTool::for_type::<SaveIdentityInput>("save_identity").description(
+            "Keep the session a login or registration response issued, under a name that you and \
+             every later worker can act as (as_identity). Give the request id; the token and \
+             cookies are taken from the response. Saving an account that is already known \
+             replaces its session.",
+        ));
         tools.push(BetaTool::for_type::<CompareIdentitiesInput>("compare_identities").description(
             "Test access control: send the same request as several test accounts (and anonymous), \
              record each response with its own request id, and compare them with the owner's: \
              status, similarity, and whether the owner's markers appear in another account's \
              response. Use it on any endpoint that names an object.",
         ));
+    }
+    if callbacks {
+        tools.push(
+            BetaTool::for_type::<CheckCallbacksInput>("check_callbacks").description(
+                "Wait for, or look up, what contacted the callback address that a request of yours \
+             carried. http_request already waits 2 seconds; use this where the target may act \
+             later, such as a queue or a scheduled job, or once you did what triggers it.",
+            ),
+        );
     }
     if sandbox {
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
@@ -237,6 +404,15 @@ pub fn worker_tools(sandbox: bool, identities: bool) -> Vec<BetaTool> {
              exchange it makes is recorded with its own request id, citable in findings. Returns \
              the exit code, output, and the recorded requests.",
         ));
+        tools.push(
+            BetaTool::for_type::<OpenInBrowserInput>("open_in_browser").description(
+                "Open a page in a real browser, do steps on it, and see what a visitor sees: text, \
+             fields and links, alerts, script errors, and whether script you injected ran. Use it \
+             for DOM XSS, stored XSS in a JavaScript app, and anything only the page's own script \
+             does. The visit has its own id, citable in a finding; its requests are recorded too. \
+             Slower than http_request, so do not use it to read plain responses.",
+            ),
+        );
     }
     tools
 }
@@ -288,6 +464,13 @@ pub struct ProveGoalInput {
     pub summary: String,
 }
 
+/// All that is left to do once the budget is in its reserve.
+pub fn concluding_tools() -> Vec<BetaTool> {
+    let mut tools = planner_tools();
+    tools.retain(|t| t.name == "prove_goal");
+    tools
+}
+
 pub fn planner_tools() -> Vec<BetaTool> {
     vec![
         BetaTool::for_type::<DispatchIntentInput>("dispatch_intent").description(
@@ -299,6 +482,7 @@ pub fn planner_tools() -> Vec<BetaTool> {
         ),
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
+        BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")

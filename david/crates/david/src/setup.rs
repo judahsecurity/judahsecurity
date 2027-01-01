@@ -49,6 +49,8 @@ pub struct RunParams {
     pub out_dir: PathBuf,
     #[serde(skip)]
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    #[serde(skip)]
+    pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -82,6 +84,7 @@ pub async fn build_run(
         budget: Budget::new(p.limits),
         ledger: TrafficLedger::journaled(Vec::new(), checkpoint.journal()),
         graph,
+        endpoints: Default::default(),
         findings: Vec::new(),
         outbox: Vec::new(),
         leases: MutationLeases::default(),
@@ -98,6 +101,7 @@ pub fn resume_run(
     saved: Saved,
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
+    callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -110,9 +114,10 @@ pub fn resume_run(
     let Saved { state, exchanges } = saved;
     let mut p = state.params;
     p.sandbox = sandbox;
+    p.callbacks = callbacks;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
-    let (mut need, mut have) = (state.identities, identities.names());
+    let (mut need, mut have) = (state.identities, identities.configured());
     need.sort();
     have.sort();
     if need != have {
@@ -127,6 +132,7 @@ pub fn resume_run(
             list(&have)
         );
     }
+    identities.restore(state.saved_identities);
     p.identities = identities;
     let scope = check(&p)?;
     checkpoint
@@ -141,6 +147,7 @@ pub fn resume_run(
     *llm.costs.lock().expect("costs poisoned") = state.costs;
     let sent: Vec<_> = exchanges
         .iter()
+        .filter(|e| e.received.is_none())
         .map(|e| (e.host.clone(), e.status))
         .collect();
     let mut leases = state.leases;
@@ -163,6 +170,7 @@ pub fn resume_run(
             .collect(),
         findings: state.findings,
         graph: state.graph,
+        endpoints: state.endpoints,
         leases,
         steering: state.steering,
     };
@@ -180,6 +188,7 @@ struct Start {
     budget: Budget,
     graph: ExplorationGraph,
     ledger: TrafficLedger,
+    endpoints: crate::endpoints::EndpointMap,
     findings: Vec<Finding>,
     outbox: Vec<Finding>,
     leases: MutationLeases,
@@ -226,7 +235,9 @@ fn assemble(
         boundary: start.boundary,
         budget: start.budget,
         graph: Mutex::new(start.graph),
+        callbacks: crate::callbacks::Callbacks::new(p.callbacks.as_ref(), &scope, &start.ledger),
         ledger: start.ledger,
+        endpoints: Mutex::new(start.endpoints),
         findings: Mutex::new(start.findings),
         outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),

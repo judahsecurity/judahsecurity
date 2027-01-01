@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.db.database import SessionLocal
 from app.models.asset import Asset, AssetType
 from app.models.screenshot import Screenshot, ScreenshotStatus
+from app.services.scan_guardrails import filter_in_scope
 from app.services.eyewitness_service import (
     get_eyewitness_service,
     EyeWitnessConfig,
@@ -151,14 +152,15 @@ def _process_capture_results(
                 assets_updated += 1
             try:
                 from app.services.sitemap_service import link_screenshot
-                link_screenshot(
-                    db,
-                    asset,
-                    result.url,
-                    screenshot_id=screenshot.id if result.success else None,
-                    http_status=result.http_status,
-                    response_title=result.page_title,
-                )
+                with db.begin_nested():
+                    link_screenshot(
+                        db,
+                        asset,
+                        result.url,
+                        screenshot_id=screenshot.id if result.success else None,
+                        http_status=result.http_status,
+                        response_title=result.page_title,
+                    )
             except Exception:
                 pass
             # Saved HTML becomes an evidence file: login-form analysis and
@@ -187,6 +189,7 @@ async def _capture_screenshots_async(
     Capture screenshots for hosts. Uses Playwright when available (Docker-friendly),
     otherwise EyeWitness.
     """
+    hosts = filter_in_scope(db, organization_id, [h for h in hosts if h and h.strip()])
     hosts_to_scan = [h.strip() for h in hosts[:max_hosts] if h and h.strip()]
     total_hosts = len(hosts_to_scan)
     if not hosts_to_scan:

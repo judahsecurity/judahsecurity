@@ -243,7 +243,9 @@ def find_calls(root: Path, lang: str, import_files: list[str], symbols: list[dic
                         pats.append(re.compile(rf"\b{re.escape(alias)}\.{re.escape(sym)}\b"))
             else:
                 # Rust paths and plain names: match the last segment as a call or reference.
-                pats = [re.compile(rf"\b{re.escape(re.split(r'::|\.', s)[-1])}\s*[\(!]") for s in names]
+                # Split first: a backslash inside an f-string expression needs Python 3.12.
+                last_segments = [re.split(r"::|\.", s)[-1] for s in names]
+                pats = [re.compile(rf"\b{re.escape(seg)}\s*[\(!]") for seg in last_segments]
             for i, line in enumerate(lines, 1):
                 if any(p.search(line) for p in pats):
                     found.append({"file": rel, "line": i, "snippet": line.strip()[:200], "kind": "call"})

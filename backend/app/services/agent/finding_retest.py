@@ -125,6 +125,16 @@ def _replayable_headers(headers: Mapping[str, Any]) -> Dict[str, str]:
     return out
 
 
+def _body_left_out(body: str, *, sealed: bool) -> bool:
+    """Whether the body is not the one that was sent.
+
+    A sealed original is the body as reported, but David reports a note in
+    place of one it cannot send as text, such as an uploaded image.
+    """
+    text = body.lower()
+    return text.startswith("[redacted: ") if sealed else "[redacted" in text
+
+
 def plan_replays(bindings: List[Mapping[str, Any]], *, allow_state_change: bool = False,
                  unseal: Any = None) -> List[ReplayPlan]:
     """Proof snapshots to replay, with the baseline they should be compared to.
@@ -177,7 +187,7 @@ def plan_replays(bindings: List[Mapping[str, Any]], *, allow_state_change: bool 
         elif method not in SAFE_METHODS and not allow_state_change:
             plan.skip_reason = (f"{method} changes state; pass allow_state_change=true to replay it "
                                 "(only on your own test objects)")
-        elif not original and "[redacted" in plan.body.lower():
+        elif _body_left_out(plan.body, sealed=bool(original)):
             plan.skip_reason = "the stored request body was redacted and cannot be replayed faithfully"
         plans.append(plan)
         if len(plans) >= MAX_REPLAYS:
@@ -252,7 +262,7 @@ def plan_controls(bindings: List[Mapping[str, Any]], *, unseal: Any = None) -> L
             plan.skip_reason = "baseline snapshot has no URL"
         elif method not in SAFE_METHODS:
             plan.skip_reason = f"baseline control is a {method} request; controls never change state"
-        elif not original and "[redacted" in plan.body.lower():
+        elif _body_left_out(plan.body, sealed=bool(original)):
             plan.skip_reason = "the stored baseline body was redacted and cannot be replayed faithfully"
         plans.append(plan)
         if len(plans) >= MAX_REPLAYS:

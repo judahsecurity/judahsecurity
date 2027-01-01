@@ -111,6 +111,8 @@ backend/nuclei-templates-generated/
 
 # Production deployment backups
 backups/
+# David's saved runs on the server
+/data/david-runs/
 
 # Local Prowl lab runs (harness/scripts/prowl_lab_scan.sh)
 /runs/

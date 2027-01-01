@@ -1667,61 +1667,62 @@ class PortScannerService:
                 # Import ports for this host
                 for port_result in ports:
                     try:
-                        # Track the IP where port was found
-                        scanned_ip = port_result.ip if port_result.ip != port_result.host else None
-                        if scanned_ip:
-                            discovered_ips.add(scanned_ip)
-                        
-                        # Check for existing port
-                        existing = db.query(PortService).filter(
-                            PortService.asset_id == asset.id,
-                            PortService.port == port_result.port,
-                            PortService.protocol == Protocol(port_result.protocol.lower())
-                        ).first()
-                        
-                        if existing:
-                            # Update existing
-                            existing.last_seen = datetime.utcnow()
-                            # Use actual state from scan result
-                            state_map = {
-                                "open": PortState.OPEN,
-                                "closed": PortState.CLOSED,
-                                "filtered": PortState.FILTERED,
-                                "open|filtered": PortState.OPEN_FILTERED,
-                                "closed|filtered": PortState.CLOSED_FILTERED,
-                            }
-                            existing.state = state_map.get(port_result.state.lower(), PortState.OPEN)
-                            self.apply_verification_state(existing, port_result)
+                        with db.begin_nested():
+                            # Track the IP where port was found
+                            scanned_ip = port_result.ip if port_result.ip != port_result.host else None
                             if scanned_ip:
-                                existing.scanned_ip = scanned_ip
-                            if port_result.service_name:
-                                existing.service_name = port_result.service_name
-                            if port_result.service_product:
-                                existing.service_product = port_result.service_product
-                            if port_result.service_version:
-                                existing.service_version = port_result.service_version
-                            if port_result.banner:
-                                existing.banner = port_result.banner
-                            if port_result.cpe:
-                                existing.cpe = port_result.cpe
-                            if port_result.script_results:
-                                metadata = dict(existing.metadata_ or {})
-                                scripts = dict(metadata.get("scanner_scripts") or {})
-                                scripts.update(port_result.script_results)
-                                metadata["scanner_scripts"] = scripts
-                                metadata["scanner_scripts_updated_at"] = datetime.utcnow().isoformat()
-                                existing.metadata_ = metadata
-                            summary["ports_updated"] += 1
-                        else:
-                            # Create new
-                            port_data = port_result.to_port_service_dict(asset.id)
-                            # Add scanned_ip to port data
-                            port_data["scanned_ip"] = scanned_ip
-                            port_service = PortService(**port_data)
-                            self.apply_verification_state(port_service, port_result)
-                            db.add(port_service)
-                            summary["ports_imported"] += 1
-                            
+                                discovered_ips.add(scanned_ip)
+                        
+                            # Check for existing port
+                            existing = db.query(PortService).filter(
+                                PortService.asset_id == asset.id,
+                                PortService.port == port_result.port,
+                                PortService.protocol == Protocol(port_result.protocol.lower())
+                            ).first()
+                        
+                            if existing:
+                                # Update existing
+                                existing.last_seen = datetime.utcnow()
+                                # Use actual state from scan result
+                                state_map = {
+                                    "open": PortState.OPEN,
+                                    "closed": PortState.CLOSED,
+                                    "filtered": PortState.FILTERED,
+                                    "open|filtered": PortState.OPEN_FILTERED,
+                                    "closed|filtered": PortState.CLOSED_FILTERED,
+                                }
+                                existing.state = state_map.get(port_result.state.lower(), PortState.OPEN)
+                                self.apply_verification_state(existing, port_result)
+                                if scanned_ip:
+                                    existing.scanned_ip = scanned_ip
+                                if port_result.service_name:
+                                    existing.service_name = port_result.service_name
+                                if port_result.service_product:
+                                    existing.service_product = port_result.service_product
+                                if port_result.service_version:
+                                    existing.service_version = port_result.service_version
+                                if port_result.banner:
+                                    existing.banner = port_result.banner
+                                if port_result.cpe:
+                                    existing.cpe = port_result.cpe
+                                if port_result.script_results:
+                                    metadata = dict(existing.metadata_ or {})
+                                    scripts = dict(metadata.get("scanner_scripts") or {})
+                                    scripts.update(port_result.script_results)
+                                    metadata["scanner_scripts"] = scripts
+                                    metadata["scanner_scripts_updated_at"] = datetime.utcnow().isoformat()
+                                    existing.metadata_ = metadata
+                                counted = "ports_updated"
+                            else:
+                                # Create new
+                                port_data = port_result.to_port_service_dict(asset.id)
+                                # Add scanned_ip to port data
+                                port_data["scanned_ip"] = scanned_ip
+                                port_service = PortService(**port_data)
+                                self.apply_verification_state(port_service, port_result)
+                                db.add(port_service)
+                                counted = "ports_imported"
+                        summary[counted] += 1
                     except Exception as e:
                         summary["errors"].append(f"Error importing {host}:{port_result.port}: {e}")
                 
@@ -1736,19 +1737,22 @@ class PortScannerService:
                 # Run device inference to update system_type based on discovered services
                 try:
                     from app.services.device_inference_service import get_device_inference_service
-                    db.flush()  # Ensure ports are persisted
-                    db.refresh(asset)  # Reload asset with new ports
-                    inference_service = get_device_inference_service()
-                    inference = inference_service.update_asset_device_info(db, asset)
-                    if inference.system_type:
-                        logger.info(f"Inferred device type for {asset.value}: {inference.system_type}")
+                    with db.begin_nested():
+                        db.flush()  # Ensure ports are persisted
+                        db.refresh(asset)  # Reload asset with new ports
+                        inference_service = get_device_inference_service()
+                        inference = inference_service.update_asset_device_info(db, asset)
+                        if inference.system_type:
+                            logger.info(f"Inferred device type for {asset.value}: {inference.system_type}")
                 except Exception as e:
                     logger.warning(f"Device inference failed for {asset.value}: {e}")
             else:
                 summary["errors"].append(f"No asset found/created for {host}")
             
             summary["host_results"].append(host_result)
-        
+            # One host at a time, so that a later failure cannot undo it.
+            db.commit()
+
         db.commit()
         return summary
     

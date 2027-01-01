@@ -18,7 +18,9 @@ from app.models.vulnerability import Vulnerability, Severity
 from app.models.user import User, UserRole
 from app.models.project_settings import (
     ProjectSettings, ALL_MODULES, get_default_config, MODULE_COMMONCRAWL, MODULE_NOTIFICATIONS,
+    MODULE_RULES_OF_ENGAGEMENT,
 )
+from app.services import roe_service
 from app.schemas.organization import (
     OrganizationCreate,
     OrganizationUpdate,
@@ -222,7 +224,8 @@ def onboard_organization(
     Creates the organization, its root domains (DOMAIN assets), IP addresses
     (IP_ADDRESS assets) and CIDR ranges (owned, in-scope netblocks), stores
     the company search terms used by CommonCrawl and SNI discovery, and
-    optionally a recurring port discovery schedule. All rows are written in a
+    optionally a recurring port discovery schedule. The domains and IPs become
+    the enforced Rules of Engagement scope. All rows are written in a
     single transaction, so a failure leaves nothing half-created. Discovery
     scans are queued only after the commit.
     """
@@ -283,9 +286,7 @@ def onboard_organization(
         schedule = None
         if data.port_schedule is not None:
             ps = data.port_schedule
-            # A brand-new organization has no Rules of Engagement yet (they are
-            # per-org and off by default), so there is nothing to check here;
-            # the schedule worker re-checks RoE on every run.
+            # Targets are resolved, and limited to the seeds, on every run.
             schedule = ScanSchedule(
                 name=f"{org.name} - {CONTINUOUS_SCAN_TYPES[ps.scan_type]['name']}",
                 description="Created by the organization setup wizard. "
@@ -305,6 +306,18 @@ def onboard_organization(
             )
             schedule.next_run_at = schedule.calculate_next_run()
             db.add(schedule)
+
+        # The seeds are what the customer authorized. Anything discovery finds
+        # beyond them waits until someone adds it to the scope.
+        if data.domains or data.ip_ranges:
+            ProjectSettings.set_config(
+                db, org.id, MODULE_RULES_OF_ENGAGEMENT,
+                roe_service.seed_config(
+                    org.name, [*data.domains, *data.ip_ranges],
+                    getattr(current_user, "email", None) or current_user.username,
+                    (data.authorization_reference or "").strip(),
+                ),
+            )
 
         db.flush()
         # ensure_defaults commits, which also commits everything above.
@@ -328,6 +341,8 @@ def onboard_organization(
               "ip_addresses": len(single_ips),
               "netblocks": len(cidrs),
               "search_terms": len(data.search_terms),
+              "authorization_confirmed": data.authorization_confirmed,
+              "authorization_reference": data.authorization_reference,
               "port_schedule": data.port_schedule.model_dump(mode="json") if data.port_schedule else None,
           })
 
@@ -577,6 +592,9 @@ def update_project_settings_module(
     if module == MODULE_NOTIFICATIONS:
         _require_org_admin(current_user, target=module)
         _validate_notifications_config(body.config)
+    if module == MODULE_RULES_OF_ENGAGEMENT:
+        # Decides what may be scanned, so match PUT /roe/{organization_id}.
+        _require_org_admin(current_user, target=module)
     if module == "agent" and any(key.startswith(_APPROVAL_POLICY_PREFIXES) for key in body.config):
         # Approval policy decides what the agent may run without a person.
         _require_org_admin(current_user, target="agent.approval_policy")

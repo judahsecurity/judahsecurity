@@ -44,6 +44,14 @@ impl WritePolicy {
     }
 }
 
+/// Whether repeating a recorded exchange may change data on the target.
+pub fn changes_data(ex: &david_core::Exchange) -> bool {
+    match &ex.visit {
+        Some(v) => v.changes_data,
+        None => !is_safe_method(ex.sent_method()),
+    }
+}
+
 pub fn is_safe_method(m: &str) -> bool {
     matches!(
         m.trim().to_ascii_uppercase().as_str(),
@@ -98,14 +106,18 @@ impl Approver {
     }
 }
 
+/// Default for [`RunConfig::lease_wait`]. A steady writer gives way after
+/// [`david_core::dedup::LEASE_TURNS`] turns, usually about a minute.
+pub const LEASE_WAIT_SECS: u64 = 180;
+
 pub struct RunConfig {
     pub max_workers: usize,
     pub max_planner_rounds: u32,
     /// How long the planner waits after a worker finishes, to batch several
     /// completions into one round.
     pub planner_debounce: std::time::Duration,
-    /// How long a worker waits for another intent's mutation lease on a host
-    /// before its state-changing request is refused.
+    /// How long a worker waits for its turn to change state on a host before
+    /// its request is refused.
     pub lease_wait: std::time::Duration,
     /// How long an identical GET or HEAD is answered from the earlier
     /// exchange. Zero turns the cache off.
@@ -128,6 +140,8 @@ pub struct Run {
     pub budget: Budget,
     pub graph: Mutex<ExplorationGraph>,
     pub ledger: TrafficLedger,
+    /// Endpoints named by the target's pages and scripts.
+    pub endpoints: Mutex<crate::endpoints::EndpointMap>,
     pub findings: Mutex<Vec<Finding>>,
     /// Findings not yet sent to Judah.
     pub outbox: Mutex<Vec<Finding>>,
@@ -144,8 +158,11 @@ pub struct Run {
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
     pub decider: Option<crate::decide::Decider>,
-    /// Judah's probe sandbox, if configured: enables `run_command`.
+    /// Judah's probe sandbox, if configured: enables `run_command` and
+    /// `open_in_browser`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
+    /// Addresses given out for blind vulnerabilities; `None` turns them off.
+    pub callbacks: Option<crate::callbacks::Callbacks>,
     /// Random part of this run's sandbox workspace ids.
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
@@ -218,6 +235,24 @@ impl Control {
 }
 
 impl Run {
+    /// Whether workers may use accounts: configured ones, or their own, which
+    /// need a login and so leave to send one.
+    pub fn accounts(&self) -> bool {
+        !self.identities.is_empty() || self.approver.policy() != WritePolicy::Deny
+    }
+
+    /// What a request or visit of one intent is sent with.
+    pub fn sender(&self, intent: david_core::NodeId) -> crate::prove::Sender<'_> {
+        crate::prove::Sender {
+            net: &self.net,
+            identities: &self.identities,
+            ledger: &self.ledger,
+            sandbox: self.sandbox.as_ref(),
+            callbacks: self.callbacks.as_ref(),
+            intent: Some(intent),
+        }
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,
@@ -227,7 +262,10 @@ impl Run {
             writes_policy: self.approver.policy().describe(),
             sandbox: self.sandbox.is_some(),
             skills: self.cfg.skills,
-            identities: (!self.identities.is_empty()).then(|| self.identities.describe()),
+            callbacks: self.callbacks.as_ref().map(|c| c.dns()),
+            calculation: crate::browser::calculation(&self.id).0,
+            accounts: self.accounts(),
+            identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }
 }

@@ -10,12 +10,13 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin, require_analyst
 from app.db.database import get_db
 from app.models.user import User
+from app.schemas.organization import normalize_domain, normalize_ip_entry
 from app.services import roe_service
 
 router = APIRouter(prefix="/roe", tags=["rules-of-engagement"])
@@ -36,6 +37,21 @@ class RoEPayload(BaseModel):
     requires_agent_confirmation: Optional[bool] = None
     contacts: Optional[list[str]] = None
     notes: Optional[str] = None
+
+    @field_validator("scope_in", "scope_out")
+    @classmethod
+    def clean_scope(cls, values: Optional[list[str]]) -> Optional[list[str]]:
+        """Reject entries that would never match; a bad exclusion protects nothing."""
+        if values is None:
+            return None
+        return [_normalize_rule(v) for v in values if v and v.strip()]
+
+
+def _normalize_rule(value: str) -> str:
+    try:
+        return normalize_ip_entry(value)
+    except ValueError:
+        return normalize_domain(value)
 
 
 class RoECheckRequest(BaseModel):
@@ -71,6 +87,7 @@ def update_roe(
     if not _check_org_access(current_user, organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
+    before = roe_service.load_roe(db, organization_id)
     updated = roe_service.accept_roe(
         db,
         organization_id=organization_id,
@@ -88,6 +105,15 @@ def update_roe(
         notes=payload.notes,
         enabled=payload.enabled,
     )
+    from app.services.platform_audit import record as audit
+
+    def changed(key: str) -> dict:
+        old, new = set(before.get(key) or []), set(updated.get(key) or [])
+        return {"added": sorted(new - old), "removed": sorted(old - new)}
+
+    audit("roe.update", user=current_user, organization_id=organization_id, target="rules_of_engagement",
+          detail={"enabled": updated["enabled"], "was_enabled": bool(before.get("enabled")),
+                  "scope_in": changed("scope_in"), "scope_out": changed("scope_out")})
     return updated
 
 

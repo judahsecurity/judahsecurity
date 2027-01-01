@@ -8,8 +8,10 @@ import logging
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_db
+from app.api.roe_guard import enforce_rules_of_engagement
 from app.models.user import User
 from app.db.database import SessionLocal
 from app.models.scan import Scan, ScanType, ScanStatus
@@ -108,9 +110,11 @@ async def list_payloads(
 @router.post("/discover")
 async def discover_endpoints(
     request: DiscoverEndpointsRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Discover chatbot/AI endpoints on a target URL."""
+    enforce_rules_of_engagement(db, current_user.organization_id, [request.target_url], ScanType.LLM_RED_TEAM.value)
     try:
         endpoints = await discover_chat_endpoints(
             request.target_url,
@@ -140,6 +144,7 @@ async def discover_endpoints(
 async def run_llm_red_team_scan(
     request: LLMRedTeamRequest,
     background_tasks: BackgroundTasks,
+    guard_db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
@@ -151,6 +156,13 @@ async def run_llm_red_team_scan(
     3. Analyze responses for vulnerabilities
     4. Create findings in the ASM database
     """
+    if not current_user.is_superuser and current_user.organization_id != request.organization_id:
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+    enforce_rules_of_engagement(
+        guard_db, request.organization_id,
+        [request.target_url, *(ep.url for ep in request.endpoints)], ScanType.LLM_RED_TEAM.value,
+    )
+
     endpoints = [
         ChatEndpoint(
             url=ep.url,

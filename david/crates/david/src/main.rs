@@ -5,15 +5,20 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod browser;
+mod callbacks;
 mod checkpoint;
 mod decide;
 #[cfg(test)]
 mod e2e_tests;
+mod endpoints;
 mod engine;
 mod events;
+mod forms;
 mod governor;
 mod identities;
 mod llm;
+mod mapper;
 mod net;
 mod planner;
 mod pricing;
@@ -25,8 +30,10 @@ mod run;
 mod sandbox;
 mod scheduler;
 mod server;
+mod sessions;
 mod setup;
 mod skills;
+mod sweep;
 mod tools;
 mod worker;
 
@@ -98,6 +105,8 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    #[command(flatten)]
+    callbacks: callbacks::CallbackArgs,
 }
 
 #[derive(Parser)]
@@ -138,8 +147,8 @@ struct RunArgs {
     /// completions before its next round.
     #[arg(long, default_value_t = 1500)]
     planner_debounce_ms: u64,
-    /// How long a worker waits for another worker's write lock on a host.
-    #[arg(long, default_value_t = 30)]
+    /// How long a worker waits for its turn to change state on a host.
+    #[arg(long, default_value_t = run::LEASE_WAIT_SECS)]
     lease_wait_secs: u64,
     /// How hard to lean on each target host: request rate, requests in
     /// flight, jitter and backoff after 429/503.
@@ -184,8 +193,8 @@ struct ServiceArgs {
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
     /// Judah's probe sandbox relay (probe-egress), such as
-    /// http://probe-egress:9000. Enables run_command; without it workers have
-    /// HTTP and DNS only.
+    /// http://probe-egress:9000. Enables run_command and open_in_browser;
+    /// without it workers have HTTP and DNS only.
     #[arg(long, env = "DAVID_SANDBOX_URL")]
     sandbox_url: Option<String>,
     #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
@@ -202,6 +211,9 @@ struct ServiceArgs {
     /// Turn the decision model off; deterministic rules alone decide.
     #[arg(long)]
     no_decision_model: bool,
+
+    #[command(flatten)]
+    callbacks: callbacks::CallbackArgs,
 
     #[command(flatten)]
     judah: JudahArgs,
@@ -244,6 +256,15 @@ struct RetestArgs {
     /// an account that is not in it are reported as inconclusive.
     #[arg(long, env = "DAVID_IDENTITIES")]
     identities: Option<String>,
+    /// Judah's probe sandbox relay, as for `run`. Needed for findings that
+    /// were shown in a browser.
+    #[arg(long, env = "DAVID_SANDBOX_URL")]
+    sandbox_url: Option<String>,
+    #[arg(long, env = "DAVID_SANDBOX_TOKEN", hide_env_values = true)]
+    sandbox_token: Option<String>,
+    /// As for `run`. Needed for findings that were shown by a callback.
+    #[command(flatten)]
+    callbacks: callbacks::CallbackArgs,
     #[command(flatten)]
     judah: JudahArgs,
 }
@@ -291,6 +312,7 @@ async fn main() -> Result<()> {
             if sandbox.is_none() {
                 tracing::warn!("the sandbox is not configured: workers have HTTP and DNS only");
             }
+            let callbacks = args.callbacks.start().await?;
             server::serve(
                 args.listen,
                 server::ServiceConfig {
@@ -302,6 +324,7 @@ async fn main() -> Result<()> {
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
+                    callbacks,
                 },
             )
             .await
@@ -321,8 +344,9 @@ async fn run(args: RunArgs) -> Result<()> {
         decider,
         judah,
         sandbox,
+        callbacks,
         identities,
-    } = connect(args.services, &out_dir)?;
+    } = connect(args.services, &out_dir).await?;
 
     let run = setup::build_run(
         setup::RunParams {
@@ -352,6 +376,7 @@ async fn run(args: RunArgs) -> Result<()> {
             },
             out_dir: out_dir.clone(),
             sandbox,
+            callbacks,
             identities,
         },
         llm,
@@ -366,13 +391,14 @@ async fn run(args: RunArgs) -> Result<()> {
 /// Goes on with a run that was interrupted or stopped. Its scope, write policy
 /// and budget are the ones it was started with.
 async fn resume(args: ResumeArgs) -> Result<()> {
-    let services = connect(args.services, &args.dir)?;
+    let services = connect(args.services, &args.dir).await?;
     let (checkpoint, saved) = checkpoint::Checkpoint::open(&args.dir)?;
     let run = setup::resume_run(
         checkpoint,
         saved,
         &args.resumed_by,
         services.sandbox,
+        services.callbacks,
         services.identities,
         services.llm,
         services.decider,
@@ -387,10 +413,11 @@ struct Services {
     decider: Option<Decider>,
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
+    callbacks: Option<Arc<callbacks::CallbackServer>>,
     identities: identities::Identities,
 }
 
-fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
+async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
     let judah = connect_judah(args.judah, out_dir)?;
     let llm = match non_empty(args.llm_config) {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
@@ -401,6 +428,7 @@ fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
         decider: (!args.no_decision_model).then(|| Decider::new(args.decision_model)),
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        callbacks: args.callbacks.start().await?,
         identities: load_identities(args.identities)?,
     })
 }
@@ -442,6 +470,8 @@ async fn retest(args: RetestArgs) -> Result<()> {
         by: args.retested_by,
         identities: load_identities(args.identities)?,
         judah: connect_judah(args.judah, &args.dir)?,
+        sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
+        callbacks: args.callbacks.start().await?,
     })
     .await?;
     for (f, r) in &done {
