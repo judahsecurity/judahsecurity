@@ -350,3 +350,132 @@ async fn probes_follow_the_write_policy() {
     assert!(got.unwrap_err().contains("disabled for this run"));
     assert_eq!(denied.ledger.len(), 1);
 }
+
+/// Answers each request it reads with the Transfer-Encoding view of where it
+/// ends, as a server behind a proxy that goes by Content-Length would.
+async fn desynced() -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut c, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = c.read(&mut buf).await {
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            for path in text.split("HTTP/1.1").filter_map(|p| p.rsplit_once('/')) {
+                let body = format!("you asked for /{}", path.1.trim());
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                c.write_all(answer.as_bytes()).await.unwrap();
+            }
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn raw_requests_go_out_as_written() {
+    let url = desynced().await;
+    let hidden = "POST /one HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 48\r\n\
+                  Transfer-Encoding : chunked\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\nX: y";
+    let input = |host: &str| RawRequestInput {
+        url: url.clone(),
+        requests: vec![
+            hidden.into(),
+            format!("GET /two HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        ],
+    };
+    // Even a GET needs leave, and a host out of scope is never sent.
+    let denied = run(WritePolicy::Deny);
+    let e = crate::raw::send(&denied, 0, input("127.0.0.1")).await;
+    assert!(e.unwrap_err().contains("disabled for this run"));
+    let run = run(WritePolicy::Allow);
+    let e = crate::raw::send(&run, 0, input("other.example")).await;
+    assert!(e.unwrap_err().contains("out of scope"));
+    assert_eq!(run.ledger.len(), 0);
+
+    let got = crate::raw::send(&run, 0, input("127.0.0.1")).await.unwrap();
+    assert!(got.contains("2 answer(s)"), "{got}");
+    let first = run.ledger.get("r1").unwrap();
+    assert!(first.request_raw.contains("Transfer-Encoding : chunked"));
+    assert!(first.contains("you asked for /hidden"));
+    assert!(run.ledger.get("r2").unwrap().contains("you asked for /two"));
+}
+
+/// The planner reaches a worker that is in the middle of its intent.
+async fn directed(action: &str) -> (Arc<Run>, Vec<Value>) {
+    use super::{Reply, end_turn, reply, requests_of, script, tool_use};
+    let started = Arc::new(tokio::sync::Notify::new());
+    let told = Arc::new(tokio::sync::Notify::new());
+    let mock = MockHttpClient::new();
+    let order = json!({ "intent": 1, "action": action, "message": "the admin is on port 81" });
+    let mut worker = vec![Reply {
+        body: tool_use("w1", "search_graph", json!({ "query": "admin" })),
+        signal: Some(started.clone()),
+        wait_for: Some(told.clone()),
+    }];
+    if action == "tell" {
+        worker.push(super::resume::finish_worker("w2"));
+    }
+    script(
+        &mock,
+        vec![
+            reply(tool_use(
+                "p1",
+                "dispatch_intent",
+                json!({ "from_node": 0, "title": "first", "rationale": "", "host": "127.0.0.1" }),
+            )),
+            Reply {
+                body: tool_use("p2", "direct_worker", order),
+                signal: None,
+                wait_for: Some(started),
+            },
+            Reply {
+                body: end_turn("p3", "ok"),
+                signal: Some(told),
+                wait_for: None,
+            },
+            reply(tool_use("p4", "prove_goal", json!({ "summary": "done" }))),
+        ],
+        worker,
+    );
+    let client = anthropic::Client::builder()
+        .api_key("test-key")
+        .http_client(mock.clone())
+        .build()
+        .unwrap();
+    let run = make_run(Setup::new(client));
+    tokio::time::timeout(Duration::from_secs(10), crate::engine::execute(run.clone()))
+        .await
+        .expect("the run hung")
+        .unwrap();
+    assert_eq!(mock.remaining(), 0);
+    (run, requests_of(&mock, "You are a worker"))
+}
+
+#[tokio::test]
+async fn the_planner_can_tell_a_running_worker_something() {
+    let (_, asked) = directed("tell").await;
+    assert!(
+        asked[1]
+            .to_string()
+            .contains("[Message from the planner: the admin is on port 81]")
+    );
+}
+
+#[tokio::test]
+async fn the_planner_can_stop_a_running_worker() {
+    let (run, asked) = directed("stop").await;
+    assert_eq!(asked.len(), 1);
+    let g = run.graph.lock().unwrap();
+    assert_eq!(
+        g.node(1).unwrap().status,
+        Some(david_core::IntentStatus::Failed)
+    );
+    assert!(
+        g.node_detail(&[1])
+            .contains("stopped by the planner after 1 turns")
+    );
+}

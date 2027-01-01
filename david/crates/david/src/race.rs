@@ -28,7 +28,7 @@ pub const MAX_COPIES: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 pub struct RaceSpec {
@@ -128,19 +128,39 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     Ok(Arc::new(cfg))
 }
 
-async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn Io>, String> {
+/// Where to connect for a URL, with the block on internal addresses.
+pub async fn address(
+    url: &url::Url,
+    host: &str,
+    allow_internal: bool,
+) -> Result<std::net::SocketAddr, String> {
+    let port = url.port_or_known_default().ok_or("URL has no port")?;
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) if !allow_internal && is_internal(ip) => {
+            Err(format!("{ip} is an internal address, which is not allowed"))
+        }
+        Ok(ip) => Ok(std::net::SocketAddr::new(ip, port)),
+        Err(_) => resolve(host, port, allow_internal).await,
+    }
+}
+
+pub async fn connect(
+    url: &url::Url,
+    host: &str,
+    addr: std::net::SocketAddr,
+) -> Result<Box<dyn Io>, String> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| format!("connecting to {addr} timed out"))?
         .map_err(|e| format!("connecting to {addr} failed: {e}"))?;
     tcp.set_nodelay(true).map_err(|e| e.to_string())?;
-    if spec.url.scheme() == "https" {
-        let name = rustls::pki_types::ServerName::try_from(spec.host.clone())
-            .map_err(|e| format!("invalid TLS name {}: {e}", spec.host))?;
+    if url.scheme() == "https" {
+        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| format!("invalid TLS name {}: {e}", host))?;
         let tls = tokio_rustls::TlsConnector::from(tls_config()?)
             .connect(name, tcp)
             .await
-            .map_err(|e| format!("TLS handshake with {} failed: {e}", spec.host))?;
+            .map_err(|e| format!("TLS handshake with {} failed: {e}", host))?;
         Ok(Box::new(tls))
     } else {
         Ok(Box::new(tcp))
@@ -202,20 +222,13 @@ pub async fn race(
         return Err(format!("copies must be between 2 and {MAX_COPIES}"));
     }
     let wire = build_request(spec)?;
-    let port = spec.url.port_or_known_default().ok_or("URL has no port")?;
-    let addr = match spec.host.parse::<std::net::IpAddr>() {
-        Ok(ip) if !allow_internal && is_internal(ip) => {
-            return Err(format!("{ip} is an internal address, which is not allowed"));
-        }
-        Ok(ip) => std::net::SocketAddr::new(ip, port),
-        Err(_) => resolve(&spec.host, port, allow_internal).await?,
-    };
+    let addr = address(&spec.url, &spec.host, allow_internal).await?;
 
     // Prime every connection with all but the final byte.
     let (prefix, last) = wire.split_at(wire.len() - 1);
     let mut conns = Vec::with_capacity(spec.copies);
     for _ in 0..spec.copies {
-        let mut c = connect(spec, addr).await?;
+        let mut c = connect(&spec.url, &spec.host, addr).await?;
         c.write_all(prefix)
             .await
             .map_err(|e| format!("priming failed: {e}"))?;

@@ -40,6 +40,8 @@ ends, are recognised and refused.
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
 - prove_goal ends the engagement with a summary of what was established.
+- direct_worker tells a running worker something another one found that changes its task, or \
+stops an intent that is no longer worth its cost. Use it rarely: a worker knows its own task best.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
 - list_endpoints shows every endpoint named in the site's own code. Each round lists those never \

@@ -366,6 +366,17 @@ pub async fn run_intent(
                     return finish(&run, intent, status, summary);
                 }
                 end_lease_turn(&run, intent);
+                let (told, stop) = run.control.take_orders(intent);
+                if let Some(why) = stop {
+                    let why = format!("stopped by the planner after {} turns: {why}", turn + 1);
+                    return finish(&run, intent, IntentStatus::Failed, why);
+                }
+                if !told.is_empty()
+                    && let Some(last) = results.pop()
+                {
+                    let note = format!("[Message from the planner: {}]", told.join("\n"));
+                    results.push(last.add_block(BetaTextBlockParam::new(note)));
+                }
                 if !warned && let Some(note) = wrap_up_note(&run, turn + 1, spent) {
                     warned = true;
                     if let Some(last) = results.pop() {
@@ -666,6 +677,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             | "run_command"
             | "open_in_browser"
             | "batch_probe"
+            | "raw_request"
             | "verify_timing"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
@@ -714,6 +726,11 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         "search_traffic" => {
             let r = crate::leads::search(run, input!(crate::tools::SearchTrafficInput));
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "raw_request" => {
+            let r = crate::raw::send(run, intent, input!(crate::tools::RawRequestInput)).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }

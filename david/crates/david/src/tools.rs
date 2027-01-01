@@ -319,6 +319,26 @@ pub struct VerifyGraphqlInput {
     pub as_identity: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RawRequestInput {
+    /// Where to connect, such as "https://app.example.com/".
+    pub url: String,
+    /// 1 to 4 complete requests, sent exactly as written: put \r\n at the end of each header line,
+    /// a Host header, and lengths, yourself. They go over one connection, each after the answer to
+    /// the one before.
+    pub requests: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DirectWorkerInput {
+    /// Node id of a running or queued intent.
+    pub intent: usize,
+    /// "tell" gives the worker a message with its next tool results; "stop" ends the intent.
+    pub action: String,
+    /// What the worker should know or do differently, or why it is stopped.
+    pub message: String,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct TrafficLeadsInput {
     /// Only this kind: secret, cross_account, database_error, cors, redirect, reflection,
@@ -489,6 +509,13 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
             "Learn what a GraphQL endpoint tells: its operations with arguments if introspection is \
              open, name suggestions, and limits on aliases, batches and nesting. Sends queries only.",
         ),
+        BetaTool::for_type::<RawRequestInput>("raw_request").description(
+            "Send bytes exactly as written over one connection, for what http_request would \
+             correct: conflicting Content-Length and Transfer-Encoding, doubled headers, odd paths. \
+             Shows when each answer began and whether more answers came than requests went. Needs \
+             leave to write, since a smuggled request can reach another visitor: use a harmless \
+             prefix, and send your own follow-up request on the same connection.",
+        ),
         BetaTool::for_type::<TrafficLeadsInput>("traffic_leads").description(TRAFFIC_LEADS),
         BetaTool::for_type::<SearchTrafficInput>("search_traffic").description(
             "Find recorded requests of any worker by text, URL, method, status or account. Use it \
@@ -621,6 +648,10 @@ pub fn planner_tools() -> Vec<BetaTool> {
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
         BetaTool::for_type::<TrafficLeadsInput>("traffic_leads").description(TRAFFIC_LEADS),
+        BetaTool::for_type::<DirectWorkerInput>("direct_worker").description(
+            "Tell a running worker something it should know, such as a fact another worker found, or \
+             stop an intent that is no longer worth its cost.",
+        ),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")

@@ -182,13 +182,33 @@ pub struct Control {
     pub events: crate::events::Events,
     /// Operator notes for the planner, oldest first.
     pub steering: Mutex<Vec<String>>,
+    /// What the planner has for a worker, until its next turn: messages, and
+    /// why it should stop.
+    orders: Mutex<std::collections::HashMap<david_core::NodeId, Orders>>,
     /// Signalled when the planner should look again now (a steer).
     pub wake_planner: tokio::sync::Notify,
     stopping: std::sync::atomic::AtomicBool,
     stop: tokio::sync::Notify,
 }
 
+type Orders = (Vec<String>, Option<String>);
+
 impl Control {
+    pub fn tell(&self, intent: david_core::NodeId, message: String) {
+        let mut o = self.orders.lock().expect("orders poisoned");
+        o.entry(intent).or_default().0.push(message);
+    }
+
+    pub fn stop_intent(&self, intent: david_core::NodeId, why: String) {
+        let mut o = self.orders.lock().expect("orders poisoned");
+        o.entry(intent).or_default().1 = Some(why);
+    }
+
+    pub fn take_orders(&self, intent: david_core::NodeId) -> Orders {
+        let mut o = self.orders.lock().expect("orders poisoned");
+        o.remove(&intent).unwrap_or_default()
+    }
+
     pub fn with_events(events: crate::events::Events) -> Self {
         Self {
             events,

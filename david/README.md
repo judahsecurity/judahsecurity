@@ -77,6 +77,23 @@ API that Aegis Vanguard uses.
   with the run. It is read from text, not by running the scripts, so it can miss
   an endpoint or name one that does not exist; "requested" does not mean
   "tested".
+  Requests a page makes in the browser are added too.
+- **Checks decided by code.** `batch_probe`, `verify_sqli`, `verify_timing`,
+  `mine_parameters`, `verify_jwt` and `verify_graphql` send a fixed, bounded set of
+  requests with controls and return a verdict, so the model neither sends them one
+  by one nor judges the difference by eye. They follow the scope, write policy and
+  pacing of every other request, and everything they send is recorded. A verdict
+  is a lead until the proof check below confirms the finding. `raw_request` sends
+  bytes as written, for request smuggling, and needs leave to write; every request
+  line and Host header in them must be in scope.
+- **Leads from traffic.** Code reads each recorded exchange once and notes what is
+  worth testing: an id one endpoint gives and another takes, routes only one
+  account tried, reflected input, errors, exposed keys, source maps. The planner
+  sees the most telling each round, `traffic_leads` lists them all, and
+  `search_traffic` finds any recorded request by its content. None of it sends
+  anything.
+- **Direction.** The planner can send a running worker a message or stop it
+  (`direct_worker`); it takes effect at the worker's next turn.
 - **Evidence.** Every request and response is stored in the traffic ledger with
   an id. `record_finding` must cite ids and quote strings of at least 8
   characters copied from those responses. If the finding passes the proof check
@@ -467,8 +484,8 @@ the payload Judah receives.
 
 ## Not built yet
 
-`docs/PARITY.md` tracks David against ARTEX's efficiency mechanisms and Judah's
-platform features. In short:
+`docs/PARITY.md` lists every ARTEX capability with what David has of it, and
+tracks ARTEX's efficiency mechanisms and Judah's platform features. In short:
 
 - Logging configured accounts in from a username and password (today an account
   is given as session material).

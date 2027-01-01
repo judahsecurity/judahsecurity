@@ -29,6 +29,7 @@ mod probe;
 mod prompts;
 mod prove;
 mod race;
+mod raw;
 mod retest;
 mod run;
 mod sandbox;

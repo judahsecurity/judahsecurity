@@ -168,6 +168,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Ok(i) => (crate::leads::list(run, i), true),
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "direct_worker" => match call.parse_input::<DirectWorkerInput>() {
+                            Ok(i) => match direct(run, i) {
+                                Ok(s) => (s, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").plan = i.notes;
@@ -239,6 +246,34 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
 const BORDERLINE_MIN: f64 = 0.5;
 /// Most borderline intents compared per dispatch.
 const BORDERLINE_ASKS: usize = 3;
+
+/// Passes a message to a worker, or stops its intent.
+fn direct(run: &Run, i: DirectWorkerInput) -> Result<String, String> {
+    let message = i.message.trim();
+    if message.is_empty() {
+        return Err("message is empty".into());
+    }
+    let n = i.intent;
+    let mut g = run.graph.lock().expect("graph poisoned");
+    let status = g.node(n).and_then(|x| x.status);
+    match (i.action.trim(), status) {
+        ("tell", Some(IntentStatus::Running | IntentStatus::Queued)) => {
+            run.control.tell(n, message.into());
+            Ok(format!("n{n} gets the message with its next results"))
+        }
+        ("stop", Some(IntentStatus::Queued)) => {
+            g.set_status(n, IntentStatus::Skipped);
+            g.set_outcome(n, &format!("dropped by the planner: {message}"));
+            Ok(format!("n{n} will not start"))
+        }
+        ("stop", Some(IntentStatus::Running)) => {
+            run.control.stop_intent(n, message.into());
+            Ok(format!("n{n} stops when its current tool call ends"))
+        }
+        ("tell" | "stop", _) => Err(format!("n{n} is not a queued or running intent")),
+        (other, _) => Err(format!("action is tell or stop, not {other:?}")),
+    }
+}
 
 async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let host = match i
