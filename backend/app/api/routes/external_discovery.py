@@ -54,6 +54,7 @@ def extract_root_domain(hostname: str) -> str:
     return hostname
 
 from app.api.deps import get_db, get_current_active_user, require_analyst, require_admin
+from app.api.roe_guard import enforce_rules_of_engagement
 from app.models.user import User
 from app.models.asset import Asset, AssetType, AssetStatus
 from app.models.api_config import APIConfig, ExternalService
@@ -75,6 +76,7 @@ from app.schemas.external_discovery import (
     FREE_SERVICES_INFO,
 )
 from app.services.external_discovery_service import ExternalDiscoveryService
+from app.services.scan_guardrails import filter_in_scope
 from app.services.technology_scan_service import run_technology_scan_for_hosts
 from app.services.subdomain_service import SubdomainService
 from app.services.screenshot_service import run_screenshots_for_hosts
@@ -128,6 +130,7 @@ async def chain_enumerate_domains(
     """
     summary = {"domains_enumerated": 0, "subdomains_found": 0, "assets_created": 0}
     unique_domains = [d for d in dict.fromkeys(domains) if d and "." in d]
+    unique_domains = filter_in_scope(db, organization_id, unique_domains)
     if not unique_domains:
         return summary
 
@@ -469,6 +472,8 @@ async def run_external_discovery(
     if not check_org_access(current_user, request.organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
     
+    enforce_rules_of_engagement(db, request.organization_id, [request.domain], "discovery")
+
     start_time = time.time()
     
     # Get organization for saved discovery settings
@@ -551,7 +556,9 @@ async def run_external_discovery(
         logger.info(f"Running chained subdomain enumeration on {len(aggregated['domains'])} discovered domains")
         subdomain_service = SubdomainService()
 
-        discovered_domains = [d for d in aggregated["domains"] if d != request.domain]
+        discovered_domains = filter_in_scope(
+            db, request.organization_id, [d for d in aggregated["domains"] if d != request.domain]
+        )
         domains_to_enumerate = discovered_domains[:request.max_domains_to_enumerate]
 
         # Fan-out: enumerate every chained domain concurrently. Bounded

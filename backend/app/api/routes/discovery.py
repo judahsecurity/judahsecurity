@@ -25,6 +25,8 @@ from app.services.dns_service import DNSService
 from app.services.subdomain_service import SubdomainService
 from app.services.wappalyzer_service import WappalyzerService
 from app.api.deps import get_current_active_user, require_analyst
+from app.api.roe_guard import enforce_rules_of_engagement
+from app.services.scan_guardrails import scope_checker
 
 router = APIRouter(prefix="/discovery", tags=["Discovery"])
 
@@ -70,6 +72,8 @@ async def start_full_discovery(
             detail="Organization not found"
         )
     
+    enforce_rules_of_engagement(db, request.organization_id, [request.domain], ScanType.DISCOVERY.value)
+
     # Create scan record
     scan = Scan(
         name=f"Discovery: {request.domain}",
@@ -172,6 +176,7 @@ def enumerate_dns(
     
     Returns A, AAAA, MX, NS, TXT, CNAME, and SOA records.
     """
+    enforce_rules_of_engagement(db, current_user.organization_id, [domain], ScanType.DNS_ENUM.value)
     dns_service = DNSService()
     records = dns_service.enumerate_domain(domain)
     
@@ -207,6 +212,13 @@ async def enumerate_subdomains(
     """
     from app.api.routes.external_discovery import extract_root_domain
     
+    if organization_id is not None and not check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+    enforce_rules_of_engagement(
+        db, organization_id if organization_id is not None else current_user.organization_id,
+        [domain], ScanType.SUBDOMAIN_ENUM.value,
+    )
+
     subdomain_service = SubdomainService()
     results = await subdomain_service.enumerate_subdomains(
         domain=domain,
@@ -299,6 +311,7 @@ async def scan_technologies(
     
     Detects CMS, frameworks, JavaScript libraries, analytics tools, and more.
     """
+    enforce_rules_of_engagement(db, current_user.organization_id, request.urls, ScanType.TECHNOLOGY.value)
     wappalyzer = WappalyzerService()
     results = []
     
@@ -425,11 +438,16 @@ async def detect_login_portals(
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
     
+    if not check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+    enforce_rules_of_engagement(db, organization_id, [domain], ScanType.LOGIN_PORTAL.value)
+
     # Run the scan
     result = await scan_domain_for_login_portals(
         domain=domain,
         include_subdomains=include_subdomains,
-        use_wayback=use_wayback
+        use_wayback=use_wayback,
+        in_scope=scope_checker(db, organization_id),
     )
     
     # Attach portals to host (subdomain/domain) assets only; do not create per-URL assets.

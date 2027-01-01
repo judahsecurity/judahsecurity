@@ -1,5 +1,14 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
+/** Scope refusals carry an object as `detail`; pages render `detail` as text. */
+function flattenScopeRefusal(error: AxiosError): void {
+  const data = error.response?.data as { detail?: unknown } | undefined;
+  const detail = data?.detail as { error?: unknown; reason?: unknown } | undefined;
+  if (data && detail?.error === 'Rules of Engagement violation') {
+    data.detail = `${detail.error}: ${String(detail.reason || 'target not allowed')}`;
+  }
+}
+
 /** Resolve the URL Axios actually requested (baseURL + path), for error text. */
 export interface SessionArtifact {
   artifact_id: string;
@@ -922,6 +931,7 @@ class ApiClient {
     this.client.interceptors.response.use(
       (response) => response,
       async (error: AxiosError) => {
+        flattenScopeRefusal(error);
         const original = error.config as RetryableRequestConfig | undefined;
         if (error.response?.status !== 401 || !original) {
           return Promise.reject(error);
@@ -1118,6 +1128,8 @@ class ApiClient {
     ip_ranges: string[];
     search_terms: string[];
     run_initial_discovery: boolean;
+    authorization_confirmed: boolean;
+    authorization_reference?: string;
     port_schedule?: {
       scan_type: 'critical_ports' | 'port_scan' | 'masscan';
       frequency: string;
@@ -1157,6 +1169,19 @@ class ApiClient {
   // ETag of each settings module as last loaded, sent back as If-Match so a
   // save cannot silently overwrite someone else's newer save (409 instead).
   private settingsEtags = new Map<string, string>();
+
+  async getRulesOfEngagement(organizationId: number) {
+    const response = await this.client.get(`/roe/${organizationId}`);
+    return response.data;
+  }
+
+  async updateRulesOfEngagement(
+    organizationId: number,
+    data: { enabled: boolean; scope_in: string[]; scope_out: string[]; document_name?: string; document_text?: string }
+  ) {
+    const response = await this.client.put(`/roe/${organizationId}`, data);
+    return response.data;
+  }
 
   async getProjectSettings(organizationId: number, module: string) {
     const response = await this.client.get(`/organizations/${organizationId}/settings/${module}`);

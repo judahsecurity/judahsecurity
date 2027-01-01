@@ -39,6 +39,7 @@ import {
 import { api } from '@/lib/api';
 import { SeverityWeightsCard } from '@/components/settings/SeverityWeightsCard';
 import { TelegramNotificationsCard } from '@/components/settings/TelegramNotificationsCard';
+import { AuthorizedScopeCard } from '@/components/settings/AuthorizedScopeCard';
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
 import { LocalModelDetect } from '@/components/settings/LocalModelDetect';
 import { useToast } from '@/hooks/use-toast';
@@ -1024,6 +1025,8 @@ export default function SettingsPage() {
             )}
           </CardContent>
         </Card>
+
+        <AuthorizedScopeCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
 
         {/* Chat notifications */}
         <TelegramNotificationsCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />

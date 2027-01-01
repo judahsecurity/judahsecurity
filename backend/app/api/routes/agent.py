@@ -20,6 +20,7 @@ from pydantic import BaseModel, field_validator, model_validator, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.api.roe_guard import enforce_rules_of_engagement
 from app.core.security import decode_token
 from app.db.database import get_db, SessionLocal
 from app.models.user import User
@@ -521,6 +522,7 @@ async def start_scoped_assessment(
     asset = db.query(Asset).filter(Asset.id == request.asset_id, Asset.organization_id == org_id).first()
     if asset is None:
         raise HTTPException(status_code=404, detail="In-scope asset not found")
+    enforce_rules_of_engagement(db, org_id, [asset.value, request.origin], None)
     session_id = request.session_id or str(uuid.uuid4())
     conversation = db.query(AgentConversation).filter_by(session_id=session_id).first()
     if conversation is not None and (conversation.user_id != current_user.id or conversation.organization_id != org_id):

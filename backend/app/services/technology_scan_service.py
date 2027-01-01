@@ -31,6 +31,7 @@ from app.services.chatbot_detection_service import (
 from app.services.wappalyzer_service import WappalyzerService, DetectedTechnology
 from app.services.whatruns_service import WhatRunsService, get_whatruns_service
 from app.services.whatweb_service import WhatWebService
+from app.services.scan_guardrails import filter_in_scope
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +355,7 @@ async def _scan_hosts_async(
     whatruns = get_whatruns_service() if source in ("whatruns", "both") else None
     whatweb = WhatWebService() if source in ("whatweb", "both") else None
     
+    hosts = filter_in_scope(db, organization_id, [h for h in hosts if h and h.strip()])
     hosts_to_scan = [h.strip().lower() for h in hosts[:max_hosts] if h and h.strip()]
     total_hosts = len(hosts_to_scan)
     

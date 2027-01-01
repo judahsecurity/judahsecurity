@@ -47,6 +47,8 @@ from app.schemas.port_findings import (
 from app.services.port_scanner_service import PortScannerService, ScannerType
 from app.services.port_findings_service import PortFindingsService, PORT_FINDING_RULES
 from app.api.deps import get_current_active_user, require_analyst
+from app.api.roe_guard import enforce_rules_of_engagement
+from app.services.scan_guardrails import scope_checker
 
 router = APIRouter(prefix="/ports", tags=["Ports & Services"])
 
@@ -837,9 +839,15 @@ def get_scanner_status(
     )
 
 
+# Public resolver, so the scanner's own connectivity can be tested without
+# touching a customer host.
+DEFAULT_CONNECTIVITY_TARGET = "8.8.8.8"
+
+
 @router.get("/scanners/network-test")
 async def test_network_connectivity(
-    target: str = Query("8.8.8.8", description="Target to test connectivity"),
+    target: str = Query(DEFAULT_CONNECTIVITY_TARGET, description="Target to test connectivity"),
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
     """
@@ -853,6 +861,9 @@ async def test_network_connectivity(
     import subprocess
     import socket
     
+    if target != DEFAULT_CONNECTIVITY_TARGET:
+        enforce_rules_of_engagement(db, current_user.organization_id, [target], ScanType.PORT_SCAN.value)
+
     results = {
         "target": target,
         "dns_resolution": None,
@@ -946,6 +957,8 @@ async def run_port_scan(
             detail="Access denied to this organization"
         )
     
+    enforce_rules_of_engagement(db, request.organization_id, request.targets, ScanType.PORT_SCAN.value)
+
     scanner_service = PortScannerService()
     
     # Check if scanner is available
@@ -1177,6 +1190,7 @@ async def scan_asset_ports(
     
     # Use the asset value as target
     targets = [asset.value]
+    enforce_rules_of_engagement(db, asset.organization_id, targets, ScanType.PORT_SCAN.value)
     
     scanner_service = PortScannerService()
     
@@ -1418,6 +1432,8 @@ async def scan_and_generate_findings(
     if not check_org_access(current_user, request.organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
     
+    enforce_rules_of_engagement(db, request.organization_id, request.targets, ScanType.PORT_SCAN.value)
+
     scanner_service = PortScannerService()
     findings_service = PortFindingsService()
     
@@ -1588,6 +1604,12 @@ async def verify_port(
     
     Also attempts service detection to identify what's running.
     """
+    enforce_rules_of_engagement(db, current_user.organization_id, [request.ip], ScanType.PORT_VERIFY.value)
+    return await _run_port_verification(request, db)
+
+
+async def _run_port_verification(request: PortVerifyRequest, db: Session) -> PortVerifyResponse:
+    """Run the nmap check. Callers enforce the Rules of Engagement first."""
     import subprocess
     import re
     
@@ -1783,14 +1805,18 @@ async def verify_port_by_id(
             detail="No IP address available for this asset. Run DNS resolution first."
         )
     
-    # Call the main verify endpoint
+    # An in-scope hostname covers the address it resolves to, unless excluded.
+    enforce_rules_of_engagement(db, asset.organization_id, [], ScanType.PORT_VERIFY.value)
+    if not scope_checker(db, asset.organization_id)(asset.value, ip):
+        raise HTTPException(status_code=403, detail="Asset is outside the Rules of Engagement")
+
     request = PortVerifyRequest(
         ip=ip,
         port=port_record.port,
         protocol=port_record.protocol.value
     )
     
-    return await verify_port(request, db, current_user)
+    return await _run_port_verification(request, db)
 
 
 @router.post("/verify-bulk")
@@ -1823,6 +1849,11 @@ async def verify_ports_bulk(
     if not current_user.is_superuser and current_user.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Access denied to this organization")
     
+    if any(p.asset is None or p.asset.organization_id != org_id for p in ports):
+        raise HTTPException(status_code=400, detail="All ports must belong to the same organization")
+    # The worker skips ports on hosts outside the RoE.
+    enforce_rules_of_engagement(db, org_id, [], ScanType.PORT_SCAN.value)
+
     # Create a scan record for tracking
     scan = Scan(
         name=f"Bulk Port Verification ({len(ports)} ports)",

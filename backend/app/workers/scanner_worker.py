@@ -47,6 +47,13 @@ from app.services.discovery_service import DiscoveryService
 from app.services.dns_resolution_service import DNSResolutionService
 from app.services.geolocation_service import get_geolocation_service_for_org
 from app.services.http_probe_service import update_live_status
+from app.services.scan_guardrails import (
+    config_targets,
+    filter_in_scope,
+    scope_checker,
+    validate_rules_of_engagement,
+    validate_saved_scan,
+)
 from app.services.scan_registry import job_type_for_scan_type
 from app.services.graph_sync_scope import graph_asset_values_for_hosts
 from app.services.scan_runtime import (
@@ -874,6 +881,49 @@ class ScannerWorker:
         
         return auto_resolved_count
 
+    def _enforce_rules_of_engagement(self, body: dict) -> None:
+        """Refuse a queued scan the RoE does not allow, whoever queued it.
+
+        Raises, which marks the scan failed with the reason. Jobs without a
+        scan row (finding validation, workflow runs) check their own targets.
+        """
+        scan_id = body.get('scan_id')
+        if not scan_id:
+            return
+        db = self.get_db_session()
+        if not db:
+            raise RuntimeError("Unable to validate Rules of Engagement: no database connection")
+        try:
+            scan = db.query(Scan).filter(Scan.id == scan_id).first()
+            if scan is None:
+                raise RuntimeError(f"Unable to validate Rules of Engagement: scan {scan_id} not found")
+            validate_saved_scan(db, scan)
+            # Handlers run the message's targets, which may differ from the row's.
+            requested = [*(body.get('targets') or []), body.get('domain'), *config_targets(body.get('config'))]
+            validate_rules_of_engagement(
+                db, scan.organization_id, [t for t in requested if t], None
+            )
+        finally:
+            db.close()
+
+    def _group_ports_by_ip(self, db, organization_id: int, port_records) -> dict:
+        """Group port records by the IP to scan, skipping hosts outside the RoE."""
+        import re as regex_module
+
+        in_scope = scope_checker(db, organization_id)
+        ip_ports = {}
+        for port_record in port_records:
+            asset = port_record.asset
+            ip = port_record.scanned_ip
+            if not ip and asset:
+                if asset.ip_addresses:
+                    ip = asset.ip_addresses[0]
+                elif asset.value and regex_module.match(r'^[\d.]+$', asset.value):
+                    ip = asset.value
+            if ip and in_scope(asset.value if asset else None, ip):
+                ip_ports.setdefault(ip, []).append(port_record)
+        return ip_ports
+
     async def process_message(self, message: dict):
         """Process a single scan job message."""
         message_id = message.get('MessageId')
@@ -895,6 +945,8 @@ class ScannerWorker:
                 return
             
             try:
+                self._enforce_rules_of_engagement(body)
+
                 # Route to appropriate handler
                 if job_type == 'NUCLEI_SCAN':
                     await self.handle_nuclei_scan(body)
@@ -1120,6 +1172,24 @@ class ScannerWorker:
                     vuln.validation_status = "failed"
                     db.commit()
                     return
+
+            # Re-testing a finding touches the target, so the RoE applies here too.
+            roe_asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+            roe_meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
+            roe_names = [roe_asset.value if roe_asset else None] + [
+                roe_meta.get(key) for key in (
+                    "nuclei_matched_at", "nuclei_host", "matched_at", "url", "endpoint",
+                    "location", "request_url", "target", "host", "scanned_ip",
+                )
+                if key == "scanned_ip" or "://" in str(roe_meta.get(key) or "")
+            ]
+            if not scope_checker(db, validation.organization_id)(*roe_names):
+                validation.status = ValidationStatus.FAILED
+                validation.error = "outside_rules_of_engagement"
+                validation.completed_at = datetime.utcnow()
+                vuln.validation_status = "failed"
+                db.commit()
+                return
 
             # Ensure claimed (SQS path may not have gone through the DB poller).
             if validation.status != ValidationStatus.RUNNING:
@@ -2737,20 +2807,7 @@ class ScannerWorker:
             errors = []
             
             # Process ports - group by IP for efficiency
-            ip_ports = {}
-            for port_record in ports_to_verify:
-                # Get IP address for this port
-                ip = port_record.scanned_ip
-                if not ip and port_record.asset:
-                    if port_record.asset.ip_addresses:
-                        ip = port_record.asset.ip_addresses[0]
-                    elif port_record.asset.value and regex_module.match(r'^[\d.]+$', port_record.asset.value):
-                        ip = port_record.asset.value
-                
-                if ip:
-                    if ip not in ip_ports:
-                        ip_ports[ip] = []
-                    ip_ports[ip].append(port_record)
+            ip_ports = self._group_ports_by_ip(db, organization_id, ports_to_verify)
             
             total_ips = len(ip_ports)
             processed_ips = 0
@@ -2954,19 +3011,7 @@ class ScannerWorker:
             service_results = []
             
             # Group by IP
-            ip_ports = {}
-            for port_record in ports_to_scan:
-                ip = port_record.scanned_ip
-                if not ip and port_record.asset:
-                    if port_record.asset.ip_addresses:
-                        ip = port_record.asset.ip_addresses[0]
-                    elif port_record.asset.value and regex_module.match(r'^[\d.]+$', port_record.asset.value):
-                        ip = port_record.asset.value
-                
-                if ip:
-                    if ip not in ip_ports:
-                        ip_ports[ip] = []
-                    ip_ports[ip].append(port_record)
+            ip_ports = self._group_ports_by_ip(db, organization_id, ports_to_scan)
             
             total_ips = len(ip_ports)
             processed_ips = 0
@@ -3312,12 +3357,12 @@ class ScannerWorker:
                 d = self.get_db_session()
                 try:
                     if d:
-                        port_targets = [a.value for a in d.query(Asset).filter(
+                        port_targets = filter_in_scope(d, organization_id, [a.value for a in d.query(Asset).filter(
                             Asset.organization_id == organization_id,
                             Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN, AssetType.IP_ADDRESS]),
                             Asset.value.isnot(None),
                             Asset.value != "",
-                        ).limit(500).all()]
+                        ).limit(500).all()])
                 except Exception as e:
                     logger.warning(f"Could not get targets for port scan: {e}")
                     port_targets = list(targets) if targets else ([domain] if domain else [])
@@ -3540,6 +3585,7 @@ class ScannerWorker:
                                 url = f"https://{a.value}" if not a.value.startswith(('http://', 'https://')) else a.value
                             if url:
                                 vuln_targets.append(url)
+                        vuln_targets = filter_in_scope(d, organization_id, vuln_targets)
                 except Exception as e:
                     logger.warning(f"Could not get targets for vuln scan: {e}")
                     vuln_targets = [f"https://{t}" for t in (targets or [domain] or []) if t and not t.startswith(('http://', 'https://'))]
@@ -3643,8 +3689,9 @@ class ScannerWorker:
                 .limit(400)
                 .all()
             )
+            in_scope = scope_checker(db, organization_id)
             for ps, asset in rows:
-                if not asset.value or not ps.port:
+                if not asset.value or not ps.port or not in_scope(asset.value):
                     continue
                 pv = getattr(ps.protocol, "value", None) or str(ps.protocol)
                 if pv and str(pv).lower() != "tcp":
@@ -4135,6 +4182,7 @@ class ScannerWorker:
                             include_subdomains=include_subdomains,
                             use_wayback=use_wayback,
                             timeout=timeout_seconds,
+                            in_scope=scope_checker(db, organization_id),
                         ),
                         timeout=timeout_seconds + 30,  # Slightly over so service can return timeout error
                     )
@@ -4768,7 +4816,7 @@ class ScannerWorker:
                     Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN]),
                     Asset.is_live == True
                 ).all()
-                targets = [a.value for a in domain_assets]
+                targets = filter_in_scope(db, organization_id, [a.value for a in domain_assets])
             
             # Filter to domains ParamSpider can actually mine (drop IPs, CIDRs,
             # wildcards, malformed entries) and dedupe. This avoids wasting scan
@@ -4956,7 +5004,7 @@ class ScannerWorker:
                     Asset.organization_id == organization_id,
                     Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN])
                 ).limit(config.get('max_domains', 100)).all()
-                targets = [a.value for a in domain_assets]
+                targets = filter_in_scope(db, organization_id, [a.value for a in domain_assets])
             
             logger.info(f"Running WaybackURLs on {len(targets)} targets")
             
@@ -5108,6 +5156,7 @@ class ScannerWorker:
                         Asset.value != ""
                     ).limit(limit).all()
                     targets = [getattr(a, 'live_url', None) or f"https://{a.value}" for a in any_assets]
+                targets = filter_in_scope(db, organization_id, targets)
                 if not targets:
                     logger.warning(
                         "Katana: no targets and no domain/subdomain assets for org %s. "
@@ -5604,7 +5653,7 @@ class ScannerWorker:
                     )
                 
                 assets = query.limit(max_hosts).all()
-                targets = [a.value for a in assets]
+                targets = filter_in_scope(db, organization_id, [a.value for a in assets])
             
             if not targets:
                 logger.warning(f"No targets found for technology scan {scan_id}")

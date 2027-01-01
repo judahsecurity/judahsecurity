@@ -19,7 +19,8 @@ from app.schemas.scan import ScanCreate, ScanUpdate, ScanResponse, ScanByLabelRe
 from app.api.deps import get_current_active_user, require_analyst
 from app.services.nuclei_service import count_cidr_targets
 from app.services.scan_registry import job_type_for_scan_type, resolve_scan_type
-from app.services.scan_guardrails import RulesOfEngagementViolation, validate_rules_of_engagement
+from app.api.roe_guard import enforce_rules_of_engagement, enforce_saved_scan, in_scope_inventory
+from app.services.scan_guardrails import config_targets
 from app.services.scan_profiles import get_visible_scan_profile, profile_config
 
 logger = logging.getLogger(__name__)
@@ -242,22 +243,6 @@ def check_org_access(user: User, org_id: int) -> bool:
     return user.organization_id == org_id
 
 
-def enforce_rules_of_engagement(db: Session, organization_id: int, targets: List[str], scan_type: str) -> None:
-    try:
-        validate_rules_of_engagement(db, organization_id, targets, scan_type)
-    except RulesOfEngagementViolation as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"error": "Rules of Engagement violation", "reason": exc.reason, "rejected_targets": exc.rejected_targets},
-        )
-    except Exception as exc:
-        logger.exception("Rules of Engagement validation failed")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to validate Rules of Engagement; scan was not created",
-        ) from exc
-
-
 @router.get("/", response_model=List[ScanResponse])
 def list_scans(
     organization_id: Optional[int] = None,
@@ -411,7 +396,7 @@ def create_scan(
         assets = query.distinct().all()
         
         # Add asset values to targets
-        asset_values = [a.value for a in assets]
+        asset_values = in_scope_inventory(db, scan_data.organization_id, [a.value for a in assets])
         scan_dict['targets'] = list(set(scan_dict.get('targets', []) + asset_values))
         
         # Store label info in config for reference
@@ -420,7 +405,10 @@ def create_scan(
         scan_dict['config']['match_all_labels'] = match_all_labels
         scan_dict['config']['assets_from_labels'] = len(assets)
     
-    enforce_rules_of_engagement(db, scan_data.organization_id, scan_dict.get("targets") or [], scan_data.scan_type.value)
+    enforce_rules_of_engagement(
+        db, scan_data.organization_id,
+        [*(scan_dict.get("targets") or []), *config_targets(scan_dict.get("config"))], scan_data.scan_type.value,
+    )
 
     new_scan = Scan(
         **scan_dict,
@@ -517,7 +505,7 @@ def create_adhoc_scan(
             query = query.filter(Asset.labels.any(Label.id.in_(request.label_ids)))
         
         assets = query.distinct().all()
-        targets.extend([a.value for a in assets])
+        targets.extend(in_scope_inventory(db, request.organization_id, [a.value for a in assets]))
     
     # Use all in-scope assets if requested and no other targets
     if request.use_all_in_scope and not targets:
@@ -549,6 +537,8 @@ def create_adhoc_scan(
                             break
                     else:
                         targets.append(nb.cidr_notation.strip())
+
+        targets = in_scope_inventory(db, request.organization_id, targets)
     
     # Deduplicate targets
     targets = list(set(targets))
@@ -695,7 +685,7 @@ def create_scan_by_label(
         )
     
     # Create targets from asset values
-    targets = [a.value for a in assets]
+    targets = in_scope_inventory(db, request.organization_id, [a.value for a in assets])
 
     try:
         job_type_for_scan_type(request.scan_type)
@@ -1028,6 +1018,8 @@ def start_scan(
             detail=f"Cannot start scan with status {scan.status.value}"
         )
     
+    enforce_saved_scan(db, scan)
+
     scan.status = ScanStatus.RUNNING
     scan.started_at = datetime.utcnow()
     scan.started_by = current_user.username
@@ -1134,6 +1126,8 @@ def retry_scan(
             detail="Cancellation is still in progress; retry after the worker acknowledges it",
         )
     
+    enforce_saved_scan(db, scan)
+
     # Reset scan to pending
     scan.status = ScanStatus.PENDING
     scan.started_at = None
@@ -1191,6 +1185,8 @@ def rescan(
             detail="Access denied"
         )
     
+    enforce_saved_scan(db, original_scan)
+
     # Clone the scan configuration without carrying cancellation state forward.
     rescan_config = dict(original_scan.config or {})
     rescan_config.pop("cancel_requested", None)
@@ -1287,7 +1283,7 @@ def quick_dns_resolution_scan(
         Asset.in_scope == True,
         Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN]),
         (Asset.ip_address.is_(None) | (Asset.ip_address == ''))
-    ).limit(limit).all()
+    ).all()
     unresolved_count = len(unresolved_assets)
     
     if unresolved_count == 0:
@@ -1296,7 +1292,8 @@ def quick_dns_resolution_scan(
             detail="No assets need DNS resolution. All domains already have IP addresses."
         )
     
-    targets = [asset.value for asset in unresolved_assets]
+    targets = in_scope_inventory(db, organization_id, [asset.value for asset in unresolved_assets])[:limit]
+    unresolved_count = len(targets)
     enforce_rules_of_engagement(db, organization_id, targets, ScanType.DNS_RESOLUTION.value)
 
     # Create scan
@@ -1373,7 +1370,7 @@ def quick_http_probe_scan(
         Asset.organization_id == organization_id,
         Asset.in_scope == True,
         Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN])
-    ).limit(limit).all()
+    ).all()
     asset_count = len(assets)
     
     if asset_count == 0:
@@ -1382,7 +1379,8 @@ def quick_http_probe_scan(
             detail="No domain/subdomain assets found to probe."
         )
     
-    targets = [asset.value for asset in assets]
+    targets = in_scope_inventory(db, organization_id, [asset.value for asset in assets])[:limit]
+    asset_count = len(targets)
     enforce_rules_of_engagement(db, organization_id, targets, ScanType.HTTP_PROBE.value)
 
     # Create scan
@@ -2034,6 +2032,9 @@ def create_port_verification_scan(
             "unverified_count": 0
         }
     
+    # The worker skips ports on hosts outside the RoE.
+    enforce_rules_of_engagement(db, organization_id, [], ScanType.PORT_VERIFY.value)
+
     # Create the scan
     scan = Scan(
         name=f"Port Verification ({min(unverified_count, max_ports)} ports)",
@@ -2109,6 +2110,9 @@ def create_service_detection_scan(
             "unknown_count": 0
         }
     
+    # The worker skips ports on hosts outside the RoE.
+    enforce_rules_of_engagement(db, organization_id, [], ScanType.SERVICE_DETECT.value)
+
     # Create the scan
     scan = Scan(
         name=f"Service Detection ({min(unknown_count, max_ports)} ports)",

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_
 
 from app.api.deps import get_db, get_current_active_user, get_current_user_optional, require_analyst, require_admin
+from app.api.roe_guard import enforce_rules_of_engagement, in_scope_assets
 from app.models.user import User
 from app.models.asset import Asset, AssetType, AssetStatus
 from app.services.finding_triage import validate_capture_url
@@ -175,6 +176,8 @@ async def capture_asset_screenshot(
         url = f"https://{asset.value}"
     else:
         url = asset.value
+
+    enforce_rules_of_engagement(db, asset.organization_id, [asset.value, url], ScanType.SCREENSHOT.value)
 
     service = get_eyewitness_service()
     result = None
@@ -351,6 +354,15 @@ async def capture_bulk_screenshots(
     if not assets:
         raise HTTPException(status_code=404, detail="No matching assets found")
     
+    if request.asset_ids:
+        enforce_rules_of_engagement(
+            db, request.organization_id, [a.value for a in assets], ScanType.SCREENSHOT.value
+        )
+    else:
+        assets = in_scope_assets(db, request.organization_id, assets, ScanType.SCREENSHOT.value)
+        if not assets:
+            raise HTTPException(status_code=404, detail="No matching assets are inside the Rules of Engagement")
+
     # Create scan record
     scan = Scan(
         name=f"Screenshot Scan: {len(assets)} assets",
