@@ -246,6 +246,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         ledger: TrafficLedger::new(),
         endpoints: Default::default(),
         findings: Mutex::new(Vec::new()),
+        sameness: Default::default(),
         trials: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -3273,6 +3274,7 @@ async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
     crate::identities::IdentitySpec {
+        login: None,
         name: name.into(),
         headers: [("Authorization".to_string(), format!("Bearer {token}"))].into(),
         cookies: Default::default(),
@@ -3666,6 +3668,7 @@ async fn unknown_identity_and_bad_specs_are_refused() {
     assert!(
         crate::identities::Identities::from_specs(
             vec![crate::identities::IdentitySpec {
+                login: None,
                 name: "x".into(),
                 headers: [(
                     "Authorization".to_string(),
@@ -3830,6 +3833,7 @@ async fn leads_handoff_and_skills_flow() {
         "check_graphql",
         "check_fields",
         "check_blind",
+        "check_oidc",
         "confirm_race",
         "discover_paths",
     ] {
@@ -3844,6 +3848,9 @@ async fn leads_handoff_and_skills_flow() {
 
 #[path = "resume_tests.rs"]
 mod resume;
+
+#[path = "account_tests.rs"]
+mod accounts;
 
 #[path = "trial_tests.rs"]
 mod trials;

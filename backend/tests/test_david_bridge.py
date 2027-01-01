@@ -383,6 +383,17 @@ def test_identities_are_validated():
             david_bridge.clean_identities(bad)
 
 
+def test_an_identity_can_have_a_login():
+    login = {"url": "https://a.test/login", "username": "a@a.test", "password": " p;w "}
+    got = david_bridge.clean_identities([{"name": "alice", "login": {**login, "check": "https://a.test/me"}}])
+    assert got[0]["login"] == {**login, "check": "https://a.test/me"}
+    for bad in ({**login, "password": ""}, {**login, "password": "env:SECRET"}, {**login, "x": "1"},
+                {**login, "extra": {"a": 1}}, {"url": "https://a.test"}, "text"):
+        with pytest.raises(david_bridge.DavidError) as err:
+            david_bridge.clean_identities([{"name": "alice", "login": bad}])
+        assert "p;w" not in str(err.value)
+
+
 @pytest.mark.asyncio
 async def test_start_passes_identities_to_david():
     seen = {}

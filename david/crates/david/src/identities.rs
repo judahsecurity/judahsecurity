@@ -42,6 +42,9 @@ pub struct IdentitySpec {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub cookies: BTreeMap<String, String>,
+    /// Or a user name and password, to get a session with.
+    #[serde(default)]
+    pub login: Option<crate::logins::LoginSpec>,
     /// What the account is, such as "owner of order 1001, normal user".
     #[serde(default)]
     pub notes: String,
@@ -90,8 +93,14 @@ pub struct Identity {
     cookies: Mutex<BTreeMap<String, String>>,
     pub notes: String,
     pub markers: Vec<String>,
-    /// The request that logged it in, for an account the run logged into.
+    /// The request that logged it in, if the run did.
     pub login: Option<String>,
+    /// How to log in an account the operator gave with a password.
+    pub sign_in: Option<Arc<crate::logins::LoginSpec>>,
+    /// The headers and cookies the operator gave besides that login.
+    given: (Vec<(String, String)>, BTreeMap<String, String>),
+    /// Why it has no session, so that it is never used without one.
+    pub trouble: Option<String>,
 }
 
 /// Clones share the accounts and their cookie jars.
@@ -147,9 +156,26 @@ impl Identities {
             if list.iter().any(|i| i.name == name) {
                 bail!("identity {name} is listed twice");
             }
-            if s.headers.is_empty() && s.cookies.is_empty() {
-                bail!("identity {name} has no headers or cookies");
+            if s.headers.is_empty() && s.cookies.is_empty() && s.login.is_none() {
+                bail!("identity {name} has no headers, cookies or login");
             }
+            let login = match s.login {
+                None => None,
+                Some(mut l) => {
+                    let what = format!("identity {name} login");
+                    l.username = resolve(&l.username, allow_env, &what)?;
+                    l.password = resolve(&l.password, allow_env, &what)?;
+                    l.check(&name)?;
+                    if let Some(h) = &l.header
+                        && (!valid_header_name(h)
+                            || h.eq_ignore_ascii_case("host")
+                            || h.eq_ignore_ascii_case("cookie"))
+                    {
+                        bail!("identity {name}: login header {h:?} is not allowed");
+                    }
+                    Some(Arc::new(l))
+                }
+            };
             let mut headers = Vec::new();
             for (k, v) in &s.headers {
                 if !valid_header_name(k)
@@ -184,6 +210,9 @@ impl Identities {
             list.push(Arc::new(Identity {
                 name,
                 account: None,
+                given: (headers.clone(), cookies.clone()),
+                trouble: login.as_ref().map(|_| "it was not logged in yet".into()),
+                sign_in: login,
                 headers,
                 cookies: Mutex::new(cookies),
                 notes: s.notes.trim().to_string(),
@@ -222,8 +251,37 @@ impl Identities {
         self.all().into_iter().find(|i| i.name == n)
     }
 
+    /// The accounts that can be used.
     pub fn names(&self) -> Vec<String> {
-        self.all().iter().map(|i| i.name.clone()).collect()
+        self.all()
+            .iter()
+            .filter(|i| i.trouble.is_none())
+            .map(|i| i.name.clone())
+            .collect()
+    }
+
+    /// Takes over the session a login gave.
+    pub fn signed_in(&self, new: Identity) -> Result<(), String> {
+        let mut list = self.list.lock().expect("identities poisoned");
+        if let Some(other) = list
+            .iter()
+            .find(|i| i.name != new.name && i.trouble.is_none() && i.same_account(&new))
+        {
+            return Err(format!("it is the same account as {}", other.name));
+        }
+        let old = list.iter_mut().find(|i| i.name == new.name);
+        *old.ok_or("there is no such account")? = Arc::new(new);
+        Ok(())
+    }
+
+    /// Notes why an account has no session.
+    pub fn not_signed_in(&self, name: &str, why: &str) {
+        let mut list = self.list.lock().expect("identities poisoned");
+        if let Some(i) = list.iter_mut().find(|i| i.name == name) {
+            let mut new = i.before_login();
+            new.trouble = Some(why.to_string());
+            *i = Arc::new(new);
+        }
     }
 
     /// Names of the accounts the operator gave.
@@ -378,6 +436,9 @@ impl Identities {
             notes: login.notes.trim().to_string(),
             markers,
             login: Some(ex.id.clone()),
+            sign_in: None,
+            given: Default::default(),
+            trouble: None,
         };
         new.absorb_set_cookie(&ex.response_head);
         let usable = {
@@ -499,12 +560,18 @@ impl Identities {
         match name.map(|n| n.trim().to_ascii_lowercase()) {
             None => Ok(None),
             Some(n) if n.is_empty() || n == ANONYMOUS => Ok(None),
-            Some(n) => self.get(&n).map(Some).ok_or_else(|| {
-                format!(
+            Some(n) => match self.get(&n) {
+                // Without a session it would pass for an account that is refused.
+                Some(i) if i.trouble.is_some() => Err(format!(
+                    "{n} cannot be used: {}",
+                    i.trouble.as_deref().unwrap_or_default()
+                )),
+                Some(i) => Ok(Some(i)),
+                None => Err(format!(
                     "no identity named {n}; available: {} (or anonymous)",
                     self.names().join(", ")
-                )
-            }),
+                )),
+            },
         }
     }
 
@@ -533,7 +600,11 @@ impl Identities {
                 } else {
                     i.notes.clone()
                 };
-                format!("- {}: {notes}{markers}", i.name)
+                let trouble = match &i.trouble {
+                    Some(why) => format!(" [CANNOT BE USED: {why}]"),
+                    None => String::new(),
+                };
+                format!("- {}: {notes}{markers}{trouble}", i.name)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -552,16 +623,7 @@ impl Identities {
     fn secrets_where(&self, wanted: impl Fn(&Identity) -> bool) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for i in self.all().iter().filter(|i| wanted(i)) {
-            for (k, v) in &i.headers {
-                out.push((v.clone(), format!("[{}: {k}]", i.name)));
-                // A bearer token also appears without its scheme.
-                if let Some((_, tok)) = v.split_once(' ') {
-                    out.push((tok.to_string(), format!("[{}: {k}]", i.name)));
-                }
-            }
-            for (k, v) in i.cookies.lock().expect("jar poisoned").iter() {
-                out.push((v.clone(), format!("[{}: cookie {k}]", i.name)));
-            }
+            out.extend(i.secrets());
         }
         out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
         out.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
@@ -580,11 +642,75 @@ impl From<SavedIdentity> for Identity {
             notes: s.notes,
             markers: s.markers,
             login: s.login,
+            sign_in: None,
+            given: Default::default(),
+            trouble: None,
         }
     }
 }
 
 impl Identity {
+    /// Its secret values with their labels, also those too short to look for
+    /// everywhere.
+    pub fn secrets(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (k, v) in &self.headers {
+            out.push((v.clone(), format!("[{}: {k}]", self.name)));
+            // A bearer token also appears without its scheme.
+            if let Some((_, tok)) = v.split_once(' ') {
+                out.push((tok.to_string(), format!("[{}: {k}]", self.name)));
+            }
+        }
+        for (k, v) in self.cookies.lock().expect("jar poisoned").iter() {
+            out.push((v.clone(), format!("[{}: cookie {k}]", self.name)));
+        }
+        if let Some(l) = &self.sign_in {
+            out.extend(l.secrets(&self.name));
+        }
+        out.retain(|(v, _)| v.len() >= MIN_SECRET_LEN);
+        out
+    }
+
+    pub fn cookies(&self) -> BTreeMap<String, String> {
+        self.cookies.lock().expect("jar poisoned").clone()
+    }
+
+    /// The account with only what the operator gave besides its login.
+    pub fn before_login(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            account: self.account.clone(),
+            headers: self.given.0.clone(),
+            cookies: Mutex::new(self.given.1.clone()),
+            notes: self.notes.clone(),
+            markers: self.markers.clone(),
+            login: None,
+            sign_in: self.sign_in.clone(),
+            given: self.given.clone(),
+            trouble: self.trouble.clone(),
+        }
+    }
+
+    pub fn with_token(mut self, token: Option<String>, header: Option<&str>) -> Self {
+        if let Some(t) = token.filter(|t| !t.contains(['\r', '\n'])) {
+            let header = header.unwrap_or("Authorization");
+            self.headers
+                .retain(|(k, _)| !k.eq_ignore_ascii_case(header));
+            let value = match header.eq_ignore_ascii_case("authorization") {
+                true => format!("Bearer {t}"),
+                false => t,
+            };
+            self.headers.push((header.to_string(), value));
+        }
+        self
+    }
+
+    pub fn logged_in_by(mut self, request: &str) -> Self {
+        self.login = Some(request.to_string());
+        self.trouble = None;
+        self
+    }
+
     /// Whether both are one account: the same name on it, the same session, or
     /// tokens that say they belong to the same user.
     fn same_account(&self, other: &Identity) -> bool {
@@ -710,6 +836,7 @@ mod tests {
 
     fn spec(name: &str, auth: &str, cookie: Option<(&str, &str)>) -> IdentitySpec {
         IdentitySpec {
+            login: None,
             name: name.into(),
             headers: [("Authorization".to_string(), auth.to_string())].into(),
             cookies: cookie
@@ -736,6 +863,7 @@ mod tests {
         nl.markers.clear();
         assert!(Identities::from_specs(vec![nl], false).is_err());
         let empty = IdentitySpec {
+            login: None,
             name: "e".into(),
             headers: Default::default(),
             cookies: Default::default(),

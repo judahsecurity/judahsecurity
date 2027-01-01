@@ -37,6 +37,7 @@ const EMBEDDED: &[(&str, &str)] = &[
         "auth-and-tokens.md",
         include_str!("../skills/auth-and-tokens.md"),
     ),
+    ("oidc.md", include_str!("../skills/oidc.md")),
     ("graphql.md", include_str!("../skills/graphql.md")),
     (
         "files-and-paths.md",

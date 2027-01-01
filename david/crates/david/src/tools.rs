@@ -473,6 +473,24 @@ pub struct CheckFieldsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckOidcInput {
+    /// The issuer, such as https://id.host/realms/main, or its metadata address.
+    pub url: String,
+    /// An authorization request that works, in full, as the application sends the browser to it
+    /// (with client_id, redirect_uri, response_type, scope). Without it only metadata and keys
+    /// are read.
+    #[serde(default)]
+    pub authorization_url: Option<String>,
+    /// Also exchange codes at the token endpoint: reuse, missing and wrong PKCE verifier, another
+    /// redirect_uri. Sends POST requests, and needs an account that gets a code at once.
+    #[serde(default)]
+    pub redeem: bool,
+    /// Send the authorization requests as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DiscoverPathsInput {
     /// Absolute base URL on an in-scope host, such as https://host/ or https://host/api/.
     pub base_url: String,
@@ -573,6 +591,12 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
             "Probe a GraphQL endpoint in a few requests: whether introspection answers, whether it \
              accepts GET, and whether it runs batched or aliased queries in one request (which \
              multiplies a brute force). Each request is recorded and citable.",
+        ),
+        BetaTool::for_type::<CheckOidcInput>("check_oidc").description(
+            "Check an OpenID Connect or OAuth provider: reads its metadata and keys, then changes \
+             one thing at a time in a working authorization request (redirect_uri, PKCE, response \
+             type) and reports what is still accepted, against a control. Reports leads, not \
+             findings.",
         ),
         BetaTool::for_type::<CheckFieldsInput>("check_fields").description(
             "Test mass assignment: send the write once with each extra field added, and once with \

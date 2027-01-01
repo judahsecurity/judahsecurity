@@ -60,10 +60,46 @@ class DavidError(Exception):
 MAX_IDENTITIES = 10
 
 
+_LOGIN_TEXT = ("username_field", "password_field", "format", "token_field", "header", "check")
+
+
+def _clean_login(name: str, raw: Any) -> Dict[str, Any]:
+    """A user name and password David logs the account in with. Errors never
+    repeat a value, since one of them is the password."""
+    if not isinstance(raw, dict):
+        raise DavidError(f"identity {name}: login must be an object")
+    unknown = set(raw) - {"url", "username", "password", "extra", *_LOGIN_TEXT}
+    if unknown:
+        raise DavidError(f"identity {name}: login has unknown fields")
+    clean: Dict[str, Any] = {}
+    for key in ("url", "username", "password"):
+        value = raw.get(key)
+        if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+            raise DavidError(f"identity {name}: login needs a {key}")
+        clean[key] = value
+    for key in _LOGIN_TEXT:
+        value = raw.get(key)
+        if value in (None, ""):
+            continue
+        if not isinstance(value, str) or len(value) > 2000:
+            raise DavidError(f"identity {name}: login {key} must be text")
+        clean[key] = value
+    extra = raw.get("extra") or {}
+    if (not isinstance(extra, dict) or len(extra) > 20
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in extra.items())):
+        raise DavidError(f"identity {name}: login extra must be a small object of text")
+    if extra:
+        clean["extra"] = dict(extra)
+    for value in (clean["username"], clean["password"]):
+        if value.strip().startswith("env:"):
+            raise DavidError(f"identity {name}: env: references are not allowed here")
+    return clean
+
+
 def clean_identities(raw: Any) -> List[Dict[str, Any]]:
     """Validates test accounts sent from the page for David.
 
-    Values are session material (tokens, cookies). They are passed to David
+    Values are session material (tokens, cookies) or a password. They are passed to David
     and never stored or logged here. ``env:`` references are refused: they
     would make David read its own environment.
     """
@@ -89,8 +125,10 @@ def clean_identities(raw: Any) -> List[Dict[str, Any]]:
                 if v.strip().startswith("env:"):
                     raise DavidError(f"identity {name}: env: references are not allowed here")
             clean[key] = {k: v for k, v in values.items()}
-        if not clean["headers"] and not clean["cookies"]:
-            raise DavidError(f"identity {name} has no headers or cookies")
+        if item.get("login") is not None:
+            clean["login"] = _clean_login(name, item["login"])
+        if not clean["headers"] and not clean["cookies"] and "login" not in clean:
+            raise DavidError(f"identity {name} has no headers, cookies or login")
         notes = item.get("notes") or ""
         markers = item.get("markers") or []
         if not isinstance(notes, str) or not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):

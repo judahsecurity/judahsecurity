@@ -26,6 +26,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
+    let alike = run.sameness.describe();
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -91,6 +92,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                  naming the request ids:\n{}",
                 run.boundary.wrap("callback server", &lines.join("\n"))
             ));
+        }
+        if !alike.is_empty() {
+            s.push_str(&format!("\n\nAnswers that mean little:\n{alike}"));
         }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {

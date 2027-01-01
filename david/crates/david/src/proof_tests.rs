@@ -20,7 +20,7 @@ fn http(id: &str, method: &str, url: String) -> Reply {
     ))
 }
 
-fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
+pub fn finding(id: &str, proof: &str, control: Option<&str>, quote: &str) -> Reply {
     reply(tool_use(
         id,
         "record_finding",
@@ -200,7 +200,15 @@ async fn saved_run(name: &str) -> (PathBuf, Mode, Arc<Mutex<Vec<(String, String)
 
 /// Runs these worker steps in a run that is saved, and returns its directory
 /// and the text of each request the worker made to the model.
-pub async fn saved_run_of(name: &str, mut steps: Vec<Reply>) -> (PathBuf, Vec<String>) {
+pub async fn saved_run_of(name: &str, steps: Vec<Reply>) -> (PathBuf, Vec<String>) {
+    saved_run_as(name, Vec::new(), steps).await
+}
+
+pub async fn saved_run_as(
+    name: &str,
+    identities: Vec<crate::identities::IdentitySpec>,
+    mut steps: Vec<Reply>,
+) -> (PathBuf, Vec<String>) {
     let dir = fresh_dir(name);
     let mock = MockHttpClient::new();
     steps.push(finish_worker("last"));
@@ -213,8 +221,10 @@ pub async fn saved_run_of(name: &str, mut steps: Vec<Reply>) -> (PathBuf, Vec<St
         ],
         steps,
     );
+    let mut params = params(name, &dir, WritePolicy::Deny);
+    params.identities = crate::identities::Identities::from_specs(identities, false).unwrap();
     let run = build_run(
-        params(name, &dir, WritePolicy::Deny),
+        params,
         llm(&mock),
         None,
         dry(),
@@ -232,7 +242,7 @@ pub async fn retest_of(dir: &std::path::Path) -> (david_core::Finding, david_cor
     retest(request(dir, &[])).await.unwrap().remove(0)
 }
 
-fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
+pub fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
     Request {
         dir: dir.into(),
         findings: findings.iter().map(|s| s.to_string()).collect(),

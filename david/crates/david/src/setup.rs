@@ -182,6 +182,7 @@ pub fn resume_run(
         steering: state.steering,
     };
     let run = assemble(p, scope, checkpoint, start, llm, decider, judah, events)?;
+    run.ledger.map(|ex| run.sameness.see(ex));
     for (host, status) in sent {
         run.net.governor().restore(&host, status);
     }
@@ -247,6 +248,7 @@ fn assemble(
         ledger: start.ledger,
         endpoints: Mutex::new(start.endpoints),
         findings: Mutex::new(start.findings),
+        sameness: Default::default(),
         trials: Mutex::new(start.trials),
         outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),

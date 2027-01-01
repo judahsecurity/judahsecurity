@@ -9,8 +9,9 @@
 //! more and the refused request repeated.
 //!
 //! A login that fails is not tried a second time, since that could lock the
-//! account. Accounts the operator configured hold a session and no login, so
-//! for them the worker is only told.
+//! account. Accounts the operator gave with a password are logged in again the
+//! way they were at the start (`logins`); for one given as a session only, the
+//! worker is just told.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -89,6 +90,7 @@ async fn once(
         .expect("graph poisoned")
         .touch_asset(&ex.host, Some(intent));
     ex.id = run.ledger.record(ex.clone());
+    run.sameness.see(&ex);
     Ok(ex)
 }
 
@@ -225,6 +227,17 @@ async fn ended(
     if identity.token_expired() {
         return Some(true);
     }
+    if let Some(page) = identity.sign_in.as_ref().and_then(|l| l.check.as_ref()) {
+        let page = Plain {
+            method: "GET".into(),
+            url: page.clone(),
+            headers: Vec::new(),
+            body: None,
+            callback: None,
+        };
+        let ex = once(run, intent, &page, Some(identity)).await.ok()?;
+        return Some(looks_ended(&ex));
+    }
     // The newest page on this host it got, best one that is refused without
     // a session: a public page always answers.
     let mut pages: Vec<(String, bool)> = Vec::new();
@@ -282,6 +295,14 @@ async fn ended(
 
 /// Sends the recorded login again and keeps the session it gives.
 async fn login(run: &Arc<Run>, intent: NodeId, identity: &Arc<Identity>) -> Result<String, String> {
+    if identity.sign_in.is_some() {
+        let done = crate::logins::log_in(&run.sender(intent), &identity.name).await;
+        if let Err(why) = &done {
+            run.identities.not_signed_in(&identity.name, why);
+        }
+        run.get_cache.lock().expect("cache poisoned").clear();
+        return done.map_err(|e| format!("{e}."));
+    }
     let Some(from) = &identity.login else {
         return Err("no login of this account is recorded.".into());
     };

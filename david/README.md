@@ -176,6 +176,27 @@ verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
+### OpenID Connect
+
+`check_oidc` (`oidc.rs`) reads a provider's metadata and keys: unsigned tokens,
+the implicit flow, missing or plain PKCE, short, private or shared keys. Given an
+authorization request that works, it changes one thing at a time: eight kinds of
+redirect address, no PKCE, plain PKCE, `response_type=token`. Each answer is
+compared with the unchanged request and with one for a client that does not
+exist; if that one is answered the same, it says CANNOT TELL. With `redeem` and
+leave to write, it also uses a code twice, without its verifier, with a wrong one
+and for another address. The results are leads for the worker to prove. A provider
+out of scope is not touched, and clients that need a secret are not exchanged.
+
+### Answers that never change
+
+When six different requests in a row to one endpoint, with the same parameters,
+get the same answer, the worker is told; after twenty it can send no more of them
+(`sameness.rs`). What was sent, times and long tokens are left out of the
+comparison, and a slow answer counts as a different one. When a host gives one
+page for six different paths, workers and planner are told that a 200 there does
+not mean a path exists.
+
 ### Blind injections and races
 
 These have nothing to quote, so code measures them (`trial.rs`, `trials.rs`) and
@@ -432,6 +453,26 @@ read or change what belongs to another.
   `--identities accounts.json` (values may be `env:NAME`); on the /agent
   page, the **Test accounts** box in David mode. Over the service API only
   literal values are accepted.
+- **Or a user name and a password.** With `login` instead of a session, David
+  logs the account in before the first round, and again when its session ends:
+
+  ```json
+  [{ "name": "alice", "markers": ["alice@example.com"],
+     "login": { "url": "https://app.example.com/login", "username": "alice@example.com",
+                "password": "env:ALICE_PASSWORD", "check": "https://app.example.com/me" } }]
+  ```
+
+  If the page at `url` has a login form, that form is sent with its hidden
+  fields; its target must be on the same origin. Otherwise the credentials go
+  there as JSON. Optional: `username_field`, `password_field`, `extra` (more
+  fields), `format` (`json` or `form`, to skip the look at the page),
+  `token_field`, `header`, and `check`, a page only a logged-in user gets. A
+  login is tried once, since a wrong one can lock the account; an account that
+  could not be logged in is refused by every tool instead of passing for
+  anonymous. This login is sent under every write policy, `--writes deny`
+  included: giving the password is the permission for it. The password is never
+  recorded, saved or shown to the model. Logins with a second factor, a captcha
+  or an outside provider do not work; give a session for those.
 - **Secrets stay out of the model.** Workers name an account
   (`as_identity`), and its session is added when the request is sent. Every
   recorded request and response has the values replaced with labels such as
@@ -452,8 +493,8 @@ read or change what belongs to another.
   identity. These sessions are saved with the run, in `state.json`.
 - **Sessions that end.** When an account is refused (401, or a redirect to a
   login), code asks again for a page that account could read before. If that is
-  refused too, or the token's own time is over, the session has ended: for an
-  account David logged into, the recorded login is sent once more, the session
+  refused too, or the token's own time is over, the session has ended: an account
+  with a `login` is logged in again, and for one David logged into, the recorded login is sent once more, the session
   replaced, and the request repeated. A login that fails is not tried again, and
   a registration is never repeated. Otherwise the worker is told that the
   refusal says nothing about access control. Races and proof repeats do not
@@ -584,9 +625,9 @@ platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- Confirming race results, blind comparisons by response or timing, spotting a
-  target that answers everything alike, and CVE lookup.
-- OIDC discovery checks (today: `check_jwt` covers the token itself).
+- CVE lookup, and blind XSS.
+- OpenID Connect: clients that need a secret, and the application's side of the
+  login as coded checks.
 
 ## Provenance
 

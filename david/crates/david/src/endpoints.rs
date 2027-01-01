@@ -620,6 +620,63 @@ fn attributes(tag: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// A form that asks for a password.
+#[derive(Debug, PartialEq)]
+pub struct PasswordForm {
+    pub action: String,
+    pub method: String,
+    pub username: Option<String>,
+    pub password: String,
+    /// Fields that already have a value, such as a CSRF token.
+    pub others: Vec<(String, String)>,
+}
+
+/// The login form of a page: the first one with exactly one password field. A
+/// form with two asks for a new password.
+pub fn password_form(html: &str) -> Option<PasswordForm> {
+    static FORM: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)(<form\b[^>]*>)(.*?)</form>"));
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)<(?:input|button)\s[^>]*>"));
+    FORM.captures_iter(html).find_map(|c| {
+        let mut form = attributes(&c[1]);
+        let (mut user, mut pass, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        for f in FIELD.find_iter(&c[2]) {
+            let mut a = attributes(f.as_str());
+            let Some(name) = a.remove("name") else {
+                continue;
+            };
+            let button = f.as_str().to_ascii_lowercase().starts_with("<button");
+            let usual = if button { "submit" } else { "text" };
+            let kind = a.remove("type").unwrap_or(usual.into());
+            match kind.to_ascii_lowercase().as_str() {
+                "password" => pass.push(name),
+                "text" | "email" | "tel" => user.push(name),
+                // Buttons and unticked boxes are only sent when used.
+                "hidden" => others.push((name, a.remove("value").unwrap_or_default())),
+                _ => {}
+            }
+        }
+        let [password] = pass.as_slice() else {
+            return None;
+        };
+        let named = |n: &&String| {
+            let n = n.to_ascii_lowercase();
+            ["user", "mail", "login"].iter().any(|w| n.contains(w))
+        };
+        let username = user
+            .iter()
+            .find(named)
+            .or(user.first().filter(|_| user.len() == 1))
+            .cloned();
+        Some(PasswordForm {
+            action: form.remove("action").unwrap_or_default(),
+            method: form.remove("method").unwrap_or("get".into()),
+            username,
+            password: password.clone(),
+            others,
+        })
+    })
+}
+
 /// Links and forms of a page, and what its inline scripts call.
 pub fn in_page(html: &str) -> Vec<Found> {
     static LINK: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)<a\s[^>]*>"));

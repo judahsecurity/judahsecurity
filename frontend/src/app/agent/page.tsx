@@ -1614,7 +1614,7 @@ function AgentPageContent() {
       try {
         const accounts = parseDavidAccounts(davidAccounts);
         const missing = needed.filter((name) => !accounts.some((a) => a.name.toLowerCase() === name));
-        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions are never saved.`);
+        if (missing.length) throw new Error(`Enter these accounts again under Test accounts: ${missing.join(', ')}. Their sessions and passwords are never saved.`);
         message.identities = accounts;
       } catch (error) {
         toast({ variant: 'destructive', title: 'Test accounts',
@@ -1982,15 +1982,23 @@ function AgentPageContent() {
   };
 
   // Parses David's test accounts: one per line,
-  // "name; Header: value; cookie: name=value; marker: text; notes: text".
+  // "name; Header: value; cookie: name=value; marker: text; notes: text", or with
+  // "login: URL; username: name; password: text" instead of a session. The
+  // password comes last, so that it may hold any character.
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string; login?: Record<string, string> }[] = [];
+    const loginKeys: Record<string, string> = {
+      login: 'url', username: 'username', 'username-field': 'username_field',
+      'password-field': 'password_field', 'token-field': 'token_field', check: 'check',
+    };
     for (const [index, raw] of text.split('\n').entries()) {
       const line = raw.trim();
       if (!line) continue;
-      const [name, ...parts] = line.split(';').map((part) => part.trim());
+      const secret = line.match(/;\s*password:\s*(.*)$/i);
+      const [name, ...parts] = (secret ? line.slice(0, secret.index) : line).split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
       const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const login: Record<string, string> = secret ? { password: secret[1] } : {};
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
@@ -1999,16 +2007,21 @@ function AgentPageContent() {
         const lower = key.toLowerCase();
         if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
+        else if (Object.hasOwn(loginKeys, lower)) login[loginKeys[lower]] = value;
         else if (lower === 'cookie') {
           const eq = value.indexOf('=');
           if (eq < 1) throw new Error(`Line ${index + 1}: cookie must be name=value`);
           account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
-      if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
-        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+      const hasLogin = Object.keys(login).length > 0;
+      if (hasLogin && !(login.url && login.username && login.password)) {
+        throw new Error(`Line ${index + 1}: a login needs login: URL; username: …; password: … (password last)`);
       }
-      accounts.push(account);
+      if (!hasLogin && !Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
+        throw new Error(`Line ${index + 1}: give a session header, a cookie or a login for ${name}`);
+      }
+      accounts.push(hasLogin ? { ...account, login } : account);
     }
     return accounts;
   };
@@ -2557,10 +2570,10 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Or let David log in: <code>name; marker: …; login: https://…/login; username: …; password: …</code> (password last). Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
-                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
+                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; marker: bob@example.com; login: https://…/login; username: bob@example.com; password: …'}
                 value={davidAccounts}
                 onChange={(event) => setDavidAccounts(event.target.value)}
                 disabled={loading}

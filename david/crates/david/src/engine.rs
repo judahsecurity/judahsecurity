@@ -29,6 +29,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     let rounds_done = run.checkpoint.as_ref().map_or(0, |c| {
         c.progress.lock().expect("progress poisoned").planner_rounds
     });
+    crate::logins::start(&run).await;
     crate::goals::settle(&run).await;
     let concluded = {
         let g = run.graph.lock().expect("graph poisoned");

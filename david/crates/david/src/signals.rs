@@ -125,8 +125,26 @@ fn sent(ex: &Exchange) -> (&str, &str) {
         .unwrap_or((&ex.request_raw, ""))
 }
 
+/// Names of everything a request carries: query, form and JSON fields, and the
+/// headers, since a payload in another header is another thing to try.
+pub fn names(url: &str, head: &str, body: &str) -> std::vec::IntoIter<String> {
+    let mut out: Vec<String> = head
+        .lines()
+        .filter_map(|l| Some(l.split_once(':')?.0.to_ascii_lowercase()))
+        .collect();
+    if let Ok(u) = Url::parse(url) {
+        out.extend(u.query_pairs().map(|(k, _)| k.into_owned()));
+    }
+    if let Ok(Value::Object(m)) = serde_json::from_str(body) {
+        out.extend(m.keys().cloned());
+    } else if head.contains("x-www-form-urlencoded") {
+        out.extend(url::form_urlencoded::parse(body.as_bytes()).map(|(k, _)| k.into_owned()));
+    }
+    out.into_iter()
+}
+
 /// Names and values the request carried, in its query and its body.
-fn inputs(ex: &Exchange, url: &Url) -> Vec<(String, String)> {
+pub fn inputs(ex: &Exchange, url: &Url) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     let (head, body) = sent(ex);
     let kind = header(head, "content-type").unwrap_or_default();
@@ -229,6 +247,21 @@ fn in_exchange(ex: &Exchange) -> Vec<Signal> {
         if kind.starts_with("multipart/") && req_body.contains("filename=") {
             add("file-upload", None, "accepts an uploaded file");
         }
+    }
+    let asks = |u: &Url| {
+        let has = |n: &str| u.query_pairs().any(|(k, _)| k == n);
+        has("client_id") && has("response_type")
+    };
+    let sent_on = header(&ex.response_head, "location").and_then(|l| url.join(l).ok());
+    if asks(&url)
+        || sent_on.is_some_and(|u| asks(&u))
+        || (answered && body.contains("\"authorization_endpoint\""))
+    {
+        add(
+            "oauth",
+            None,
+            "takes part in an OAuth or OpenID Connect login; look at the provider with check_oidc",
+        );
     }
     if answered && (JWT.is_match(body) || JWT.is_match(&ex.response_head)) {
         add(
@@ -399,13 +432,13 @@ pub fn offer(run: &Run) {
         );
         let known = |f: &Target| f.class == t.class && f.host == t.host && f.endpoint == t.endpoint;
         // One token says how all of them are signed.
-        let once = s.class == "jwt";
+        let once = matches!(s.class, "jwt" | "oauth");
         let Some(fp) = t.fingerprint() else { continue };
         if found.iter().any(known) {
             continue;
         }
         let key = if once {
-            format!("signal jwt {}", s.host)
+            format!("signal {} {}", s.class, s.host)
         } else {
             format!("signal {fp}")
         };

@@ -239,7 +239,8 @@ as_identity and its session is added for you):\n{list}\n"
                 "{list}When you log in or register, call save_identity with that request's id and \
 act as the account with as_identity from then on, instead of copying its token into headers. \
 Accounts saved earlier in the run are in your first message: use them rather than logging in \
-again, and if a session has expired, log in and save the account again. Accounts you register are \
+again, and if a session has expired, log in and save the account again. An account marked \
+CANNOT BE USED could not be logged in: do not guess its password. Accounts you register are \
 yours to change; others are not. Use compare_identities on endpoints that name an object to see \
 whether one account can read or change another's. An access-control finding is confirmed only when \
 it cites requests made as two different identities (anonymous, with no session at all, counts as \

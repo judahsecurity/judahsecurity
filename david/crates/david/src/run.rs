@@ -163,6 +163,8 @@ pub struct Run {
     /// Endpoints named by the target's pages and scripts.
     pub endpoints: Mutex<crate::endpoints::EndpointMap>,
     pub findings: Mutex<Vec<Finding>>,
+    /// Answers that do not depend on the request.
+    pub sameness: crate::sameness::Sameness,
     /// Controlled tests made so far; `m1` is the first.
     pub trials: Mutex<Vec<david_core::Trial>>,
     /// Findings not yet sent to Judah.

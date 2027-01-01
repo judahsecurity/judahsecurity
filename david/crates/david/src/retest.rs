@@ -85,6 +85,29 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let recorded = TrafficLedger::from_exchanges(held.exchanges.clone());
     let sent = TrafficLedger::prefixed(&format!("t{number}"));
 
+    let who: std::collections::BTreeSet<String> = held
+        .state
+        .findings
+        .iter()
+        .filter(|f| wanted.is_empty() || wanted.contains(&f.node))
+        .flat_map(|f| {
+            let sent = f.request_ids.iter().chain(&f.control_id);
+            sent.filter_map(|id| recorded.get(id)?.identity)
+                .chain(f.trial.iter().filter_map(|t| t.spec.identity.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let who: Vec<String> = who.into_iter().collect();
+    let sender = crate::prove::Sender {
+        net: &net,
+        identities: &req.identities,
+        ledger: &sent,
+        sandbox: None,
+        callbacks: None,
+        intent: None,
+    };
+    crate::logins::log_in_all(&sender, &who).await;
+
     let mut done: Vec<(Finding, Receipt)> = Vec::new();
     for i in 0..held.state.findings.len() {
         let f = &held.state.findings[i];

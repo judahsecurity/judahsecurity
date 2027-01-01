@@ -804,6 +804,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             | "discover_paths"
             | "check_graphql"
             | "check_fields"
+            | "check_oidc"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -861,6 +862,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "check_fields" => {
             let i = input!(CheckFieldsInput);
             let r = crate::checks::check_fields(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_oidc" => {
+            let i = input!(CheckOidcInput);
+            let r = crate::oidc::check_oidc(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1015,7 +1022,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     }
 }
 
-async fn http_request(
+pub async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
     mut i: HttpRequestInput,
@@ -1089,6 +1096,26 @@ async fn http_request(
         }
     }
 
+    let aim = {
+        let head: String = plain
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}\n"))
+            .collect();
+        let body = plain.body.as_deref().unwrap_or_default();
+        crate::sameness::aim(
+            intent,
+            identity.as_ref().map(|i| i.name.as_str()),
+            &plain.method,
+            &plain.url,
+            crate::signals::names(&plain.url, &head, &String::from_utf8_lossy(body)),
+        )
+    };
+    if plain.callback.is_none()
+        && let Some(why) = aim.as_ref().and_then(|a| run.sameness.enough(a))
+    {
+        return Err(why);
+    }
     let (ex, renewed) = send_as(run, intent, &plain, identity.as_ref()).await?;
     let id = ex.id.clone();
 
@@ -1123,7 +1150,11 @@ async fn http_request(
             .insert(key, (id.clone(), std::time::Instant::now()));
     }
     let mut shown = show_exchange(run, &ex, &id, summary) + &came;
-    if let Some(note) = renewed {
+    let same = aim.and_then(|a| run.sameness.note(a, &ex));
+    for note in [renewed, same, run.sameness.catch_all(&ex)]
+        .into_iter()
+        .flatten()
+    {
         shown.push_str(&format!("\n{note}"));
     }
     if identity.is_none()
