@@ -958,7 +958,9 @@ def list_geo_assets(
     }
 
 
-@router.get("/{asset_id}", response_model=AssetResponse)
+# The bare /{asset_id} routes use the :int path convertor so they cannot capture
+# literal paths declared later in this module (/regions, /out-of-scope, ...).
+@router.get("/{asset_id:int}", response_model=AssetResponse)
 def get_asset(
     asset_id: int,
     db: Session = Depends(get_db),
@@ -1139,7 +1141,7 @@ def get_asset_ports(
     )
 
 
-@router.put("/{asset_id}", response_model=AssetResponse)
+@router.put("/{asset_id:int}", response_model=AssetResponse)
 def update_asset(
     asset_id: int,
     asset_data: AssetUpdate,
@@ -1183,7 +1185,7 @@ def update_asset(
     return asset
 
 
-@router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{asset_id:int}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_asset(
     asset_id: int,
     db: Session = Depends(get_db),
@@ -1255,7 +1257,7 @@ def bulk_delete_assets(
 
 @router.delete("/out-of-scope")
 def delete_out_of_scope_assets(
-    organization_id: int = Query(1, ge=1),
+    organization_id: int = Query(..., ge=1, description="Organization ID"),
     confirm: bool = Query(False, description="Must be true to actually delete"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst)
@@ -1756,15 +1758,16 @@ def get_available_regions(
     from app.services.geolocation_service import get_all_regions
     
     # Get regions that actually have assets
-    query = db.query(Asset.region, db.func.count(Asset.id).label('count'))
+    query = db.query(Asset.region, func.count(Asset.id).label('asset_count'))
     
-    if not current_user.is_superuser and current_user.organization_id:
+    # A non-superuser without an organization matches nothing, not every tenant.
+    if not current_user.is_superuser:
         query = query.filter(Asset.organization_id == current_user.organization_id)
     
     query = query.filter(Asset.region.isnot(None))
     results = query.group_by(Asset.region).all()
     
-    regions_with_assets = {r.region: r.count for r in results}
+    regions_with_assets = {r.region: r.asset_count for r in results}
     all_regions = get_all_regions()
     
     return {
