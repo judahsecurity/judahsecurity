@@ -196,7 +196,8 @@ fn endpoints(answers: &[Answer], map: &[&endpoints::Endpoint]) -> Found {
                 known = true;
             }
         }
-        if !known && !gone && e.source != crate::inventory::SOURCE {
+        let told = [crate::inventory::SOURCE, crate::endpoints::REMEMBERED];
+        if !known && !gone && !told.contains(&e.source.as_str()) {
             let key = (e.origin.clone(), e.method.clone(), path);
             out.entry(key)
                 .or_default()

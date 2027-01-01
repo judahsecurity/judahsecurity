@@ -9,6 +9,7 @@ mod approach;
 mod browser;
 mod callbacks;
 mod checkpoint;
+mod checks;
 mod coverage;
 mod cves;
 mod decide;
@@ -32,6 +33,7 @@ mod leads;
 mod llm;
 mod logins;
 mod mapper;
+mod memory;
 mod net;
 mod planner;
 mod playbooks;
@@ -405,6 +407,7 @@ async fn run(args: RunArgs) -> Result<()> {
             authorized_by: args.authorized_by,
             goal: args.goal,
             inventory,
+            memory: Vec::new(),
             writes: args.writes,
             permitted_writes: args.permitted_writes,
             noise: args.noise,

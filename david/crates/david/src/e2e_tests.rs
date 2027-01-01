@@ -284,6 +284,7 @@ fn make_run(s: Setup) -> Arc<Run> {
             .decider
             .then(|| crate::decide::Decider::new("claude-haiku-5-5")),
         inventory: None,
+        memory: Default::default(),
         cves: s.cves,
         exposures: Default::default(),
         judah: JudahClient::new(JudahConfig {
@@ -4034,6 +4035,10 @@ async fn unknown_identity_and_bad_specs_are_refused() {
 
 #[path = "cases_tests.rs"]
 mod cases_tests;
+#[path = "checks_tests.rs"]
+mod checks;
+#[path = "memory_tests.rs"]
+mod memory;
 #[path = "resume_tests.rs"]
 mod resume;
 #[path = "writes_tests.rs"]

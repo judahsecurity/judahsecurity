@@ -254,6 +254,8 @@ pub struct Run {
     pub identities: crate::identities::Identities,
     /// What Judah knew before the run. `None` in a black-box run.
     pub inventory: Option<crate::inventory::Inventory>,
+    /// What earlier runs learned of the hosts, and what was reported back.
+    pub memory: crate::memory::Memory,
     /// Published vulnerabilities; `None` turns the lookup off.
     pub cves: Option<Arc<crate::cves::CveSource>>,
     /// Recognised products with the CVEs of their versions, as of the last

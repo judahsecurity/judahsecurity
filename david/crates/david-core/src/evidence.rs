@@ -180,6 +180,16 @@ impl Exchange {
         }
     }
 
+    /// A response header.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.response_head
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    }
+
     /// Whether this is a visit in which injected script ran.
     pub fn script_ran(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())

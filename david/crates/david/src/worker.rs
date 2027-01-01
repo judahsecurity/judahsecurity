@@ -71,7 +71,7 @@ enum Step {
 }
 
 /// `s[start..start+len]`, moved inward to character boundaries.
-fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
+pub fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     let mut a = start.min(s.len());
     while !s.is_char_boundary(a) {
         a += 1;
@@ -226,6 +226,9 @@ pub async fn run_intent(
     }
     if let Some(book) = class.as_deref().and_then(crate::playbooks::of_class) {
         extra.push_str(&format!("\n\nPLAYBOOK for this class: {}", book.trim_end()));
+    }
+    if let Some(earlier) = crate::memory::for_worker(&run, intent) {
+        extra.push_str(&format!("\n\n{earlier}"));
     }
     let trouble = crate::steer::trouble(&run);
     if !trouble.is_empty() {
@@ -754,7 +757,14 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     // Only http_request fills in an address; elsewhere the text would be sent.
     if matches!(
         call.name.as_str(),
-        "race_requests" | "compare_identities" | "run_command" | "open_in_browser" | "raw_request"
+        "race_requests"
+            | "compare_identities"
+            | "run_command"
+            | "open_in_browser"
+            | "raw_request"
+            | "check_graphql"
+            | "discover_paths"
+            | "scan_known_issues"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -836,6 +846,30 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "test_smuggling" => {
             let i = input!(TestSmugglingInput);
             let r = crate::smuggle::test_smuggling(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_jwt" => {
+            let i = input!(CheckJwtInput);
+            let r = crate::checks::jwt::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_graphql" => {
+            let i = input!(CheckGraphqlInput);
+            let r = crate::checks::graphql::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "discover_paths" => {
+            let i = input!(DiscoverPathsInput);
+            let r = crate::checks::paths::discover(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "scan_known_issues" => {
+            let i = input!(ScanKnownIssuesInput);
+            let r = crate::checks::known::scan(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1439,6 +1473,53 @@ async fn open_in_browser(
     Ok(format!("visit {id}\n{}", run.boundary.wrap(&ex.url, &seen)))
 }
 
+/// Records what a sandbox job sent, each request citable. One line for each.
+pub fn record_sandbox(run: &Run, intent: NodeId, res: &crate::sandbox::RelayResult) -> Vec<String> {
+    let secrets = run.identities.secrets();
+    let configured = run.identities.configured_secrets();
+
+    // Every exchange the sandbox recorded becomes citable evidence.
+    let gov = run.net.governor();
+    let mut recorded = Vec::new();
+    for raw in &res.exchanges {
+        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+            continue;
+        };
+        ex.replay = ex.replay.and_then(|r| {
+            replayable(
+                &configured,
+                &r.headers,
+                r.body.as_deref().map(str::as_bytes),
+            )
+        });
+        for part in [
+            &mut ex.url,
+            &mut ex.request_raw,
+            &mut ex.response_head,
+            &mut ex.response_body,
+        ] {
+            *part = scrub(part, &secrets);
+        }
+        gov.note_burst(&ex.host, 1);
+        gov.record(&ex.host, ex.status, None);
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&ex.host, Some(intent));
+        let line = format!(
+            "{} {} -> {}",
+            ex.method,
+            ex.url,
+            ex.status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "no response".into())
+        );
+        let id = run.ledger.record(ex);
+        recorded.push(format!("{id}: {line}"));
+    }
+    recorded
+}
+
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
     let violations = crate::sandbox::command_violations(&i.command);
     if !violations.is_empty() {
@@ -1496,48 +1577,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         workspace: &workspace,
     };
     let res = sandbox.run(&job).await?;
-    let secrets = run.identities.secrets();
-    let configured = run.identities.configured_secrets();
-
-    // Every exchange the sandbox recorded becomes citable evidence.
-    let gov = run.net.governor();
-    let mut recorded = Vec::new();
-    for raw in &res.exchanges {
-        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
-            continue;
-        };
-        ex.replay = ex.replay.and_then(|r| {
-            replayable(
-                &configured,
-                &r.headers,
-                r.body.as_deref().map(str::as_bytes),
-            )
-        });
-        for part in [
-            &mut ex.url,
-            &mut ex.request_raw,
-            &mut ex.response_head,
-            &mut ex.response_body,
-        ] {
-            *part = scrub(part, &secrets);
-        }
-        gov.note_burst(&ex.host, 1);
-        gov.record(&ex.host, ex.status, None);
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&ex.host, Some(intent));
-        let line = format!(
-            "{} {} -> {}",
-            ex.method,
-            ex.url,
-            ex.status
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "no response".into())
-        );
-        let id = run.ledger.record(ex);
-        recorded.push(format!("{id}: {line}"));
-    }
+    let recorded = record_sandbox(run, intent, &res);
 
     let mut out = note;
     out.push_str(&format!(
@@ -1565,7 +1605,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
             slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
         ));
     }
-    let shown = scrub(&shown, &secrets);
+    let shown = scrub(&shown, &run.identities.secrets());
     out.push_str(&run.boundary.wrap("sandbox", &shown));
     out.push_str(&format!(
         "\n{} HTTP request(s) recorded{}:\n",

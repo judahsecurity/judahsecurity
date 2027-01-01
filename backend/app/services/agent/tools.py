@@ -4753,7 +4753,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
             
             result = []
             for asset in assets:
-                trap = honeypot_service.assess_asset(asset)
+                trap = honeypot_service.judge_asset(asset)
                 result.append({
                     "id": asset.id,
                     "honeypot": f" [{trap['level'].upper()} HONEYPOT: {honeypot_service.reasons(trap)}]" if trap else "",

@@ -419,7 +419,7 @@ def build_asset_response(
         "technologies": tech_summaries,
         "open_ports_count": len([p for p in port_summaries if hasattr(p, 'state') and p.state == 'open']),
         "risky_ports_count": len([p for p in port_summaries if hasattr(p, 'is_risky') and p.is_risky]),
-        "honeypot": honeypot_service.assess_asset(asset),
+        "honeypot": honeypot_service.judge_asset(asset),
         # Vulnerability counts
         "vulnerability_count": vuln_count,
         "critical_vuln_count": critical_vulns,

@@ -31,6 +31,10 @@ pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
+/// A known-issue scan gets longer and may send more, within the relay's own
+/// limits for scanners.
+pub const MAX_SCANNER_TIMEOUT_SECS: f64 = 300.0;
+pub const MAX_SCANNER_REQUESTS: u32 = 5_000;
 /// The same for a browser that a person drives for minutes.
 const LIVE_REQUESTS: u32 = 3_000;
 
@@ -138,6 +142,8 @@ pub struct SandboxClient {
 pub enum Work<'a> {
     /// A shell command.
     Command(&'a str),
+    /// A nuclei scan that David wrote. `pacing` holds it to the run's limits.
+    Scanner { command: &'a str, pacing: &'a Value },
     /// Steps for headless Chromium. `pacing` holds its requests to the run's
     /// limits.
     Browser {
@@ -348,10 +354,11 @@ impl SandboxClient {
                     .await
                     .map_err(|_| "the sandbox is shutting down".to_string())?,
             ),
-            Work::Command(_) => None,
+            Work::Command(_) | Work::Scanner { .. } => None,
         };
         let longest = match job.work {
             Work::Browser { live: Some(_), .. } => crate::takeover::SECONDS,
+            Work::Scanner { .. } => MAX_SCANNER_TIMEOUT_SECS,
             _ => MAX_TIMEOUT_SECS,
         };
         let timeout = job.timeout_secs.clamp(3.0, longest);
@@ -371,6 +378,12 @@ impl SandboxClient {
         });
         match job.work {
             Work::Command(c) => body["command"] = json!(c),
+            Work::Scanner { command, pacing } => {
+                body["command"] = json!(command);
+                body["scanner"] = json!(true);
+                body["egress_pacing"] = pacing.clone();
+                body["max_requests"] = json!(MAX_SCANNER_REQUESTS);
+            }
             Work::Browser {
                 steps,
                 session,

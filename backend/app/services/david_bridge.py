@@ -10,7 +10,8 @@ Flow for one run:
    a run whose id is the page's session id.
 2. David posts its events to ``/api/v1/agent/david/callback/{session_id}``
    with that token. ``handle_events`` checks the token, forwards page events
-   to the session's WebSocket, ingests ``findings`` events under the session's
+   to the session's WebSocket, files ``memory`` events in the asset graph of the
+   session's organization, ingests ``findings`` events under the session's
    organization (never one David names), and resolves the run on ``done``,
    which also carries what the run discovered, for the inventory.
 3. ``wait`` returns the ``done`` payload to the WebSocket handler, which saves
@@ -41,6 +42,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import settings
+from app.services import david_memory
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +260,13 @@ async def start(
         run.identities = accounts
     if inventory and inventory.get("hosts"):
         body["inventory"] = {"hosts": inventory["hosts"]}
+    # What earlier runs, David's or the platform agent's, learned of the hosts.
+    # Only for a pentest: a black-box run knows the target and scope alone.
+    if inventory is not None:
+        memory = await asyncio.to_thread(david_memory.load, organization_id,
+                                         list(dict.fromkeys([host] + hosts)))
+        if memory:
+            body["memory"] = memory
     own_client = client is None
     c = client or httpx.AsyncClient(timeout=30)
     try:
@@ -578,6 +587,8 @@ async def handle_events(session_id: str, token: str, events: List[dict], send) -
             if isinstance(findings, list):
                 n = await asyncio.to_thread(_ingest_findings, run, findings)
                 run.findings_ingested += n
+        elif kind == "memory":
+            await asyncio.to_thread(david_memory.save, run.organization_id, session_id, ev.get("hosts"))
         elif kind == "done":
             await _finish(run, ev)
         else:

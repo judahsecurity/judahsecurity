@@ -158,7 +158,7 @@ def assess(ports: Iterable[Any], technologies: Iterable[str] = ()) -> Optional[D
     return {"level": "likely" if score >= LIKELY else "possible", "score": score, "signals": signals}
 
 
-def assess_asset(asset: Any) -> Optional[Dict[str, Any]]:
+def judge_asset(asset: Any) -> Optional[Dict[str, Any]]:
     """``assess`` for an ``Asset`` with its ports and technologies. Never raises:
     a page or tool must not fail over a hint."""
     try:
@@ -212,7 +212,7 @@ def flagged_hosts(db: Any, organization_id: int, hosts: Iterable[str]) -> Dict[s
         assets += load(more)
     verdicts: Dict[str, Dict[str, Any]] = {}
     for asset in assets:
-        verdict = assess_asset(asset)
+        verdict = judge_asset(asset)
         key = asset.value.lower()
         if verdict and verdict["score"] > verdicts.get(key, {"score": 0})["score"]:
             verdicts[key] = verdict

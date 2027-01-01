@@ -349,7 +349,7 @@ pub fn list(run: &Run, filter: Option<&str>, never_requested: bool) -> String {
     }
     let first = &lines[..lines.len().min(LIST_LINES)];
     let mut s = format!(
-        "{} endpoint(s), read from the site's code or, where noted, Judah's inventory, so one may not exist or need other \
+        "{} endpoint(s), read from the site's code or, where noted, Judah's inventory or earlier runs, so one may not exist or need other \
          parameters. ? means the method is not known.\n{}",
         lines.len(),
         shown(run, first)

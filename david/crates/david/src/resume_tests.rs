@@ -14,6 +14,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         authorized_by: "unit test".into(),
         goal: Some("Test the shop".into()),
         inventory: None,
+        memory: Vec::new(),
         writes,
         permitted_writes: vec![],
         noise: crate::governor::NoiseProfile::Aggressive,

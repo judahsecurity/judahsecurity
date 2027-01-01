@@ -652,6 +652,49 @@ pub struct ReadPlaybookInput {
     pub name: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckJwtInput {
+    /// A recorded request that needs a session and carried a JWT, best a GET sent with
+    /// as_identity.
+    pub request_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckGraphqlInput {
+    /// The GraphQL endpoint.
+    pub url: String,
+    /// Ask as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DiscoverPathsInput {
+    /// Absolute base URL on an in-scope host, such as https://host/ or https://host/api/.
+    pub base_url: String,
+    /// Send as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+    /// Extra names to try beyond the built-in list, without a leading slash.
+    #[serde(default)]
+    pub extra: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScanKnownIssuesInput {
+    /// Absolute URL to scan on an in-scope host.
+    pub url: String,
+    /// nuclei tags to run, such as a product name ("wordpress", "jenkins") or "config". The scan
+    /// keeps to the run's request rate, so a specific set finishes and a broad one ("exposure",
+    /// "misconfig", "cve": hundreds of templates) may be cut off, which the result then says.
+    /// Default: config, for exposed settings files.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Seconds before the scan is stopped, 30 to 300. Default 300.
+    #[serde(default)]
+    pub timeout_sec: Option<f64>,
+}
+
 pub fn worker_tools(
     sandbox: bool,
     accounts: bool,
@@ -738,6 +781,21 @@ pub fn worker_tools(
              one at a time (mass assignment). Up to 40 requests, any of which the endpoint may \
              carry out, so use objects of your own test account. An extra field that is echoed \
              was not necessarily saved: read the object back.",
+        ),
+        BetaTool::for_type::<CheckJwtInput>("check_jwt").description(
+            "Test whether the target checks the JWT it accepts: no token, a wrong signature, alg \
+             none, and a token signed with a well-known secret if the real one uses such a secret. \
+             Up to 6 requests; you never see the real token.",
+        ),
+        BetaTool::for_type::<CheckGraphqlInput>("check_graphql").description(
+            "Map a GraphQL endpoint: its operations if introspection is open, field-name hints, \
+             several operations in one request, and form posts. Sends only queries, at most 6.",
+        ),
+        BetaTool::for_type::<DiscoverPathsInput>("discover_paths").description(
+            "Look for paths that the site's own pages do not name, by requesting a built-in list \
+             of common ones under a base URL. It calibrates against a path that cannot exist, so a \
+             site that answers 200 to everything is not mistaken for a hit, and adds what it finds \
+             to the endpoint map. Read-only; each hit is recorded. Use it once per area.",
         ),
         BetaTool::for_type::<MapJavascriptInput>("map_javascript").description(
             "Read a web app's JavaScript and list what it talks to: API requests with their \
@@ -848,6 +906,14 @@ pub fn worker_tools(
         );
     }
     if sandbox {
+        tools.push(
+            BetaTool::for_type::<ScanKnownIssuesInput>("scan_known_issues").description(
+                "Run nuclei's offline templates against one URL in the sandbox, with \
+             denial-of-service, brute-force and fuzzing templates excluded. \
+             Every request is recorded. A match is a lead, not a finding: reproduce it with \
+             http_request and record_finding before you report it.",
+            ),
+        );
         tools.push(BetaTool::for_type::<RunCommandInput>("run_command").description(
             "Run a shell command in the isolated sandbox. Its network reaches only in-scope hosts \
              through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \

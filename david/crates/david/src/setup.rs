@@ -34,6 +34,9 @@ pub struct RunParams {
     /// What Judah knew when the run started. `None` for a black-box run.
     #[serde(default)]
     pub inventory: Option<crate::inventory::Inventory>,
+    /// What earlier runs learned about the hosts, from Judah's asset graph.
+    #[serde(default)]
+    pub memory: Vec<crate::memory::HostMemory>,
     pub writes: WritePolicy,
     /// For [`WritePolicy::Listed`], such as `POST /login`.
     #[serde(default)]
@@ -292,6 +295,7 @@ fn assemble(
         sandbox: p.sandbox,
         identities: p.identities,
         inventory: p.inventory,
+        memory: crate::memory::Memory::new(p.memory),
         cves: p.cves,
         exposures: Default::default(),
         sandbox_nonce: start.sandbox_nonce,

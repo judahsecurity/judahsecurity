@@ -1059,6 +1059,16 @@ def test_shell_jobs_can_start_go_tools(monkeypatch, tmp_path):
     assert (runner.resource.RLIMIT_DATA, (runner.SHELL_DATA_BYTES,) * 2) in seen
     assert (runner.resource.RLIMIT_NOFILE, (2048, 2048)) in seen
 
+    # A scan gets more time and memory, but never more files than root may allow.
+    seen.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.resource, "setrlimit", lambda kind, value: seen.append((kind, value)))
+        patch.setattr(runner.resource, "getrlimit", lambda kind: (1024, 4096))
+        runner._limits(shell=True, scanner=True)
+    assert (runner.resource.RLIMIT_DATA, (2 * runner.SHELL_DATA_BYTES,) * 2) in seen
+    assert (runner.resource.RLIMIT_CPU, (300, 300)) in seen
+    assert (runner.resource.RLIMIT_NOFILE, (4096, 4096)) in seen
+
     # Reserving address space works; using that much memory still does not.
     reserve = "import mmap; mmap.mmap(-1, 1 << 30, prot=0); print('reserved')"
     result = runner.run_script("", 20, "http://127.0.0.1:1",

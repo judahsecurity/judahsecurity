@@ -214,6 +214,11 @@ untested, without sending anything. lookup_cve lists published vulnerabilities (
 product and version. A matching version is a lead: find out whether the affected feature is there \
 and show it harmlessly. An old version alone is an info finding at most.
 
+check_jwt tests whether a request that needs a JWT is refused with a forged one, and \
+check_graphql lists the operations of a GraphQL endpoint and what it allows. Both compare the \
+answers in code and say what to cite; \"not shown\" covers only what they try. discover_paths \
+requests common paths that the site does not name: once per area, where the code names too little.
+
 For a parameter that looks something up, test_injection checks SQL, template and command \
 injection in one call, and try_values shows how one place answers up to 25 values. They cost one \
 turn where http_request costs one per value. A NO from test_injection covers that one place only.
@@ -341,6 +346,9 @@ via proxychains4) in an isolated sandbox held to the same scope and write policy
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
 evidence like your own.\n\n\
+scan_known_issues runs nuclei's templates for the tags you name, such as a product you saw, with \
+time and requests enough to finish. Use it once per host and tag set; a match is a lead to \
+reproduce with http_request.\n\n\
 open_in_browser opens a page in a real browser. To test XSS there, make your payload show the \
 calculation {calc} in an alert, such as <img src=x onerror=alert({calc})>, without quotes around \
 it: David checks the result, so text that is only repeated does not count. The answer says \

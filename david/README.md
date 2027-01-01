@@ -49,7 +49,7 @@ API that Aegis Vanguard uses.
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
   `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `list_inputs`, `sweep_inputs`, `map_javascript`, `fingerprint_api`, `test_delay`,
+  `sweep_endpoints`, `list_inputs`, `sweep_inputs`, `map_javascript`, `fingerprint_api`, `check_jwt`, `check_graphql`, `discover_paths`, `test_delay`,
   `test_injection`, `test_smuggling`, `try_values`, `probe_body`,
   `try_variants`, `raw_request`, `test_hosts`, `test_refused_path`, `dns_lookup`, `search_graph`, `graph_detail`, `read_playbook`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
@@ -341,12 +341,16 @@ needs no account and only reads. Findings proved with a login need
 
 With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from
 `AGENT_PROBE_RUNNER_URL` and `AGENT_PROBE_RUNNER_TOKEN`), workers get
-two tools that run in Judah's probe sandbox. Each worker has its own workspace,
+three tools that run in Judah's probe sandbox. Each worker has its own workspace,
 so files persist between its jobs.
 
 - `run_command` runs a shell command, with curl, wget, jq, python3, nc, sqlmap,
   ffuf, katana, httpx, nuclei (templates in `/opt/nuclei-templates`) and nmap
   (TCP connect scans through `proxychains4`).
+- `scan_known_issues` runs nuclei over the image's templates for the tags it is
+  given, at the run's own pace, for up to 5 minutes and 5,000 requests. It is
+  always read-only and leaves out the dos, fuzzing and brute-force templates. A
+  scan that was cut short says so. A match is a lead, never a finding.
 - `open_in_browser` opens a page in headless Chromium and runs a list of steps on
   it (open, click, fill, press, wait, read, elements, eval), for DOM XSS,
   client-side routes and single-page apps. It reports the page's text, links and
@@ -356,7 +360,7 @@ so files persist between its jobs.
   `probe-runner` when you update: David sends no visit until the relay reports
   support for it. The image build needs Docker Compose 2.17 or later.
 
-Rules for both:
+Rules for all:
 
 - The command runs as an unprivileged user in `probe-runner`, on a network
   whose only way out is `probe-egress`.
@@ -375,7 +379,7 @@ Rules for both:
   brute-force tools, nmap's brute/dos/exploit scripts, raw-packet scans, and any
   nuclei run without `-etags dos,fuzz,bruteforce,intrusive` (nuclei's own ignore
   list is not present in the sandbox).
-- One job may send 300 requests. When it reaches the limit, the worker is told
+- One job other than a known-issue scan may send 300 requests. When it reaches the limit, the worker is told
   that the result is partial.
 - Every HTTP exchange the tool makes is recorded by the relay (HTTPS
   included) and added to the traffic ledger with its own request id, so a
@@ -480,6 +484,19 @@ code, so the model does not judge pages by eye:
   adds fields the client never sends (mass assignment).
 
 Methods that can change data need the same approval and turn as any other write.
+
+Three more checks compare answers in code or work through a fixed list. What they
+report names the requests to cite; "not shown" covers only what they try:
+
+- `check_jwt` sends a request without its token, with a signature of zeros, with
+  `alg: none`, and signed with a well-known secret if the real token uses one
+  (found without a request). Not covered: RS256 to HS256, and the `kid`, `jku`
+  and `jwk` fields.
+- `check_graphql` tries introspection and lists the operations, then field-name
+  hints, several operations in one request and form posts. It sends queries only,
+  and with writes denied or listed, only as GET.
+- `discover_paths` asks for about 120 common paths that the site may not name,
+  compared with a path that cannot exist. Paths such as `/logout` are left out.
 
 The planner also gets leads each round, read by code from the recorded traffic
 without sending anything: parameters that come back in the page or hold an
@@ -770,6 +787,28 @@ saved with the run, so a resumed run keeps it.
 On the page, pick **Pentest** next to the target; Judah then sends the
 organization's own records. On the command line, give a JSON file with
 `--inventory` (its fields are in `crates/david/src/inventory.rs`).
+
+### Memory across runs
+
+Judah keeps a graph of each asset, which its own agent reads and writes too:
+endpoints, parameter names, the status each account got, and what was tested
+with what outcome. Runs from the page share it.
+
+- **Every run adds to it**, after each worker and once in full at the end:
+  endpoints that answered or that the site's code names, statuses, findings and
+  dead ends. The backend files it under the run's organization, whatever the
+  event says.
+- **A pentest also reads it.** The planner sees each round what earlier runs
+  tested and the findings on file with their status, a worker sees earlier tests
+  of its endpoint, and known endpoints join the map once a host has answered. A
+  black-box run is told nothing.
+- **Never evidence.** The site may have changed, so an earlier dead end is shown
+  with its date and refuses nothing.
+- **No values.** Ids, tokens and addresses in paths are taken out before the
+  report leaves David; parameter values, bodies and sessions are never in it.
+
+A host that is not in the inventory has no memory. `AGENT_APP_GRAPH=false` on
+the backend turns it off.
 
 ### What a run adds to the inventory
 

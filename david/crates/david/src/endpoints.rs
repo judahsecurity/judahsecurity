@@ -30,6 +30,9 @@ const TIME_MAX: Duration = Duration::from_secs(10);
 /// Stands for a part of the URL that is only known when the code runs.
 pub const HOLE: &str = "{id}";
 
+/// Source of an endpoint that earlier runs knew of.
+pub const REMEMBERED: &str = "earlier runs";
+
 /// One endpoint as the code names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -892,6 +895,9 @@ impl EndpointMap {
             };
             if let Some(e) = self.items.iter_mut().find(|e| same(e)) {
                 e.params.extend(params);
+                if e.source == REMEMBERED {
+                    e.source = source.to_string();
+                }
             } else if self.items.len() < MAX_ENDPOINTS {
                 self.items.push(Endpoint {
                     origin,

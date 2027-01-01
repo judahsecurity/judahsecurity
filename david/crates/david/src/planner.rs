@@ -28,6 +28,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     }
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
+    let earlier = crate::memory::for_planner(run);
     let endpoints = crate::mapper::for_planner(run);
     let inputs = crate::coverage::for_planner(run);
     let leads = crate::leads::for_planner(run);
@@ -78,6 +79,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         if let Some(known) = known {
             s.push_str(&format!("\n\n{known}"));
+        }
+        if let Some(earlier) = earlier.filter(|_| !concluding) {
+            s.push_str(&format!("\n\n{earlier}"));
         }
         s.push_str(&format!("\n\n{steer}"));
         if let Some(endpoints) = endpoints {

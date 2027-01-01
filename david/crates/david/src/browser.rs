@@ -327,16 +327,8 @@ async fn visit(
 
     let gov = s.net.governor();
     gov.wait_until_clear(&host).await?;
-    let l = gov.limits();
     let started = std::time::Instant::now();
-    let pacing = json!({
-        "rate_per_second": l.rate,
-        "burst": l.burst,
-        "max_concurrent": l.max_in_flight,
-        "backoff_base_seconds": l.backoff_base.as_secs_f64(),
-        "backoff_cap_seconds": l.backoff_max.as_secs_f64(),
-        "max_wait_seconds": l.max_wait.as_secs_f64(),
-    });
+    let pacing = gov.limits().for_relay();
     // Values from before and after the visit: it may renew the session.
     let (mut secrets, mut configured) = (s.identities.secrets(), s.identities.configured_secrets());
     let mut res = sandbox

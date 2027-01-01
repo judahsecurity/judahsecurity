@@ -202,6 +202,9 @@ pub struct StartRun {
     /// What Judah knows about the hosts. Without it the run is black box.
     #[serde(default)]
     pub inventory: Option<crate::inventory::Inventory>,
+    /// What earlier runs learned about them, from Judah's asset graph.
+    #[serde(default)]
+    pub memory: Vec<crate::memory::HostMemory>,
 }
 
 async fn start_run(
@@ -276,6 +279,7 @@ async fn start_run(
         authorized_by: req.authorized_by,
         goal: req.goal,
         inventory: req.inventory,
+        memory: req.memory,
         writes,
         permitted_writes: req.permitted_writes,
         noise,

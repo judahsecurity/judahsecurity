@@ -138,7 +138,8 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
-def _limits(browser: bool = False, shell: bool = False, live: bool = False) -> None:
+def _limits(browser: bool = False, shell: bool = False, live: bool = False,
+            scanner: bool = False) -> None:
     if browser:
         # Chromium reserves far more address space than it uses and runs many
         # threads; the container's memory and pids limits bound it instead.
@@ -155,12 +156,16 @@ def _limits(browser: bool = False, shell: bool = False, live: bool = False) -> N
             # Go programs (ffuf, nuclei, httpx, katana, naabu) reserve more than
             # 512 MB of address space before main() and die at once under an
             # RLIMIT_AS that size. RLIMIT_DATA counts writable memory instead.
-            resource.setrlimit(resource.RLIMIT_DATA, (SHELL_DATA_BYTES,) * 2)
+            resource.setrlimit(resource.RLIMIT_DATA, (SHELL_DATA_BYTES * (2 if scanner else 1),) * 2)
         else:
             resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
-        resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+        cpu = 300 if scanner else 60
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
         # nuclei opens its templates in parallel and panics at 256.
         nofile = 2048 if shell else 256
+        if scanner:  # it may load thousands; only root with the capability can pass the hard limit
+            hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+            nofile = 8192 if hard == resource.RLIM_INFINITY else min(8192, max(hard, 2048))
         resource.setrlimit(resource.RLIMIT_NOFILE, (nofile, nofile))
         # Threads count, and jobs without a workspace share one uid.
         nproc = 128 if shell else 64
@@ -170,9 +175,10 @@ def _limits(browser: bool = False, shell: bool = False, live: bool = False) -> N
 
 
 def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False,
-                     cwd: str = "", shell: bool = False, live: bool = False) -> None:
+                     cwd: str = "", shell: bool = False, live: bool = False,
+                     scanner: bool = False) -> None:
     os.setsid()
-    _limits(browser, shell, live)
+    _limits(browser, shell, live, scanner)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
@@ -372,7 +378,8 @@ def ask_live(live: str, ask: dict) -> tuple:
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
                browser: bool = False, browser_steps: Optional[list] = None,
-               browser_session: Optional[dict] = None, browser_live: str = "") -> dict:
+               browser_session: Optional[dict] = None, browser_live: str = "",
+               scanner: bool = False) -> dict:
     """Run a Python probe (script), a shell command (command) or browser steps
     (browser_steps, by the david-browser program) unprivileged.
 
@@ -450,7 +457,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
                                                 cwd=workdir, shell=bool(command),
-                                                live=bool(browser_live)),
+                                                live=bool(browser_live), scanner=scanner),
         )
         try:
             stdout, stderr = (_communicate_live(process, browser_live, timeout + 2) if browser_live
@@ -570,7 +577,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
                                        browser=browser, browser_steps=steps, browser_session=session,
-                                       browser_live=live))
+                                       browser_live=live, scanner=scanner))
         finally:
             _slots.release()
             if browser:
