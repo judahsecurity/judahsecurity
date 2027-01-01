@@ -250,6 +250,109 @@ pub struct BrowserStepInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct BatchProbeInput {
+    /// A recorded request to repeat, such as "r12". Its account is kept.
+    pub request_id: String,
+    /// Parameter to change. In a JSON body, a nested one is a.b.0.
+    pub param: String,
+    /// Where it is: "query", "form", "json", "path" (param is then the path segment as it
+    /// stands) or "header". Default: looked for in the query, then the body.
+    #[serde(default, rename = "in")]
+    pub place: Option<String>,
+    /// 1 to 20 values to try, as plain text: they are encoded for you.
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VerifySqliInput {
+    /// A recorded request to repeat, with a normal value in the parameter.
+    pub request_id: String,
+    /// Parameter to test, as in batch_probe.
+    pub param: String,
+    /// Where it is, as in batch_probe.
+    #[serde(default, rename = "in")]
+    pub place: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VerifyTimingInput {
+    /// A recorded request to repeat.
+    pub request_id: String,
+    /// Parameter that gets the payload, as in batch_probe.
+    pub param: String,
+    /// Where it is, as in batch_probe.
+    #[serde(default, rename = "in")]
+    pub place: Option<String>,
+    /// The whole value to send, with {delay} where the seconds go, such as
+    /// "1 AND SLEEP({delay})" or "x; sleep {delay}".
+    pub payload: String,
+    /// Seconds of the shorter delay, 1 to 5. Default 2.
+    #[serde(default)]
+    pub delay_seconds: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MineParametersInput {
+    /// A recorded request to repeat with names added.
+    pub request_id: String,
+    /// Where to add them: "query", "form", "json" or "header". Default: the body's kind, else the
+    /// query.
+    #[serde(default, rename = "in")]
+    pub place: Option<String>,
+    /// Up to 64 names to try. Leave out for a list of common ones.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VerifyJwtInput {
+    /// A recorded request that carries a JWT and only works when logged in.
+    pub request_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VerifyGraphqlInput {
+    /// URL of the GraphQL endpoint.
+    pub url: String,
+    /// Test account to ask as, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TrafficLeadsInput {
+    /// Only this kind: secret, cross_account, database_error, cors, redirect, reflection,
+    /// object_flow, access_gap, stack_trace, source_map, listing, ai_surface, url_parameter,
+    /// weak_token, message_handler or cookie.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Only leads that contain this text, such as a path.
+    #[serde(default)]
+    pub filter: Option<String>,
+}
+
+const TRAFFIC_LEADS: &str = "List what code found in all recorded traffic without sending anything: \
+    ids that one endpoint gives and another takes, routes only one account tried, reflected input, \
+    errors, exposed keys, source maps and more. Leads to test, not findings.";
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SearchTrafficInput {
+    /// Text to find in requests and responses, whatever its case.
+    #[serde(default)]
+    pub contains: Option<String>,
+    /// Text the URL contains.
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Account it was sent as, or "anonymous".
+    #[serde(default)]
+    pub identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DnsLookupInput {
     /// In-scope host name to resolve.
     pub host: String,
@@ -356,6 +459,40 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              given, and return a table of status, type, size and the start of the answer. One \
              call replaces dozens of requests. Ids in paths are sent as 1. Paths that sound as if \
              they change something are left out and listed.",
+        ),
+        BetaTool::for_type::<BatchProbeInput>("batch_probe").description(
+            "Send a recorded request again with up to 20 values for one parameter, and get one row \
+             per different answer: status, database error, redirect, reflection, new and missing \
+             words. What the page changes by itself is left out. Use it instead of many \
+             http_request calls that differ in one value.",
+        ),
+        BetaTool::for_type::<VerifySqliInput>("verify_sqli").description(
+            "Test one parameter for SQL injection with harmless values, decided by code: an \
+             unbalanced quote against a balanced one, each twice. At most about 20 requests. The \
+             verdict names the requests to cite.",
+        ),
+        BetaTool::for_type::<VerifyTimingInput>("verify_timing").description(
+            "Test whether a delay payload runs (blind SQL or command injection), decided by code: \
+             delays alternate with controls, and twice the delay must take twice as long. 12 \
+             requests.",
+        ),
+        BetaTool::for_type::<MineParametersInput>("mine_parameters").description(
+            "Find parameters the target reads although no page shows them, by adding names in \
+             groups and narrowing down to those that change the answer. At most 30 requests.",
+        ),
+        BetaTool::for_type::<VerifyJwtInput>("verify_jwt").description(
+            "Test whether the server checks the signature of a JWT, by repeating a request with \
+             the same claims and a forged signature (none, random, empty key), and whether its key \
+             is a well-known one. Use it once per application, instead of forging tokens by hand.",
+        ),
+        BetaTool::for_type::<VerifyGraphqlInput>("verify_graphql").description(
+            "Learn what a GraphQL endpoint tells: its operations with arguments if introspection is \
+             open, name suggestions, and limits on aliases, batches and nesting. Sends queries only.",
+        ),
+        BetaTool::for_type::<TrafficLeadsInput>("traffic_leads").description(TRAFFIC_LEADS),
+        BetaTool::for_type::<SearchTrafficInput>("search_traffic").description(
+            "Find recorded requests of any worker by text, URL, method, status or account. Use it \
+             before sending something again.",
         ),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),
@@ -483,6 +620,7 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<GraphDetailInput>("graph_detail")
             .description("Read nodes in full: detail, outcome, fingerprint and lineage."),
         BetaTool::for_type::<ListEndpointsInput>("list_endpoints").description(LIST_ENDPOINTS),
+        BetaTool::for_type::<TrafficLeadsInput>("traffic_leads").description(TRAFFIC_LEADS),
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")

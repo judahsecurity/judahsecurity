@@ -26,6 +26,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // Read before any lock below is taken: a lock held while waiting for
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
+    let leads = crate::leads::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -63,6 +64,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
+        }
+        if let Some(leads) = leads {
+            s.push_str(&format!("\n\n{leads}"));
         }
         if let Some(late) = late.filter(|l| !l.is_empty()) {
             let lines: Vec<String> = late.iter().map(crate::callbacks::line).collect();
@@ -158,6 +162,10 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                                 crate::mapper::list(run, i.filter.as_deref(), i.never_requested),
                                 true,
                             ),
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "traffic_leads" => match call.parse_input::<TrafficLeadsInput>() {
+                            Ok(i) => (crate::leads::list(run, i), true),
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {

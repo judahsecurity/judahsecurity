@@ -137,6 +137,45 @@ pub async fn learn(
     ))
 }
 
+/// Learns from a page opened in the browser: the requests its scripts made,
+/// with the real method and parameters, and what its HTML names.
+pub async fn learn_visit(
+    run: &Arc<Run>,
+    intent: NodeId,
+    made: &[String],
+    identity: Option<&str>,
+) -> Option<String> {
+    let identity = run.identities.resolve_name(identity).ok()?;
+    let mut note = None;
+    for id in made {
+        let Some(ex) = run.ledger.get(id) else {
+            continue;
+        };
+        let Ok(url) = Url::parse(&ex.url) else {
+            continue;
+        };
+        if ex.status.is_some_and(|s| s != 404) && kind(&ex) != Kind::Page {
+            let params = crate::leads::parameters(&ex)
+                .into_iter()
+                .filter_map(|(n, _)| n.split('.').next().map(str::to_string))
+                .collect();
+            let found = crate::endpoints::Found {
+                method: Some(ex.method.to_ascii_uppercase()),
+                url: crate::leads::template(url.path()),
+                params,
+            };
+            run.endpoints
+                .lock()
+                .expect("endpoints poisoned")
+                .add_seen(&url, found, |h| run.scope.allows(h));
+        }
+        if matches!(kind(&ex), Kind::Page | Kind::Json) {
+            note = learn(run, intent, &ex, identity.as_deref()).await.or(note);
+        }
+    }
+    note
+}
+
 fn add(run: &Run, base: &Url, found: Vec<crate::endpoints::Found>) {
     run.endpoints
         .lock()

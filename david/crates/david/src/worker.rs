@@ -500,7 +500,11 @@ impl Drop for Queued<'_> {
 
 /// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
 /// for up to `lease_wait`. [`end_lease_turn`] gives it back.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let gave_way = run
         .leases
         .lock()
@@ -657,7 +661,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     // Only http_request fills in an address; elsewhere the text would be sent.
     if matches!(
         call.name.as_str(),
-        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+        "race_requests"
+            | "compare_identities"
+            | "run_command"
+            | "open_in_browser"
+            | "batch_probe"
+            | "verify_timing"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -669,6 +678,48 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let r = http_request(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "batch_probe" => {
+            let r = crate::probe::batch(run, intent, input!(crate::tools::BatchProbeInput)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "verify_sqli" => {
+            let r = crate::probe::sqli(run, intent, input!(crate::tools::VerifySqliInput)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "verify_timing" => {
+            let r =
+                crate::probe::timing(run, intent, input!(crate::tools::VerifyTimingInput)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "mine_parameters" => {
+            let r =
+                crate::probe::mine(run, intent, input!(crate::tools::MineParametersInput)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "verify_jwt" => {
+            let r = crate::jwt::verify(run, intent, input!(crate::tools::VerifyJwtInput)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "verify_graphql" => {
+            let r =
+                crate::graphql::verify(run, intent, input!(crate::tools::VerifyGraphqlInput)).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "search_traffic" => {
+            let r = crate::leads::search(run, input!(crate::tools::SearchTrafficInput));
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "traffic_leads" => {
+            let i = input!(crate::tools::TrafficLeadsInput);
+            (crate::leads::list(run, i), true, Step::Continue)
         }
         "check_callbacks" => {
             let i = input!(CheckCallbacksInput);
@@ -1142,7 +1193,12 @@ async fn open_in_browser(
         .lock()
         .expect("graph poisoned")
         .touch_asset(&ex.host, Some(intent));
-    Ok(format!("visit {id}\n{}", run.boundary.wrap(&ex.url, &seen)))
+    let mut shown = format!("visit {id}\n{}", run.boundary.wrap(&ex.url, &seen));
+    let made = ex.visit.map(|v| v.requests).unwrap_or_default();
+    if let Some(note) = crate::mapper::learn_visit(run, intent, &made, identity.as_deref()).await {
+        shown.push_str(&format!("\n{note}"));
+    }
+    Ok(shown)
 }
 
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {

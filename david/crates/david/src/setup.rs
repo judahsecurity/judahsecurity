@@ -235,6 +235,7 @@ fn assemble(
         callbacks: crate::callbacks::Callbacks::new(p.callbacks.as_ref(), &scope, &start.ledger),
         ledger: start.ledger,
         endpoints: Mutex::new(start.endpoints),
+        leads: Default::default(),
         findings: Mutex::new(start.findings),
         outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),

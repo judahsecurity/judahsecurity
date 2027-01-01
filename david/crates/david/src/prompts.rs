@@ -46,7 +46,9 @@ and their outcomes, older facts in full.
 requested: they are surface nobody has looked at. Early in the \
 run, once endpoints are known, dispatch one intent that sweeps them with sweep_endpoints, as \
 anonymous and as an ordinary account if there is one: it tries every untouched read endpoint in \
-one step. The list then shows what each answered. Plan tests from that, first where private data \
+one step. The list then shows what each answered. \
+Each round also lists leads that code read from the recorded traffic, such as an id one endpoint \
+gives and another takes, with the accounts that never tried it; traffic_leads shows all. Plan tests from that, first where private data \
 came back, and cover the endpoints that matter before you conclude, grouping related ones in one \
 intent.
 
@@ -104,6 +106,14 @@ read back what it did in that next turn. After that other intents may change the
 your own test accounts, objects and unique markers, and if you change something others may rely \
 on, such as a shared account's password, put it back as soon as you have your evidence. A \
 state-changing request waits for its turn by itself.
+
+Let code do the repetitive checks. batch_probe tries many values of one parameter in one call, \
+verify_sqli and verify_timing decide an injection with controls, mine_parameters finds \
+parameters no page names, verify_jwt forges tokens, and verify_graphql reads a GraphQL endpoint. Each takes the id of a \
+recorded request (verify_graphql a URL), so send a normal one first. A verdict of not_detected \
+covers only the payloads it sent: it does not by itself make a dead end. traffic_leads lists \
+what code noticed in all recorded traffic, and search_traffic finds requests by their content; \
+look there before you send more.
 
 For a suspected race condition, use race_requests rather than sending requests one after \
 another: sequential requests cannot show a race. A race on a state-changing request follows the \

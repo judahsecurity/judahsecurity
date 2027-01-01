@@ -800,6 +800,21 @@ impl EndpointMap {
             .collect()
     }
 
+    /// Adds a request a page was seen to make at `url`. One that an endpoint
+    /// from the code already stands for only adds its parameters.
+    pub fn add_seen(&mut self, url: &Url, found: Found, in_scope: impl Fn(&str) -> bool) {
+        let origin = url.origin().ascii_serialization();
+        let known = self.items.iter_mut().find(|e| {
+            e.origin == origin && e.method == found.method && covers(&e.path, url.path())
+        });
+        match known {
+            Some(e) => e
+                .params
+                .extend(found.params.into_iter().filter(|p| NAME.is_match(p))),
+            None => self.add(url, vec![found], in_scope),
+        }
+    }
+
     /// Adds what a file at `base` named. `in_scope` decides about other hosts.
     pub fn add(&mut self, base: &Url, found: Vec<Found>, in_scope: impl Fn(&str) -> bool) {
         for f in found {

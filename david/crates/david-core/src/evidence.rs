@@ -262,6 +262,13 @@ impl TrafficLedger {
         v.iter().map(f).collect()
     }
 
+    /// Calls `f` with every exchange from the `from`th on, in id order,
+    /// without copying them.
+    pub fn each_from(&self, from: usize, f: impl FnMut(&Exchange)) {
+        let v = self.inner.lock().expect("ledger poisoned");
+        v.iter().skip(from).for_each(f);
+    }
+
     /// For an access-control finding: the cited requests must have been made
     /// as at least two different identities (anonymous counts as one), since
     /// one account's view alone cannot show that another's data is exposed.

@@ -361,3 +361,25 @@ async fn a_real_browser_runs_the_payload() {
     let (ex, _) = open("/form".into(), broken, None).await;
     assert!(ex.error.unwrap().contains("step 1 (click) failed"));
 }
+
+/// What a page's scripts request is part of the endpoint map.
+#[tokio::test]
+async fn requests_of_a_page_reach_the_endpoint_map() {
+    let (run, _, _) = work(
+        vec![
+            visit("w1", json!({ "url": page("apple") })),
+            finish_worker("w2"),
+        ],
+        |_| {},
+    )
+    .await;
+    let map = run.endpoints.lock().unwrap();
+    let list: String = map
+        .with_use(&[])
+        .iter()
+        .map(|(e, _)| crate::endpoints::line(e, false) + "\n")
+        .collect();
+    assert!(list.contains("GET /api/items"), "{list}");
+    // A script is not an endpoint.
+    assert!(!list.contains("main.js"), "{list}");
+}
