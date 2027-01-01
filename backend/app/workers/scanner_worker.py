@@ -7762,6 +7762,40 @@ class ScannerWorker:
         finally:
             db.close()
 
+    def _finish_lookup_scan(self, scan: Scan, results: dict, lookups: dict[str, dict]) -> None:
+        """
+        Store a lookup scan's results and final status.
+
+        ``lookups`` holds every attempted lookup. Failed ones are reported in the
+        results so they are not mistaken for clean, and if all of them failed the
+        scan itself has failed.
+        """
+        errors = {
+            target: r.get("error") or "Lookup failed"
+            for target, r in lookups.items()
+            if not r.get("success")
+        }
+        scan.results = {
+            **results,
+            "lookups_failed": len(errors),
+            "lookup_errors": dict(list(errors.items())[:50]),
+        }
+        scan.completed_at = datetime.utcnow()
+        if errors:
+            logger.warning("Scan %s: %d/%d lookups failed", scan.id, len(errors), len(lookups))
+        if errors and len(errors) == len(lookups):
+            scan.status = ScanStatus.FAILED
+            scan.current_step = "Failed"
+            scan.error_message = (
+                f"All {len(errors)} lookups failed: {next(iter(errors.values()))}"
+            )[:500]
+            return
+        scan.status = ScanStatus.COMPLETED
+        scan.progress = 100
+        scan.current_step = (
+            f"Completed ({len(errors)} lookups failed)" if errors else "Completed"
+        )
+
     # ------------------------------------------------------------------
     # Email Breach handler
     # ------------------------------------------------------------------
@@ -7779,7 +7813,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for email breach scan")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7806,7 +7844,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type == AssetType.OTHER,
+                        Asset.asset_type.in_([AssetType.EMAIL, AssetType.OTHER]),
                         Asset.value.like("%@%"),
                     )
                     .limit(50)
@@ -7820,25 +7858,26 @@ class ScannerWorker:
                     email: r.to_dict() for email, r in email_results.items()
                 }
 
+            lookups = dict(results.get("emails", {}))
+            emails_checked = sum(1 for r in lookups.values() if r.get("success"))
+            if domain:
+                lookups[domain] = results["domain"]
+
             breached_count = sum(
                 1 for r in results.get("emails", {}).values() if r.get("breached")
             )
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
+                self._finish_lookup_scan(scan, {
                     "domain": domain,
                     "breached_emails": breached_count,
-                    "emails_checked": len(explicit_emails),
+                    "emails_checked": emails_checked,
                     "data": results,
-                }
+                }, lookups)
             db.commit()
             logger.info(
                 "Email breach scan %s completed: %d/%d emails breached",
-                scan_id, breached_count, len(explicit_emails),
+                scan_id, breached_count, emails_checked,
             )
 
         except Exception as exc:
@@ -7864,7 +7903,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for DNS threat scan")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7880,7 +7923,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type.in_([AssetType.IP, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
+                        Asset.asset_type.in_([AssetType.IP_ADDRESS, AssetType.DOMAIN, AssetType.SUBDOMAIN]),
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(max_assets)
@@ -7897,17 +7940,13 @@ class ScannerWorker:
             ]
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
-                    "targets_checked": len(targets),
+                self._finish_lookup_scan(scan, {
+                    "targets_checked": sum(1 for r in results.values() if r.success),
                     "listed_count": len(listed_targets),
                     "high_severity_count": len(high_severity),
                     "listed_targets": listed_targets[:50],
                     "details": {t: r.to_dict() for t, r in results.items() if r.is_listed},
-                }
+                }, {t: r.to_dict() for t, r in results.items()})
             db.commit()
             logger.info(
                 "DNS threat scan %s: %d/%d targets listed on DNSBLs",
@@ -7936,7 +7975,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for URLhaus lookup")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -7977,16 +8020,12 @@ class ScannerWorker:
             malicious = {t: r for t, r in results.items() if r.get("is_malicious")}
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
-                    "targets_checked": len(targets),
+                self._finish_lookup_scan(scan, {
+                    "targets_checked": sum(1 for r in results.values() if r.get("success")),
                     "malicious_count": len(malicious),
                     "malicious_targets": list(malicious.keys()),
                     "details": malicious,
-                }
+                }, results)
             db.commit()
             logger.info(
                 "URLhaus scan %s: %d/%d targets flagged",
@@ -8016,7 +8055,11 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
-        db = SessionLocal()
+        db = self.get_db_session()
+        if not db:
+            logger.error("No database connection for BGP lookup")
+            self._mark_scan_failed(scan_id, "No database connection")
+            return
 
         try:
             scan = db.query(Scan).filter(Scan.id == scan_id).first() if scan_id else None
@@ -8031,7 +8074,7 @@ class ScannerWorker:
                     db.query(Asset)
                     .filter(
                         Asset.organization_id == organization_id,
-                        Asset.asset_type == AssetType.IP,
+                        Asset.asset_type == AssetType.IP_ADDRESS,
                         Asset.status != AssetStatus.INACTIVE,
                     )
                     .limit(200)
@@ -8047,6 +8090,8 @@ class ScannerWorker:
             async def _lookup(target: str):
                 async with sem:
                     await asyncio.sleep(0.1)
+                    if re.fullmatch(r"AS\d+", target.strip(), re.IGNORECASE):
+                        return target, await service.lookup_asn(target.strip())
                     return target, await service.lookup_ip(target)
 
             pairs = await asyncio.gather(*[_lookup(t) for t in targets[:200]])
@@ -8066,14 +8111,15 @@ class ScannerWorker:
                         .first()
                     )
                     if asset:
-                        meta = asset.metadata or {}
+                        # Copy: in-place changes to a JSON column are not persisted
+                        meta = dict(asset.metadata_ or {})
                         meta["bgp"] = {
                             "asn": result.asn,
                             "asn_name": result.asn_name,
                             "prefix": result.covering_prefix,
                             "block_name": result.block_name,
                         }
-                        asset.metadata = meta
+                        asset.metadata_ = meta
                 db.commit()
 
             asn_summary: dict[str, int] = {}
@@ -8082,16 +8128,12 @@ class ScannerWorker:
                     asn_summary[r.asn] = asn_summary.get(r.asn, 0) + 1
 
             if scan:
-                scan.status = ScanStatus.COMPLETED
-                scan.completed_at = datetime.utcnow()
-                scan.progress = 100
-                scan.current_step = "Completed"
-                scan.results = {
+                self._finish_lookup_scan(scan, {
                     "targets_enriched": len([r for r in results.values() if r.success]),
                     "unique_asns": len(asn_summary),
                     "asn_distribution": asn_summary,
                     "details": {t: r.to_dict() for t, r in results.items() if r.success},
-                }
+                }, {t: r.to_dict() for t, r in results.items()})
             db.commit()
             trigger_graph_sync(organization_id)
             logger.info(

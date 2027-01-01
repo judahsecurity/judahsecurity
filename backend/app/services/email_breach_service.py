@@ -29,7 +29,9 @@ logger = logging.getLogger(__name__)
 
 # XposedOrNot public API — no key required
 _XON_EMAIL_URL = "https://api.xposedornot.com/v1/check-email/{email}"
-_XON_DOMAIN_URL = "https://api.xposedornot.com/v1/domain-breaches/{domain}"
+# Keyless counts for any domain. (POST /v1/domain-breaches/ has more detail but
+# needs an API key and only covers domains verified by the key's owner.)
+_XON_DOMAIN_URL = "https://api.xposedornot.com/v1/domain-breach-summary"
 _TIMEOUT = 15.0
 
 
@@ -95,8 +97,9 @@ class DomainBreachResult:
     error: Optional[str] = None
 
     total_breached_accounts: int = 0
-    unique_breaches: list[str] = field(default_factory=list)
-    data_classes_exposed: list[str] = field(default_factory=list)
+    breach_count: int = 0
+    last_breach_date: Optional[str] = None
+    truncated: bool = False  # XposedOrNot capped the count; it is a lower bound
     checked_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
 
     def to_dict(self) -> dict:
@@ -105,8 +108,9 @@ class DomainBreachResult:
             "success": self.success,
             "error": self.error,
             "total_breached_accounts": self.total_breached_accounts,
-            "unique_breaches": self.unique_breaches,
-            "data_classes_exposed": self.data_classes_exposed,
+            "breach_count": self.breach_count,
+            "last_breach_date": self.last_breach_date,
+            "truncated": self.truncated,
             "checked_at": self.checked_at,
         }
 
@@ -152,11 +156,20 @@ class EmailBreachService:
                 return result
 
             data = resp.json()
-            # XposedOrNot v1 returns {"breaches": [...], "BreachMetrics": {...}}
-            raw_breaches = data.get("breaches") or []
-            if not isinstance(raw_breaches, list):
-                # May be {"breaches": [{"name": "...", ...}]} or flat list
+            raw_breaches = data.get("breaches")
+            if raw_breaches is None and data.get("Error") == "Not found":
+                # A clean email can also be a 200 with an Error body
                 raw_breaches = []
+            if not isinstance(raw_breaches, list):
+                result.error = "Unexpected XposedOrNot response"
+                return result
+
+            # Names arrive nested: {"breaches": [["Adobe", "LinkedIn"]]}
+            raw_breaches = [
+                b
+                for group in raw_breaches
+                for b in (group if isinstance(group, list) else [group])
+            ]
 
             breach_records: list[BreachRecord] = []
             all_data_classes: set[str] = set()
@@ -201,7 +214,7 @@ class EmailBreachService:
         """
         Get aggregate breach exposure for an entire domain.
 
-        Returns total breached account count + unique breach names + data types.
+        Returns breached account count, breach count and most recent breach date.
         Useful at the org level: "How many @target.com addresses are in breach dumps?"
         """
         domain = domain.strip().lower().lstrip("@")
@@ -209,32 +222,26 @@ class EmailBreachService:
 
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                resp = await client.get(_XON_DOMAIN_URL.format(domain=domain))
+                resp = await client.get(_XON_DOMAIN_URL, params={"d": domain})
 
-            if resp.status_code == 404:
-                result.success = True
-                result.total_breached_accounts = 0
-                return result
-
+            # A clean domain is a 200 with zero counts; 404 means the domain was
+            # rejected or the lookup failed, so it is not a clean result.
             if resp.status_code != 200:
                 result.error = f"XposedOrNot returned HTTP {resp.status_code}"
                 return result
 
             data = resp.json()
-            metrics = data.get("BreachMetrics") or data.get("metrics") or {}
+            details = (data.get("sendDomains") or {}).get("breaches_details")
+            if not details:
+                result.error = "Unexpected XposedOrNot domain response"
+                return result
 
+            summary = details[0]
+            result.total_breached_accounts = int(summary.get("breach_emails") or 0)
+            result.breach_count = int(summary.get("breach_count") or 0)
+            result.last_breach_date = summary.get("breach_last_seen")
+            result.truncated = bool(summary.get("truncated"))
             result.success = True
-            result.total_breached_accounts = (
-                metrics.get("total") or metrics.get("count") or 0
-            )
-            result.unique_breaches = [
-                b if isinstance(b, str) else b.get("name", "")
-                for b in (data.get("breaches") or [])
-            ]
-            dc_raw = metrics.get("xposed_data") or metrics.get("data_classes") or []
-            if isinstance(dc_raw, str):
-                dc_raw = [x.strip() for x in dc_raw.split(";") if x.strip()]
-            result.data_classes_exposed = dc_raw
 
         except httpx.TimeoutException:
             result.error = "XposedOrNot domain request timed out"
@@ -257,12 +264,8 @@ class EmailBreachService:
                 await asyncio.sleep(0.2)
                 return email, await self.check_email(email)
 
-        pairs = await asyncio.gather(*[_check(e) for e in emails], return_exceptions=True)
-        return {
-            email: res
-            for email, res in pairs
-            if not isinstance(res, BaseException) and isinstance(res, tuple)
-        }  # type: ignore[misc]
+        # check_email reports failures on the result instead of raising
+        return dict(await asyncio.gather(*[_check(e) for e in emails]))
 
 
 # ---------------------------------------------------------------------------
