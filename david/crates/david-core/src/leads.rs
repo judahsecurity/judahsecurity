@@ -1,10 +1,11 @@
 //! Leads: what is worth following up, numbered so that a planner can take one
 //! up by name and code can tell which were never followed.
 //!
-//! They come from two places. *Chains* are worked out by code: a confirmed
+//! They come from three places. *Chains* are worked out by code: a confirmed
 //! finding gives an attacker something, and either that alone or together with
 //! a second result on the same host opens a next step. *Ideas* are what a
-//! worker saw on its way and could not follow within its own intent.
+//! worker saw on its way and could not follow within its own intent. *Signals*
+//! are what code noticed in the recorded traffic and the site's endpoints.
 //!
 //! A lead claims nothing. The step has to be tested like any other.
 
@@ -12,7 +13,7 @@ use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dedup::{normalize_class, title_similarity};
+use crate::dedup::{Target, normalize_class, title_similarity};
 use crate::finding::{Finding, Verification};
 use crate::graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind};
 
@@ -21,6 +22,7 @@ use crate::graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind};
 pub enum LeadKind {
     Chain,
     Idea,
+    Signal,
 }
 
 /// Shown as `l1`, `l2`, ...
@@ -36,15 +38,95 @@ pub struct Lead {
     /// The intent that follows it.
     #[serde(default)]
     pub taken_by: Option<NodeId>,
+    /// What a signal is about. Work on the same thing settles it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    /// The routes a lead about sibling routes names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Leads {
     pub items: Vec<Lead>,
+    /// Recorded exchanges already looked through for signals.
+    #[serde(default)]
+    pub read: usize,
 }
 
 /// Ideas shown at once, newest first. Chains are always shown.
 const IDEAS_SHOWN: usize = 12;
+/// Signals shown at once, and kept in all.
+const SIGNALS_SHOWN: usize = 12;
+const SIGNALS_MAX: usize = 200;
+/// Routes one lead about sibling routes names.
+const SIBLINGS: usize = 8;
+/// Classes that are a mistake in one route's code, and so are often repeated
+/// in the next one. A weakness of the whole server is not among them.
+const PER_ROUTE: &[&str] = &[
+    "sqli",
+    "nosqli",
+    "xss",
+    "idor",
+    "access-control",
+    "auth-bypass",
+    "ssrf",
+    "lfi",
+    "rce",
+    "ssti",
+    "xxe",
+    "open-redirect",
+    "csrf",
+    "file-upload",
+    "deserialization",
+    "race",
+];
+
+/// An endpoint as far as looking for sibling routes needs it.
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub host: String,
+    pub method: Option<String>,
+    /// With ids as `{...}`.
+    pub path: String,
+    pub params: Vec<String>,
+}
+
+fn segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.starts_with('{') {
+                "{}".into()
+            } else {
+                s.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// How much `other` looks like `path`: written by the same hand, taking the
+/// same input. 0 is not at all.
+fn kinship(path: &str, param: Option<&str>, other: &Route) -> u32 {
+    let (a, b) = (segments(path), segments(&other.path));
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let same_param = param.is_some_and(|p| other.params.iter().any(|o| o.eq_ignore_ascii_case(p)));
+    let has_id = |s: &[String]| s.iter().any(|x| x == "{}");
+    let mut n = 0;
+    // `/api/orders/{}` and `/api/orders/{}/invoice`, or `/api/orders` next to it.
+    if common >= 2 && common + 1 >= a.len().min(b.len()) {
+        n += 2;
+    }
+    if same_param {
+        n += 3;
+    }
+    // `/api/orders/{}` and `/api/users/{}`.
+    if has_id(&a) && has_id(&b) && a.len() == b.len() {
+        n += 2;
+    }
+    n
+}
+
 /// Ideas kept from one worker.
 pub const IDEAS_MAX: usize = 6;
 
@@ -232,6 +314,23 @@ impl Leads {
         }
     }
 
+    /// Adds what code noticed, unless it is known or there is no more room.
+    pub fn signal(&mut self, key: String, text: String, from: NodeId, target: Target) {
+        let have = self.items.iter().filter(|l| l.kind == LeadKind::Signal);
+        if have.count() < SIGNALS_MAX {
+            self.offer(Lead {
+                kind: LeadKind::Signal,
+                key,
+                text,
+                from: vec![from],
+                host: target.host.clone(),
+                taken_by: None,
+                target: Some(target),
+                routes: Vec::new(),
+            });
+        }
+    }
+
     fn at(id: &str) -> Option<usize> {
         let n: usize = id.trim().trim_start_matches(['l', 'L']).parse().ok()?;
         n.checked_sub(1)
@@ -269,7 +368,100 @@ impl Leads {
 impl ExplorationGraph {
     /// Leads nobody follows.
     pub fn open_leads(&self) -> Vec<(usize, &Lead)> {
-        self.leads.open(|n| self.node(n).and_then(|n| n.status))
+        let mut open = self.leads.open(|n| self.node(n).and_then(|n| n.status));
+        open.retain(|(_, l)| !l.target.as_ref().is_some_and(|t| self.worked_on(t)));
+        open
+    }
+
+    /// Whether an intent or a dead end is about this already, whichever
+    /// account it is tested as.
+    pub fn worked_on(&self, t: &Target) -> bool {
+        let same = |o: &Target| {
+            o.class == t.class
+                && o.host == t.host
+                && o.endpoint == t.endpoint
+                && (o.parameter == t.parameter || o.parameter.is_none() || t.parameter.is_none())
+        };
+        let gone = [Some(IntentStatus::Failed), Some(IntentStatus::Skipped)];
+        let intent = |n: &crate::graph::Node| {
+            n.kind == NodeKind::Intent
+                && !gone.contains(&n.status)
+                && n.target.as_ref().is_some_and(same)
+        };
+        self.nodes.iter().any(intent) || self.dead_ends.live().any(|d| same(&d.target))
+    }
+
+    /// A confirmed flaw in one route is often in the routes next to it: names
+    /// those nobody tested for it. `place` gives the path and the parameter of
+    /// a finding. Routes that come to light later make a new lead.
+    pub fn offer_siblings(
+        &mut self,
+        findings: &[Finding],
+        routes: &[Route],
+        place: impl Fn(&Finding) -> Option<(String, Option<String>)>,
+    ) {
+        for f in findings {
+            let Some(class) = normalize_class(&f.vuln_type) else {
+                continue;
+            };
+            if f.verification != Verification::Verified || !PER_ROUTE.contains(&class.as_str()) {
+                continue;
+            }
+            let Some((path, param)) = place(f) else {
+                continue;
+            };
+            let host = crate::scope::normalize_host(&f.host);
+            let about = |p: &str| Target::new(Some(&class), Some(&host), Some(p), None, "");
+            let found_on: Vec<Option<String>> = findings
+                .iter()
+                .filter(|o| normalize_class(&o.vuln_type).as_deref() == Some(&class))
+                .filter(|o| crate::scope::normalize_host(&o.host) == host)
+                .filter_map(|o| Some(about(&place(o)?.0).endpoint))
+                .collect();
+            let name = |r: &Route| format!("{} {}", r.method.as_deref().unwrap_or("?"), r.path);
+            let prefix = format!("siblings {class} {host} ");
+            let named: Vec<&String> = self
+                .leads
+                .items
+                .iter()
+                .filter(|l| l.key.starts_with(&prefix))
+                .flat_map(|l| &l.routes)
+                .collect();
+            let mut near: Vec<(u32, &Route)> = routes
+                .iter()
+                .filter(|r| crate::scope::normalize_host(&r.host) == host)
+                .filter(|r| !named.contains(&&name(r)))
+                .map(|r| (kinship(&path, param.as_deref(), r), r))
+                .filter(|(n, _)| *n >= 2)
+                .filter(|(_, r)| {
+                    let t = about(&r.path);
+                    !found_on.contains(&t.endpoint) && !self.worked_on(&t)
+                })
+                .collect();
+            if near.is_empty() {
+                continue;
+            }
+            near.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+            let routes: Vec<String> = near.iter().take(SIBLINGS).map(|(_, r)| name(r)).collect();
+            let with = param
+                .map(|p| format!(" (parameter {p})"))
+                .unwrap_or_default();
+            self.leads.offer(Lead {
+                kind: LeadKind::Chain,
+                // The first route makes the key new when more come to light.
+                key: format!("{prefix}{}", routes[0]),
+                text: format!(
+                    "{class} is confirmed on {path}{with}. The same mistake is often in the \
+                     routes next to it. Test these for it, together in one intent: {}",
+                    routes.join(", ")
+                ),
+                from: vec![f.node],
+                host: Some(host),
+                taken_by: None,
+                target: None,
+                routes,
+            });
+        }
     }
 
     /// Works out the chains that the confirmed findings and the facts open.
@@ -313,6 +505,8 @@ impl ExplorationGraph {
                     from: vec![x.node, y.node],
                     host: host(x),
                     taken_by: None,
+                    target: None,
+                    routes: Vec::new(),
                 });
             }
         }
@@ -326,6 +520,8 @@ impl ExplorationGraph {
                         from: vec![h.node],
                         host: host(h),
                         taken_by: None,
+                        target: None,
+                        routes: Vec::new(),
                     });
                 }
             }
@@ -344,8 +540,10 @@ impl ExplorationGraph {
                 .unwrap_or_default();
             format!("- [l{n}] (from {}){host} {}\n", from.join(", "), l.text)
         };
-        let (chains, ideas): (Vec<_>, Vec<_>) =
-            open.iter().partition(|(_, l)| l.kind == LeadKind::Chain);
+        let of = |kind: LeadKind| open.iter().filter(move |(_, l)| l.kind == kind);
+        let chains: Vec<_> = of(LeadKind::Chain).collect();
+        let ideas: Vec<_> = of(LeadKind::Idea).collect();
+        let signals: Vec<_> = of(LeadKind::Signal).collect();
         let mut s = String::new();
         if !chains.is_empty() {
             s.push_str("\nNEXT STEPS that confirmed results open, nobody follows them yet:\n");
@@ -360,6 +558,21 @@ impl ExplorationGraph {
                 .for_each(|l| s.push_str(&line(l)));
             if ideas.len() > IDEAS_SHOWN {
                 let _ = writeln!(s, "- ... and {} older ones", ideas.len() - IDEAS_SHOWN);
+            }
+        }
+        if !signals.is_empty() {
+            s.push_str(
+                "\nSIGNALS that code noticed in the traffic, newest first. Each is a hint and may \
+                 well be nothing; one goes away once an intent has the same vuln_class, host and \
+                 endpoint:\n",
+            );
+            signals
+                .iter()
+                .rev()
+                .take(SIGNALS_SHOWN)
+                .for_each(|l| s.push_str(&line(l)));
+            if signals.len() > SIGNALS_SHOWN {
+                let _ = writeln!(s, "- ... and {} older ones", signals.len() - SIGNALS_SHOWN);
             }
         }
         s
@@ -519,10 +732,99 @@ mod tests {
             from: vec![1],
             host: None,
             taken_by: None,
+            target: None,
+            routes: Vec::new(),
         };
         l.offer(idea("a", "Test the coupon endpoint for a race"));
         l.offer(idea("b", "test the coupon endpoint for a race"));
         l.offer(idea("c", "Read orders of another customer"));
         assert_eq!(l.items.len(), 2);
+    }
+
+    fn route(method: &str, path: &str, params: &[&str]) -> Route {
+        Route {
+            host: "a.test".into(),
+            method: Some(method.into()),
+            path: path.into(),
+            params: params.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    fn at(f: &Finding) -> Option<(String, Option<String>)> {
+        Some((f.url.clone()?, None))
+    }
+
+    #[test]
+    fn a_confirmed_flaw_names_the_routes_next_to_it() {
+        let mut g = ExplorationGraph::new("goal");
+        let mut f = finding(&mut g, "idor", "a.test", true);
+        f.url = Some("/api/orders/{id}".into());
+        let mut routes = vec![
+            route("GET", "/api/orders/{id}", &[]),
+            route("GET", "/api/orders/{id}/invoice", &[]),
+            route("GET", "/api/users/{id}", &[]),
+            route("GET", "/about", &[]),
+        ];
+        let done = g.add_intent(0, "users", "", None).unwrap();
+        let t = Target::new(
+            Some("idor"),
+            Some("a.test"),
+            Some("/api/users/{id}"),
+            None,
+            "",
+        );
+        g.set_target(done, t);
+        g.offer_siblings(&[f.clone()], &routes, at);
+        let l = &g.leads.items[0];
+        assert_eq!(
+            l.routes,
+            ["GET /api/orders/{id}/invoice"],
+            "not itself, not one that is tested, not an unrelated page"
+        );
+
+        // The same again adds nothing; a route that comes to light does.
+        g.offer_siblings(&[f.clone()], &routes, at);
+        assert_eq!(g.leads.items.len(), 1);
+        routes.push(route("DELETE", "/api/orders/{id}", &[]));
+        routes.push(route("GET", "/api/carts/{id}", &[]));
+        g.offer_siblings(&[f.clone()], &routes, at);
+        assert_eq!(g.leads.items[1].routes, ["GET /api/carts/{id}"]);
+
+        // Only a confirmed flaw in one route's code does.
+        for (class, ok) in [("idor", false), ("cors", true)] {
+            let mut g = ExplorationGraph::new("goal");
+            let mut f = finding(&mut g, class, "a.test", ok);
+            f.url = Some("/api/orders/{id}".into());
+            g.offer_siblings(&[f], &routes, at);
+            assert!(g.leads.items.is_empty(), "{class} {ok}");
+        }
+    }
+
+    #[test]
+    fn a_shared_parameter_makes_routes_kin() {
+        let r = route("GET", "/export", &["sort"]);
+        assert!(kinship("/shop/list", Some("sort"), &r) >= 2);
+        assert_eq!(kinship("/shop/list", Some("q"), &r), 0);
+    }
+
+    #[test]
+    fn a_signal_goes_away_once_its_endpoint_is_worked_on() {
+        let mut g = ExplorationGraph::new("goal");
+        let t = |p| Target::new(Some("xss"), Some("a.test"), Some("/search"), p, "");
+        g.leads
+            .signal("k".into(), "repeats q".into(), 0, t(Some("q")));
+        g.leads
+            .signal("k".into(), "repeats q".into(), 0, t(Some("q")));
+        assert!(g.describe_leads().contains("SIGNALS"));
+        assert_eq!(g.open_leads().len(), 1);
+
+        let other = g.add_intent(0, "another parameter", "", None).unwrap();
+        g.set_target(other, t(Some("page")));
+        assert_eq!(g.open_leads().len(), 1);
+        let same = g.add_intent(0, "the search page", "", None).unwrap();
+        g.set_target(same, t(None));
+        assert!(g.open_leads().is_empty());
+        g.set_status(same, IntentStatus::Failed);
+        assert_eq!(g.open_leads().len(), 1, "the work was not done");
     }
 }

@@ -80,6 +80,11 @@ fn claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// When a JWT says it ends, in seconds since 1970.
+pub fn expires(token: &str) -> Option<i64> {
+    claims(token)?.get("exp")?.as_f64().map(|t| t as i64)
+}
+
 /// Who a JWT says it belongs to: its identifying claims, at the top or one
 /// object down. Empty when it is not a JWT or names nobody.
 pub fn subject(token: &str) -> BTreeMap<String, String> {

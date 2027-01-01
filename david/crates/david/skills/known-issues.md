@@ -9,11 +9,12 @@ leads, not of findings.
 
 ## Running it
 `scan_known_issues` runs nuclei's pinned offline templates against one URL in
-the sandbox. It uses harmless severities only and excludes denial-of-service,
-brute-force and fuzzing templates, and stays in scope. Give a small, specific
-set of tags (`exposure`, `misconfiguration`, a product name, `cve`) so the scan
-is short; a bare run over everything is slow and noisy. Every request it makes
-is recorded.
+the sandbox. It excludes denial-of-service, brute-force and fuzzing templates,
+sends only reads, and stays in scope. It keeps to the run's request rate, so
+give a small, specific set of tags: the product you identified first, or
+`config` for exposed settings files. `exposure`, `misconfig` and `cve` hold
+hundreds of templates each and may not finish; a result marked NOT COMPLETE
+rules nothing out. Every request it makes is recorded.
 
 ## Turning a match into a finding
 A nuclei match is a claim by a template, nothing more.

@@ -35,6 +35,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     });
     // Chains are worked out from the confirmed findings and the facts that
     // give something; findings are read before the graph is locked.
+    crate::signals::offer(run);
     let findings_now = run.findings.lock().expect("findings poisoned").clone();
     let writes_open = run.approver.policy() != WritePolicy::Deny;
     let situation = {

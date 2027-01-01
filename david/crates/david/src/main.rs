@@ -8,6 +8,7 @@
 mod browser;
 mod callbacks;
 mod checkpoint;
+mod checks;
 mod decide;
 #[cfg(test)]
 mod e2e_tests;
@@ -28,6 +29,8 @@ mod pricing;
 mod prompts;
 mod prove;
 mod race;
+mod race_h2;
+mod renew;
 mod retest;
 mod run;
 mod sandbox;
@@ -35,6 +38,7 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod signals;
 mod skills;
 mod sweep;
 mod tools;

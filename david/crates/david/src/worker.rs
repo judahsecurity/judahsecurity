@@ -20,7 +20,8 @@ use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
-use crate::prove::{replayable, settle_identity};
+use crate::prove::settle_identity;
+use crate::renew::{Plain, send_as};
 use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
@@ -100,6 +101,8 @@ fn record_handoff(
             from: vec![intent],
             host: host.clone(),
             taken_by: None,
+            target: None,
+            routes: Vec::new(),
         });
     }
 }
@@ -119,7 +122,7 @@ enum Step {
 }
 
 /// `s[start..start+len]`, moved inward to character boundaries.
-fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
+pub fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     let mut a = start.min(s.len());
     while !s.is_char_boundary(a) {
         a += 1;
@@ -630,7 +633,11 @@ impl Drop for Queued<'_> {
 
 /// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
 /// for up to `lease_wait`. [`end_lease_turn`] gives it back.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let gave_way = run
         .leases
         .lock()
@@ -827,31 +834,31 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         }
         "scan_known_issues" => {
             let i = input!(ScanKnownIssuesInput);
-            let r = scan_known_issues(run, intent, i).await;
+            let r = crate::checks::scan_known_issues(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
         "discover_paths" => {
             let i = input!(DiscoverPathsInput);
-            let r = discover_paths(run, intent, i).await;
+            let r = crate::checks::discover_paths(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
         "check_jwt" => {
             let i = input!(CheckJwtInput);
-            let r = check_jwt(run, i);
+            let r = crate::checks::check_jwt(run, i);
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
         "check_graphql" => {
             let i = input!(CheckGraphqlInput);
-            let r = check_graphql(run, intent, i).await;
+            let r = crate::checks::check_graphql(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
         "check_fields" => {
             let i = input!(CheckFieldsInput);
-            let r = check_fields(run, intent, i).await;
+            let r = crate::checks::check_fields(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1023,7 +1030,13 @@ async fn http_request(
     if identity.is_none() && i.as_identity.is_none() {
         identity = run.identities.holder_of(&headers);
     }
-    let replay = replayable(&run.identities, &headers, body.as_deref());
+    let plain = Plain {
+        method: i.method.clone(),
+        url: i.url.clone(),
+        headers: headers.clone(),
+        body: body.clone(),
+        callback: address,
+    };
     if let Some(id) = &identity {
         id.apply(&mut headers);
     }
@@ -1062,17 +1075,8 @@ async fn http_request(
         }
     }
 
-    let mut ex = run.net.send(&call, Some(intent)).await?;
-    ex.replay = replay;
-    ex.callback = address;
-    if let Some(id) = &identity {
-        settle_identity(&run.identities, id, &mut ex);
-    }
-    run.graph
-        .lock()
-        .expect("graph poisoned")
-        .touch_asset(&ex.host, Some(intent));
-    let id = run.ledger.record(ex.clone());
+    let (ex, renewed) = send_as(run, intent, &plain, identity.as_ref()).await?;
+    let id = ex.id.clone();
 
     let as_who = ex
         .identity
@@ -1088,10 +1092,7 @@ async fn http_request(
         (None, None) => format!("request {id}: {} {} got no response", ex.method, ex.url),
     };
     let came = match &ex.callback {
-        Some(_) => {
-            ex.id = id.clone();
-            format!("\n{}", after_planting(run, &ex).await)
-        }
+        Some(_) => format!("\n{}", after_planting(run, &ex).await),
         None => String::new(),
     };
     let Some(status) = ex.status else {
@@ -1108,6 +1109,9 @@ async fn http_request(
             .insert(key, (id.clone(), std::time::Instant::now()));
     }
     let mut shown = show_exchange(run, &ex, &id, summary) + &came;
+    if let Some(note) = renewed {
+        shown.push_str(&format!("\n{note}"));
+    }
     if identity.is_none()
         && run.accounts()
         && !is_safe_method(&ex.method)
@@ -1508,555 +1512,6 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     Ok(out)
 }
 
-/// The built-in content-discovery list.
-const COMMON_PATHS: &str = include_str!("../wordlists/common-paths.txt");
-/// Paths discover_paths requests in all, including the operator's extras.
-const DISCOVER_MAX: usize = 200;
-
-/// One recorded request made by a coded check, with what it returned.
-struct Probe {
-    id: String,
-    status: Option<u16>,
-    body: String,
-}
-
-/// Sends one request and records it, as David's own traffic. Mirrors
-/// http_request without the model-facing formatting. Does not gate writes;
-/// a caller that sends a write gates it first.
-async fn probe(
-    run: &Arc<Run>,
-    intent: NodeId,
-    method: &str,
-    url: &str,
-    mut headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
-    identity: Option<&str>,
-) -> Result<Probe, String> {
-    url::Url::parse(url).map_err(|_| format!("not a URL: {url}"))?;
-    let identity = run.identities.resolve_name(identity)?;
-    let replay = replayable(&run.identities, &headers, body.as_deref());
-    if let Some(id) = &identity {
-        id.apply(&mut headers);
-    }
-    let call = HttpCall {
-        method: method.to_ascii_uppercase(),
-        url: url.to_string(),
-        headers,
-        body,
-        redact: run.identities.secrets(),
-    };
-    let mut ex = run.net.send(&call, Some(intent)).await?;
-    ex.replay = replay;
-    if let Some(id) = &identity {
-        settle_identity(&run.identities, id, &mut ex);
-    }
-    run.graph
-        .lock()
-        .expect("graph poisoned")
-        .touch_asset(&ex.host, Some(intent));
-    let (status, body) = (ex.status, ex.response_body.clone());
-    let id = run.ledger.record(ex);
-    Ok(Probe { id, status, body })
-}
-
-/// nuclei tags: lowercase letters, digits, hyphen and underscore, joined by
-/// commas. Anything else is refused so the tag list cannot carry shell syntax.
-fn clean_tags(tags: &[String]) -> Result<String, String> {
-    if tags.is_empty() {
-        return Ok("exposure,misconfiguration".into());
-    }
-    let mut out = Vec::new();
-    for t in tags {
-        let t = t.trim().to_ascii_lowercase();
-        if t.is_empty() {
-            continue;
-        }
-        if !t
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(format!("tag {t:?} has characters that are not allowed"));
-        }
-        out.push(t);
-    }
-    if out.is_empty() {
-        return Err("no usable tags".into());
-    }
-    Ok(out.join(","))
-}
-
-async fn scan_known_issues(
-    run: &Arc<Run>,
-    intent: NodeId,
-    i: ScanKnownIssuesInput,
-) -> Result<String, String> {
-    let sandbox = run
-        .sandbox
-        .as_ref()
-        .ok_or("the sandbox is not configured for this run")?;
-    let url = url::Url::parse(&i.url).map_err(|_| format!("not a URL: {}", i.url))?;
-    let host = url
-        .host_str()
-        .ok_or("the URL has no host")?
-        .to_ascii_lowercase();
-    run.scope.check(&host).map_err(|e| e.to_string())?;
-    if url.as_str().contains('\'') {
-        return Err("the URL may not contain a single quote".into());
-    }
-    let tags = clean_tags(&i.tags)?;
-    let timeout = i.timeout_sec.unwrap_or(120.0).clamp(30.0, 300.0);
-    // Offline templates only, harmless severities, and the dangerous template
-    // groups excluded. The relay still holds the scan to scope and read-only.
-    let command = format!(
-        "nuclei -duc -ud /opt/nuclei-templates -t http/ -ni -u '{}' -tags {tags} \
-         -severity low,medium,high,critical -etags dos,intrusive,fuzz,bruteforce,brute-force \
-         -pt http -jsonl -or -ot -silent -nh -retries 0 -timeout 8 -c 10 -bs 5 -rl 100 \
-         -proxy \"$HTTPS_PROXY\"",
-        url.as_str()
-    );
-    run.net.governor().wait_until_clear(&host).await?;
-    let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
-    let rules = run.scope.sandbox_rules();
-    let job = crate::sandbox::Job {
-        work: crate::sandbox::Work::Scanner(&command),
-        rules: &rules,
-        allow_writes: false,
-        timeout_secs: timeout,
-        workspace: &workspace,
-    };
-    let res = sandbox.run(&job).await?;
-
-    let gov = run.net.governor();
-    let mut recorded = Vec::new();
-    for raw in &res.exchanges {
-        let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
-            continue;
-        };
-        gov.note_burst(&ex.host, 1);
-        gov.record(&ex.host, ex.status, None);
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&ex.host, Some(intent));
-        let line = format!(
-            "{} {} -> {}",
-            ex.method,
-            ex.url,
-            ex.status
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "-".into())
-        );
-        let id = run.ledger.record(ex);
-        recorded.push((id, line));
-    }
-
-    // Each JSONL line nuclei printed is one template match.
-    let mut matches = Vec::new();
-    for line in res
-        .stdout
-        .lines()
-        .filter(|l| l.trim_start().starts_with('{'))
-    {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let id = v["template-id"].as_str().unwrap_or("?");
-        let name = v["info"]["name"].as_str().unwrap_or(id);
-        let sev = v["info"]["severity"].as_str().unwrap_or("unknown");
-        let at = v["matched-at"]
-            .as_str()
-            .or(v["host"].as_str())
-            .unwrap_or("");
-        matches.push(format!("- [{sev}] {name} ({id}) at {at}"));
-    }
-
-    let mut out = format!(
-        "nuclei finished (exit {}){}. {} template match(es); {} request(s) recorded.\n",
-        res.exit_code
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "none".into()),
-        if res.timed_out { ", timed out" } else { "" },
-        matches.len(),
-        recorded.len(),
-    );
-    if matches.is_empty() {
-        out.push_str(
-            "No template matched. That is not proof of safety; it only means these known-issue \
-             templates found nothing.\n",
-        );
-    } else {
-        out.push_str(
-            "Each match is a lead, not a finding. Reproduce it with http_request, read the \
-             response, judge the real impact on this target, then record_finding citing your own \
-             reproduction and a control:\n",
-        );
-        out.push_str(&run.boundary.wrap("nuclei matches", &matches.join("\n")));
-        out.push('\n');
-    }
-    if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
-        out.push_str(&format!("sandbox error: {e}\n"));
-    }
-    if !res.stderr.trim().is_empty() {
-        out.push_str(&format!(
-            "stderr: {}\n",
-            slice_bytes(res.stderr.trim(), 0, 600)
-        ));
-    }
-    Ok(out)
-}
-
-async fn discover_paths(
-    run: &Arc<Run>,
-    intent: NodeId,
-    i: DiscoverPathsInput,
-) -> Result<String, String> {
-    let mut base =
-        url::Url::parse(&i.base_url).map_err(|_| format!("not a URL: {}", i.base_url))?;
-    let host = base
-        .host_str()
-        .ok_or("the base URL has no host")?
-        .to_ascii_lowercase();
-    run.scope.check(&host).map_err(|e| e.to_string())?;
-    if !base.path().ends_with('/') {
-        base.set_path(&format!("{}/", base.path()));
-    }
-    let name = i.as_identity.as_deref();
-
-    // Calibrate: a path that should not exist shows how the site answers a
-    // miss, so a catch-all that returns 200 to everything is not read as hits.
-    let probe_miss = format!("david-{:x}-notreal", rand::random::<u64>());
-    let miss = probe(
-        run,
-        intent,
-        "GET",
-        base.join(&probe_miss).map_err(|e| e.to_string())?.as_str(),
-        Vec::new(),
-        None,
-        name,
-    )
-    .await?;
-    let baseline_status = miss.status;
-    let baseline_body = miss.body.clone();
-
-    let mut candidates: Vec<String> = COMMON_PATHS
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect();
-    for extra in &i.extra {
-        let e = extra.trim().trim_start_matches('/');
-        if !e.is_empty() && e.len() < 128 {
-            candidates.push(e.to_string());
-        }
-    }
-    candidates.truncate(DISCOVER_MAX);
-
-    // Statuses that mean the path is there, even if guarded.
-    let found_status = |s: u16| {
-        matches!(
-            s,
-            200 | 201 | 202 | 204 | 206 | 301 | 302 | 307 | 308 | 401 | 403 | 405 | 500
-        )
-    };
-    let mut hits: Vec<crate::endpoints::Found> = Vec::new();
-    let mut lines = Vec::new();
-    let mut requested = 1usize;
-    for path in &candidates {
-        let Ok(url) = base.join(path) else {
-            continue;
-        };
-        if url.host_str().map(|h| h.to_ascii_lowercase()).as_deref() != Some(host.as_str()) {
-            continue;
-        }
-        let p = match probe(run, intent, "GET", url.as_str(), Vec::new(), None, name).await {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
-        requested += 1;
-        let Some(status) = p.status else { continue };
-        // A hit differs from the calibration miss: a different status, or the
-        // same 200 with clearly different content (not the same catch-all page).
-        let differs = Some(status) != baseline_status
-            || (status == 200
-                && baseline_status == Some(200)
-                && crate::identities::similarity(&p.body, &baseline_body) < 0.9);
-        if found_status(status) && differs {
-            let shown: String = p.body.split_whitespace().collect::<Vec<_>>().join(" ");
-            lines.push(format!(
-                "/{path}: {status} ({}) {}",
-                p.id,
-                shown.chars().take(80).collect::<String>()
-            ));
-            hits.push(crate::endpoints::Found {
-                method: Some("GET".into()),
-                url: format!("/{path}"),
-                params: Default::default(),
-            });
-        }
-    }
-
-    let added = !hits.is_empty();
-    if added {
-        run.endpoints
-            .lock()
-            .expect("endpoints poisoned")
-            .add(&base, hits, |h| run.scope.allows(h));
-    }
-    let mut out = format!(
-        "Tried {requested} path(s) under {base} (the miss calibration answered {}). {} look real:\n",
-        baseline_status
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "no response".into()),
-        lines.len()
-    );
-    if lines.is_empty() {
-        out.push_str("none beyond what the calibration already returns.\n");
-    } else {
-        out.push_str(&run.boundary.wrap("discovered paths", &lines.join("\n")));
-        out.push_str(
-            "\nThese are now in the endpoint map. Test each as its nature suggests; an exposed \
-             source file, backup or secret is itself a finding once reproduced with a control.\n",
-        );
-    }
-    Ok(out)
-}
-
-fn check_jwt(run: &Run, i: CheckJwtInput) -> Result<String, String> {
-    let token = match (i.token, i.request_id) {
-        (Some(t), _) if !t.trim().is_empty() => t,
-        (_, Some(r)) => {
-            let ex = run
-                .ledger
-                .get(r.trim())
-                .ok_or_else(|| format!("no request {r}"))?;
-            crate::sessions::token_in(&ex.response_body)
-                .or_else(|| crate::sessions::token_in(&ex.response_head))
-                .ok_or("no JWT found in that response")?
-        }
-        _ => return Err("give a token or a request_id".into()),
-    };
-    let r = crate::jwt::read(&token).ok_or("that is not a JWT (needs header.payload.signature)")?;
-    let mut out = format!(
-        "algorithm: {}\nheader: {}\nclaims: {}\n\nWorth testing (nothing here is proof — confirm \
-         with http_request and a control):\n",
-        r.alg,
-        serde_json::to_string(&r.header).unwrap_or_default(),
-        serde_json::to_string(&r.claims).unwrap_or_default(),
-    );
-    for lead in &r.leads {
-        out.push_str(&format!("- {lead}\n"));
-    }
-    if let Some(secret) = &r.weak_secret {
-        out.push_str(&format!(
-            "\nThe HS256 secret appears to be {secret:?}: a token can be forged locally and \
-             tested with http_request.\n"
-        ));
-    }
-    if r.leads.is_empty() {
-        out.push_str("- nothing obvious; the token looks conventionally signed.\n");
-    }
-    Ok(out)
-}
-
-async fn check_graphql(
-    run: &Arc<Run>,
-    intent: NodeId,
-    i: CheckGraphqlInput,
-) -> Result<String, String> {
-    let url = url::Url::parse(&i.url).map_err(|_| format!("not a URL: {}", i.url))?;
-    let host = url
-        .host_str()
-        .ok_or("the URL has no host")?
-        .to_ascii_lowercase();
-    run.scope.check(&host).map_err(|e| e.to_string())?;
-    let name = i.as_identity.as_deref();
-    let json_headers = vec![("Content-Type".to_string(), "application/json".to_string())];
-    let answered = |p: &Probe| p.status == Some(200) && p.body.contains("\"data\"");
-
-    let mut lines = Vec::new();
-
-    // Introspection.
-    let intro = probe(
-        run,
-        intent,
-        "POST",
-        url.as_str(),
-        json_headers.clone(),
-        Some(br#"{"query":"query{__schema{queryType{name} types{name}}}"}"#.to_vec()),
-        name,
-    )
-    .await?;
-    let introspection = intro.body.contains("__schema") || intro.body.contains("queryType");
-    lines.push(format!(
-        "introspection: {} ({})",
-        if introspection {
-            "ON — the whole schema is readable"
-        } else {
-            "off or refused"
-        },
-        intro.id
-    ));
-
-    // GET queries.
-    let mut get_url = url.clone();
-    get_url.set_query(Some("query={__typename}"));
-    let get = probe(run, intent, "GET", get_url.as_str(), Vec::new(), None, name).await?;
-    lines.push(format!(
-        "GET queries: {} ({})",
-        if answered(&get) {
-            "accepted — widens CSRF and cache questions"
-        } else {
-            "not accepted"
-        },
-        get.id
-    ));
-
-    // Batching and aliases in one request.
-    let batch = probe(
-        run,
-        intent,
-        "POST",
-        url.as_str(),
-        json_headers.clone(),
-        Some(br#"[{"query":"{__typename}"},{"query":"{__typename}"}]"#.to_vec()),
-        name,
-    )
-    .await?;
-    let batched =
-        batch.body.matches("__typename").count() >= 2 || batch.body.trim_start().starts_with('[');
-    lines.push(format!(
-        "query batching: {} ({})",
-        if batched {
-            "accepted — multiplies any rate-limited or brute-force action"
-        } else {
-            "not accepted"
-        },
-        batch.id
-    ));
-
-    let mut out = String::from("GraphQL probe (each request recorded and citable):\n");
-    for l in &lines {
-        out.push_str(&format!("- {l}\n"));
-    }
-    out.push_str(
-        "\nNow test the operations themselves: an id argument is an access-control test across \
-         identities; a mutation no page calls is worth reaching as an ordinary account; arguments \
-         reach resolvers, so test them for injection. Record findings from those, not from this \
-         probe.\n",
-    );
-    Ok(out)
-}
-
-async fn check_fields(
-    run: &Arc<Run>,
-    intent: NodeId,
-    i: CheckFieldsInput,
-) -> Result<String, String> {
-    if is_safe_method(&i.method) {
-        return Err("mass assignment needs a writing method, such as POST or PATCH".into());
-    }
-    let url = url::Url::parse(&i.url).map_err(|_| format!("not a URL: {}", i.url))?;
-    let host = url
-        .host_str()
-        .ok_or("the URL has no host")?
-        .to_ascii_lowercase();
-    run.scope.check(&host).map_err(|e| e.to_string())?;
-    let base: Value =
-        serde_json::from_str(&i.body).map_err(|e| format!("body is not JSON: {e}"))?;
-    if !base.is_object() {
-        return Err("body must be a JSON object".into());
-    }
-    let fields: Vec<String> = i
-        .fields
-        .iter()
-        .map(|f| f.trim().to_string())
-        .filter(|f| !f.is_empty())
-        .collect();
-    if fields.is_empty() {
-        return Err("name at least one field to try".into());
-    }
-
-    // Writes are gated once for the whole check.
-    acquire_mutation_lease(run, intent, &host).await?;
-    run.approver
-        .approve(format!(
-            "worker n{intent}: check_fields sends {} write(s) to {}",
-            fields.len() + 2,
-            i.url
-        ))
-        .await?;
-
-    let mut headers: Vec<(String, String)> =
-        i.headers.into_iter().map(|h| (h.name, h.value)).collect();
-    if !headers
-        .iter()
-        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-    {
-        headers.push(("Content-Type".into(), "application/json".into()));
-    }
-    let name = i.as_identity.as_deref();
-    let with = |field: Option<&str>| {
-        let mut b = base.clone();
-        if let (Some(f), Some(o)) = (field, b.as_object_mut()) {
-            o.insert(f.to_string(), Value::Bool(true));
-        }
-        b.to_string().into_bytes()
-    };
-    let send = |body: Vec<u8>| {
-        probe(
-            run,
-            intent,
-            &i.method,
-            url.as_str(),
-            headers.clone(),
-            Some(body),
-            name,
-        )
-    };
-
-    let plain = send(with(None)).await?;
-    let control_field = format!("david_{:x}", rand::random::<u32>());
-    let control = send(with(Some(&control_field))).await?;
-    let same_as_control = |p: &Probe| {
-        p.status == control.status && crate::identities::similarity(&p.body, &control.body) >= 0.95
-    };
-
-    let mut lines = vec![format!(
-        "baseline ({}) -> {}; random-name control ({}) -> {}",
-        plain.id,
-        plain.status.map(|s| s.to_string()).unwrap_or_default(),
-        control.id,
-        control.status.map(|s| s.to_string()).unwrap_or_default(),
-    )];
-    for field in &fields {
-        let p = send(with(Some(field))).await?;
-        let reads = !same_as_control(&p);
-        lines.push(format!(
-            "{field}: {} ({}) -> {}",
-            if reads {
-                "server reacts differently from the control — it reads this field"
-            } else {
-                "same as the control — no sign it is read"
-            },
-            p.id,
-            p.status.map(|s| s.to_string()).unwrap_or_default(),
-        ));
-    }
-    let mut out = String::from(
-        "Mass-assignment probe: each extra field compared against a random-named control.\n",
-    );
-    for l in &lines {
-        out.push_str(&format!("- {l}\n"));
-    }
-    out.push_str(
-        "\nA field the server reads is only mass assignment if it changes something it should \
-         not (a role, an owner, a price). Confirm the effect — read the object back as the owner — \
-         and record it citing the write and the control.\n",
-    );
-    Ok(out)
-}
-
 /// After a request sent as `id`: takes any new session cookies into its jar,
 /// marks the exchange with the identity, and scrubs the exchange again with
 /// the updated secrets, so a session cookie the target just issued is not
@@ -2124,7 +1579,7 @@ async fn compare_identities(
             .await?;
     }
 
-    let secrets = run.identities.secrets();
+    let mut notes: Vec<String> = Vec::new();
     // (name, request id, exchange)
     let mut rows: Vec<(String, String, david_core::Exchange)> = Vec::new();
     for (name, identity) in resolved {
@@ -2134,27 +1589,16 @@ async fn compare_identities(
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(&run.identities, &headers, body.as_deref());
-        if let Some(id) = &identity {
-            id.apply(&mut headers);
-        }
-        let call = HttpCall {
+        let plain = Plain {
             method: i.method.clone(),
             url: i.url.clone(),
             headers,
             body: body.clone(),
-            redact: secrets.clone(),
+            callback: None,
         };
-        let mut ex = run.net.send(&call, Some(intent)).await?;
-        ex.replay = replay;
-        if let Some(id) = &identity {
-            settle_identity(&run.identities, id, &mut ex);
-        }
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&ex.host, Some(intent));
-        let rid = run.ledger.record(ex.clone());
+        let (ex, note) = send_as(run, intent, &plain, identity.as_ref()).await?;
+        notes.extend(note);
+        let rid = ex.id.clone();
         rows.push((name, rid, ex));
     }
 
@@ -2228,6 +1672,9 @@ async fn compare_identities(
     if signals.is_empty() {
         signals.push("No exposure seen: responses differ from the owner's.".into());
     }
+    for n in &notes {
+        out.push_str(&format!("{n}\n"));
+    }
     out.push_str("Signals:\n");
     for s in &signals {
         out.push_str(&format!("- {s}\n"));
@@ -2251,6 +1698,7 @@ async fn race_requests(
     i: RaceRequestsInput,
 ) -> Result<String, String> {
     let (url, host) = run.net.check_url(&i.url)?;
+    let protocol = crate::race::Protocol::parse(i.protocol.as_deref())?;
     if !(2..=crate::race::MAX_COPIES).contains(&i.copies) {
         return Err(format!(
             "copies must be between 2 and {}",
@@ -2289,6 +1737,7 @@ async fn race_requests(
         headers,
         body,
         copies: i.copies,
+        protocol,
     };
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
     let gov = run.net.governor();
@@ -2333,11 +1782,11 @@ async fn race_requests(
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        "race: {} copies of {} {} over {}; {} distinct outcome(s):\n",
         groups.iter().map(|g| g.2.len()).sum::<usize>(),
         spec.method.to_ascii_uppercase(),
         spec.url,
-        out.release_spread.as_micros(),
+        out.how,
         groups.len()
     );
     for (status, _, ids) in &groups {

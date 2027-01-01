@@ -61,6 +61,9 @@ pub struct SavedIdentity {
     pub cookies: BTreeMap<String, String>,
     pub notes: String,
     pub markers: Vec<String>,
+    /// The request that logged it in, to do it again when the session ends.
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
 /// What a worker says about the login it wants kept.
@@ -87,12 +90,16 @@ pub struct Identity {
     cookies: Mutex<BTreeMap<String, String>>,
     pub notes: String,
     pub markers: Vec<String>,
+    /// The request that logged it in, for an account the run logged into.
+    pub login: Option<String>,
 }
 
 /// Clones share the accounts and their cookie jars.
 #[derive(Clone, Debug, Default)]
 pub struct Identities {
     list: Arc<Mutex<Vec<Arc<Identity>>>>,
+    /// See `renew`.
+    pub renewals: Arc<tokio::sync::Mutex<crate::renew::Renewals>>,
 }
 
 fn valid_name(n: &str) -> bool {
@@ -186,10 +193,12 @@ impl Identities {
                     .map(|m| m.trim().to_string())
                     .filter(|m| !m.is_empty())
                     .collect(),
+                login: None,
             }));
         }
         Ok(Self {
             list: Arc::new(Mutex::new(list)),
+            renewals: Default::default(),
         })
     }
 
@@ -238,6 +247,7 @@ impl Identities {
                     cookies: i.cookies.lock().expect("jar poisoned").clone(),
                     notes: i.notes.clone(),
                     markers: i.markers.clone(),
+                    login: i.login.clone(),
                 })
             })
             .collect()
@@ -367,6 +377,7 @@ impl Identities {
             cookies: Mutex::new(cookies),
             notes: login.notes.trim().to_string(),
             markers,
+            login: Some(ex.id.clone()),
         };
         new.absorb_set_cookie(&ex.response_head);
         let usable = {
@@ -430,6 +441,38 @@ impl Identities {
         }
         list.push(Arc::new(new));
         Ok(name)
+    }
+
+    /// Replaces the session of an account the run logged into by the one that
+    /// `ex`, its login sent again, gave it.
+    pub fn renew(
+        &self,
+        old: &Identity,
+        ex: &Exchange,
+        issued: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let header = old.headers.first();
+        let token = header.map(|(_, v)| v.rsplit(' ').next().unwrap_or(v));
+        // The cookie that carried the same token.
+        let jar = old.cookies.lock().expect("jar poisoned").clone();
+        let cookie = jar.iter().find(|(_, v)| Some(v.as_str()) == token);
+        let known_as = self.save(
+            ex,
+            Login {
+                name: &old.name,
+                account: old.account.as_deref().unwrap_or_default(),
+                token: None,
+                header: header.map(|(k, _)| k.as_str()),
+                cookie: cookie.map(|(k, _)| k.as_str()),
+                notes: &old.notes,
+                markers: Vec::new(),
+            },
+            issued,
+        )?;
+        if known_as != old.name {
+            return Err(format!("it logged in {known_as}"));
+        }
+        Ok(())
     }
 
     /// The account whose session these headers carry, if a worker copied it in
@@ -536,6 +579,7 @@ impl From<SavedIdentity> for Identity {
             cookies: Mutex::new(s.cookies),
             notes: s.notes,
             markers: s.markers,
+            login: s.login,
         }
     }
 }
@@ -588,6 +632,17 @@ impl Identity {
                 .join("; ");
             headers.push(("Cookie".into(), cookie));
         }
+    }
+
+    /// Whether a token of this account says itself that its time is over.
+    pub fn token_expired(&self) -> bool {
+        let jar = self.cookies.lock().expect("jar poisoned");
+        let values = self.headers.iter().map(|(_, v)| v).chain(jar.values());
+        let mut over = values.filter_map(|v| {
+            let end = crate::sessions::expires(v.rsplit(' ').next()?)?;
+            Some(end < chrono::Utc::now().timestamp())
+        });
+        over.next().is_some_and(|first| first && over.all(|o| o))
     }
 
     /// Updates the cookie jar from the `Set-Cookie` lines of a response head.

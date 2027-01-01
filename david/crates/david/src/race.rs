@@ -1,7 +1,11 @@
 //! Race-condition requests: several copies of one request, released so they
 //! reach the server at the same moment.
 //!
-//! Technique: last-byte synchronisation over HTTP/1.1. One connection per
+//! Over HTTP/2 all copies share one connection and their last bytes leave in
+//! one packet, see `race_h2`; that is used where the server speaks it, since
+//! the network then cannot spread the copies out.
+//!
+//! Otherwise: last-byte synchronisation over HTTP/1.1. One connection per
 //! copy is opened (TLS included) and each request is written except its final
 //! byte. Once every copy is primed, the final bytes are written together, so
 //! the server finishes reading all of them within a very small window and
@@ -25,11 +29,35 @@ use tokio::time::Instant;
 use crate::net::{BODY_STORE_MAX, is_internal};
 
 pub const MAX_COPIES: usize = 20;
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (compatible; JudahDavid/",
+    env!("CARGO_PKG_VERSION"),
+    "; authorized security test)"
+);
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// HTTP/2 where the server offers it, or else HTTP/1.1.
+    Auto,
+    Http1,
+    Http2,
+}
+
+impl Protocol {
+    pub fn parse(s: Option<&str>) -> Result<Self, String> {
+        match s.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "auto") => Ok(Self::Auto),
+            Some("http1" | "http/1.1" | "h1") => Ok(Self::Http1),
+            Some("http2" | "http/2" | "h2") => Ok(Self::Http2),
+            Some(o) => Err(format!("unknown protocol {o:?}; use auto, http1 or http2")),
+        }
+    }
+}
 
 pub struct RaceSpec {
     pub method: String,
@@ -38,12 +66,42 @@ pub struct RaceSpec {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub copies: usize,
+    pub protocol: Protocol,
 }
 
 pub struct RaceOutcome {
     pub exchanges: Vec<Exchange>,
-    /// Time between the first and the last final byte being written.
-    pub release_spread: Duration,
+    /// How the copies were sent, for the worker.
+    pub how: String,
+}
+
+/// An exchange of this race, without its response yet.
+pub fn blank(
+    spec: &RaceSpec,
+    request_raw: &str,
+    intent: Option<usize>,
+    at: chrono::DateTime<Utc>,
+) -> Exchange {
+    Exchange {
+        id: String::new(),
+        intent,
+        method: spec.method.trim().to_ascii_uppercase(),
+        url: spec.url.to_string(),
+        host: spec.host.clone(),
+        request_raw: request_raw.to_string(),
+        status: None,
+        response_head: String::new(),
+        response_body: String::new(),
+        body_truncated: false,
+        error: None,
+        elapsed_ms: 0,
+        identity: None,
+        replay: None,
+        visit: None,
+        callback: None,
+        received: None,
+        at,
+    }
 }
 
 /// The request exactly as it goes on the wire.
@@ -77,11 +135,7 @@ pub fn build_request(spec: &RaceSpec) -> Result<Vec<u8>, String> {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     if !has("user-agent") {
-        req.push_str(concat!(
-            "User-Agent: Mozilla/5.0 (compatible; JudahDavid/",
-            env!("CARGO_PKG_VERSION"),
-            "; authorized security test)\r\n"
-        ));
+        req.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
     }
     if !has("accept-encoding") {
         // Plain bodies, so responses can be quoted as evidence.
@@ -128,7 +182,14 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     Ok(Arc::new(cfg))
 }
 
-async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn Io>, String> {
+/// Opens one connection. With `h2`, offers HTTP/2 in the TLS handshake and
+/// says whether the server took it; without TLS it is taken for granted.
+async fn connect(
+    spec: &RaceSpec,
+    addr: std::net::SocketAddr,
+    tls: &Arc<rustls::ClientConfig>,
+    h2: bool,
+) -> Result<(Box<dyn Io>, bool), String> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| format!("connecting to {addr} timed out"))?
@@ -137,13 +198,18 @@ async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn 
     if spec.url.scheme() == "https" {
         let name = rustls::pki_types::ServerName::try_from(spec.host.clone())
             .map_err(|e| format!("invalid TLS name {}: {e}", spec.host))?;
-        let tls = tokio_rustls::TlsConnector::from(tls_config()?)
+        let mut config = (**tls).clone();
+        if h2 {
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        }
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(name, tcp)
             .await
             .map_err(|e| format!("TLS handshake with {} failed: {e}", spec.host))?;
-        Ok(Box::new(tls))
+        let took = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+        Ok((Box::new(tls), took))
     } else {
-        Ok(Box::new(tcp))
+        Ok((Box::new(tcp), h2))
     }
 }
 
@@ -192,11 +258,20 @@ pub fn dechunk(mut b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `spec.copies` copies with last-byte synchronisation.
+/// Sends `spec.copies` copies so that they finish arriving together.
 pub async fn race(
     spec: &RaceSpec,
     allow_internal: bool,
     intent: Option<usize>,
+) -> Result<RaceOutcome, String> {
+    race_with(spec, allow_internal, intent, &tls_config()?).await
+}
+
+pub async fn race_with(
+    spec: &RaceSpec,
+    allow_internal: bool,
+    intent: Option<usize>,
+    tls: &Arc<rustls::ClientConfig>,
 ) -> Result<RaceOutcome, String> {
     if !(2..=MAX_COPIES).contains(&spec.copies) {
         return Err(format!("copies must be between 2 and {MAX_COPIES}"));
@@ -211,11 +286,33 @@ pub async fn race(
         Err(_) => resolve(&spec.host, port, allow_internal).await?,
     };
 
+    // Without TLS nothing says that a server speaks HTTP/2, so only on demand.
+    let try_h2 = match spec.protocol {
+        Protocol::Auto => spec.url.scheme() == "https",
+        Protocol::Http1 => false,
+        Protocol::Http2 => true,
+    };
+    let mut instead = String::new();
+    if try_h2 {
+        let (io, took) = connect(spec, addr, tls, true).await?;
+        // Nothing of the request has been sent when `prepare` refuses.
+        let ready = if took {
+            crate::race_h2::prepare(spec, io).await
+        } else {
+            Err("the server does not offer HTTP/2".into())
+        };
+        match ready {
+            Ok(ready) => return ready.race(spec, intent).await,
+            Err(e) if spec.protocol == Protocol::Http2 => return Err(e),
+            Err(e) => instead = format!(" ({e})"),
+        }
+    }
+
     // Prime every connection with all but the final byte.
     let (prefix, last) = wire.split_at(wire.len() - 1);
     let mut conns = Vec::with_capacity(spec.copies);
     for _ in 0..spec.copies {
-        let mut c = connect(spec, addr).await?;
+        let (mut c, _) = connect(spec, addr, tls, false).await?;
         c.write_all(prefix)
             .await
             .map_err(|e| format!("priming failed: {e}"))?;
@@ -281,26 +378,7 @@ pub async fn race(
     for t in tasks {
         let (released, sent_at, res) = t.await.map_err(|e| format!("race task failed: {e}"))?;
         releases.push(released);
-        let mut ex = Exchange {
-            id: String::new(),
-            intent,
-            method: spec.method.trim().to_ascii_uppercase(),
-            url: spec.url.to_string(),
-            host: spec.host.clone(),
-            request_raw: request_raw.clone(),
-            status: None,
-            response_head: String::new(),
-            response_body: String::new(),
-            body_truncated: false,
-            error: None,
-            elapsed_ms: 0,
-            identity: None,
-            replay: None,
-            visit: None,
-            callback: None,
-            received: None,
-            at: sent_at,
-        };
+        let mut ex = blank(spec, &request_raw, intent, sent_at);
         match res {
             Ok((raw, elapsed)) => {
                 ex.elapsed_ms = elapsed.as_millis() as u64;
@@ -327,7 +405,10 @@ pub async fn race(
     };
     Ok(RaceOutcome {
         exchanges,
-        release_spread,
+        how: format!(
+            "HTTP/1.1, one connection each{instead}, last bytes released within {} us",
+            release_spread.as_micros()
+        ),
     })
 }
 
@@ -344,6 +425,7 @@ mod tests {
             headers: vec![("Cookie".into(), "s=1".into())],
             body: body.map(|b| b.as_bytes().to_vec()),
             copies: 2,
+            protocol: Protocol::Auto,
         }
     }
 

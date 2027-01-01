@@ -97,7 +97,10 @@ pub enum Work<'a> {
     Command(&'a str),
     /// A scanner (nuclei) run: like a command, but given the relay's longer
     /// scanner timeout and higher request cap.
-    Scanner(&'a str),
+    Scanner {
+        command: &'a str,
+        pacing: Value,
+    },
     /// David's own script, in the container's browser. `pacing` holds its
     /// requests to the run's limits.
     Browser {
@@ -218,7 +221,7 @@ impl SandboxClient {
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         self.check_exact_scope().await?;
-        let scanner = matches!(job.work, Work::Scanner(_));
+        let scanner = matches!(job.work, Work::Scanner { .. });
         let ceiling = if scanner {
             MAX_SCANNER_TIMEOUT_SECS
         } else {
@@ -244,9 +247,10 @@ impl SandboxClient {
                 body["command"] = json!(command);
                 None
             }
-            Work::Scanner(command) => {
+            Work::Scanner { command, pacing } => {
                 body["command"] = json!(command);
                 body["scanner"] = json!(true);
+                body["egress_pacing"] = pacing.clone();
                 None
             }
             Work::Browser { script, pacing } => {

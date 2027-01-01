@@ -133,6 +133,10 @@ pub struct RaceRequestsInput {
     /// Send every copy as this test account, or "anonymous".
     #[serde(default)]
     pub as_identity: Option<String>,
+    /// auto (HTTP/2 if the server offers it), http1 or http2. Default auto. Trying both can be
+    /// worth it: a server may queue the requests of one connection.
+    #[serde(default)]
+    pub protocol: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -413,11 +417,13 @@ pub struct DiscoverPathsInput {
 pub struct ScanKnownIssuesInput {
     /// Absolute URL to scan on an in-scope host.
     pub url: String,
-    /// nuclei tags to run, such as ["exposure","misconfiguration","cve"]. A small, specific set
-    /// keeps the scan short. Default: exposure and misconfiguration.
+    /// nuclei tags to run, such as a product name ("wordpress", "jenkins") or "config". The scan
+    /// keeps to the run's request rate, so a specific set finishes and a broad one ("exposure",
+    /// "misconfig", "cve": hundreds of templates) may be cut off, which the result then says.
+    /// Default: config, for exposed settings files.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Seconds before the scan is stopped, 30 to 300. Default 120.
+    /// Seconds before the scan is stopped, 30 to 300. Default 300.
     #[serde(default)]
     pub timeout_sec: Option<f64>,
 }
@@ -431,7 +437,8 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         ),
         BetaTool::for_type::<RaceRequestsInput>("race_requests").description(
             "Test a race condition: send identical copies of one request so they reach the server \
-             at the same moment (last-byte synchronisation over HTTP/1.1). Each copy is recorded \
+             at the same moment (in one packet over HTTP/2 where the server speaks it, or else \
+             last-byte synchronisation over HTTP/1.1). Each copy is recorded \
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
@@ -523,8 +530,8 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
     if sandbox {
         tools.push(
             BetaTool::for_type::<ScanKnownIssuesInput>("scan_known_issues").description(
-                "Run nuclei's offline templates against one URL in the sandbox, with harmless \
-             severities only and denial-of-service, brute-force and fuzzing templates excluded. \
+                "Run nuclei's offline templates against one URL in the sandbox, with \
+             denial-of-service, brute-force and fuzzing templates excluded. \
              Every request is recorded. A match is a lead, not a finding: reproduce it with \
              http_request and record_finding before you report it.",
             ),
@@ -552,7 +559,8 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DispatchIntentInput {
-    /// Node that motivates this intent: 0 for the goal, or a fact's number.
+    /// Node that motivates this intent: 0 for the goal, or the number of a fact or a
+    /// finding.
     pub from_node: usize,
     /// One concrete line of testing for one worker.
     pub title: String,

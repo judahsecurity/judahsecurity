@@ -197,14 +197,7 @@ pub async fn open(
         .run(&Job {
             work: Work::Browser {
                 script: &script,
-                pacing: json!({
-                    "rate_per_second": l.rate,
-                    "burst": l.burst,
-                    "max_concurrent": l.max_in_flight,
-                    "backoff_base_seconds": l.backoff_base.as_secs_f64(),
-                    "backoff_cap_seconds": l.backoff_max.as_secs_f64(),
-                    "max_wait_seconds": l.max_wait.as_secs_f64(),
-                }),
+                pacing: l.for_relay(),
             },
             rules: &s.net.scope().sandbox_rules(),
             allow_writes: changes_data,

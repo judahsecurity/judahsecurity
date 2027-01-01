@@ -72,7 +72,7 @@ happens next:
 - dispatch_intent sends one worker in one direction. An intent is a single, concrete line of \
 testing that one worker can finish (\"map the authentication endpoints on app.example.com\", \
 \"test the id parameter of /api/orders for IDOR using the two accounts from fact n7\"), not a \
-broad area. Spawn it from the goal (n0) or from the fact that motivates it, so the lineage stays \
+broad area. Spawn it from the goal (n0), or from the fact or finding that motivates it, so the lineage stays \
 readable. When an intent tests one vulnerability class on one endpoint, give vuln_class, \
 endpoint and parameter: that is how duplicates of queued or running work, and repeats of dead \
 ends, are recognised and refused.

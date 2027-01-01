@@ -25,7 +25,7 @@ pub use dedup::{DeadEnd, DeadEnds, Lease, MutationLeases, Target};
 pub use evidence::{Exchange, Replayable, TrafficLedger, VISIT, Visit};
 pub use finding::{Confidence, Finding, Severity, Verification};
 pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
-pub use leads::{Handoff, Lead, LeadKind, Leads, Noted};
+pub use leads::{Handoff, Lead, LeadKind, Leads, Noted, Route};
 pub use loop_guard::{LoopGuard, Verdict};
 pub use objective::{GoalKind, GoalProof, Holds, Objective, Objectives};
 pub use proof::{Plan, Receipt};

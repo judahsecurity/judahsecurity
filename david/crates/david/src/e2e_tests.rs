@@ -3853,3 +3853,6 @@ mod goal;
 
 #[path = "callback_tests.rs"]
 mod callback;
+
+#[path = "check_tests.rs"]
+mod checks;

@@ -85,7 +85,8 @@ API that Aegis Vanguard uses.
   it is the same every time. `check_jwt` reads a token's header and claims and
   names what is worth testing, cracking a weak HS256 secret locally. `check_graphql`
   probes introspection, GET queries and batching. `check_fields` tests mass
-  assignment: each extra field against a random-named control. `discover_paths`
+  assignment: each extra field against two random-named controls, leaving out what
+  changes by itself. `discover_paths`
   requests a built-in wordlist of unlinked paths, calibrated against a miss so a
   catch-all is not read as hits, and adds what it finds to the endpoint map.
 - **Handoffs.** `finish_intent` takes, besides the summary, what the worker
@@ -101,6 +102,18 @@ API that Aegis Vanguard uses.
   denied. The planner follows one by naming it in `dispatch_intent`'s `lead`, so
   it is offered once; an unfollowed next-step lead holds the run up once before
   it ends, like other untouched surface.
+- **Sibling routes.** When a flaw that sits in one route's code is confirmed
+  (injection, access control, upload and so on), code looks through the
+  endpoint map for the routes most like it — same resource, same parameter, same
+  shape — that nobody tested for that class, and offers up to eight as one lead.
+- **Signals.** Before each planner round, code looks through the newly recorded
+  traffic, without a request or a model call: database errors and stack traces,
+  secrets and password fields, input repeated in HTML, redirects that follow a
+  parameter, CORS, serialized objects, XML and uploads that are accepted, tokens,
+  and objects that only one account was tried on. It also knows parameter names
+  that often take an address, a file or a redirect. Each is a lead; it goes away
+  once an intent covers the same class, host and endpoint. A value that leaked is
+  never repeated in one. Signals do not hold a run up.
 - **Skills.** Each worker's instructions list short playbooks it can read with
   `load_skill` (access control, injection, XSS, blind/out-of-band, auth and
   tokens, GraphQL, files and paths, business logic, known issues, content
@@ -176,7 +189,7 @@ reported as unverified with the reason, so a person can judge them.
 | Internal addresses | The resolver drops loopback, private, link-local, CGNAT and metadata addresses, so an in-scope name that points inside the network cannot be used to reach it. `--allow-internal` turns this off for lab targets. |
 | Writes | `--writes deny` allows only GET, HEAD and OPTIONS. `ask` (the default) asks on the terminal for anything else, and refuses when there is no terminal. `allow` allows every method. |
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
-| Race tests | `race_requests` sends 2 to 20 copies with last-byte synchronisation over HTTP/1.1 (TLS included): every copy is primed, then the final bytes are released together. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` sends 2 to 20 copies that finish arriving together. Where an HTTPS server offers HTTP/2, all are streams of one connection and the frames that complete them leave in one write, small enough for one packet. Otherwise, or with `protocol: http1`, last-byte synchronisation over HTTP/1.1: every copy is primed on its own connection, then the final bytes are released together. The result says which was used. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -292,11 +305,15 @@ With `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN` set (compose sets them from
 jq, sqlmap, ffuf, httpx, katana, python3, nmap (TCP connect scans through
 `proxychains4`) and nc. Each worker has its own workspace, so files persist
 between its commands. It also gets `scan_known_issues`: a nuclei run over the
-image's pinned offline templates, with harmless severities only and the
+image's pinned offline templates, with the
 dangerous template groups (dos, intrusive, fuzzing, brute force) excluded, held
 to the same scope and read-only policy. nuclei runs as a longer "scanner" job
 (up to 300 s and 5,000 requests); a template match is a lead to reproduce with
-`http_request`, not a finding. Every request either tool makes is recorded.
+`http_request`, not a finding. The scan keeps to the run's noise profile, so the
+default is a small set (tag `config`, about two minutes at the default pace);
+`exposure`, `misconfig` and `cve` are larger than one job. A scan that reached a
+limit, ran out of time or was held back says NOT COMPLETE, so it is not read as
+clean. Every request either tool makes is recorded.
 
 - The command runs as an unprivileged user in `probe-runner`, on a network
   whose only way out is `probe-egress`.
@@ -411,6 +428,14 @@ read or change what belongs to another.
   model wrote is refused, even if the target echoes it. A second login of an account it already knows (same
   name, or a JWT for the same user) replaces the session and is not a second
   identity. These sessions are saved with the run, in `state.json`.
+- **Sessions that end.** When an account is refused (401, or a redirect to a
+  login), code asks again for a page that account could read before. If that is
+  refused too, or the token's own time is over, the session has ended: for an
+  account David logged into, the recorded login is sent once more, the session
+  replaced, and the request repeated. A login that fails is not tried again, and
+  a registration is never repeated. Otherwise the worker is told that the
+  refusal says nothing about access control. Races and proof repeats do not
+  renew a session themselves.
 - **Code decides.** An access-control finding (IDOR, broken access control,
   auth bypass) is confirmed only when its cited requests were made as at least
   two identities (anonymous counts as one) and a quote appears in both. A
@@ -537,6 +562,8 @@ platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
+- Confirming race results, blind comparisons by response or timing, spotting a
+  target that answers everything alike, and CVE lookup.
 - OIDC discovery checks (today: `check_jwt` covers the token itself).
 
 ## Provenance

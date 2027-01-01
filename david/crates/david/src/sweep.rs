@@ -10,8 +10,7 @@ use url::Url;
 
 use crate::endpoints::{Endpoint, HOLE, Swept};
 use crate::identities::ANONYMOUS;
-use crate::net::HttpCall;
-use crate::prove::{replayable, settle_identity};
+use crate::renew::{Plain, send_as};
 use crate::run::Run;
 use crate::tools::SweepEndpointsInput;
 
@@ -162,31 +161,19 @@ pub async fn sweep(
 }
 
 /// Requests one endpoint as one identity and describes the answer in a line.
-async fn get(run: &Run, intent: NodeId, e: &Endpoint, name: &str) -> Result<String, String> {
+async fn get(run: &Arc<Run>, intent: NodeId, e: &Endpoint, name: &str) -> Result<String, String> {
     let url = format!("{}{}", e.origin, e.path.replace(HOLE, "1"));
     Url::parse(&url).map_err(|_| "not a URL".to_string())?;
     let identity = run.identities.resolve_name(Some(name))?;
-    let mut headers = Vec::new();
-    let replay = replayable(&run.identities, &headers, None);
-    if let Some(id) = &identity {
-        id.apply(&mut headers);
-    }
-    let call = HttpCall {
+    let plain = Plain {
         method: "GET".into(),
         url,
-        headers,
+        headers: Vec::new(),
         body: None,
-        redact: run.identities.secrets(),
+        callback: None,
     };
-    let mut ex = run.net.send(&call, Some(intent)).await?;
-    ex.replay = replay;
-    if let Some(id) = &identity {
-        settle_identity(&run.identities, id, &mut ex);
-    }
-    run.graph
-        .lock()
-        .expect("graph poisoned")
-        .touch_asset(&ex.host, Some(intent));
+    let (ex, note) = send_as(run, intent, &plain, identity.as_ref()).await?;
+    let note = note.map(|n| format!(" {n}")).unwrap_or_default();
     let content_type = ex
         .response_head
         .lines()
@@ -202,8 +189,7 @@ async fn get(run: &Run, intent: NodeId, e: &Endpoint, name: &str) -> Result<Stri
         .chars()
         .take(PREVIEW)
         .collect();
-    let (status, size, error) = (ex.status, ex.response_body.len(), ex.error.clone());
-    let id = run.ledger.record(ex);
+    let (id, status, size, error) = (ex.id, ex.status, ex.response_body.len(), ex.error);
     let Some(status) = status else {
         return Err(format!("{id} failed: {}", error.unwrap_or_default()));
     };
@@ -219,7 +205,7 @@ async fn get(run: &Run, intent: NodeId, e: &Endpoint, name: &str) -> Result<Stri
             },
         );
     Ok(format!(
-        "{name}: {status} {content_type} {size} bytes ({id}) {start}"
+        "{name}: {status} {content_type} {size} bytes ({id}) {start}{note}"
     ))
 }
 
