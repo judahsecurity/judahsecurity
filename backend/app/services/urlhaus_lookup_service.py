@@ -52,7 +52,7 @@ class URLhausURLResult:
     error: Optional[str] = None
 
     # Verdict
-    query_status: str = "unknown"   # "is_malware" | "no_results"
+    query_status: str = "unknown"   # "ok" (listed) | "no_results" | "invalid_*"
     threat: Optional[str] = None    # malware_download, etc.
     url_status: Optional[str] = None  # online | offline | unknown
     date_added: Optional[str] = None
@@ -64,7 +64,7 @@ class URLhausURLResult:
 
     @property
     def is_malicious(self) -> bool:
-        return self.query_status == "is_malware"
+        return self.query_status == "ok"
 
     def to_dict(self) -> dict:
         return {
@@ -99,7 +99,7 @@ class URLhausHostResult:
 
     @property
     def is_malicious(self) -> bool:
-        return self.query_status == "is_host" and self.urls_count > 0
+        return self.query_status == "ok" and (self.urls_count > 0 or bool(self.urls))
 
     def to_dict(self) -> dict:
         return {
@@ -126,14 +126,14 @@ class URLhausHashResult:
     file_type: Optional[str] = None
     file_size: Optional[int] = None
     signature: Optional[str] = None
-    virustotal_result: Optional[str] = None
+    virustotal_result: Optional[dict] = None  # {"result", "percent", "link"}
     imphash: Optional[str] = None
     urls: list[dict] = field(default_factory=list)
     checked_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
 
     @property
     def is_malicious(self) -> bool:
-        return self.query_status == "is_payload"
+        return self.query_status == "ok"
 
     def to_dict(self) -> dict:
         return {
@@ -149,6 +149,28 @@ class URLhausHashResult:
             "distribution_urls": self.urls[:10],
             "checked_at": self.checked_at,
         }
+
+
+# ---------------------------------------------------------------------------
+# Response helpers
+# ---------------------------------------------------------------------------
+
+def _to_int(value: object) -> Optional[int]:
+    """URLhaus sends numbers as strings, e.g. "url_count": "120"."""
+    try:
+        return int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+
+
+def _apply_query_status(
+    result: URLhausURLResult | URLhausHostResult | URLhausHashResult, data: dict
+) -> None:
+    """Only "ok" and "no_results" are answers; anything else is an error."""
+    result.query_status = data.get("query_status") or "unknown"
+    result.success = result.query_status in ("ok", "no_results")
+    if not result.success:
+        result.error = f"URLhaus query failed: {result.query_status}"
 
 
 # ---------------------------------------------------------------------------
@@ -197,8 +219,7 @@ class URLhausLookupService:
                 return result
 
             data = resp.json()
-            result.success = True
-            result.query_status = data.get("query_status", "unknown")
+            _apply_query_status(result, data)
             result.threat = data.get("threat")
             result.url_status = data.get("url_status")
             result.date_added = data.get("date_added")
@@ -213,7 +234,8 @@ class URLhausLookupService:
             result.error = str(exc)
             logger.warning("URLhausLookupService.lookup_url(%s) failed: %s", url, exc)
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------
@@ -240,9 +262,8 @@ class URLhausLookupService:
                 return result
 
             data = resp.json()
-            result.success = True
-            result.query_status = data.get("query_status", "unknown")
-            result.urls_count = data.get("urls_count") or 0
+            _apply_query_status(result, data)
+            result.urls_count = _to_int(data.get("url_count")) or 0
             result.blacklists = data.get("blacklists") or {}
 
             raw_urls = data.get("urls") or []
@@ -266,7 +287,8 @@ class URLhausLookupService:
                 "URLhausLookupService.lookup_host(%s) failed: %s", host, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------
@@ -295,10 +317,9 @@ class URLhausLookupService:
                 return result
 
             data = resp.json()
-            result.success = True
-            result.query_status = data.get("query_status", "unknown")
+            _apply_query_status(result, data)
             result.file_type = data.get("file_type")
-            result.file_size = data.get("file_size")
+            result.file_size = _to_int(data.get("file_size"))
             result.signature = data.get("signature")
             result.virustotal_result = data.get("virustotal")
             result.imphash = data.get("imphash")
@@ -320,7 +341,8 @@ class URLhausLookupService:
                 "URLhausLookupService.lookup_hash(%s) failed: %s", hash_value, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------

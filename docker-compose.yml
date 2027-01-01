@@ -197,6 +197,7 @@ services:
       # Auth hardening: rate limiting + public registration toggle
       - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-true}
       - RATE_LIMIT_STORAGE_URI=${RATE_LIMIT_STORAGE_URI:-memory://}
+      - FUNNEL_CACHE_SECONDS=${FUNNEL_CACHE_SECONDS:-60}
       - RATE_LIMIT_LOGIN=${RATE_LIMIT_LOGIN:-5/minute}
       - RATE_LIMIT_REGISTER=${RATE_LIMIT_REGISTER:-5/hour}
       - RATE_LIMIT_REFRESH=${RATE_LIMIT_REFRESH:-20/minute}

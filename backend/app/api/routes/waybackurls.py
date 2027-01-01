@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_active_user, require_analyst
+from app.api.roe_guard import enforce_rules_of_engagement
 from app.models.user import User
 from app.services.waybackurls_service import WaybackURLsService
 
@@ -105,6 +106,7 @@ async def get_waybackurls_status():
 @router.post("/fetch", response_model=SingleDomainResponse)
 async def fetch_single_domain(
     request: SingleDomainRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst)
 ):
     """
@@ -117,6 +119,7 @@ async def fetch_single_domain(
     - Sensitive files that may have been exposed
     - Attack surface over time
     """
+    enforce_rules_of_engagement(db, current_user.organization_id, [request.domain], "waybackurls")
     service = WaybackURLsService()
     
     result = await service.fetch_urls(
@@ -143,6 +146,7 @@ async def fetch_single_domain(
 @router.post("/fetch/batch", response_model=BatchDomainsResponse)
 async def fetch_batch_domains(
     request: BatchDomainsRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst)
 ):
     """
@@ -156,6 +160,7 @@ async def fetch_batch_domains(
             detail="Maximum 100 domains per batch request"
         )
     
+    enforce_rules_of_engagement(db, current_user.organization_id, request.domains, "waybackurls")
     service = WaybackURLsService()
     
     results = await service.fetch_urls_batch(
@@ -216,6 +221,7 @@ async def fetch_organization_domains(
     if current_user.role.value != "admin" and current_user.organization_id != request.organization_id:
         raise HTTPException(status_code=403, detail="Access denied")
     
+    enforce_rules_of_engagement(db, request.organization_id, [], "waybackurls")
     service = WaybackURLsService(db=db)
     
     result = await service.fetch_for_organization(

@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_active_user, require_analyst
+from app.api.roe_guard import enforce_rules_of_engagement
+from app.models.scan import ScanType
 from app.models.user import User
 
 router = APIRouter(prefix="/nuclei", tags=["nuclei"])
@@ -111,6 +113,8 @@ async def run_nuclei_scan(
     if current_user.role.value != "admin" and current_user.organization_id != request.organization_id:
         raise HTTPException(status_code=403, detail="Access denied")
     
+    enforce_rules_of_engagement(db, request.organization_id, request.targets, ScanType.VULNERABILITY.value)
+
     scan_id = str(uuid.uuid4())
     
     # TODO: Implement actual Nuclei scanning in background task

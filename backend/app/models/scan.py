@@ -2,7 +2,7 @@
 
 import enum
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, DateTime, Enum, ForeignKey, Text, JSON
+from sqlalchemy import Column, Integer, String, DateTime, Enum, ForeignKey, Index, Text, JSON
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -64,6 +64,9 @@ class Scan(Base):
     """Scan model for tracking scan jobs."""
     
     __tablename__ = "scans"
+    # Serves the scan list, which filters by organization and sorts newest first.
+    # Existing databases get it from apply_integration_asset_migrations in main.py.
+    __table_args__ = (Index("ix_scans_org_created", "organization_id", "created_at"),)
     
     id = Column(Integer, primary_key=True, index=True)
     

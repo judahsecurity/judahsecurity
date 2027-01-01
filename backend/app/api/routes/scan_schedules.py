@@ -20,7 +20,7 @@ from app.schemas.scan_schedule import (
     ManualTriggerRequest,
 )
 from app.api.deps import get_current_active_user, require_analyst
-from app.services.scan_guardrails import RulesOfEngagementViolation, validate_rules_of_engagement
+from app.api.roe_guard import enforce_rules_of_engagement, in_scope_inventory
 from app.services.scan_registry import resolve_scan_type
 import ipaddress
 import re
@@ -93,21 +93,6 @@ def check_org_access(user: User, org_id: int) -> bool:
     if user.is_superuser:
         return True
     return user.organization_id == org_id
-
-
-def enforce_rules_of_engagement(db: Session, organization_id: int, targets: List[str], scan_type: str) -> None:
-    try:
-        validate_rules_of_engagement(db, organization_id, targets, scan_type)
-    except RulesOfEngagementViolation as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"error": "Rules of Engagement violation", "reason": exc.reason, "rejected_targets": exc.rejected_targets},
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to validate Rules of Engagement; schedule was not changed",
-        ) from exc
 
 
 def calculate_target_stats(targets: List[str]) -> dict:
@@ -499,7 +484,7 @@ def trigger_scheduled_scan(
             query = query.filter(Asset.labels.any(Label.id.in_(schedule.label_ids)))
         
         assets = query.distinct().all()
-        targets = [a.value for a in assets]
+        targets = in_scope_inventory(db, schedule.organization_id, [a.value for a in assets])
     
     # 4. If no explicit targets, use ALL in-scope assets and netblocks for the organization
     else:
@@ -546,7 +531,7 @@ def trigger_scheduled_scan(
                     netblock_targets.append(nb.cidr_notation.strip())
         
         # Combine and deduplicate
-        targets = list(set(asset_targets + netblock_targets))
+        targets = in_scope_inventory(db, schedule.organization_id, set(asset_targets + netblock_targets))
     
     # Filter out IPv6 targets for scan types that don't support them
     original_count = len(targets)

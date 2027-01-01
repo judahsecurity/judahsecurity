@@ -18,7 +18,7 @@ import asyncio
 import logging
 import socket
 from datetime import datetime
-from typing import Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 import httpx
 
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
 from app.models.asset import Asset, AssetType, AssetStatus
+from app.services.scan_guardrails import filter_in_scope
 from app.services.geolocation_service import (
     GeoLocationService,
     get_geolocation_service_for_org,
@@ -72,7 +73,8 @@ async def _probe_single_host(
     
     # Try to resolve IP address
     try:
-        ip = socket.gethostbyname(host)
+        # In a thread: a slow lookup must not stall the event loop.
+        ip = await asyncio.get_running_loop().run_in_executor(None, socket.gethostbyname, host)
         result["ip_address"] = ip
     except socket.gaierror:
         pass  # DNS resolution failed
@@ -146,6 +148,7 @@ async def _probe_hosts_async(
     Returns:
         Summary dict with probe statistics
     """
+    hosts = filter_in_scope(db, organization_id, [h for h in hosts if h and h.strip()])
     hosts_to_probe = [h.strip().lower() for h in hosts[:max_hosts] if h and h.strip()]
     total_hosts = len(hosts_to_probe)
     
@@ -237,6 +240,55 @@ async def _probe_hosts_async(
         "hosts_probed": total_probed,
         "hosts_live": total_live,
         "ips_resolved": total_resolved,
+    }
+
+
+async def update_live_status(
+    db: Session,
+    *,
+    organization_id: int,
+    targets: List[str],
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> dict:
+    """
+    Probe ``targets`` and record each one as live or not live.
+
+    Unlike the other probes this also clears ``is_live``, so it only acts on
+    hosts that were actually tried. Commits per batch: progress survives a
+    cancelled scan, and no transaction stays open while waiting on the network.
+    """
+    live = failed = 0
+    for start in range(0, len(targets), BATCH_SIZE):
+        batch = targets[start:start + BATCH_SIZE]
+        outcomes = await _probe_hosts_batch(batch)
+
+        by_target = {}
+        for target, outcome in zip(batch, outcomes):
+            if isinstance(outcome, Exception):
+                logger.warning("Live probe of %s failed: %s", target, outcome)
+                failed += 1
+            else:
+                by_target[target] = outcome
+                live += bool(outcome["is_alive"])
+
+        for asset in db.query(Asset).filter(
+            Asset.organization_id == organization_id, Asset.value.in_(list(by_target)),
+        ):
+            outcome = by_target[asset.value]
+            asset.is_live = outcome["is_alive"]
+            if outcome["is_alive"]:
+                asset.http_status = outcome["status_code"]
+                asset.http_title = outcome["title"]
+                asset.last_seen = datetime.utcnow()
+        if on_progress:
+            on_progress(start + len(batch), len(targets))
+        db.commit()
+
+    return {
+        "targets": len(targets),
+        "live": live,
+        "not_live": len(targets) - live - failed,
+        "failed": failed,
     }
 
 

@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.models.asset import Asset, AssetType
+from app.services.scan_guardrails import filter_in_scope
 
 logger = logging.getLogger(__name__)
 
@@ -263,7 +264,7 @@ class WaybackURLsService:
             Asset.asset_type.in_(asset_types)
         ).all()
         
-        domains = [asset.value for asset in assets if asset.value]
+        domains = filter_in_scope(self.db, organization_id, [asset.value for asset in assets if asset.value])
         
         if not domains:
             return {"error": "No domains found for organization"}

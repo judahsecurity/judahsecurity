@@ -138,6 +138,7 @@ class WorkflowExecutor:
                         run.progress = int((done / max(total_nodes, 1)) * 100)
                         self.db.commit()
                     except Exception as e:
+                        self.db.rollback()
                         logger.exception("Node %s failed in run %s", nid, run_id)
                         nr = (
                             self.db.query(WorkflowNodeRun)
@@ -167,6 +168,7 @@ class WorkflowExecutor:
                 self.db.commit()
 
         except Exception as e:
+            self.db.rollback()
             logger.exception("Workflow run %s failed", run_id)
             run = self.db.query(WorkflowRun).filter(WorkflowRun.id == run_id).first()
             if run:

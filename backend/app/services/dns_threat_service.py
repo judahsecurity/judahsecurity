@@ -86,6 +86,10 @@ _SPAMHAUS_DBL_CODES: dict[str, str] = {
 
 _DNS_TIMEOUT = 5.0
 
+# getaddrinfo errors that mean "no such record", i.e. not on the list.
+# EAI_NODATA is not defined on every platform.
+_NOT_LISTED_ERRNOS = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
+
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -180,7 +184,7 @@ class DnsThreatService:
                 self._query_dnsbl(f"{reversed_ip}.{zone}", zone, desc)
                 for zone, desc in _IP_DNSBLS
             ]
-            hits = [h for h in await asyncio.gather(*tasks) if h is not None]
+            hits = self._collect_hits(await asyncio.gather(*tasks, return_exceptions=True))
             result.hits = hits
             result.hit_count = len(hits)
             result.is_listed = len(hits) > 0
@@ -190,7 +194,8 @@ class DnsThreatService:
             result.error = str(exc)
             logger.warning("DnsThreatService.check_ip(%s) failed: %s", ip, exc)
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     async def check_domain(self, domain: str) -> DnsThreatResult:
@@ -207,7 +212,7 @@ class DnsThreatService:
                 self._query_dnsbl(f"{domain}.{zone}", zone, desc)
                 for zone, desc in _DOMAIN_DNSBLS
             ]
-            hits = [h for h in await asyncio.gather(*tasks) if h is not None]
+            hits = self._collect_hits(await asyncio.gather(*tasks, return_exceptions=True))
             result.hits = hits
             result.hit_count = len(hits)
             result.is_listed = len(hits) > 0
@@ -219,7 +224,8 @@ class DnsThreatService:
                 "DnsThreatService.check_domain(%s) failed: %s", domain, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     async def check_bulk(
@@ -258,12 +264,21 @@ class DnsThreatService:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _collect_hits(answers: list) -> list[DnsblHit]:
+        """Return the hits; raise if no DNSBL could be queried at all."""
+        errors = [a for a in answers if isinstance(a, BaseException)]
+        if errors and len(errors) == len(answers):
+            raise RuntimeError(f"No DNSBL could be queried: {errors[0]}")
+        return [a for a in answers if isinstance(a, DnsblHit)]
+
     async def _query_dnsbl(
         self, query_name: str, zone: str, description: str
     ) -> Optional[DnsblHit]:
         """
         Perform a single DNSBL lookup.
-        Returns a DnsblHit if listed, None if clean (NXDOMAIN / timeout).
+        Returns a DnsblHit if listed, None if clean (NXDOMAIN).
+        Raises if the query got no answer (timeout or resolver failure).
         """
         loop = asyncio.get_event_loop()
         try:
@@ -287,12 +302,12 @@ class DnsThreatService:
                 return_code=return_code,
                 return_code_meaning=meaning,
             )
-        except (socket.gaierror, asyncio.TimeoutError, OSError):
-            # NXDOMAIN or DNS timeout → not listed
-            return None
-        except Exception as exc:
-            logger.debug("DNSBL query %s failed: %s", query_name, exc)
-            return None
+        except socket.gaierror as exc:
+            if exc.errno in _NOT_LISTED_ERRNOS:
+                return None
+            raise
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError(f"DNS query to {zone} timed out") from exc
 
     @staticmethod
     def _reverse_ip(ip: str) -> str:

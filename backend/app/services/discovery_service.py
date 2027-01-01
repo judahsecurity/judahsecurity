@@ -20,6 +20,7 @@ from app.models.asset import Asset, AssetType, AssetStatus
 from app.models.technology import Technology
 from app.models.scan import Scan, ScanType, ScanStatus
 from app.services.dns_service import DNSService
+from app.services.scan_guardrails import filter_in_scope
 from app.services.subdomain_service import SubdomainService
 from app.services.http_service import HTTPService
 from app.services.wappalyzer_service import WappalyzerService
@@ -336,6 +337,7 @@ class DiscoveryService:
             
             # Gather all hosts to probe
             hosts_to_probe = [domain] + [s.subdomain for s in subdomains if s.is_alive]
+            hosts_to_probe = filter_in_scope(self.db, organization_id, hosts_to_probe)
             
             probe_results = await self.http.probe_hosts(hosts_to_probe)
             

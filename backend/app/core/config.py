@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # Public site key — safe to expose to the browser (served via GET /auth/config).
     CAPTCHA_SITE_KEY: Optional[str] = None
 
+    # How long the dashboard prioritization funnel is cached in Redis (REDIS_URL).
+    # 0 turns the cache off.
+    FUNNEL_CACHE_SECONDS: int = 60
+
     # Rate limiting (brute-force / abuse protection on auth + expensive endpoints)
     RATE_LIMIT_ENABLED: bool = True
     # slowapi storage backend. "memory://" is per-process (fine for a single

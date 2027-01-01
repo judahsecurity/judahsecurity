@@ -191,7 +191,8 @@ class RIPEstatService:
             result.error = str(exc)
             logger.warning("RIPEstatService.lookup_ip(%s) failed: %s", ip, exc)
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     async def lookup_asn(self, asn: str) -> RIPEstatResult:
@@ -218,6 +219,10 @@ class RIPEstatService:
                 self._get("announced-prefixes", asn_num),
             )
 
+            if not overview_resp and not prefixes_resp:
+                result.error = "RIPEstat returned no data"
+                return result
+
             if overview_resp and overview_resp.get("status") == "ok":
                 d = overview_resp.get("data", {})
                 result.asn_name = d.get("holder") or d.get("name") or ""
@@ -243,7 +248,8 @@ class RIPEstatService:
                 "RIPEstatService.lookup_asn(%s) failed: %s", asn, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     async def lookup_domain(self, domain: str) -> RIPEstatResult:
@@ -299,7 +305,8 @@ class RIPEstatService:
                 "RIPEstatService.lookup_prefix(%s) failed: %s", prefix, exc
             )
 
-        self._cache[cache_key] = result
+        if result.success:
+            self._cache[cache_key] = result
         return result
 
     # ------------------------------------------------------------------

@@ -6041,6 +6041,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
 
         db = SessionLocal()
         try:
+            from app.services.scan_guardrails import (
+                RulesOfEngagementViolation, config_targets, validate_rules_of_engagement,
+            )
+            try:
+                validate_rules_of_engagement(
+                    db, org_id, [*(targets or []), *config_targets(scan_config)], st.value
+                )
+            except RulesOfEngagementViolation as exc:
+                return f"Scan not created: Rules of Engagement violation. {exc.reason}"
+
             new_scan = Scan(
                 name=auto_name[:255],
                 scan_type=st,
