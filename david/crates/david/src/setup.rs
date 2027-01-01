@@ -31,6 +31,9 @@ pub struct RunParams {
     pub exclude: Vec<String>,
     pub authorized_by: String,
     pub goal: Option<String>,
+    /// What Judah knew when the run started. `None` for a black-box run.
+    #[serde(default)]
+    pub inventory: Option<crate::inventory::Inventory>,
     pub writes: WritePolicy,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
@@ -39,6 +42,10 @@ pub struct RunParams {
     pub planner_debounce: Duration,
     pub lease_wait: Duration,
     pub get_cache_ttl: Duration,
+    /// Code starts the first tests on new inputs by itself. Off for runs saved
+    /// before there was a choice.
+    #[serde(default)]
+    pub sweep_inputs: bool,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub limits: BudgetLimits,
@@ -48,6 +55,8 @@ pub struct RunParams {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     #[serde(skip)]
     pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    #[serde(skip)]
+    pub cves: Option<Arc<crate::cves::CveSource>>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
@@ -55,14 +64,14 @@ pub struct RunParams {
 
 /// Validates the parameters and assembles a new run. `out_dir` is created.
 pub async fn build_run(
-    p: RunParams,
+    mut p: RunParams,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
     let scope = check(&p)?;
-    let checkpoint = Checkpoint::create(&p)?;
+    let mut endpoints = crate::endpoints::EndpointMap::default();
     let goal = p
         .goal
         .clone()
@@ -75,13 +84,19 @@ pub async fn build_run(
         });
     let mut graph = ExplorationGraph::new(&goal);
     graph.discover_asset(&p.target.trim().to_ascii_lowercase());
+    p.inventory = p.inventory.take().map(|i| {
+        let mut known = i.checked(&scope);
+        known.seed(&mut graph, &mut endpoints, &scope);
+        known
+    });
+    let checkpoint = Checkpoint::create(&p)?;
     let start = Start {
         boundary: Boundary::new(),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         budget: Budget::new(p.limits),
         ledger: TrafficLedger::journaled(Vec::new(), checkpoint.journal()),
         graph,
-        endpoints: Default::default(),
+        endpoints,
         findings: Vec::new(),
         outbox: Vec::new(),
         leases: MutationLeases::default(),
@@ -99,6 +114,7 @@ pub fn resume_run(
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
     callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    cves: Option<Arc<crate::cves::CveSource>>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -112,6 +128,7 @@ pub fn resume_run(
     let mut p = state.params;
     p.sandbox = sandbox;
     p.callbacks = callbacks;
+    p.cves = cves;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.configured());
@@ -130,6 +147,7 @@ pub fn resume_run(
         );
     }
     identities.restore(state.saved_identities);
+    identities.restore_sign_ins(state.sign_ins);
     p.identities = identities;
     let scope = check(&p)?;
     checkpoint
@@ -241,11 +259,16 @@ fn assemble(
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
+        trouble: Default::default(),
+        js_files: Default::default(),
         net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
         llm,
         decider,
         sandbox: p.sandbox,
         identities: p.identities,
+        inventory: p.inventory,
+        cves: p.cves,
+        exposures: Default::default(),
         sandbox_nonce: start.sandbox_nonce,
         judah,
         approver: Approver::new(p.writes),
@@ -255,12 +278,14 @@ fn assemble(
             planner_debounce: p.planner_debounce,
             lease_wait: p.lease_wait,
             get_cache_ttl: p.get_cache_ttl,
+            sweep_inputs: p.sweep_inputs,
             planner_effort: p.planner_effort,
             worker_effort: p.worker_effort,
             out_dir: p.out_dir,
         },
         checkpoint: Some(checkpoint),
         control,
+        takeovers: Default::default(),
         scope,
     }))
 }

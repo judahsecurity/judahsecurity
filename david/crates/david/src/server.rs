@@ -12,6 +12,7 @@
 //! - `POST /v1/runs/{id}/resume` goes on with a run that was cut off or stopped
 //! - `POST /v1/runs/{id}/stop` stops it
 //! - `POST /v1/runs/{id}/steer` adds an operator note for the planner
+//! - `POST /v1/runs/{id}/browser` lets a person sign an account in by hand
 //! - `GET /v1/runs/{id}` reports its status, from the saved state if it is not
 //!   in progress
 //! - `GET /healthz`
@@ -56,6 +57,8 @@ pub struct ServiceConfig {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     /// Shared by all runs.
     pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    /// Shared by all runs, so an answer is asked for once.
+    pub cves: Option<Arc<crate::cves::CveSource>>,
 }
 
 struct Inner {
@@ -79,11 +82,15 @@ pub fn router(cfg: ServiceConfig) -> Router {
     }));
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/v1/runs", post(start_run))
+        .route(
+            "/v1/runs",
+            post(start_run).layer(axum::extract::DefaultBodyLimit::max(START_BYTES)),
+        )
         .route("/v1/runs/{id}", get(run_status))
         .route("/v1/runs/{id}/resume", post(resume_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/steer", post(steer_run))
+        .route("/v1/runs/{id}/browser", post(browser))
         .with_state(state)
 }
 
@@ -149,6 +156,9 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Largest start request: an inventory of many hosts takes some room.
+const START_BYTES: usize = 8 * 1024 * 1024;
+
 async fn healthz(State(state): State<AppState>) -> Json<serde_json::Value> {
     let active = state.0.runs.lock().expect("runs poisoned").len();
     Json(json!({ "ok": true, "active_runs": active }))
@@ -185,6 +195,9 @@ pub struct StartRun {
     /// references are refused over the network.
     #[serde(default)]
     pub identities: Vec<crate::identities::IdentitySpec>,
+    /// What Judah knows about the hosts. Without it the run is black box.
+    #[serde(default)]
+    pub inventory: Option<crate::inventory::Inventory>,
 }
 
 async fn start_run(
@@ -253,6 +266,7 @@ async fn start_run(
         exclude: req.exclude,
         authorized_by: req.authorized_by,
         goal: req.goal,
+        inventory: req.inventory,
         writes,
         noise,
         allow_internal: false,
@@ -261,6 +275,7 @@ async fn start_run(
         planner_debounce: state.0.cfg.planner_debounce,
         lease_wait: Duration::from_secs(crate::run::LEASE_WAIT_SECS),
         get_cache_ttl: Duration::from_secs(15),
+        sweep_inputs: noise != NoiseProfile::Quiet,
         planner_effort: effort_from_str("high").expect("valid"),
         worker_effort: effort_from_str("high").expect("valid"),
         limits: BudgetLimits {
@@ -270,6 +285,7 @@ async fn start_run(
         out_dir: parts.out_dir,
         sandbox: state.0.cfg.sandbox.clone(),
         callbacks: state.0.cfg.callbacks.clone(),
+        cves: state.0.cfg.cves.clone(),
         identities,
     };
     let events = parts.stream.events.clone();
@@ -381,9 +397,19 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
             tracing::error!(run = %run.id, "run failed: {e:#}");
         }
         watcher.abort();
-        if let Err(e) = crate::engine::write_artifacts(&run).await {
-            tracing::warn!(run = %run.id, "writing artifacts failed: {e:#}");
-        }
+        let mut answer = final_answer(&run);
+        let found = match crate::engine::write_artifacts(&run).await {
+            Ok(a) => {
+                if let Some(line) = a.coverage {
+                    answer.push_str(&format!("\n\n{line}"));
+                }
+                Some(a.discoveries).filter(|f| !f.is_empty())
+            }
+            Err(e) => {
+                tracing::warn!(run = %run.id, "writing artifacts failed: {e:#}");
+                None
+            }
+        };
         let proved = run
             .graph
             .lock()
@@ -402,13 +428,16 @@ fn launch(state: &AppState, run: Arc<Run>, stream: events::Stream, how: &str) ->
         };
         let done = json!({
             "type": "done",
-            "answer": final_answer(&run),
+            "answer": answer,
             "task_complete": proved && !run.control.stopping(),
             "stopped": run.control.stopping(),
             "findings": run.findings.lock().expect("findings poisoned").len(),
             "requests": run.ledger.len(),
             "token_usage": usage,
             "cost_usd": total,
+            // For Judah's inventory. Part of this event, so that a backend
+            // that was away gets it with the answer.
+            "discoveries": found,
         });
         if let Some(cp) = &run.checkpoint {
             cp.progress.lock().expect("progress poisoned").done = Some(done.clone());
@@ -497,6 +526,7 @@ async fn resume_run(
         &req.resumed_by,
         state.0.cfg.sandbox.clone(),
         state.0.cfg.callbacks.clone(),
+        state.0.cfg.cves.clone(),
         identities,
         parts.llm,
         parts.decider,
@@ -575,6 +605,24 @@ async fn steer_run(
     }
 }
 
+async fn browser(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<crate::takeover::Request>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "missing or wrong service token");
+    }
+    let Some(run) = find(&state, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such run in progress");
+    };
+    match crate::takeover::handle(&run, req).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, e),
+    }
+}
+
 async fn run_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -616,6 +664,7 @@ async fn saved_status(state: &AppState, id: &str) -> Response {
                 "status": status,
                 "resumable": s.progress.status != Status::Finished,
                 "target": s.params.target,
+                "scope": s.params.scope,
                 "findings": s.findings.len(),
                 "saved_at": s.saved_at,
                 "identities": s.identities,

@@ -57,7 +57,7 @@ const ACTS: &[&str] = &[
     "upgrade",
 ];
 
-fn may_act(path: &str) -> bool {
+pub fn may_act(path: &str) -> bool {
     let p: String = path
         .chars()
         .filter(|c| !matches!(c, '-' | '_'))
@@ -167,7 +167,7 @@ async fn get(run: &Run, intent: NodeId, e: &Endpoint, name: &str) -> Result<Stri
     Url::parse(&url).map_err(|_| "not a URL".to_string())?;
     let identity = run.identities.resolve_name(Some(name))?;
     let mut headers = Vec::new();
-    let replay = replayable(&run.identities, &headers, None);
+    let replay = replayable(&run.identities.configured_secrets(), &headers, None);
     if let Some(id) = &identity {
         id.apply(&mut headers);
     }
@@ -178,7 +178,7 @@ async fn get(run: &Run, intent: NodeId, e: &Endpoint, name: &str) -> Result<Stri
         body: None,
         redact: run.identities.secrets(),
     };
-    let mut ex = run.net.send(&call, Some(intent)).await?;
+    let mut ex = crate::logins::send(&run.sender(intent), identity.as_ref(), call).await?;
     ex.replay = replay;
     if let Some(id) = &identity {
         settle_identity(&run.identities, id, &mut ex);

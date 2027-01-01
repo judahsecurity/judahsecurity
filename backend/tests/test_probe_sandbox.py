@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import os
+import sys
 
 import pytest
 
@@ -911,6 +912,151 @@ def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
     runner._limits()
     assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
     assert (runner.resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2) in seen
+
+
+def test_browser_steps_run_davids_program(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    steps = [{"action": "open", "url": "https://a.example/"}]
+    monkeypatch.setattr(runner, "DAVID_BROWSER", str(tmp_path / "absent"))
+    result = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps)
+    assert not result["ok"] and "rebuild probe-runner" in result["error"]
+
+    # The job runs as another user when the tests run as root, and pytest's own
+    # directories are private.
+    import tempfile
+
+    folder = tempfile.TemporaryDirectory()
+    os.chmod(folder.name, 0o755)
+    program = Path(folder.name) / "david-browser"
+    program.write_text('#!/bin/sh\necho "$HTTPS_PROXY"\ncat "$1"\n')
+    program.chmod(0o755)
+    monkeypatch.setattr(runner, "DAVID_BROWSER", str(program))
+    result = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps)
+    signed_in = runner.run_script("", 20, "http://127.0.0.1:1", browser=True, browser_steps=steps,
+                                  browser_session={"cookies": {"sid": "x"}})
+    folder.cleanup()
+    assert json.loads(signed_in["stdout"].split("\n", 1)[1])["session"] == {"cookies": {"sid": "x"}}
+    assert result["ok"], result
+    proxy, job = result["stdout"].split("\n", 1)
+    assert proxy == "http://127.0.0.1:1"
+    assert json.loads(job) == {"steps": steps, "timeout_sec": 20}
+
+
+def test_relay_passes_browser_steps_to_the_runner(monkeypatch):
+    import urllib.request as _request
+
+    sent = []
+
+    class _Opener:
+        def open(self, request, timeout=None):
+            sent.append(json.loads(request.data))
+            raise OSError("stop")
+
+    monkeypatch.setattr(_request, "build_opener", lambda *_a: _Opener())
+    steps = [{"action": "elements"}]
+    egress._run_on_runner("", 5, "http://p", "", browser=True, browser_steps=steps)
+    egress._run_on_runner("print(1)", 5, "http://p", "")
+    assert sent[0]["browser_steps"] == steps and sent[0]["browser"] is True
+    assert "browser_steps" not in sent[1] and "browser_session" not in sent[0]
+    session = {"cookies": {"sid": "x"}}
+    egress._run_on_runner("", 5, "http://p", "", browser=True, browser_steps=steps,
+                          browser_session=session)
+    assert sent[2]["browser_session"] == session
+
+
+def test_a_person_can_drive_the_browser(monkeypatch, tmp_path):
+    """Asks go to the program's input, its frames come back, and the job
+    returns only the report."""
+    import tempfile
+    import threading
+    import time
+
+    runner = _load_runner(monkeypatch, tmp_path)
+    folder = tempfile.TemporaryDirectory()
+    os.chmod(folder.name, 0o755)
+    program = Path(folder.name) / "david-browser"
+    program.write_text(
+        "#!/bin/sh\n"
+        "while read -r ask; do\n"
+        '  case "$ask" in *end*) break;; esac\n'
+        '  echo "{\\"frame\\": \\"abc\\"}"\n'
+        "done\n"
+        'cat "$1"\n'
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(runner, "DAVID_BROWSER", str(program))
+    live = "l" * 32
+    assert runner.ask_live(live, {})[0] == 404
+    done = {}
+    job = threading.Thread(target=lambda: done.update(runner.run_script(
+        "", 20, "http://127.0.0.1:1", browser=True, browser_steps=[], browser_live=live)))
+    job.start()
+    deadline = time.time() + 10
+    while live not in runner._live and time.time() < deadline:
+        time.sleep(0.02)
+    for _ in range(3):
+        code, body = runner.ask_live(live, {"inputs": []})
+        assert code == 200 and json.loads(body) == {"frame": "abc"}
+    assert runner.ask_live("m" * 32, {})[0] == 404
+    assert runner.ask_live(live, {"end": True}) == (200, b'{"ended": true}')
+    job.join(timeout=10)
+    folder.cleanup()
+    assert done["ok"], done
+    assert json.loads(done["stdout"]) == {"steps": [], "timeout_sec": 20, "live": True}
+    assert runner.ask_live(live, {})[0] == 404
+
+
+def test_live_asks_need_the_relay_token(monkeypatch):
+    import threading
+    import urllib.error
+    import urllib.request as _request
+
+    monkeypatch.setattr(egress, "RELAY_TOKEN", "r" * 24)
+    passed = []
+    monkeypatch.setattr(egress, "_live_on_runner", lambda body: (passed.append(body), (200, b"{}"))[1])
+    server = egress.ThreadingHTTPServer(("127.0.0.1", 0), egress.RelayHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    opener = _request.build_opener(_request.ProxyHandler({}))
+
+    def ask(token, body=b'{"live": "x"}'):
+        request = _request.Request(f"http://127.0.0.1:{server.server_port}/live", data=body,
+                                   headers={"Authorization": f"Bearer {token}"}, method="POST")
+        try:
+            return opener.open(request, timeout=5).status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    try:
+        assert ask("wrong") == 401
+        assert ask("r" * 24, b"x" * 70_000) == 413
+        assert not passed
+        assert ask("r" * 24) == 200 and passed == [b'{"live": "x"}']
+    finally:
+        server.shutdown()
+
+
+def test_shell_jobs_can_start_go_tools(monkeypatch, tmp_path):
+    """Go reserves more than 512 MB of address space at startup, so an
+    RLIMIT_AS that size killed ffuf, nuclei, httpx and katana before main()."""
+    runner = _load_runner(monkeypatch, tmp_path)
+    seen = []
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.resource, "setrlimit", lambda kind, value: seen.append((kind, value)))
+        runner._limits(shell=True)
+    assert runner.resource.RLIMIT_AS not in {kind for kind, _ in seen}
+    assert (runner.resource.RLIMIT_DATA, (runner.SHELL_DATA_BYTES,) * 2) in seen
+    assert (runner.resource.RLIMIT_NOFILE, (2048, 2048)) in seen
+
+    # Reserving address space works; using that much memory still does not.
+    reserve = "import mmap; mmap.mmap(-1, 1 << 30, prot=0); print('reserved')"
+    result = runner.run_script("", 20, "http://127.0.0.1:1",
+                               command=f'{sys.executable} -c "{reserve}"')
+    assert result["ok"] and "reserved" in result["stdout"], result
+    result = runner.run_script("", 20, "http://127.0.0.1:1",
+                               command=f'{sys.executable} -c "bytearray(1 << 30)"')
+    assert not result["ok"] and "MemoryError" in result["stderr"], result
+    result = runner.run_script("", 20, "http://127.0.0.1:1", command="echo $GOMEMLIMIT")
+    assert result["stdout"].strip() == runner.SHELL_GOMEMLIMIT
 
 
 def test_proxy_challenges_for_credentials(monkeypatch):

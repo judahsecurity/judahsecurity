@@ -128,6 +128,12 @@ impl Budget {
                 <= self.limits.run_turns
     }
 
+    /// Three quarters of the run are used: time to finish what was started.
+    pub fn late(&self) -> bool {
+        self.tokens_used() >= self.limits.run_tokens / 4 * 3
+            || self.turns_used() >= self.limits.run_turns / 4 * 3
+    }
+
     pub fn summary(&self) -> String {
         format!(
             "{} / {} tokens, {} / {} turns",

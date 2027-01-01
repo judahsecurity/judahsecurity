@@ -15,7 +15,11 @@ use crate::checkpoint::{self, Status};
 use crate::planner::RoundResult;
 use crate::run::Run;
 use crate::scheduler::{Idle, Scheduler};
+use crate::sweep_inputs::{self, Went};
 use crate::worker::{WorkerOutcome, run_intent};
+
+/// How long sweeps by code leave a target alone that limited the rate.
+const SWEEP_PAUSE: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn queued(run: &Run) -> usize {
     run.graph
@@ -33,13 +37,29 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         let g = run.graph.lock().expect("graph poisoned");
         g.goal_proved.is_some()
     };
+    if !concluded && !run.control.stopping() {
+        let sender = crate::prove::Sender {
+            intent: None,
+            ..run.sender(0)
+        };
+        crate::logins::at_start(&sender).await;
+        crate::takeover::offer_missing(&run);
+    }
     let mut sched =
         Scheduler::resumed(debounce, max_rounds, Instant::now(), rounds_done, concluded);
     let mut workers: JoinSet<WorkerOutcome> = JoinSet::new();
     // Workers that a restart cut off go on from their last saved turn.
     if let Some(cp) = &run.checkpoint {
         let cut_off = std::mem::take(&mut *cp.interrupted.lock().expect("interrupted poisoned"));
+        let by_code = |id: usize| {
+            let g = run.graph.lock().expect("graph poisoned");
+            g.node(id).is_some_and(|n| n.title == sweep_inputs::BY_CODE)
+        };
         for (intent, saved) in cut_off {
+            if by_code(intent) {
+                sweep_inputs::settle(&run);
+                continue;
+            }
             let affinity = run.llm.next_worker_affinity();
             workers.spawn(run_intent(run.clone(), intent, affinity, saved, true));
         }
@@ -47,6 +67,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     flush(&run).await;
     checkpoint::save(&run).await;
     let mut planner: Option<JoinHandle<Result<RoundResult>>> = None;
+    // Code runs the first tests on new inputs beside the workers. Each worker
+    // that ends may have brought some.
+    let mut sweeping: Option<JoinHandle<Option<Went>>> = None;
+    let mut sweep_due = rounds_done > 0;
+    let mut sweep_from = Instant::now();
     let mut told_exhausted = false;
     let mut planned_in_reserve = false;
 
@@ -60,6 +85,11 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             workers.abort_all();
             if let Some(p) = planner.take() {
                 p.abort();
+            }
+            if let Some(s) = sweeping.take() {
+                s.abort();
+                let _ = s.await;
+                sweep_inputs::settle(&run);
             }
             break;
         }
@@ -85,9 +115,16 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
             }
         }
 
+        if sweep_due && sweeping.is_none() && now >= sweep_from && sweep_inputs::may_start(&run) {
+            sweep_due = false;
+            let r = run.clone();
+            sweeping = Some(tokio::spawn(async move { sweep_inputs::by_code(&r).await }));
+        }
+        let busy = workers.len() + usize::from(sweeping.is_some());
+
         // The last round concludes, so it waits for what the workers still
         // record on their way out.
-        let hold_planner = run.budget.in_reserve() && !workers.is_empty();
+        let hold_planner = run.budget.in_reserve() && busy > 0;
         if sched.should_start_planner(now, !exhausted && !hold_planner) {
             planned_in_reserve = run.budget.in_reserve();
             let round = sched.planner_started();
@@ -98,7 +135,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         }
 
         let can_start = sched.may_claim() && !exhausted && run.budget.can_start_worker();
-        match sched.idle(workers.len(), queued(&run), can_start) {
+        match sched.idle(busy, queued(&run), can_start) {
             Idle::Finish => break,
             Idle::WakePlanner if !exhausted => {
                 sched.wake_now(now);
@@ -128,6 +165,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 flush(&run).await;
                 run.control.events.cost(run.llm.costs.lock().expect("costs poisoned").total_usd());
                 sched.on_event(Instant::now());
+                sweep_due = true;
                 checkpoint::save(&run).await;
                 if let Some(intent) = ended {
                     checkpoint::forget_worker(&run, intent).await;
@@ -156,6 +194,27 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 }
                 keep_rounds(&run, &sched);
                 checkpoint::save(&run).await;
+            }
+            res = async { sweeping.as_mut().expect("guarded").await }, if sweeping.is_some() => {
+                sweeping = None;
+                match res {
+                    Ok(Some(went)) => {
+                        sweep_due |= went.more || went.limited;
+                        if went.limited {
+                            sweep_from = Instant::now() + SWEEP_PAUSE;
+                        }
+                        // Without a worker the planner may be waiting for this.
+                        if went.hits || workers.is_empty() {
+                            sched.on_event(Instant::now());
+                        }
+                        checkpoint::save(&run).await;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!("the sweep of inputs failed: {e}");
+                        sweep_inputs::settle(&run);
+                    }
+                }
             }
             // The planner queued an intent mid-round: claim it now.
             _ = run.intent_ready.notified() => {}
@@ -273,8 +332,16 @@ pub fn receipt_line(r: &david_core::Receipt) -> String {
     format!("{}: {} ({sent})", r.verdict.as_str(), r.reason)
 }
 
-/// Writes the run's graph, traffic, findings and a short report to its directory.
-pub async fn write_artifacts(run: &Run) -> Result<()> {
+/// What the files of a run hold that others need as well.
+pub struct Artifacts {
+    pub discoveries: crate::discoveries::Discoveries,
+    /// One line on which inputs were tested.
+    pub coverage: Option<String>,
+}
+
+/// Writes the run's graph, traffic, findings and a short report to its
+/// directory, with what it discovered and which inputs it tested.
+pub async fn write_artifacts(run: &Run) -> Result<Artifacts> {
     let dir = &run.cfg.out_dir;
     tokio::fs::create_dir_all(dir).await?;
 
@@ -299,6 +366,20 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         traffic.flush().await?;
     }
 
+    let map = run.endpoints.lock().expect("endpoints poisoned").clone();
+    let found = crate::discoveries::collect(&run.ledger, &map, &run.scope);
+    let coverage = crate::coverage::collect(&run.ledger, &map, &findings, &run.scope);
+    tokio::fs::write(
+        dir.join("coverage.json"),
+        serde_json::to_vec_pretty(&coverage)?,
+    )
+    .await?;
+    tokio::fs::write(
+        dir.join("discoveries.json"),
+        serde_json::to_vec_pretty(&found)?,
+    )
+    .await?;
+
     let mut md = format!(
         "# David run {}\n\n- Target: {}\n- Scope: {}\n- Authorized by: {}\n- Model: {}\n- Budget used: {}\n- Requests sent: {}\n\n",
         run.id,
@@ -322,13 +403,20 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .as_deref()
             .unwrap_or("The planner did not conclude the engagement."),
     );
+    if !graph.objectives.items.is_empty() {
+        md.push_str("\n\n## Objectives\n\n");
+        md.push_str(&graph.objectives.lines().join("\n"));
+    }
     md.push_str("\n\n## Findings\n\n");
     if findings.is_empty() {
         md.push_str("None.\n");
     }
     for f in &findings {
         let status = match &f.verification {
-            Verification::Verified => "confirmed".to_string(),
+            Verification::Verified => match &f.doubt {
+                Some(why) => format!("confirmed, but a second look doubts it: {why}"),
+                None => "confirmed".to_string(),
+            },
             Verification::Unverified(why) => format!("unverified: {why}"),
         };
         md.push_str(&format!(
@@ -347,6 +435,9 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.description,
             f.reproduction,
         ));
+    }
+    if let Some(s) = coverage.report() {
+        md.push_str(&format!("## Inputs tested\n\n{s}\n"));
     }
     md.push_str("## Model usage\n\n");
     {
@@ -382,6 +473,34 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             ));
         }
     }
+    if !found.is_empty() {
+        md.push_str("## Discovered\n\nIn full in discoveries.json.\n\n");
+        for h in &found.hosts {
+            let runs: Vec<String> = h
+                .technologies
+                .iter()
+                .map(|t| match &t.version {
+                    Some(v) => format!("{} {v}", t.name),
+                    None => t.name.clone(),
+                })
+                .collect();
+            md.push_str(&format!(
+                "- {}: {} endpoints{}\n",
+                h.host,
+                h.endpoints.len(),
+                if runs.is_empty() {
+                    String::new()
+                } else {
+                    format!("; runs {}", runs.join(", "))
+                }
+            ));
+        }
+        if !found.named_hosts.is_empty() {
+            let names = found.named_hosts.join(", ");
+            md.push_str(&format!("- Named but not contacted: {names}\n"));
+        }
+        md.push('\n');
+    }
     md.push_str("## Traffic per host\n\n");
     let traffic = run.net.governor().all_stats();
     if traffic.is_empty() {
@@ -409,7 +528,10 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         ));
     }
     tokio::fs::write(dir.join("report.md"), md).await?;
-    Ok(())
+    Ok(Artifacts {
+        discoveries: found,
+        coverage: coverage.summary(),
+    })
 }
 
 fn sev_label(s: Severity) -> &'static str {

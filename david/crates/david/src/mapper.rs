@@ -16,7 +16,7 @@ use crate::endpoints::{
     Requested, in_api_description, in_page, in_script, line, scripts_in_page, scripts_in_script,
 };
 use crate::identities::Identity;
-use crate::net::{BODY_STORE_MAX, HttpCall};
+use crate::net::{HttpCall, take_body};
 use crate::prove::{replayable, settle_identity};
 use crate::run::Run;
 
@@ -24,6 +24,9 @@ use crate::run::Run;
 const SCRIPT_MAX: usize = 8 * 1024 * 1024;
 /// Script files read after one response. The next page goes on from there.
 const FILES_MAX: usize = 40;
+/// Script files asked for after one response. Names worked out from a bundler's
+/// code can be wrong, and each costs the target a request.
+const TRIES_MAX: usize = 60;
 const TIME_MAX: Duration = Duration::from_secs(60);
 
 #[derive(PartialEq)]
@@ -89,9 +92,10 @@ pub async fn learn(
     }
 
     let started = tokio::time::Instant::now();
-    let mut read = 0;
+    let (mut read, mut tried) = (0, 0);
     while let Some(mut url) = queue.pop_front() {
-        if read >= FILES_MAX || started.elapsed() > TIME_MAX || run.control.stopping() {
+        let enough = read >= FILES_MAX || tried >= TRIES_MAX;
+        if enough || started.elapsed() > TIME_MAX || run.control.stopping() {
             break;
         }
         url.set_fragment(None);
@@ -108,6 +112,7 @@ pub async fn learn(
         let source = if url == page && ex.status == Some(200) && !ex.body_truncated {
             Some(ex.response_body.clone())
         } else {
+            tried += 1;
             // A session is only sent to the site it was used on.
             let same_site = url.origin() == page.origin();
             fetch(run, intent, &url, identity.filter(|_| same_site)).await
@@ -115,16 +120,30 @@ pub async fn learn(
         let Some(source) = source else { continue };
         read += 1;
         // A few megabytes of text take a while; the other workers go on.
-        let (found, scripts) =
-            tokio::task::spawn_blocking(move || (in_script(&source), scripts_in_script(&source)))
-                .await
-                .ok()?;
+        let at = url.clone();
+        let (found, scripts, lazy) = tokio::task::spawn_blocking(move || {
+            let code = david_core::js::analyze(&source, &at);
+            let mut found = in_script(&source);
+            found.extend(crate::jsmap::calls(&code));
+            // Files a bundler loads only when they are needed.
+            let named = code
+                .namers
+                .iter()
+                .flat_map(|n| code.loads.iter().filter_map(|id| n.file(id)));
+            let mut lazy: Vec<Url> = named.collect();
+            lazy.extend(code.scripts);
+            lazy.truncate(FILES_MAX);
+            (found, scripts_in_script(&source), lazy)
+        })
+        .await
+        .ok()?;
         add(run, &url, found);
         for s in scripts {
             // `./x` is next to this script, `assets/x` below the page.
             let base = if s.starts_with('.') { &url } else { &page };
             queue.extend(base.join(&s).ok());
         }
+        queue.extend(lazy);
     }
     if read == 0 {
         return None;
@@ -152,7 +171,7 @@ async fn fetch(
     identity: Option<&Identity>,
 ) -> Option<String> {
     let mut headers = Vec::new();
-    let replay = replayable(&run.identities, &headers, None);
+    let replay = replayable(&run.identities.configured_secrets(), &headers, None);
     if let Some(id) = identity {
         id.apply(&mut headers);
     }
@@ -178,15 +197,10 @@ async fn fetch(
         settle_identity(&run.identities, id, &mut ex);
     }
     // A missing file is often answered with the site's start page.
-    let source = (kind(&ex) == Kind::Script).then(|| ex.response_body.clone());
-    if ex.response_body.len() > BODY_STORE_MAX {
-        let mut end = BODY_STORE_MAX;
-        while !ex.response_body.is_char_boundary(end) {
-            end -= 1;
-        }
-        ex.response_body.truncate(end);
-        ex.body_truncated = true;
-    }
+    let is_script = kind(&ex) == Kind::Script;
+    // Taken either way, so that the ledger keeps no more than it should.
+    let body = take_body(&mut ex);
+    let source = is_script.then_some(body);
     run.graph
         .lock()
         .expect("graph poisoned")
@@ -227,6 +241,16 @@ fn counts(run: &Run) -> (usize, usize) {
     (all.len(), all.iter().filter(|(_, used)| !used).count())
 }
 
+/// How many known endpoints nobody requested, not even in a sweep.
+pub fn untouched(run: &Run) -> usize {
+    let sent = requested(run);
+    let map = run.endpoints.lock().expect("endpoints poisoned");
+    let all = map.with_use(&sent);
+    let open =
+        |(e, used): &&(&crate::endpoints::Endpoint, bool)| !used && map.sweep_of(e).is_none();
+    all.iter().filter(open).count()
+}
+
 /// Endpoints listed for the planner each round.
 const PLANNER_LINES: usize = 80;
 /// Endpoints one `list_endpoints` call returns.
@@ -234,8 +258,7 @@ const LIST_LINES: usize = 200;
 
 fn shown(run: &Run, lines: &[String]) -> String {
     // The names were written by the target.
-    run.boundary
-        .wrap("endpoints in the site's code", &lines.join("\n"))
+    run.boundary.wrap("known endpoints", &lines.join("\n"))
 }
 
 /// ` [sweep: alice 200 r12, anonymous 401 r11]`, or nothing.
@@ -269,7 +292,12 @@ pub fn for_planner(run: &Run) -> Option<String> {
         .filter(|(e, used)| !used && map.sweep_of(e).is_some())
         .count();
     let mut s = format!(
-        "ENDPOINTS named in the site's own pages and scripts: {}, of which {} were never requested",
+        "ENDPOINTS known{}: {}, of which {} were never requested",
+        if run.inventory.is_some() {
+            " from the site's own pages and scripts and from Judah's inventory"
+        } else {
+            " from the site's own pages and scripts"
+        },
         all.len(),
         unused.len()
     );
@@ -321,7 +349,7 @@ pub fn list(run: &Run, filter: Option<&str>, never_requested: bool) -> String {
     }
     let first = &lines[..lines.len().min(LIST_LINES)];
     let mut s = format!(
-        "{} endpoint(s), read from the site's code, so one may not exist or need other \
+        "{} endpoint(s), read from the site's code or, where noted, Judah's inventory, so one may not exist or need other \
          parameters. ? means the method is not known.\n{}",
         lines.len(),
         shown(run, first)

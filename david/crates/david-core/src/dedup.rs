@@ -170,7 +170,7 @@ pub fn infer_class(text: &str) -> Option<String> {
     }
 }
 
-fn is_id_segment(seg: &str) -> bool {
+pub(crate) fn is_id_segment(seg: &str) -> bool {
     if seg.is_empty() {
         return false;
     }

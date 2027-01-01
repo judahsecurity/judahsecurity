@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use david_core::delay::AnyPlan;
 use david_core::proof::Verdict;
-use david_core::{Finding, NodeId, Plan, Receipt, Scope, TrafficLedger, Verification};
+use david_core::{Finding, NodeId, Receipt, Scope, TrafficLedger, Verification};
 use david_judah::JudahClient;
 use serde_json::json;
 
@@ -75,6 +76,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let p = held.state.params.clone();
     let scope = Arc::new(Scope::new(&p.scope, &p.exclude)?);
     req.identities.restore(held.state.saved_identities.clone());
+    req.identities.restore_sign_ins(held.state.sign_ins.clone());
     let callbacks =
         crate::callbacks::Callbacks::new(req.callbacks.as_ref(), &scope, &TrafficLedger::new());
     let net = Net::new(scope, p.allow_internal, p.noise.limits())?;
@@ -84,6 +86,16 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
         .expect("some number is free");
     let recorded = TrafficLedger::from_exchanges(held.exchanges.clone());
     let sent = TrafficLedger::prefixed(&format!("t{number}"));
+
+    crate::logins::at_start(&crate::prove::Sender {
+        net: &net,
+        identities: &req.identities,
+        ledger: &sent,
+        sandbox: req.sandbox.as_ref(),
+        callbacks: None,
+        intent: None,
+    })
+    .await;
 
     let mut done: Vec<(Finding, Receipt)> = Vec::new();
     for i in 0..held.state.findings.len() {
@@ -152,7 +164,7 @@ async fn check(
     sender: &crate::prove::Sender<'_>,
     approver: &Approver,
 ) -> Receipt {
-    let plan = match Plan::for_class(
+    let plan = match AnyPlan::new(
         recorded,
         &f.request_ids,
         &f.quotes,
@@ -168,7 +180,7 @@ async fn check(
             return Receipt::inconclusive(format!("request {} needs its test account: {e}", ex.id));
         }
     }
-    for ex in plan.requests().filter(|e| changes_data(e)) {
+    for ex in plan.requests().into_iter().filter(|e| changes_data(e)) {
         let what = format!("retest of n{}: {} {}", f.node, ex.sent_method(), ex.url);
         if let Err(e) = approver.approve(what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));

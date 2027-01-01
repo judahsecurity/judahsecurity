@@ -13,10 +13,15 @@
 //!
 //! The recorded exchanges come back with the result and are added to the
 //! traffic ledger, so a finding found with sqlmap is cited like any other.
+//!
+//! A browser job is a list of steps that the `david-browser` program runs in
+//! headless Chromium, in the same container and behind the same relay. The
+//! runner has room for one at a time.
 
 use std::time::Duration;
 
 use chrono::Utc;
+use david_browser::{Session, Step};
 use david_core::{Exchange, Replayable, SandboxRules};
 use regex::Regex;
 use serde::Deserialize;
@@ -26,6 +31,8 @@ pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
+/// The same for a browser that a person drives for minutes.
+const LIVE_REQUESTS: u32 = 3_000;
 
 /// Flags and tools refused outright: destructive or noisy, never needed to
 /// prove a finding. Mirrors the backend's list for Prowl.
@@ -54,6 +61,39 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Templates nuclei must be told to leave out. Its own ignore list lives in a
+/// config directory the sandbox does not have, so nothing is left out by default.
+pub const NUCLEI_EXCLUDED_TAGS: &[&str] = &["dos", "fuzz", "bruteforce", "intrusive"];
+
+fn nuclei_violations(command: &str) -> Vec<String> {
+    let re = |p: &str| Regex::new(p).expect("valid pattern");
+    let runs = re(r"(?:^|[\s;|&(/])nuclei\s+-").find_iter(command).count();
+    if runs == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let excluding = re(r#"\s--?(?:etags|exclude-tags)[\s=]+["']?([\w,-]+)"#)
+        .captures_iter(command)
+        .filter(|c| {
+            let given: Vec<&str> = c[1].split(',').collect();
+            NUCLEI_EXCLUDED_TAGS.iter().all(|t| given.contains(t))
+        })
+        .count();
+    if excluding < runs {
+        out.push(format!(
+            "every nuclei run needs -etags {}",
+            NUCLEI_EXCLUDED_TAGS.join(",")
+        ));
+    }
+    if let Some(m) = re(r"\s--?(?:itags|include-tags|it|include-templates)[\s=]").find(command) {
+        out.push(format!(
+            "{} brings back excluded nuclei templates",
+            m.as_str().trim()
+        ));
+    }
+    out
+}
+
 /// Why a command will not be sent, or nothing if it may be.
 pub fn command_violations(command: &str) -> Vec<String> {
     if command.trim().is_empty() {
@@ -69,6 +109,7 @@ pub fn command_violations(command: &str) -> Vec<String> {
             out.push(format!("blocked flag or tool: {}", m.as_str()));
         }
     }
+    out.extend(nuclei_violations(command));
     for (pat, hint) in UNSUPPORTED {
         if Regex::new(pat).expect("valid pattern").is_match(command) {
             out.push((*hint).to_string());
@@ -82,20 +123,30 @@ pub struct SandboxClient {
     url: String,
     token: String,
     http: reqwest::Client,
-    /// Set once the relay has said it matches `scope_rules` exactly.
-    exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The container runs one browser at a time, so visits queue here.
+    /// What the relay says it supports, once that includes `scope_rules`.
+    features: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
+    /// The runner takes one browser job at a time and fails the ones that wait
+    /// too long, so this process's workers queue here.
     browser: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Workspace for visits, and so a user of their own: no command can read an
+    /// account's session from it.
+    pub visits: String,
 }
 
 /// What a job runs.
+#[derive(Clone, Copy)]
 pub enum Work<'a> {
+    /// A shell command.
     Command(&'a str),
-    /// David's own script, in the container's browser. `pacing` holds its
-    /// requests to the run's limits.
+    /// Steps for headless Chromium. `pacing` holds its requests to the run's
+    /// limits.
     Browser {
-        script: &'a str,
-        pacing: Value,
+        steps: &'a [Step],
+        /// The test account to browse as.
+        session: Option<&'a Session>,
+        pacing: &'a Value,
+        /// A secret name, if a person drives it after the steps.
+        live: Option<&'a str>,
     },
 }
 
@@ -130,9 +181,26 @@ pub struct RelayResult {
     pub tcp: Value,
     #[serde(default)]
     pub timed_out: bool,
-    /// One line per request, with why it was refused.
+    /// The relay's log of every request the job tried, refused ones included.
     #[serde(default)]
     pub egress: Vec<Value>,
+}
+
+impl RelayResult {
+    /// Requests the relay refused because the job had used up its limit. The
+    /// number sent does not show this: out-of-scope attempts use the limit too.
+    pub fn refused_over_limit(&self) -> usize {
+        self.egress
+            .iter()
+            .filter_map(|e| e["reason"].as_str())
+            .filter(|r| {
+                matches!(
+                    *r,
+                    "request budget exhausted" | "run request ceiling reached"
+                )
+            })
+            .count()
+    }
 }
 
 impl SandboxClient {
@@ -146,8 +214,9 @@ impl SandboxClient {
             token,
             // The relay is on the internal network: never through a proxy.
             http: reqwest::Client::builder().no_proxy().build()?,
-            exact_scope: Default::default(),
+            features: Default::default(),
             browser: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            visits: format!("dv-{:016x}-browser", rand::random::<u64>()),
         })
     }
 
@@ -179,10 +248,9 @@ impl SandboxClient {
     /// Confirms the relay matches `scope_rules` exactly. An older relay
     /// ignores the field and matches every allowed host's subdomains, which
     /// is wider than David's scope, so no job is sent to one.
-    async fn check_exact_scope(&self) -> Result<(), String> {
-        use std::sync::atomic::Ordering;
-        if self.exact_scope.load(Ordering::Relaxed) {
-            return Ok(());
+    async fn features(&self) -> Result<&[String], String> {
+        if let Some(f) = self.features.get() {
+            return Ok(f);
         }
         let health: Value = self
             .http
@@ -194,24 +262,99 @@ impl SandboxClient {
             .json()
             .await
             .map_err(|e| format!("sandbox health reply was not understood: {e}"))?;
-        let supported = health["features"]
+        let features: Vec<String> = health["features"]
             .as_array()
-            .is_some_and(|f| f.iter().any(|x| x == "scope_rules"));
-        if !supported {
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(str::to_string))
+            .collect();
+        if !features.iter().any(|f| f == "scope_rules") {
             return Err(
                 "the sandbox relay does not support exact scope rules, so it could reach \
-                        hosts outside this run's scope; run_command stays off until probe-egress \
-                        is rebuilt from this repository"
+                        hosts outside this run's scope; sandboxed tools stay off until \
+                        probe-egress is rebuilt from this repository"
                     .into(),
             );
         }
-        self.exact_scope.store(true, Ordering::Relaxed);
-        Ok(())
+        Ok(self.features.get_or_init(|| features))
+    }
+
+    /// Whether a person can drive the sandbox's browser.
+    pub async fn can_be_driven(&self) -> Result<(), String> {
+        match self.features().await?.iter().any(|f| f == "browser_live") {
+            true => Ok(()),
+            false => Err(
+                "the sandbox cannot show its browser to a person yet; rebuild probe-egress and \
+                 probe-runner from this repository"
+                    .into(),
+            ),
+        }
+    }
+
+    /// Passes on what a person does and returns the page. `None` if no such
+    /// browser runs: not yet, or no longer.
+    pub async fn drive(
+        &self,
+        live: &str,
+        ask: &david_browser::Ask,
+    ) -> Result<Option<david_browser::Frame>, String> {
+        let resp = self
+            .http
+            .post(format!("{}/live", self.url))
+            .bearer_auth(&self.token)
+            .json(&json!({ "live": live, "ask": ask }))
+            .timeout(Duration::from_secs(40))
+            .send()
+            .await
+            .map_err(|e| format!("sandbox unreachable: {e}"))?;
+        match resp.status().as_u16() {
+            404 => Ok(None),
+            200 if ask.end => Ok(Some(Default::default())),
+            200 => resp
+                .json()
+                .await
+                .map(Some)
+                .map_err(|e| format!("the sandbox's picture was not understood: {e}")),
+            s => Err(format!("the sandbox did not pass this on ({s})")),
+        }
     }
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
-        self.check_exact_scope().await?;
-        let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
+        let features = self.features().await?;
+        if matches!(job.work, Work::Browser { .. })
+            && !features.iter().any(|f| f == "browser_steps")
+        {
+            return Err(
+                "the sandbox does not have David's browser yet; open_in_browser stays off \
+                        until probe-egress and probe-runner are rebuilt from this repository"
+                    .into(),
+            );
+        }
+        if let Work::Browser {
+            session: Some(_), ..
+        } = job.work
+            && !features.iter().any(|f| f == "browser_session")
+        {
+            return Err(
+                "the sandbox cannot browse as a test account yet; leave out as_identity \
+                        until probe-egress and probe-runner are rebuilt from this repository"
+                    .into(),
+            );
+        }
+        let _browser_slot = match job.work {
+            Work::Browser { .. } => Some(
+                self.browser
+                    .acquire()
+                    .await
+                    .map_err(|_| "the sandbox is shutting down".to_string())?,
+            ),
+            Work::Command(_) => None,
+        };
+        let longest = match job.work {
+            Work::Browser { live: Some(_), .. } => crate::takeover::SECONDS,
+            _ => MAX_TIMEOUT_SECS,
+        };
+        let timeout = job.timeout_secs.clamp(3.0, longest);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
         } else {
@@ -226,18 +369,25 @@ impl SandboxClient {
             "workspace": job.workspace,
             "timeout_sec": timeout,
         });
-        let _turn = match &job.work {
-            Work::Command(command) => {
-                body["command"] = json!(command);
-                None
-            }
-            Work::Browser { script, pacing } => {
-                body["script"] = json!(script);
-                body["browser"] = json!(true);
+        match job.work {
+            Work::Command(c) => body["command"] = json!(c),
+            Work::Browser {
+                steps,
+                session,
+                pacing,
+                live,
+            } => {
+                body["browser_steps"] = json!(steps);
                 body["egress_pacing"] = pacing.clone();
-                self.browser.acquire().await.ok()
+                if let Some(s) = session {
+                    body["browser_session"] = json!(s);
+                }
+                if let Some(live) = live {
+                    body["browser_live"] = json!(live);
+                    body["max_requests"] = json!(LIVE_REQUESTS);
+                }
             }
-        };
+        }
         let resp = self
             .http
             .post(format!("{}/run", self.url))
@@ -337,6 +487,9 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         replay,
         visit: None,
         callback: None,
+        timed: None,
+        probe: None,
+        desync: None,
         received: None,
         at: Utc::now(),
     })
@@ -380,6 +533,7 @@ fn sandbox_replay(req: &Value, sent: &str, url: &url::Url) -> Option<Replayable>
         headers,
         body: (!body.is_empty()).then(|| body.to_string()),
         body_base64: None,
+        wire: None,
     })
 }
 
@@ -421,6 +575,26 @@ mod tests {
         assert!(command_violations("masscan -p1-65535 a.com")[0].contains("unavailable"));
         assert_eq!(command_violations("  "), vec!["command is empty"]);
         assert!(command_violations(&"a".repeat(MAX_COMMAND_BYTES + 1))[0].contains("exceeds"));
+    }
+
+    #[test]
+    fn nuclei_must_leave_out_harmful_templates() {
+        let base = "nuclei -u https://a.com -t http/cves/2025/";
+        assert!(command_violations(base)[0].contains("-etags dos,fuzz,bruteforce,intrusive"));
+        assert!(!command_violations(&format!("{base} -etags dos,fuzz")).is_empty());
+        let ok = format!("{base} -etags intrusive,dos,fuzz,bruteforce");
+        assert!(command_violations(&ok).is_empty());
+        assert!(
+            command_violations(&format!(
+                "{base} -exclude-tags='dos,fuzz,bruteforce,intrusive,x'"
+            ))
+            .is_empty()
+        );
+        // Each run needs it, and an include must not bring them back.
+        assert!(!command_violations(&format!("{ok}; {base}")).is_empty());
+        assert!(!command_violations(&format!("{ok} -itags dos")).is_empty());
+        // Looking through the templates is not a run.
+        assert!(command_violations("grep -rl CVE-2025-1 /opt/nuclei-templates/http").is_empty());
     }
 
     #[test]

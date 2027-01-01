@@ -62,6 +62,16 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the follow-up of a finding it takes on; see `follow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<String>,
+    /// For an intent: what the worker says it did not test.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_open: Vec<String>,
+    /// For an intent: its worker ran out of budget or lost the model before it
+    /// could conclude.
+    #[serde(default)]
+    pub cut_off: bool,
     pub at: DateTime<Utc>,
 }
 
@@ -90,6 +100,9 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// The goal, split into what has to be found out.
+    #[serde(default)]
+    pub objectives: crate::objectives::Objectives,
 }
 
 impl ExplorationGraph {
@@ -101,6 +114,7 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            objectives: Default::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -126,6 +140,9 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            follow_up: None,
+            left_open: Vec::new(),
+            cut_off: false,
             at: Utc::now(),
         });
         id
@@ -185,6 +202,19 @@ impl ExplorationGraph {
                 crate::dedup::same_work(target, title, &other, &n.title)
             })
             .map(|n| n.id)
+    }
+
+    /// Whether any intent, in whatever state, or a dead end is about exactly
+    /// this class, host, endpoint and parameter.
+    pub fn worked_on(&self, target: &Target) -> bool {
+        let Some(print) = target.fingerprint() else {
+            return false;
+        };
+        let same = |t: &Target| t.fingerprint().as_ref() == Some(&print);
+        self.nodes
+            .iter()
+            .any(|n| n.target.as_ref().is_some_and(same))
+            || self.dead_ends.matching(target).is_some()
     }
 
     /// Queued or running intents on the same host whose titles are similar

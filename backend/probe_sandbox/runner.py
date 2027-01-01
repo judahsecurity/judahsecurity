@@ -24,6 +24,7 @@ from typing import Optional
 import sys
 import tempfile
 import threading
+import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RUNNER_TOKEN = os.environ.get("PROBE_RUNNER_TOKEN", "")
@@ -37,6 +38,16 @@ MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
 MAX_SCANNER_TIMEOUT = float(os.environ.get("PROBE_MAX_SCANNER_TIMEOUT", "600"))
 MAX_COMMAND_BYTES = 8000
+# A person may drive David's browser for this long (one job).
+MAX_LIVE_TIMEOUT = 900.0
+MAX_ASK_BYTES = 64 * 1024
+# Writable memory each process of a shell command may allocate.
+SHELL_DATA_BYTES = 768 * 1024 * 1024
+# Go collects garbage harder near this, so nuclei can index every template
+# (about 1.1 GB otherwise) and stay under SHELL_DATA_BYTES.
+SHELL_GOMEMLIMIT = "600MiB"
+# Runs David's browser steps; built from david/crates/david-browser.
+DAVID_BROWSER = os.environ.get("DAVID_BROWSER_PATH", "/usr/local/bin/david-browser")
 SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
@@ -57,6 +68,11 @@ WORKSPACE_MAX_BYTES = int(os.environ.get("PROBE_WORKSPACE_MAX_BYTES", str(64 * 1
 WS_UID_BASE, WS_UID_RANGE = 61000, 2000
 _WORKSPACE_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _workspace_lock = threading.Lock()
+_LIVE_ID = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
+# Browsers a person drives now: id to (process, frames, lock). The id is a
+# secret that only the caller of the job knows.
+_live: dict = {}
+_live_lock = threading.Lock()
 # Last use per workspace. Root cannot touch the mtime of a directory a job uid
 # owns (no FOWNER), so idle time is tracked here; after a restart, the mtime.
 _last_used: dict = {}
@@ -69,7 +85,7 @@ IMAGE_REF = os.environ.get("PROBE_IMAGE_REF", "")
 # the inventory below changes the fingerprint, so a tool that "appeared" shows.
 _INVENTORY_TOOLS = (
     "bash", "sh", "curl", "wget", "jq", "nmap", "ffuf", "sqlmap",
-    "nc", "proxychains4", "python3", "playwright", "chromium",
+    "nc", "proxychains4", "python3", "playwright", "chromium", "david-browser",
 )
 
 
@@ -122,11 +138,12 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
-def _limits(browser: bool = False) -> None:
+def _limits(browser: bool = False, shell: bool = False, live: bool = False) -> None:
     if browser:
         # Chromium reserves far more address space than it uses and runs many
         # threads; the container's memory and pids limits bound it instead.
-        resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
+        cpu = int(MAX_LIVE_TIMEOUT) if live else 150
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
         resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
         resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
         # Its shared memory is files in /tmp (--disable-dev-shm-usage). One past
@@ -134,18 +151,28 @@ def _limits(browser: bool = False) -> None:
         # size of the /tmp tmpfs bounds the total.
         resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 * 1024,) * 2)
     else:
-        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+        if shell:
+            # Go programs (ffuf, nuclei, httpx, katana, naabu) reserve more than
+            # 512 MB of address space before main() and die at once under an
+            # RLIMIT_AS that size. RLIMIT_DATA counts writable memory instead.
+            resource.setrlimit(resource.RLIMIT_DATA, (SHELL_DATA_BYTES,) * 2)
+        else:
+            resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
-        resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        # nuclei opens its templates in parallel and panics at 256.
+        nofile = 2048 if shell else 256
+        resource.setrlimit(resource.RLIMIT_NOFILE, (nofile, nofile))
+        # Threads count, and jobs without a workspace share one uid.
+        nproc = 128 if shell else 64
+        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
         resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False,
-                     cwd: str = "") -> None:
+                     cwd: str = "", shell: bool = False, live: bool = False) -> None:
     os.setsid()
-    _limits(browser)
+    _limits(browser, shell, live)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
@@ -282,14 +309,79 @@ def _proxychains_conf(socks_url: str) -> str:
     )
 
 
+def _communicate_live(process, live: str, timeout: float) -> tuple:
+    """Like ``communicate``, for a browser that a person drives: lines that
+    start with a frame answer ``ask_live``, the rest is the job's output."""
+    frames: queue.Queue = queue.Queue(maxsize=4)
+    rest, errors = [], []
+
+    def read_out() -> None:
+        for line in process.stdout:
+            if line.startswith(b'{"frame"'):
+                try:
+                    frames.put_nowait(line)
+                except queue.Full:
+                    pass  # nobody waits for it any more
+            else:
+                rest.append(line)
+
+    readers = [threading.Thread(target=read_out, daemon=True),
+               threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)]
+    for reader in readers:
+        reader.start()
+    with _live_lock:
+        _live[live] = (process, frames, threading.Lock())
+    try:
+        process.wait(timeout=timeout)
+    finally:
+        with _live_lock:
+            _live.pop(live, None)
+    for reader in readers:
+        reader.join(timeout=5)
+    return b"".join(rest), b"".join(errors)
+
+
+def ask_live(live: str, ask: dict) -> tuple:
+    """Passes one ask to a live browser. (status, JSON bytes)"""
+    with _live_lock:
+        entry = _live.get(live)
+    if entry is None:
+        return 404, b'{"error": "no such browser"}'
+    process, frames, lock = entry
+    with lock:
+        while not frames.empty():
+            frames.get_nowait()  # answers nobody waited for
+        try:
+            process.stdin.write(json.dumps(ask).encode() + b"\n")
+            process.stdin.flush()
+        except (OSError, ValueError):
+            return 404, b'{"error": "no such browser"}'
+        if ask.get("end"):
+            return 200, b'{"ended": true}'
+        waited = 0.0
+        while waited < 25:
+            try:
+                return 200, frames.get(timeout=0.5)
+            except queue.Empty:
+                waited += 0.5
+                if process.poll() is not None:
+                    return 404, b'{"error": "no such browser"}'
+    return 504, b'{"error": "the browser did not answer"}'
+
+
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
-               browser: bool = False) -> dict:
-    """Run a Python probe (script) or a shell command (command) unprivileged.
+               browser: bool = False, browser_steps: Optional[list] = None,
+               browser_session: Optional[dict] = None, browser_live: str = "") -> dict:
+    """Run a Python probe (script), a shell command (command) or browser steps
+    (browser_steps, by the david-browser program) unprivileged.
 
     Without a workspace, in a fresh directory as PROBE_UID that is deleted
     afterwards. With one, in that workspace's persistent directory as its uid.
     """
+    if browser_steps is not None and not os.path.exists(DAVID_BROWSER):
+        return {"ok": False, "error": "david-browser is not in this image; rebuild probe-runner",
+                "runner_identity": RUNNER_IDENTITY}
     uid = gid = None
     if workspace:
         try:
@@ -310,6 +402,11 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(script or "")
+        steps_path = os.path.join(jobdir, "steps.json")
+        with open(steps_path, "w", encoding="utf-8") as handle:
+            json.dump({"steps": browser_steps or [], "timeout_sec": timeout,
+                       **({"live": True} if browser_live else {}),
+                       **({"session": browser_session} if browser_session is not None else {})}, handle)
         ca_path = os.path.join(jobdir, "proxy-ca.pem")
         with open(ca_path, "w", encoding="ascii") as handle:
             handle.write(ca_pem)
@@ -318,7 +415,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         with open(chains_path, "w", encoding="ascii") as handle:
             handle.write(chains)
         # Files first, then their directory; the workspace already belongs to the uid.
-        _give([path, ca_path, chains_path, jobdir]
+        _give([path, steps_path, ca_path, chains_path, jobdir]
               + ([workdir] if workdir != jobdir and not workspace else []), run_uid, run_gid)
         # All TLS goes through probe-egress, which re-signs with its CA, so the
         # proxy CA is the only trust root a script needs. Each toolchain reads
@@ -340,19 +437,24 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             # Raw TCP (nmap -sT -Pn, nc, protocol clients): prefix with proxychains4.
             **({"PROBE_SOCKS": socks_url, "PROXYCHAINS_CONF_FILE": chains_path} if chains else {}),
             "TERM": "dumb",
+            **({"GOMEMLIMIT": SHELL_GOMEMLIMIT} if command else {}),
             # Playwright's Chromium lives in the image, not in the job's HOME.
             **{name: os.environ[name] for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
                if os.environ.get(name)},
         }
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
+        if browser_steps is not None and not command:
+            argv = [DAVID_BROWSER, steps_path]
         process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
-            argv, env=env, stdin=subprocess.DEVNULL,
+            argv, env=env, stdin=subprocess.PIPE if browser_live else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
-                                                cwd=workdir),
+                                                cwd=workdir, shell=bool(command),
+                                                live=bool(browser_live)),
         )
         try:
-            stdout, stderr = process.communicate(timeout=timeout + 2)
+            stdout, stderr = (_communicate_live(process, browser_live, timeout + 2) if browser_live
+                              else process.communicate(timeout=timeout + 2))
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -395,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200 if self.path == "/healthz" else 404, {"ok": self.path == "/healthz"})
 
     def do_POST(self) -> None:
-        if self.path != "/run":
+        if self.path not in ("/run", "/live"):
             self._json(404, {"error": "not found"})
             return
         supplied = self.headers.get("Authorization", "")
@@ -403,17 +505,45 @@ class Handler(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorized"})
             return
         length = int(self.headers.get("Content-Length") or 0)
+        if self.path == "/live":
+            if length <= 0 or length > MAX_ASK_BYTES:
+                self._json(413, {"error": "bad request size"})
+                return
+            try:
+                req = json.loads(self.rfile.read(length))
+                live, ask = str(req["live"]), req["ask"]
+                if not isinstance(ask, dict):
+                    raise ValueError("ask must be an object")
+            except (ValueError, KeyError, TypeError):
+                self._json(400, {"error": "invalid ask"})
+                return
+            code, body = ask_live(live, ask)
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if length <= 0 or length > MAX_SCRIPT_BYTES + 4096:
             self._json(413, {"error": "bad request size"})
             return
         try:
             req = json.loads(self.rfile.read(length))
             command = str(req.get("command") or "")
-            script = "" if command else str(req["script"])
+            steps = None if command else req.get("browser_steps")
+            if steps is not None and not isinstance(steps, list):
+                raise ValueError("browser_steps must be a list")
+            session = req.get("browser_session")
+            if session is not None and not isinstance(session, dict):
+                raise ValueError("browser_session must be an object")
+            live = str(req.get("browser_live") or "") if steps is not None else ""
+            if live and not _LIVE_ID.match(live):
+                raise ValueError("invalid browser_live")
+            script = "" if command or steps is not None else str(req["script"])
             proxy_url = str(req["proxy_url"])
-            browser = bool(req.get("browser")) and not command
+            browser = (bool(req.get("browser")) or steps is not None) and not command
             scanner = bool(req.get("scanner")) and bool(command)
-            ceiling = (MAX_SCANNER_TIMEOUT if scanner
+            ceiling = (MAX_LIVE_TIMEOUT if live else MAX_SCANNER_TIMEOUT if scanner
                        else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
             ca_pem = str(req.get("ca_pem") or "")
@@ -439,7 +569,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
-                                       browser=browser))
+                                       browser=browser, browser_steps=steps, browser_session=session,
+                                       browser_live=live))
         finally:
             _slots.release()
             if browser:

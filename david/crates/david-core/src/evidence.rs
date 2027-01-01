@@ -54,6 +54,15 @@ pub struct Exchange {
     /// `replay` and `status` are those of the request that caused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<Received>,
+    /// Set when this is one request of a timing test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed: Option<crate::delay::Timed>,
+    /// Set when this asked a condition or its normal value in an injection test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<Box<crate::probe::Probe>>,
+    /// Set when this was sent by a smuggling test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desync: Option<Box<crate::desync::Desync>>,
     pub at: DateTime<Utc>,
 }
 
@@ -85,6 +94,10 @@ pub struct Replayable {
     /// The body instead, when it is not text, such as an uploaded image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_base64: Option<String>,
+    /// The whole request in base64, if it was written byte by byte. The other
+    /// fields then only describe it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<String>,
 }
 
 impl Replayable {
@@ -97,6 +110,7 @@ impl Replayable {
                 Some(Err(_)) => body.map(|b| STANDARD.encode(b)),
                 _ => None,
             },
+            wire: None,
         }
     }
 
@@ -169,6 +183,11 @@ impl Exchange {
     /// Whether this is a visit in which injected script ran.
     pub fn script_ran(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| !v.ran.is_empty())
+    }
+
+    /// Written byte by byte, so it says little about the endpoint in `url`.
+    pub fn is_raw(&self) -> bool {
+        self.replay.as_ref().is_some_and(|r| r.wire.is_some())
     }
 
     /// Method of the request that a repeat of this sends.
@@ -254,6 +273,11 @@ impl TrafficLedger {
 
     pub fn all(&self) -> Vec<Exchange> {
         self.inner.lock().expect("ledger poisoned").clone()
+    }
+
+    /// Passes every exchange to `f` in order, without copying them.
+    pub fn each(&self, f: impl FnMut(&Exchange)) {
+        self.map(f);
     }
 
     /// `f` of every exchange, without copying the responses.
@@ -407,6 +431,9 @@ mod tests {
             replay: None,
             visit: None,
             callback: None,
+            timed: None,
+            probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         }

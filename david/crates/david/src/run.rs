@@ -122,6 +122,8 @@ pub struct RunConfig {
     /// How long an identical GET or HEAD is answered from the earlier
     /// exchange. Zero turns the cache off.
     pub get_cache_ttl: std::time::Duration,
+    /// Code starts the first tests on new inputs by itself.
+    pub sweep_inputs: bool,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
@@ -152,6 +154,10 @@ pub struct Run {
     pub lease_released: tokio::sync::Notify,
     /// Cache key of a read-only request -> (request id, when it was answered).
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    /// Tools that keep failing: the last failure and how often in a row.
+    pub trouble: Mutex<std::collections::BTreeMap<String, (String, u32)>>,
+    /// Scripts and pages `map_javascript` has read.
+    pub js_files: crate::jsmap::Files,
     pub net: Net,
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
@@ -165,6 +171,13 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
+    /// What Judah knew before the run. `None` in a black-box run.
+    pub inventory: Option<crate::inventory::Inventory>,
+    /// Published vulnerabilities; `None` turns the lookup off.
+    pub cves: Option<Arc<crate::cves::CveSource>>,
+    /// Recognised products with the CVEs of their versions, as of the last
+    /// planner round.
+    pub exposures: Mutex<Vec<crate::cves::Exposure>>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
@@ -172,6 +185,7 @@ pub struct Run {
     pub checkpoint: Option<crate::checkpoint::Checkpoint>,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
+    pub takeovers: crate::takeover::Takeovers,
 }
 
 /// How a run is watched and steered while it runs.
@@ -262,6 +276,8 @@ impl Run {
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
+            informed: self.inventory.is_some(),
+            sweeps: self.cfg.sweep_inputs,
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

@@ -677,7 +677,7 @@ pub fn scripts_in_page(html: &str) -> Vec<String> {
 // ---------- the map ----------
 
 /// Path and query names of what the code wrote, or `None` if it is no endpoint.
-fn clean(raw: &str) -> Option<(String, BTreeSet<String>)> {
+pub fn clean(raw: &str) -> Option<(String, BTreeSet<String>)> {
     let raw = raw.split('#').next().unwrap_or("");
     let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
     // Something added right after a word is usually a query string.
@@ -714,23 +714,34 @@ fn clean(raw: &str) -> Option<(String, BTreeSet<String>)> {
     ok.then_some((out, names))
 }
 
+/// The URL with every `{name}` in it written as `HOLE`.
+pub fn with_holes(url: &str) -> String {
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| re(r"\{[^{}/]*\}"));
+    NAMED.replace_all(url, HOLE).into_owned()
+}
+
 fn is_hole(seg: &str) -> bool {
     seg.starts_with('{') && seg.ends_with('}')
 }
 
 /// Whether a requested path is an instance of an endpoint's path.
 fn covers(endpoint: &str, requested: &str) -> bool {
-    let segs = |p: &str| -> Vec<String> {
-        p.split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    let (e, r) = (segs(endpoint), segs(requested));
-    e.len() == r.len()
-        && e.iter()
-            .zip(&r)
+    let segs = |p| str::split(p, '/').filter(|s| !s.is_empty());
+    segs(endpoint).count() == segs(requested).count()
+        && segs(endpoint)
+            .zip(segs(requested))
             .all(|(e, r)| is_hole(e) || e.eq_ignore_ascii_case(r))
+}
+
+/// The one of `all` that a request went to, by its most literal match.
+pub fn naming<'a>(all: &[&'a Endpoint], r: &Requested) -> Option<&'a Endpoint> {
+    let fits = |e: &&&Endpoint| {
+        e.origin == r.origin
+            && e.method.as_ref().is_none_or(|m| *m == r.method)
+            && covers(&e.path, &r.path)
+    };
+    let holes = |e: &&&Endpoint| e.path.split('/').filter(|s| is_hole(s)).count();
+    all.iter().filter(fits).min_by_key(holes).copied()
 }
 
 /// One recorded request: origin, method and path.
@@ -759,6 +770,15 @@ pub struct EndpointMap {
     /// What a sweep got: endpoint -> identity -> what came back.
     #[serde(default)]
     swept: BTreeMap<String, BTreeMap<String, Swept>>,
+    /// Inputs that a sweep has taken on, so each is tried once.
+    #[serde(default)]
+    probed: BTreeSet<String>,
+    /// Requests that sweeps of inputs sent.
+    #[serde(default)]
+    pub probe_requests: usize,
+    /// Requests whose answers showed an injection, by a test in code.
+    #[serde(default)]
+    signs: BTreeSet<String>,
 }
 
 /// The answer to one request of a sweep.
@@ -772,6 +792,28 @@ impl EndpointMap {
     /// True the first time a script file is claimed for reading.
     pub fn claim(&mut self, script: &str) -> bool {
         self.read.insert(script.to_string())
+    }
+
+    /// True the first time an input is claimed by a sweep.
+    pub fn claim_input(&mut self, input: String) -> bool {
+        self.probed.insert(input)
+    }
+
+    /// Lets another sweep take an input that was not tested after all.
+    pub fn free_input(&mut self, input: &str) {
+        self.probed.remove(input);
+    }
+
+    pub fn input_claimed(&self, input: &str) -> bool {
+        self.probed.contains(input)
+    }
+
+    pub fn note_sign(&mut self, request: &str) {
+        self.signs.insert(request.to_string());
+    }
+
+    pub fn is_sign(&self, request: &str) -> bool {
+        self.signs.contains(request)
     }
 
     /// Lets a script that could not be fetched be tried again.
@@ -802,6 +844,17 @@ impl EndpointMap {
 
     /// Adds what a file at `base` named. `in_scope` decides about other hosts.
     pub fn add(&mut self, base: &Url, found: Vec<Found>, in_scope: impl Fn(&str) -> bool) {
+        self.add_from(base, found, in_scope, base.path());
+    }
+
+    /// `add` for endpoints that something else than a file named.
+    pub fn add_from(
+        &mut self,
+        base: &Url,
+        found: Vec<Found>,
+        in_scope: impl Fn(&str) -> bool,
+        source: &str,
+    ) {
         for f in found {
             // The placeholder is not URL syntax, so it is kept out of `join`.
             let (origin, path) = if f.url.starts_with("http") || f.url.starts_with("//") {
@@ -845,7 +898,7 @@ impl EndpointMap {
                     method: f.method,
                     path,
                     params,
-                    source: base.path().to_string(),
+                    source: source.to_string(),
                 });
             }
         }

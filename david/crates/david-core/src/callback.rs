@@ -93,6 +93,7 @@ impl Address {
                 headers,
                 body: Some(self.swap(to, b)),
                 body_base64: None,
+                wire: None,
             });
         }
         let Some(mut body) = r.bytes()? else {

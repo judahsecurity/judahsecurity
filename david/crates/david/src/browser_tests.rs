@@ -4,52 +4,47 @@
 use super::*;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine as _;
 
-type Jobs = Arc<Mutex<Vec<(Value, Value)>>>;
-
-/// The job David put into the browser script.
-fn job_of(script: &str) -> Value {
-    let at = script.split("b64decode(\"").nth(1).unwrap();
-    let text = at.split('"').next().unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(text);
-    serde_json::from_slice(&bytes.unwrap()).unwrap()
-}
+type Jobs = Arc<Mutex<Vec<Value>>>;
 
 /// A relay whose browser runs a payload in the URL's fragment: an alert of an
 /// expression shows its result, an alert of a quoted text shows the text.
-/// Records each request and the job in its script.
+/// Records each job.
 async fn relay() -> (String, Jobs) {
     let jobs: Jobs = Default::default();
     let seen = jobs.clone();
     let run = move |Json(body): Json<Value>| {
         let seen = seen.clone();
         async move {
-            let job = job_of(body["script"].as_str().unwrap());
-            let url = job["url"].as_str().unwrap().to_string();
-            let calc = job["calculation"].as_str().unwrap();
-            let result = job["result"].as_str().unwrap();
-            let message = if url.contains(&format!("alert({calc})")) {
+            let steps = body["browser_steps"].as_array().unwrap().clone();
+            let url = steps[0]["url"].as_str().unwrap().to_string();
+            let (calc, result) = crate::browser::calculation("test");
+            let message = if url.contains(&format!("alert({calc})")) || steps.len() > 1 {
                 Some(result)
             } else {
                 url.contains("alert('").then_some(calc)
             };
-            let alerts: Vec<Value> = message
-                .map(|m| json!({ "kind": "alert", "message": m, "url": url }))
+            let dialogs: Vec<Value> = message
+                .map(|m| json!({ "kind": "alert", "message": m, "url": url, "step": 1 }))
                 .into_iter()
                 .collect();
-            let headers: serde_json::Map<String, Value> = job["headers"]
+            let session = &body["browser_session"];
+            let headers: serde_json::Map<String, Value> = session["headers"]
                 .as_array()
-                .unwrap()
-                .iter()
+                .into_iter()
+                .flatten()
                 .map(|h| (h[0].as_str().unwrap().to_string(), h[1].clone()))
                 .collect();
+            let done: Vec<Value> = steps
+                .iter()
+                .map(|s| json!({ "step": s["action"], "ok": true, "result": "" }))
+                .collect();
             let page = json!({
-                "status": 200, "url": url, "title": "Shop",
-                "text": format!("Results. Hello {}", job["local_storage"]), "alerts": alerts,
-                "fields": ["input[id=\"q\"]"], "errors": [], "steps_done": 0, "error": null,
+                "status": 200, "url": url, "title": "Shop", "steps": done, "not_run": 0,
+                "text": format!("Results. Hello {}", session["local_storage"]),
+                "dialogs": dialogs, "elements": "- #q  type=search", "console": [],
             });
-            seen.lock().unwrap().push((body, job));
+            seen.lock().unwrap().push(body);
             Json(json!({
                 "ok": true, "exit_code": 0, "stdout": page.to_string(), "requests_sent": 2,
                 "exchanges": [
@@ -65,7 +60,9 @@ async fn relay() -> (String, Jobs) {
     let app = Router::new()
         .route(
             "/healthz",
-            get(|| async { Json(json!({ "features": ["scope_rules"] })) }),
+            get(|| async {
+                Json(json!({ "features": ["scope_rules", "browser_steps", "browser_session"] }))
+            }),
         )
         .route("/run", post(run));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -82,7 +79,7 @@ fn visit(id: &str, input: Value) -> Reply {
 async fn work(
     replies: Vec<Reply>,
     change: impl FnOnce(&mut Setup),
-) -> (Arc<Run>, Vec<Value>, Vec<(Value, Value)>) {
+) -> (Arc<Run>, Vec<Value>, Vec<Value>) {
     let (url, jobs) = relay().await;
     let mock = MockHttpClient::new();
     script(
@@ -94,7 +91,11 @@ async fn work(
                 json!({ "from_node": 0, "title": "DOM XSS", "rationale": "", "host": "127.0.0.1" }),
             )),
             reply(end_turn("p2", "ok")),
-            reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            reply(tool_use(
+                "p3",
+                "prove_goal",
+                json!({ "summary": "done", "leave_open": "only this page is tested" }),
+            )),
         ],
         replies,
     );
@@ -156,14 +157,17 @@ async fn dom_xss_is_confirmed_by_script_that_ran() {
     assert_eq!(f.verification, Verification::Verified, "{:?}", f.proof);
     // The proof and the control, each opened twice, read-only and paced.
     assert_eq!(jobs.len(), 4);
-    for (body, _) in &jobs {
-        assert_eq!(body["browser"], true);
+    for body in &jobs {
+        assert!(body["script"].is_null() && body["browser_session"].is_null());
         assert_eq!(body["command"], Value::Null);
         assert_eq!(body["method_policy"]["allow_writes"], false);
         assert_eq!(body["scope_rules"]["exact"], json!(["127.0.0.1"]));
         assert!(body["egress_pacing"]["rate_per_second"].as_f64() > Some(0.0));
     }
-    assert_eq!(jobs[0].1, jobs[2].1, "the same visit again");
+    assert_eq!(
+        jobs[0]["browser_steps"], jobs[2]["browser_steps"],
+        "the same visit again"
+    );
     assert!(
         crate::mapper::requested(&run).is_empty(),
         "loading a page tests no endpoint"
@@ -196,6 +200,28 @@ async fn a_repeated_payload_is_not_script_that_ran() {
     let first = asked[1].to_string();
     assert!(first.contains("script ran: no"), "{first}");
     assert!(first.contains("as text and not its result"), "{first}");
+    let f = run.findings.lock().unwrap()[0].clone();
+    assert!(matches!(f.verification, Verification::Unverified(_)));
+}
+
+#[tokio::test]
+async fn a_visit_with_an_eval_step_shows_no_xss() {
+    let (run, asked, _) = work(
+        vec![
+            visit(
+                "w1",
+                json!({ "url": page("x"), "steps": [{ "action": "eval", "expression": "alert(1)" }] }),
+            ),
+            visit("w2", json!({ "url": page("apple") })),
+            finding("w3", "r2", "r4"),
+            finish_worker("w4"),
+        ],
+        |_| {},
+    )
+    .await;
+    let first = asked[1].to_string();
+    assert!(first.contains("script ran: no"), "{first}");
+    assert!(first.contains("Repeat the visit without eval"), "{first}");
     let f = run.findings.lock().unwrap()[0].clone();
     assert!(matches!(f.verification, Verification::Unverified(_)));
 }
@@ -241,10 +267,10 @@ async fn an_account_opens_pages_without_its_secrets_being_kept() {
         },
     )
     .await;
-    let job = &jobs[0].1;
-    assert_eq!(job["headers"][0][1], format!("Bearer {ALICE_TOKEN}"));
-    assert_eq!(job["cookies"], json!([["sid", "alice-cookie-0001"]]));
-    assert_eq!(job["local_storage"], json!([["token", ALICE_TOKEN]]));
+    let session = &jobs[0]["browser_session"];
+    assert_eq!(session["headers"][0][1], format!("Bearer {ALICE_TOKEN}"));
+    assert_eq!(session["cookies"], json!({ "sid": "alice-cookie-0001" }));
+    assert_eq!(session["local_storage"], json!({ "token": ALICE_TOKEN }));
     let kept = serde_json::to_string(&run.ledger.all()).unwrap();
     for secret in [ALICE_TOKEN, "alice-cookie-0001"] {
         assert!(!kept.contains(secret), "{kept}");
@@ -262,7 +288,7 @@ async fn scope_and_write_policy_hold_before_a_browser_starts() {
             visit("w1", json!({ "url": "http://evil.example/" })),
             visit(
                 "w2",
-                json!({ "url": page("a"), "steps": [{ "action": "goto", "value": "http://evil.example/" }] }),
+                json!({ "url": page("a"), "steps": [{ "action": "open", "url": "http://evil.example/" }] }),
             ),
             visit("w3", json!({ "url": page("a"), "changes_data": true })),
             visit("w4", json!({ "url": "file:///etc/passwd" })),
@@ -334,12 +360,17 @@ async fn a_real_browser_runs_the_payload() {
         }
     };
     let payload = format!("#<img src=x onerror=alert({calc})>");
-    let (ex, _) = open(format!("/{payload}"), json!({ "find": "onerror" }), None).await;
+    let (ex, _) = open(
+        format!("/{payload}"),
+        json!({ "steps": [{ "action": "read", "html": true }] }),
+        None,
+    )
+    .await;
     assert!(ex.script_ran());
     let (ex, shown) = open(format!("/quote{payload}"), json!({}), None).await;
     assert!(!ex.script_ran() && shown.contains("as text and not its result"));
-    let steps = json!([{ "action": "fill", "selector": "#q", "value": "hello" },
-                       { "action": "click", "selector": "text=Go" }]);
+    let steps = json!([{ "action": "fill", "selector": "#q", "text": "hello" },
+                       { "action": "click", "selector": "button" }]);
     let more = json!({ "steps": steps, "local_storage": [{ "name": "t", "value": "{token}" }] });
     let (ex, shown) = open("/form".into(), more.clone(), Some("alice")).await;
     assert!(ex.response_body.contains("title: done hello"), "{shown}");
@@ -359,5 +390,5 @@ async fn a_real_browser_runs_the_payload() {
     assert_eq!(saves(), 1);
     let broken = json!({ "steps": [{ "action": "click", "selector": "#missing" }] });
     let (ex, _) = open("/form".into(), broken, None).await;
-    assert!(ex.error.unwrap().contains("step 1 (click) failed"));
+    assert!(ex.error.unwrap().contains("step 2 (click #missing) failed"));
 }

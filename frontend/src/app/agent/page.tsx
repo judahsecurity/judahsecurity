@@ -37,6 +37,7 @@ import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPane
 import { RunGoalsPanel } from '@/components/agent/RunGoalsPanel';
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
+import { DavidBrowserPanel } from '@/components/agent/DavidBrowserPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { SessionArtifactsPanel } from '@/components/agent/SessionArtifactsPanel';
 import {
@@ -733,7 +734,11 @@ function AgentPageContent() {
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // David only: allow state-changing requests (POST, PUT, DELETE). Off by default.
   const [davidWrites, setDavidWrites] = useState(false);
+  // David only: black box knows just the target; pentest also gets Judah's
+  // assets and known vulnerabilities for the hosts in scope.
+  const [davidEngagement, setDavidEngagement] = useState<'blackbox' | 'pentest'>('blackbox');
   // Session whose David run was cut off or stopped and can be resumed.
+  const [davidTakeover, setDavidTakeover] = useState<Record<string, unknown> | null>(null);
   const [davidResumable, setDavidResumable] = useState<{ sessionId: string; accounts: string[] } | null>(null);
   // David only: test accounts, one per line. Session secrets: kept in memory,
   // sent with the query, never saved with the conversation.
@@ -1137,6 +1142,8 @@ function AgentPageContent() {
       });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
+    } else if (msgType === 'david_takeover') {
+      setDavidTakeover(data);
     } else if (msgType === 'david_resumable') {
       setDavidResumable({ sessionId: sid, accounts: Array.isArray(data.accounts) ? data.accounts.map(String) : [] });
     } else if (msgType === 'error') {
@@ -1476,6 +1483,7 @@ function AgentPageContent() {
         if (mode !== 'pilot' && mode !== 'david' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode === 'david') {
           wsMsg.writes = davidWrites ? 'allow' : 'deny';
+          wsMsg.engagement = davidEngagement;
           const accounts = parseDavidAccounts(davidAccounts);
           if (accounts.length) wsMsg.identities = accounts;
         }
@@ -1980,15 +1988,22 @@ function AgentPageContent() {
   };
 
   // Parses David's test accounts: one per line,
-  // "name; Header: value; cookie: name=value; marker: text; notes: text".
+  // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text", or
+  // "name; user: text; login: URL; password: anything to the end of the line".
+  // Without the password the operator signs the account in by hand.
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; markers: string[]; notes: string }[] = [];
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string; login?: { username: string; password?: string; url?: string } }[] = [];
     for (const [index, raw] of text.split('\n').entries()) {
-      const line = raw.trim();
+      // The password comes last, because it may hold any character.
+      const secret = raw.match(/;\s*password:[ \t]?([^\n]*)$/i);
+      const password = secret ? secret[1].replace(/\r$/, '') : '';
+      const line = (secret ? raw.slice(0, secret.index) : raw).trim();
       if (!line) continue;
       const [name, ...parts] = line.split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
-      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, local_storage: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      let username = '';
+      let url = '';
       for (const part of parts.filter(Boolean)) {
         const colon = part.indexOf(':');
         if (colon < 1) throw new Error(`Line ${index + 1}: "${part.slice(0, 20)}" is not "Name: value"`);
@@ -1997,14 +2012,21 @@ function AgentPageContent() {
         const lower = key.toLowerCase();
         if (lower === 'marker') account.markers.push(value);
         else if (lower === 'notes') account.notes = value;
-        else if (lower === 'cookie') {
+        else if (lower === 'user') username = value;
+        else if (lower === 'login') url = value;
+        else if (lower === 'cookie' || lower === 'storage') {
           const eq = value.indexOf('=');
-          if (eq < 1) throw new Error(`Line ${index + 1}: cookie must be name=value`);
-          account.cookies[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
+          if (eq < 1) throw new Error(`Line ${index + 1}: ${lower} must be name=value`);
+          (lower === 'cookie' ? account.cookies : account.local_storage)[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
+      if (username || url || secret) {
+        if (!username || (secret ? !password : !url)) throw new Error(`Line ${index + 1}: give a user with a password (last on the line), or with a login page where you sign in by hand`);
+        accounts.push({ ...account, login: { username, ...(password ? { password } : {}), ...(url ? { url } : {}) } });
+        continue;
+      }
       if (!Object.keys(account.headers).length && !Object.keys(account.cookies).length) {
-        throw new Error(`Line ${index + 1}: give a session header or cookie for ${name}`);
+        throw new Error(`Line ${index + 1}: give a session header, a cookie, or a user and password for ${name}`);
       }
       accounts.push(account);
     }
@@ -2420,6 +2442,7 @@ function AgentPageContent() {
       {loading && (
         <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
       )}
+      {loading && mode === 'david' && sessionId && <DavidBrowserPanel sessionId={sessionId} event={davidTakeover} />}
                     <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring">
                       <div className="flex gap-2">
       <Textarea
@@ -2514,6 +2537,22 @@ function AgentPageContent() {
         )}
 
         {mode === 'david' && (
+          <Select value={davidEngagement} onValueChange={(v) => setDavidEngagement(v as 'blackbox' | 'pentest')} disabled={loading}>
+            <SelectTrigger
+              className="h-7 w-28 text-xs"
+              aria-label="What David knows at the start"
+              title="Black box: David knows only the target, like an outside attacker. Pentest: David also gets Judah's assets and known vulnerabilities for the hosts in scope"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="blackbox">Black box</SelectItem>
+              <SelectItem value="pentest">Pentest</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+
+        {mode === 'david' && (
           <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Without this, David only sends GET, HEAD and OPTIONS requests">
             <input
               type="checkbox"
@@ -2542,10 +2581,13 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. Sessions are sent to David for this run only and never saved; David never shows them to the model.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in.</p>
+              <p>Or let David sign in: <code>name; user: alice@example.com; login: https://app.example.com/login; password: …</code>. Put the password last; everything after it on the line belongs to it. David signs in again when the session ends, and stops after three refusals so the account is not locked.</p>
+              <p>For a second factor, a CAPTCHA, or a password you want to keep to yourself, leave <code>password</code> out: David shows you its browser during the run, and you sign in there.</p>
+              <p>Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
               <Textarea
                 aria-label="David test accounts"
-                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; cookie: session=…; marker: bob@example.com'}
+                placeholder={'alice; Authorization: Bearer …; marker: alice@example.com\nbob; user: bob@example.com; login: https://app.example.com/login; password: …'}
                 value={davidAccounts}
                 onChange={(event) => setDavidAccounts(event.target.value)}
                 disabled={loading}
