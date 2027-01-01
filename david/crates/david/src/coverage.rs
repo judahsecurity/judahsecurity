@@ -567,7 +567,9 @@ fn look(t: &mut Treats, i: &Input, ex: &Exchange) {
     static ID: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w\-]+$"));
     static NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w\-/]+\.[a-zA-Z]{2,5}$"));
     let number = v.parse::<f64>().is_ok();
-    t.id |= ID.is_match(v) && template(v) == format!("/{HOLE}");
+    // A bare number is an id in a path; elsewhere its name has to say so.
+    t.id |=
+        (!number || i.place == Place::Path) && ID.is_match(v) && template(v) == format!("/{HOLE}");
     t.url |= v.starts_with("http://") || v.starts_with("https://") || v.starts_with("//");
     t.file |= !number && NAME.is_match(v);
     t.text |= !number && v.len() >= 2 && !matches!(v, "true" | "false" | "null");
@@ -909,7 +911,11 @@ fn from_findings<'a>(
                 continue;
             };
             let host = f.host.as_str();
-            let is_id = |i: &Input| template(&i.value) == format!("/{HOLE}");
+            // A number in the body is the object only when the path names none.
+            let by_path = inputs.iter().any(|(_, i)| i.place == Place::Path);
+            let is_id = |i: &Input| {
+                template(&i.value) == format!("/{HOLE}") && (!by_path || i.place == Place::Path)
+            };
             let about: Vec<&(Key, Input)> = inputs
                 .iter()
                 .filter(|(_, i)| match class.as_str() {

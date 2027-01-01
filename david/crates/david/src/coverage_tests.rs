@@ -472,6 +472,27 @@ fn findings_mark_the_input_they_are_about() {
 }
 
 #[test]
+fn an_object_in_the_path_is_the_one_a_finding_is_about() {
+    let map = site(&[
+        ("PUT", "/items/{id}", &["quantity"]),
+        ("POST", "/take", &["item"]),
+    ]);
+    let put = with(
+        post(1, "/items/7", "application/json", r#"{"quantity":5}"#, 200),
+        json!({ "method": "PUT" }),
+    );
+    let all = vec![
+        put,
+        post(2, "/take", "application/json", r#"{"item":5}"#, 200),
+    ];
+    let idor = finding("idor", &["r1", "r2"], json!({ "status": "verified" }));
+    let c = check(all, &map, &[idor]);
+    assert_eq!(state(&c, "items/{id}", "idor"), State::Found);
+    assert!(!input(&c, "quantity").checks.contains_key("idor"));
+    assert_eq!(state(&c, "item", "idor"), State::Found);
+}
+
+#[test]
 fn bodies_of_every_form_are_read() {
     let names = |kind: &str, body: &str| -> Vec<String> {
         let all = inputs::in_body(kind, body);

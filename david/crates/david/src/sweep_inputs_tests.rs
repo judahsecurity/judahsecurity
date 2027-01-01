@@ -153,6 +153,11 @@ async fn each_mistake_is_found_and_nothing_else() {
     }
     assert!(all.contains("the normal value is refused (403)"), "{all}");
 
+    // Values in a path are not endpoints to follow a finding up on.
+    let near = crate::steer::places(&run);
+    assert!(near.iter().any(|p| p.endpoint == "/users/{id}"));
+    assert!(near.iter().all(|p| !p.endpoint.contains('%')));
+
     // Left alone: what changes data and what ends a session.
     let asked = seen.lock().unwrap().clone();
     for (at, _) in &asked {

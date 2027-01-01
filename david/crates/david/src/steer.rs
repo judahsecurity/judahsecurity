@@ -25,7 +25,7 @@ const BROKEN_AFTER: u32 = 3;
 const EFFORT_FROM: u32 = 50;
 
 /// Endpoints of the target, from its code and from answered requests.
-fn places(run: &Run) -> Vec<Place> {
+pub fn places(run: &Run) -> Vec<Place> {
     let mut all: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     {
         let map = run.endpoints.lock().expect("endpoints poisoned");
@@ -44,7 +44,12 @@ fn places(run: &Run) -> Vec<Place> {
         if !exists || e.visit.is_some() || e.received.is_some() {
             return;
         }
+        // A test value in the path does not make another endpoint.
+        let payload = |u: &Url| u.path().contains('%') || u.path().contains("//");
         if let (Ok(u), Some(path)) = (Url::parse(&e.url), normalize_endpoint(&e.url)) {
+            if payload(&u) {
+                return;
+            }
             let params = u.query_pairs().map(|(k, _)| k.to_ascii_lowercase());
             all.entry((e.host.clone(), path))
                 .or_default()
