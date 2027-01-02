@@ -540,6 +540,7 @@ mod tests {
             timed: None,
             probe: None,
             desync: None,
+            race: None,
             received: None,
             at: Utc::now(),
         };

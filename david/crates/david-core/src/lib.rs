@@ -27,6 +27,7 @@ pub mod loop_guard;
 pub mod objectives;
 pub mod probe;
 pub mod proof;
+pub mod race;
 pub mod rawhttp;
 pub mod repair;
 pub mod scope;

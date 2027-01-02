@@ -412,6 +412,89 @@ pub struct RaceRequestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct PrepareInput {
+    pub method: String,
+    /// Absolute http or https URL on an in-scope host.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadbackInput {
+    /// Absolute URL on an in-scope host, read with GET before and after each round, such as the
+    /// account or cart. {{value}} in it is that of the round.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// JSON field with a number that the raced request moves, such as "balance", or with a list
+    /// that it adds to.
+    #[serde(default)]
+    pub field: Option<String>,
+    /// Instead of field: text to count in the answer, for a page that is not JSON.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConfirmRaceInput {
+    /// The request to race, as in race_requests. {{value}} in the url, a header or the body is
+    /// replaced with something unused in every round.
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Requests per round, 2 to 10. More than the limit allows.
+    pub copies: usize,
+    /// Text that the answer holds only when the request took effect, such as "coupon applied".
+    pub success: String,
+    /// Requests sent before every round that reset what the race uses up or make a new one, such
+    /// as creating a cart or removing your own vote.
+    #[serde(default)]
+    pub prepare: Vec<PrepareInput>,
+    /// JSON field in the answer to the last prepare request that {{value}} takes, such as "code".
+    #[serde(default)]
+    pub take: Option<String>,
+    /// Instead of prepare: at least 8 unused values for {{value}}, such as coupon codes. Each
+    /// round uses one up. Half are for this test, half for the proof when you record the finding.
+    #[serde(default)]
+    pub values: Vec<String>,
+    /// Where the server says how much took effect. Give it whenever there is one: code then
+    /// judges by it and not by the answers.
+    #[serde(default)]
+    pub readback: Option<ReadbackInput>,
+    /// Leave out to use HTTP/2 where an https server takes it.
+    #[serde(default)]
+    pub http: HttpVersion,
+    /// Send everything as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckOidcInput {
+    /// The issuer, such as https://id.host/realms/main, or its metadata address.
+    pub url: String,
+    /// An authorization request that works, in full, as the application sends the browser to it
+    /// (with client_id, redirect_uri, response_type, scope). Without it only metadata and keys
+    /// are read.
+    #[serde(default)]
+    pub authorization_url: Option<String>,
+    /// Also exchange codes at the token endpoint: reuse, missing and wrong PKCE verifier, another
+    /// redirect_uri. Sends POST requests, and needs an account that gets a code at once.
+    /// A client secret that the operator gave is used by itself.
+    #[serde(default)]
+    pub redeem: bool,
+    /// Send the authorization requests as this test account, or "anonymous".
+    #[serde(default)]
+    pub as_identity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCommandInput {
     /// Shell command for the sandbox, such as `sqlmap -u 'https://host/item?id=1' --batch`.
     /// The tool's description lists what is installed. Files persist between your commands.
@@ -575,12 +658,12 @@ pub struct RecordFindingInput {
     pub request_ids: Vec<String>,
     /// Short strings (8+ characters) copied exactly from the cited responses that show the
     /// vulnerability. Choose text that will be the same next time, not a timestamp or token.
-    /// Empty for what test_delay, test_smuggling or conditions in test_injection showed.
+    /// Empty for what test_delay, test_smuggling, confirm_race or conditions in test_injection showed.
     #[serde(default)]
     pub quotes: Vec<String>,
     /// Id of a harmless version of the request, sent to the same endpoint as the same account,
     /// whose normal response does not contain the quotes. Not HEAD or OPTIONS: they never return
-    /// the content. For test_delay, test_injection and test_smuggling, the request they name. For something exposed to everyone, a path next to it that does not exist.
+    /// the content. For test_delay, test_injection, test_smuggling and confirm_race, the request they name. For something exposed to everyone, a path next to it that does not exist.
     /// Without it a finding stays unverified.
     #[serde(default)]
     pub control_request_id: Option<String>,
@@ -715,6 +798,20 @@ pub fn worker_tools(
              with its own request id. Use it where a server checks then acts (single-use codes, \
              balances, limits, one-time votes); compare the copies' outcomes against what a \
              correct server allows.",
+        ),
+        BetaTool::for_type::<ConfirmRaceInput>("confirm_race").description(
+            "Prove a race condition in code, once race_requests suggests one. In up to 4 rounds \
+             the copies are sent one after another, which shows the limit, and then at the same \
+             moment; at least two races must let more through than the limit. Every round needs \
+             something unused: requests that prepare it, or values you have. With readback, code \
+             compares what the server counted before and after each round. It sends up to 80 \
+             copies, and record_finding runs it again.",
+        ),
+        BetaTool::for_type::<CheckOidcInput>("check_oidc").description(
+            "Check an OpenID Connect or OAuth provider: reads its metadata and keys, then changes \
+             one thing at a time in a working authorization request (redirect_uri, PKCE, response \
+             type) and reports what is still accepted, against a control. Reports leads, not \
+             findings.",
         ),
         BetaTool::for_type::<TestSmugglingInput>("test_smuggling").description(
             "Test whether a proxy or CDN and the server behind it disagree about where a request \

@@ -503,6 +503,7 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         timed: None,
         probe: None,
         desync: None,
+        race: None,
         received: None,
         at: Utc::now(),
     })

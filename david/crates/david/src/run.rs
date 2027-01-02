@@ -55,10 +55,18 @@ impl WritePolicy {
 
 /// Whether repeating a recorded exchange may change data on the target.
 pub fn changes_data(ex: &david_core::Exchange) -> bool {
+    if let Some(r) = &ex.race {
+        return race_changes_data(&r.race);
+    }
     match &ex.visit {
         Some(v) => v.changes_data,
         None => !is_safe_method(ex.sent_method()),
     }
+}
+
+/// Whether the raced request or one that prepares a round does.
+pub fn race_changes_data(race: &david_core::race::Race) -> bool {
+    race.steps().any(|s| !is_safe_method(&s.method))
 }
 
 pub fn is_safe_method(m: &str) -> bool {
@@ -173,6 +181,7 @@ pub async fn approve_repeat(
         && ex.timed.is_none()
         && ex.probe.is_none()
         && ex.desync.is_none()
+        && ex.race.is_none()
         && recipe.wire.is_none();
     let write = fixed.then_some(&write);
     approver.approve(what, write).await

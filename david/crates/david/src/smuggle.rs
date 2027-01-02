@@ -271,6 +271,7 @@ async fn send(s: &Sender<'_>, raw_url: &str, d: Desync) -> Result<Exchange, Stri
         timed: None,
         probe: None,
         desync: Some(Box::new(d)),
+        race: None,
         at,
     };
     ex.id = s.ledger.record(ex.clone());

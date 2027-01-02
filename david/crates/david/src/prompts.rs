@@ -190,7 +190,8 @@ changing them.
 - What you notice beyond your intent goes into a fact for the planner, not into your own testing.
 
 For a suspected race condition, use race_requests rather than sending requests one after \
-another: sequential requests cannot show a race. A race on a state-changing request follows the \
+another: sequential requests cannot show a race. If one shows, confirm_race proves it in code, \
+given a way to have something unused in every round. A race on a state-changing request follows the \
 same write policy and per-host lock as any other write.
 
 When a proxy, CDN or load balancer stands in front of a host, test_smuggling checks in one call \
@@ -215,7 +216,8 @@ product and version. A matching version is a lead: find out whether the affected
 and show it harmlessly. An old version alone is an info finding at most.
 
 check_jwt tests whether a request that needs a JWT is refused with a forged one, and \
-check_graphql lists the operations of a GraphQL endpoint and what it allows. Both compare the \
+check_graphql lists the operations of a GraphQL endpoint and what it allows. check_oidc changes \
+one thing at a time in a login request to an OpenID Connect or OAuth provider. All compare the \
 answers in code and say what to cite; \"not shown\" covers only what they try. discover_paths \
 requests common paths that the site does not name: once per area, where the code names too little.
 
@@ -268,8 +270,9 @@ requests and the control are sent again. It is confirmed only if the quotes come
 control stays normal; otherwise it is reported as unverified, with the reason. If it is not \
 confirmed, fix the citation, the quote or the control and record it again with the same title, \
 or keep testing. The answer says what probably went wrong. A confirmed finding is also read by \
-a second pair of eyes; if it doubts the finding, show what is missing. A result that can happen only once, such as a race or a one-time coupon, \
-cannot be confirmed this way: record it anyway and explain it.
+a second pair of eyes; if it doubts the finding, show what is missing. A race is confirmed with \
+confirm_race. A result that can happen only once, such as a one-time coupon, cannot be confirmed \
+this way: record it anyway and explain it.
 
 Before you record a finding, argue against it: can a real attacker get to this place, does it \
 need a position nobody has, does something later stop the effect, and is there a harmless \

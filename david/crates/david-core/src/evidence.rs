@@ -63,6 +63,9 @@ pub struct Exchange {
     /// Set when this was sent by a smuggling test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desync: Option<Box<crate::desync::Desync>>,
+    /// Set when this was sent by a race test that `confirm_race` made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race: Option<Box<crate::race::Raced>>,
     pub at: DateTime<Utc>,
 }
 
@@ -444,6 +447,7 @@ mod tests {
             timed: None,
             probe: None,
             desync: None,
+            race: None,
             received: None,
             at: Utc::now(),
         }

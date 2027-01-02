@@ -16,6 +16,7 @@ use crate::desync::DesyncPlan;
 use crate::evidence::{Exchange, TrafficLedger};
 use crate::probe::ProbePlan;
 use crate::proof::{Check, Outcome, Plan, Receipt, Role, Verdict, code};
+use crate::race::RacePlan;
 
 pub const SECONDS: &str = "{{seconds}}";
 /// As a URL or a form encodes it.
@@ -118,6 +119,7 @@ pub enum AnyPlan {
     Delay(Box<DelayPlan>),
     Condition(Box<ProbePlan>),
     Desync(Box<DesyncPlan>),
+    Race(Box<RacePlan>),
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +142,8 @@ impl AnyPlan {
         let asked = |e: &Exchange| e.probe.as_ref().is_some_and(|p| p.truth.is_some());
         let conditions = cited.iter().any(asked);
         let desync = cited.iter().any(|e| e.desync.is_some());
-        let timed = conditions || desync || cited.iter().any(|e| e.timed.is_some());
+        let race = cited.iter().any(|e| e.race.is_some());
+        let timed = conditions || desync || race || cited.iter().any(|e| e.timed.is_some());
         if !timed || quotes.iter().any(|q| !q.trim().is_empty()) {
             return Plan::for_class(ledger, request_ids, quotes, control, vuln_type)
                 .map(|p| Self::Response(Box::new(p)))
@@ -148,7 +151,7 @@ impl AnyPlan {
                     true => {
                         format!(
                             "{why}. For a vulnerability shown by a \
-                                      delay, by conditions or by waiting, leave quotes empty"
+                                      delay, by conditions, by waiting or by confirm_race, leave quotes empty"
                         )
                     }
                     false => why,
@@ -161,6 +164,11 @@ impl AnyPlan {
         if desync != (normalize_class(vuln_type).as_deref() == Some("smuggling")) {
             return Err(format!(
                 "this test does not show {vuln_type}; vuln_type smuggling goes with test_smuggling"
+            ));
+        }
+        if race != crate::race::shown_by_a_race(vuln_type) {
+            return Err(format!(
+                "this test does not show {vuln_type}; vuln_type race goes with confirm_race"
             ));
         }
         if let Some(id) = request_ids.iter().find(|id| ledger.get(id).is_none()) {
@@ -177,6 +185,9 @@ impl AnyPlan {
         if desync {
             return DesyncPlan::new(&cited, control).map(|p| Self::Desync(Box::new(p)));
         }
+        if race {
+            return RacePlan::new(&cited, control).map(|p| Self::Race(Box::new(p)));
+        }
         if conditions {
             return ProbePlan::new(&cited, control).map(|p| Self::Condition(Box::new(p)));
         }
@@ -190,6 +201,7 @@ impl AnyPlan {
             Self::Delay(p) => vec![&p.proof],
             Self::Condition(p) => vec![&p.proof],
             Self::Desync(p) => vec![&p.proof],
+            Self::Race(p) => vec![&p.proof],
         }
     }
 }

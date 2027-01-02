@@ -143,6 +143,7 @@ pub(super) async fn site_with(app_page: &'static str) -> (String, Site) {
 
 pub(super) fn alice(password: &str, url: Option<String>) -> IdentitySpec {
     IdentitySpec {
+        client_secrets: Default::default(),
         name: "alice".into(),
         headers: Default::default(),
         cookies: Default::default(),

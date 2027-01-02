@@ -10,6 +10,7 @@ mod browser;
 mod callbacks;
 mod checkpoint;
 mod checks;
+mod confirm;
 mod coverage;
 mod cves;
 mod decide;
@@ -130,6 +131,10 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    /// Folder with playbooks of your own, such as sqli.md or payments.md. One
+    /// named after a class that David has notes on replaces them.
+    #[arg(long, env = "DAVID_PLAYBOOKS_DIR")]
+    playbooks_dir: Option<String>,
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
     #[command(flatten)]
@@ -248,6 +253,10 @@ struct ServiceArgs {
     #[arg(long)]
     no_decision_model: bool,
 
+    /// Folder with playbooks of your own, such as sqli.md or payments.md. One
+    /// named after a class that David has notes on replaces them.
+    #[arg(long, env = "DAVID_PLAYBOOKS_DIR")]
+    playbooks_dir: Option<String>,
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
 
@@ -291,6 +300,11 @@ struct RetestArgs {
     /// Who asked for the retest and is responsible for it. Recorded with the result.
     #[arg(long, env = "DAVID_RETESTED_BY")]
     retested_by: String,
+    /// Unused value, such as a coupon code, for a race that was confirmed with
+    /// codes. Repeat it: 4 or more, and 16 to tell that it is fixed. Needs one
+    /// --finding.
+    #[arg(long = "race-value")]
+    race_values: Vec<String>,
     /// JSON file of the run's test accounts, as for `run`. Findings that need
     /// an account that is not in it are reported as inconclusive.
     #[arg(long, env = "DAVID_IDENTITIES")]
@@ -339,6 +353,7 @@ async fn main() -> Result<()> {
         Command::Retest(args) => retest(*args).await,
         Command::Serve(args) => {
             let args = *args;
+            use_playbooks(args.playbooks_dir)?;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
             let model = args.model.clone();
             // Fail at start, not on the first run, if the model client cannot be built.
@@ -474,6 +489,7 @@ struct Services {
 }
 
 async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
+    use_playbooks(args.playbooks_dir)?;
     let judah = connect_judah(args.judah, out_dir)?;
     let llm = match non_empty(args.llm_config) {
         Some(path) => Llm::from_config(args.model, std::path::Path::new(&path))?,
@@ -488,6 +504,13 @@ async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Service
         cves: args.cves.source()?,
         identities: load_identities(args.identities)?,
     })
+}
+
+fn use_playbooks(dir: Option<String>) -> Result<()> {
+    match non_empty(dir) {
+        Some(dir) => playbooks::use_folder(std::path::Path::new(&dir)),
+        None => Ok(()),
+    }
 }
 
 /// An empty environment variable (as Docker Compose passes for an unset
@@ -525,6 +548,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         dir: args.dir.clone(),
         findings: args.findings,
         by: args.retested_by,
+        race_values: args.race_values,
         identities: load_identities(args.identities)?,
         judah: connect_judah(args.judah, &args.dir)?,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,

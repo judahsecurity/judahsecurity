@@ -141,6 +141,7 @@ async fn only_listed_writes_reach_the_target() {
         dir: dir.clone(),
         findings: vec![],
         by: "tester".into(),
+        race_values: vec![],
         identities: Default::default(),
         judah: dry(),
         sandbox: None,
@@ -246,7 +247,13 @@ async fn tools_that_vary_a_request_are_not_permitted_by_a_list() {
                 json!({ "url": item, "request": format!("POST /item HTTP/1.1\nHost: {host}\n\nid=1") }),
             ),
             call("w4", "test_smuggling", json!({ "url": item })),
-            finish("w5"),
+            call(
+                "w5",
+                "confirm_race",
+                json!({ "method": "POST", "url": item, "copies": 2, "success": "ok",
+                        "prepare": [{ "method": "GET", "url": item }] }),
+            ),
+            finish("w6"),
         ],
     );
     let mut p = params("listed-varied", &dir, WritePolicy::Listed);
@@ -262,7 +269,7 @@ async fn tools_that_vary_a_request_are_not_permitted_by_a_list() {
         .to_string();
     assert_eq!(
         told.matches("permits only listed requests").count(),
-        4,
+        5,
         "{told}"
     );
     let seen = seen.lock().unwrap();

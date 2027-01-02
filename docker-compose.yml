@@ -601,6 +601,9 @@ services:
       # turns it off. NVD_API_KEY (optional) raises NVD's request limit.
       - DAVID_CVE_URL=${DAVID_CVE_URL:-}
       - NVD_API_KEY=${NVD_API_KEY:-}
+      # Optional playbooks of your own: put .md files in ./data/david-playbooks
+      # and set DAVID_PLAYBOOKS_DIR=/work/playbooks.
+      - DAVID_PLAYBOOKS_DIR=${DAVID_PLAYBOOKS_DIR:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
@@ -608,6 +611,7 @@ services:
       - RUST_LOG=${DAVID_LOG:-info}
     volumes:
       - ./data/david-runs:/work/david-runs
+      - ./data/david-playbooks:/work/playbooks:ro
     networks:
       - asm_network
 
