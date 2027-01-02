@@ -19,6 +19,40 @@ export interface SessionArtifact {
   uploaded_at: number;
 }
 
+/** What a person does in the sandbox's browser; places are fractions of the page. */
+export type DavidBrowserInput =
+  | { do: 'down' | 'up'; x: number; y: number }
+  | { do: 'move'; x: number; y: number; held: boolean }
+  | { do: 'scroll'; x: number; y: number; dy: number }
+  | { do: 'text'; text: string }
+  | { do: 'key'; key: string }
+  | { do: 'open'; url: string }
+  | { do: 'back' };
+
+export type DavidBrowserRequest =
+  | { action: 'status' }
+  | { action: 'open'; identity: string; url?: string }
+  | { action: 'act'; inputs: DavidBrowserInput[] }
+  | { action: 'close'; keep: boolean }
+  | { action: 'decline'; identity: string };
+
+export interface DavidBrowserOffer { identity: string; url: string; reason: string }
+
+export interface DavidBrowserAnswer {
+  state: 'open' | 'starting' | 'closed';
+  identity?: string | null;
+  offers?: DavidBrowserOffer[];
+  /** How the last browser ended. */
+  ok?: boolean | null;
+  message?: string | null;
+  frame?: string;
+  url?: string;
+  title?: string;
+  tabs?: number;
+  seconds_left?: number;
+  problem?: string;
+}
+
 export function resolveAxiosRequestUrl(error: { config?: { baseURL?: string; url?: string; method?: string } } | null | undefined): string {
   const cfg = error?.config;
   if (!cfg) return '';
@@ -3082,6 +3116,12 @@ class ApiClient {
   async stopAgentRun(sessionId: string) {
     const response = await this.client.post(`/agent/sessions/${sessionId}/stop`);
     return response.data as { ok: boolean; cancelled: boolean; session_id: string };
+  }
+
+  /** Signs a test account of a David run in by hand. Never log the request: it may hold a password. */
+  async davidBrowser(sessionId: string, request: DavidBrowserRequest) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/david-browser`, request, { timeout: 60000 });
+    return response.data as DavidBrowserAnswer;
   }
 
   async steerAgentRun(sessionId: string, message: string) {

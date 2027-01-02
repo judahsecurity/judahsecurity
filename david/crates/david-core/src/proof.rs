@@ -428,7 +428,7 @@ fn ids(checks: &[&Check]) -> String {
         .join(", ")
 }
 
-fn code(status: Option<u16>) -> String {
+pub(crate) fn code(status: Option<u16>) -> String {
     status.map_or("no status".into(), |s| s.to_string())
 }
 
@@ -563,6 +563,9 @@ mod tests {
             replay: Some(Replayable::default()),
             visit: None,
             callback: None,
+            timed: None,
+            probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         }

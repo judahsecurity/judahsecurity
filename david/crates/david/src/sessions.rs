@@ -54,6 +54,13 @@ pub fn token_in(body: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The token in a field that the caller names.
+pub fn token_at(body: &str, field: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let wanted = field.to_ascii_lowercase().replace(['_', '-'], "");
+    find_field(&v, &wanted).map(str::to_string)
+}
+
 /// Whether the response set a cookie with a value.
 pub fn sets_cookie(head: &str) -> bool {
     head.lines().any(|l| {

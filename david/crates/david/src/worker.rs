@@ -17,10 +17,11 @@ use serde_json::Value;
 
 use crate::checkpoint::{self, PendingCall, WorkerState};
 use crate::decide::FindingBrief;
+use crate::identities::scrub;
 use crate::llm::Affinity;
 use crate::net::HttpCall;
 use crate::prove::{replayable, settle_identity};
-use crate::run::{Run, WritePolicy, changes_data, is_safe_method};
+use crate::run::{Run, Write, WritePolicy, changes_data, is_safe_method};
 use crate::tools::*;
 
 /// Characters of a response body shown to the model.
@@ -49,7 +50,11 @@ const NEVER_CLEARED: &[&str] = &[
     "finish_intent",
     "graph_detail",
     "save_identity",
+    "log_in",
 ];
+
+/// Untested parts one worker may name.
+const LEFT_OPEN_MAX: usize = 5;
 
 pub struct WorkerOutcome {
     pub intent: NodeId,
@@ -66,7 +71,7 @@ enum Step {
 }
 
 /// `s[start..start+len]`, moved inward to character boundaries.
-fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
+pub fn slice_bytes(s: &str, start: usize, len: usize) -> &str {
     let mut a = start.min(s.len());
     while !s.is_char_boundary(a) {
         a += 1;
@@ -196,7 +201,7 @@ pub async fn run_intent(
     saved: Option<WorkerState>,
     resumed: bool,
 ) -> WorkerOutcome {
-    let (title, rationale, asset, acting_as) = {
+    let (title, rationale, asset, acting_as, class, follow_up) = {
         let g = run.graph.lock().expect("graph poisoned");
         let n = g.node(intent).expect("claimed intent exists");
         (
@@ -204,8 +209,35 @@ pub async fn run_intent(
             n.detail.clone(),
             n.asset.clone(),
             n.target.as_ref().and_then(|t| t.identity.clone()),
+            n.target.as_ref().and_then(|t| t.class.clone()),
+            n.follow_up.clone(),
         )
     };
+    // Each reads other state, so before the graph is locked below.
+    let mut extra = String::new();
+    if let Some(text) = follow_up.and_then(|f| crate::steer::brief(&run, &f)) {
+        extra.push_str(&format!("\n\n{text}"));
+    }
+    if let Some(known) = asset
+        .as_deref()
+        .and_then(|h| crate::inventory::for_worker(&run, h))
+    {
+        extra.push_str(&format!("\n\n{known}"));
+    }
+    if let Some(book) = class.as_deref().and_then(crate::playbooks::of_class) {
+        extra.push_str(&format!("\n\nPLAYBOOK for this class: {}", book.trim_end()));
+    }
+    if let Some(earlier) = crate::memory::for_worker(&run, intent) {
+        extra.push_str(&format!("\n\n{earlier}"));
+    }
+    let trouble = crate::steer::trouble(&run);
+    if !trouble.is_empty() {
+        extra.push_str(&format!(
+            "\n\nNot working at the moment:\n{}",
+            run.boundary
+                .wrap("failures seen in this run", &trouble.join("\n"))
+        ));
+    }
     let verb = if resumed { "resumed" } else { "started" };
     tracing::info!(intent, "worker {verb}: {title}");
     run.control
@@ -224,6 +256,14 @@ pub async fn run_intent(
                 .unwrap_or_default(),
             g.overview()
         );
+        brief.push_str(&extra);
+        let logins = run.identities.sign_ins();
+        if !logins.is_empty() {
+            brief.push_str(&format!(
+                "\n\nAccounts with a password (log_in):\n{}",
+                run.boundary.wrap("state of the sign-ins", &logins)
+            ));
+        }
         let saved = run.identities.describe_saved();
         if !saved.is_empty() {
             // Names and notes were written from what the target showed.
@@ -251,6 +291,8 @@ pub async fn run_intent(
             worker_tools(
                 run.sandbox.is_some(),
                 run.accounts(),
+                run.identities.has_logins(),
+                crate::takeover::possible(&run) && !run.identities.configured().is_empty(),
                 run.callbacks.is_some(),
             ),
             brief,
@@ -293,18 +335,16 @@ pub async fn run_intent(
     for turn in first_turn..limits.intent_turns {
         // The reserve is the planner's, for the conclusion.
         if run.budget.in_reserve() {
-            return finish(
+            return cut_off(
                 &run,
                 intent,
-                IntentStatus::Failed,
                 format!("stopped after {turn} turns: the run's budget is nearly used up"),
             );
         }
         if spent >= limits.intent_tokens {
-            return finish(
+            return cut_off(
                 &run,
                 intent,
-                IntentStatus::Failed,
                 format!(
                     "intent token budget ({}) used up after {turn} turns",
                     limits.intent_tokens
@@ -314,12 +354,7 @@ pub async fn run_intent(
         let (reply, tokens) = match run.llm.turn(&params, &run.budget, &mut affinity).await {
             Ok(r) => r,
             Err(e) => {
-                return finish(
-                    &run,
-                    intent,
-                    IntentStatus::Failed,
-                    format!("model call failed: {e}"),
-                );
+                return cut_off(&run, intent, format!("model call failed: {e}"));
             }
         };
         spent += tokens;
@@ -407,10 +442,9 @@ pub async fn run_intent(
                 params = after_cut_reply(params);
             }
             Some(BetaStopReason::MaxTokens) => {
-                return finish(
+                return cut_off(
                     &run,
                     intent,
-                    IntentStatus::Failed,
                     format!("{} replies in a row hit the length limit", cut + 1),
                 );
             }
@@ -424,10 +458,9 @@ pub async fn run_intent(
             }
         }
     }
-    finish(
+    cut_off(
         &run,
         intent,
-        IntentStatus::Failed,
         format!("no conclusion after {} turns", limits.intent_turns),
     )
 }
@@ -498,9 +531,16 @@ impl Drop for Queued<'_> {
     }
 }
 
+/// How a write is refused whose turn did not come.
+pub const NOT_ITS_TURN: &str = "nothing was sent";
+
 /// Takes `host`'s mutation lease for a write by `intent`, waiting its turn
 /// for up to `lease_wait`. [`end_lease_turn`] gives it back.
-async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> Result<(), String> {
+pub async fn acquire_mutation_lease(
+    run: &Arc<Run>,
+    intent: NodeId,
+    host: &str,
+) -> Result<(), String> {
     let gave_way = run
         .leases
         .lock()
@@ -544,7 +584,7 @@ async fn acquire_mutation_lease(run: &Arc<Run>, intent: NodeId, host: &str) -> R
         }
         if tokio::time::timeout_at(deadline, released).await.is_err() {
             return Err(format!(
-                "nothing was sent: intent n{ahead} is changing state on {host}, one intent may do \
+                "{NOT_ITS_TURN}: intent n{ahead} is changing state on {host}, one intent may do \
                  that at a time, and your turn did not come within {} s. Go on with read-only \
                  requests and try this one again after them",
                 run.cfg.lease_wait.as_secs()
@@ -575,15 +615,27 @@ fn lease_news(run: &Run, intent: NodeId) -> Option<String> {
     ))
 }
 
-fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
-    if run
+/// Ends an intent whose worker could not get to a conclusion, so that another
+/// one is offered the rest; see `approach`.
+fn cut_off(run: &Run, intent: NodeId, why: String) -> WorkerOutcome {
+    run.graph.lock().expect("graph poisoned").nodes[intent].cut_off = true;
+    finish(run, intent, IntentStatus::Failed, why)
+}
+
+/// Lets others change state on every host `intent` held.
+pub fn give_back_leases(run: &Run, intent: NodeId) {
+    let held = run
         .leases
         .lock()
         .expect("leases poisoned")
-        .release_all(intent)
-    {
+        .release_all(intent);
+    if held {
         run.lease_released.notify_waiters();
     }
+}
+
+pub fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
+    give_back_leases(run, intent);
     {
         let mut g = run.graph.lock().expect("graph poisoned");
         g.set_status(intent, status);
@@ -610,6 +662,28 @@ fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> W
     }
 }
 
+/// Reports the end of a tool call that is cancelled with its worker, so the
+/// page does not show it as running for ever.
+struct Started<'a> {
+    run: &'a Run,
+    who: &'a str,
+    tool: &'a str,
+    ended: bool,
+}
+
+impl Drop for Started<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.run.control.events.tool_complete(
+                self.who,
+                self.tool,
+                false,
+                "cut off: the worker was stopped",
+            );
+        }
+    }
+}
+
 async fn run_tool(
     run: &Arc<Run>,
     intent: NodeId,
@@ -632,11 +706,37 @@ async fn run_tool(
     }
     let who = format!("n{intent}");
     run.control.events.tool_start(&who, &call.name, &input);
-    let (result, ok, step) = dispatch(run, intent, call).await;
+    let mut started = Started {
+        run,
+        who: &who,
+        tool: &call.name,
+        ended: false,
+    };
+    let work = dispatch(run, intent, call);
+    let (result, ok, step) = if run.approver.policy() == WritePolicy::Ask {
+        // An operator may take any time to answer.
+        work.await
+    } else {
+        match tokio::time::timeout(run.cfg.tool_time, work).await {
+            Ok(done) => done,
+            Err(_) => {
+                tracing::warn!(intent, tool = %call.name, "a tool call took too long");
+                let why = format!(
+                    "{} gave no result within {} s and was abandoned. What it sent may have taken \
+                     effect: check with a read-only request before you repeat it.",
+                    call.name,
+                    run.cfg.tool_time.as_secs()
+                );
+                (why, false, Step::Continue)
+            }
+        }
+    };
+    started.ended = true;
     run.control
         .events
         .tool_complete(&who, &call.name, ok, &result);
     guard.record(&call.name, &input, ok);
+    crate::steer::note_tool(run, &call.name, ok, &result);
     let block = if ok {
         call.result(result)
     } else {
@@ -657,7 +757,14 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     // Only http_request fills in an address; elsewhere the text would be sent.
     if matches!(
         call.name.as_str(),
-        "race_requests" | "compare_identities" | "run_command" | "open_in_browser"
+        "race_requests"
+            | "compare_identities"
+            | "run_command"
+            | "open_in_browser"
+            | "raw_request"
+            | "check_graphql"
+            | "discover_paths"
+            | "scan_known_issues"
     ) && david_core::callback::wanted(&serde_json::to_string(&call.input).unwrap_or_default())
     {
         let why = "nothing was sent: only http_request can carry a callback address";
@@ -685,6 +792,122 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "run_command" => {
             let i = input!(RunCommandInput);
             let r = run_command(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_delay" => {
+            let i = input!(TestDelayInput);
+            let r = crate::delay::test_delay(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_injection" => {
+            let i = input!(TestInjectionInput);
+            let r = crate::inject::test_injection(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "try_values" => {
+            let i = input!(TryValuesInput);
+            let r = crate::inject::try_values(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "probe_body" => {
+            let i = input!(ProbeBodyInput);
+            let r = crate::inject::probe_body(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "try_variants" => {
+            let i = input!(TryVariantsInput);
+            let r = crate::variants::try_variants(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "raw_request" => {
+            let i = input!(RawRequestInput);
+            let r = crate::raw::raw_request(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_hosts" => {
+            let i = input!(TestHostsInput);
+            let r = crate::raw::test_hosts(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_refused_path" => {
+            let i = input!(TestRefusedPathInput);
+            let r = crate::raw::test_refused_path(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "test_smuggling" => {
+            let i = input!(TestSmugglingInput);
+            let r = crate::smuggle::test_smuggling(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_jwt" => {
+            let i = input!(CheckJwtInput);
+            let r = crate::checks::jwt::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_graphql" => {
+            let i = input!(CheckGraphqlInput);
+            let r = crate::checks::graphql::check(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "discover_paths" => {
+            let i = input!(DiscoverPathsInput);
+            let r = crate::checks::paths::discover(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "scan_known_issues" => {
+            let i = input!(ScanKnownIssuesInput);
+            let r = crate::checks::known::scan(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "map_javascript" => {
+            let i = input!(MapJavascriptInput);
+            let r = crate::jsmap::map_javascript(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "fingerprint_api" => {
+            let i = input!(FingerprintApiInput);
+            let r = crate::fingerprint::fingerprint_api(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "lookup_cve" => {
+            let i = input!(LookupCveInput);
+            let r = crate::cves::lookup(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "log_in" => {
+            let i = input!(LogInInput);
+            match crate::logins::log_in(run, intent, i).await {
+                Ok(told) => {
+                    let mut text = told.text;
+                    if !told.seen.is_empty() {
+                        text.push('\n');
+                        text.push_str(&run.boundary.wrap("the page after signing in", &told.seen));
+                    }
+                    (text, told.ok, Step::Continue)
+                }
+                Err(e) => (e, false, Step::Continue),
+            }
+        }
+        "ask_to_sign_in" => {
+            let i = input!(AskToSignInInput);
+            let r = crate::takeover::ask_to_sign_in(run, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -726,6 +949,17 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let out = crate::mapper::list(run, i.filter.as_deref(), i.never_requested);
             (out, true, Step::Continue)
         }
+        "list_inputs" => {
+            let i = input!(ListInputsInput);
+            let out = crate::coverage::list(run, i.filter.as_deref(), i.open_only);
+            (out, true, Step::Continue)
+        }
+        "sweep_inputs" => {
+            let i = input!(SweepInputsInput);
+            let r = crate::sweep_inputs::sweep(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "sweep_endpoints" => {
             let i = input!(SweepEndpointsInput);
             let r = crate::sweep::sweep(run, intent, i).await;
@@ -765,8 +999,23 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 Err(e) => (e, false, Step::Continue),
             }
         }
+        "read_playbook" => {
+            let i = input!(ReadPlaybookInput);
+            let r = crate::playbooks::read(&i.name);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "record_fact" => {
             let i = input!(RecordFactInput);
+            if let Some(class) = david_core::claims::overbroad(&i.title) {
+                let why = format!(
+                    "not recorded: \"{}\" rules out {class} for more than was tested, and the \
+                     planner would drop it everywhere. Name the endpoint and parameter in the \
+                     title, or use record_dead_end for each place you tested",
+                    i.title
+                );
+                return (why, false, Step::Continue);
+            }
             let host = i.host.map(|h| h.to_ascii_lowercase());
             let mut g = run.graph.lock().expect("graph poisoned");
             if let Some(h) = &host
@@ -781,6 +1030,14 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let i = input!(RecordFindingInput);
             record_finding(run, intent, i).await
         }
+        "record_case" => {
+            let i = input!(RecordCaseInput);
+            let (text, ok) = match record_case(run, i) {
+                Ok(t) => (t, true),
+                Err(e) => (e, false),
+            };
+            (text, ok, Step::Continue)
+        }
         "record_dead_end" => {
             let i = input!(RecordDeadEndInput);
             record_dead_end(run, intent, i)
@@ -792,24 +1049,72 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             } else {
                 IntentStatus::Done
             };
+            if status == IntentStatus::Done
+                && let Some(ask) = crate::report::ask_for_result(run, intent)
+            {
+                return (ask, false, Step::Continue);
+            }
+            let mut summary = i.summary;
+            if let Some(class) = david_core::claims::overbroad(&summary) {
+                summary.push_str(&format!(
+                    "\n[David: this rules out {class} only for what the intent requested.]"
+                ));
+            }
+            let left = i
+                .left_open
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty());
+            let left = left
+                .take(LEFT_OPEN_MAX)
+                .map(|l| l.chars().take(200).collect());
+            run.graph.lock().expect("graph poisoned").nodes[intent].left_open = left.collect();
             (
                 "intent closed".into(),
                 true,
-                Step::Finish {
-                    status,
-                    summary: i.summary,
-                },
+                Step::Finish { status, summary },
             )
         }
         other => (format!("unknown tool {other}"), false, Step::Continue),
     }
 }
 
-async fn http_request(
+/// Asks for leave to send a state-changing request. A refusal is kept for the
+/// coverage report: what the request would have tested is blocked, not absent.
+async fn approve_write(
+    run: &Run,
+    intent: NodeId,
+    write: &Write<'_>,
+    what: String,
+) -> Result<(), String> {
+    let refused = run.approver.approve(what, Some(write)).await;
+    if refused.is_err()
+        && let Ok(u) = url::Url::parse(write.url)
+        && let Some(host) = u.host_str()
+        // A listed request refused for how it was written can be sent properly.
+        && (run.approver.policy() != WritePolicy::Listed
+            || run.approver.rules_out(write.method, host, u.path()))
+    {
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .coverage
+            .write_refused(intent, write.method, host, u.path());
+    }
+    refused
+}
+
+pub async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
     mut i: HttpRequestInput,
 ) -> Result<String, String> {
+    if i.body
+        .as_deref()
+        .is_some_and(|b| b.contains("{{password}}"))
+    {
+        return Err("only log_in puts in {{password}}".into());
+    }
     let address = place_address(run, &mut i)?;
     // Scope first, so an out-of-scope write never reaches the operator.
     let (_, host) = run.net.check_url(&i.url)?;
@@ -821,20 +1126,29 @@ async fn http_request(
     } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: {} {}{files}",
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
-            .await?;
+        let what = format!(
+            "worker n{intent}: {} {}{files}",
+            i.method.to_ascii_uppercase(),
+            i.url
+        );
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
     let mut identity = run.identities.resolve_name(i.as_identity.as_deref())?;
     // A saved account's token pasted in by hand is still that account.
     if identity.is_none() && i.as_identity.is_none() {
         identity = run.identities.holder_of(&headers);
     }
-    let replay = replayable(&run.identities, &headers, body.as_deref());
+    let replay = replayable(
+        &run.identities.configured_secrets(),
+        &headers,
+        body.as_deref(),
+    );
     if let Some(id) = &identity {
         id.apply(&mut headers);
     }
@@ -873,7 +1187,7 @@ async fn http_request(
         }
     }
 
-    let mut ex = run.net.send(&call, Some(intent)).await?;
+    let mut ex = crate::logins::send(&run.sender(intent), identity.as_ref(), call).await?;
     ex.replay = replay;
     ex.callback = address;
     if let Some(id) = &identity {
@@ -927,6 +1241,17 @@ async fn http_request(
         shown.push_str(&format!(
             "\n[David: this response issued a session. To act as this account, call save_identity \
              with request_id {id}, then use as_identity instead of copying the token.]"
+        ));
+    }
+    let mut watch = david_core::ignored::Watch::new(&ex);
+    run.ledger.each(|e| watch.add(e));
+    if let Some(n) = watch.told() {
+        shown.push_str(&format!(
+            "\n[David: {n} different inputs to this endpoint got exactly the same answer. What you \
+             send does not show here: something in front may answer (a login wall, a filter, a \
+             catch-all page), or the value is not used. Do not try more payloads this way. Send \
+             one plainly valid request: if its answer is the same too, test once for a blind effect \
+             or move on.]"
         ));
     }
     if let Some(note) = crate::mapper::learn(run, intent, &ex, identity.as_deref()).await {
@@ -1086,7 +1411,7 @@ fn cache_key(call: &HttpCall, identity: Option<&str>) -> Option<String> {
 
 /// The tool result for an exchange: a summary line, then the head and a
 /// preview of the body, framed as untrusted.
-fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String) -> String {
+pub fn show_exchange(run: &Run, ex: &david_core::Exchange, id: &str, summary: String) -> String {
     let body = slice_bytes(&ex.response_body, 0, BODY_PREVIEW);
     let mut shown = format!("{}\n{body}", ex.response_head);
     if body.len() < ex.response_body.len() {
@@ -1123,9 +1448,12 @@ async fn open_in_browser(
             .and_then(|u| u.host_str().map(str::to_string))
             .ok_or("url is not valid")?;
         run.approver
-            .approve(format!(
-                "worker n{intent}: open {url} in a browser, with requests that change data"
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: open {url} in a browser, with requests that change data"
+                ),
+                None,
+            )
             .await?;
         acquire_mutation_lease(run, intent, &host).await?;
     }
@@ -1145,16 +1473,62 @@ async fn open_in_browser(
     Ok(format!("visit {id}\n{}", run.boundary.wrap(&ex.url, &seen)))
 }
 
+/// Records what a sandbox job sent, each request citable. One line for each.
+pub fn record_sandbox(run: &Run, intent: NodeId, res: &crate::sandbox::RelayResult) -> Vec<String> {
+    let secrets = run.identities.secrets();
+    let configured = run.identities.configured_secrets();
+
+    // Every exchange the sandbox recorded becomes citable evidence.
+    let gov = run.net.governor();
+    let mut recorded = Vec::new();
+    for raw in &res.exchanges {
+        let Some(mut ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
+            continue;
+        };
+        ex.replay = ex.replay.and_then(|r| {
+            replayable(
+                &configured,
+                &r.headers,
+                r.body.as_deref().map(str::as_bytes),
+            )
+        });
+        for part in [
+            &mut ex.url,
+            &mut ex.request_raw,
+            &mut ex.response_head,
+            &mut ex.response_body,
+        ] {
+            *part = scrub(part, &secrets);
+        }
+        gov.note_burst(&ex.host, 1);
+        gov.record(&ex.host, ex.status, None);
+        run.graph
+            .lock()
+            .expect("graph poisoned")
+            .touch_asset(&ex.host, Some(intent));
+        let line = format!(
+            "{} {} -> {}",
+            ex.method,
+            ex.url,
+            ex.status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "no response".into())
+        );
+        let id = run.ledger.record(ex);
+        recorded.push(format!("{id}: {line}"));
+    }
+    recorded
+}
+
 async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
-    let sandbox = run
-        .sandbox
-        .as_ref()
-        .ok_or("the sandbox is not configured for this run")?;
     let violations = crate::sandbox::command_violations(&i.command);
     if !violations.is_empty() {
         return Err(format!("command refused: {}", violations.join("; ")));
     }
-
+    let sandbox = run
+        .sandbox
+        .as_ref()
+        .ok_or("the sandbox is not configured for this run")?;
     // The host the intent is about, for the write lock and backoff.
     let host = run
         .graph
@@ -1166,14 +1540,17 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
 
     let mut note = String::new();
     let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
+        WritePolicy::Deny | WritePolicy::Listed => false,
         WritePolicy::Allow => true,
         WritePolicy::Ask => match run
             .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
+            .approve(
+                format!(
+                    "worker n{intent}: run_command may send state-changing requests: {}",
+                    i.command
+                ),
+                None,
+            )
             .await
         {
             Ok(()) => true,
@@ -1200,31 +1577,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         workspace: &workspace,
     };
     let res = sandbox.run(&job).await?;
-
-    // Every exchange the sandbox recorded becomes citable evidence.
-    let gov = run.net.governor();
-    let mut recorded = Vec::new();
-    for raw in &res.exchanges {
-        let Some(ex) = crate::sandbox::to_exchange(raw, Some(intent)) else {
-            continue;
-        };
-        gov.note_burst(&ex.host, 1);
-        gov.record(&ex.host, ex.status, None);
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&ex.host, Some(intent));
-        let line = format!(
-            "{} {} -> {}",
-            ex.method,
-            ex.url,
-            ex.status
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "no response".into())
-        );
-        let id = run.ledger.record(ex);
-        recorded.push(format!("{id}: {line}"));
-    }
+    let recorded = record_sandbox(run, intent, &res);
 
     let mut out = note;
     out.push_str(&format!(
@@ -1238,18 +1591,21 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         out.push_str(&format!("sandbox error: {e}\n"));
     }
     let mut shown = format!(
-        "--- stdout ---\n{}",
-        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX)
+        "--- stdout ---\n{}{}",
+        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX),
+        if res.stdout.len() > COMMAND_OUTPUT_MAX {
+            "\n[stdout truncated]"
+        } else {
+            ""
+        }
     );
-    if res.stdout.len() > COMMAND_OUTPUT_MAX {
-        shown.push_str("\n[stdout truncated]");
-    }
     if !res.stderr.trim().is_empty() {
         shown.push_str(&format!(
             "\n--- stderr ---\n{}",
             slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
         ));
     }
+    let shown = scrub(&shown, &run.identities.secrets());
     out.push_str(&run.boundary.wrap("sandbox", &shown));
     out.push_str(&format!(
         "\n{} HTTP request(s) recorded{}:\n",
@@ -1279,6 +1635,14 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
     {
         out.push_str(&format!(
             "The sandbox sent {sent} HTTP request(s) in all.\n"
+        ));
+    }
+    let refused = res.refused_over_limit();
+    if refused > 0 {
+        out.push_str(&format!(
+            "The limit of requests per job was reached and {refused} later request(s) were \
+             refused, so this result is partial: finding nothing does not rule anything out. \
+             Narrow the selection or split it over several runs.\n"
         ));
     }
     let tcp_total = res
@@ -1376,14 +1740,19 @@ async fn compare_identities(
     } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: {} {}{files} as {}",
-                i.method.to_ascii_uppercase(),
-                i.url,
-                names.join(", ")
-            ))
-            .await?;
+        let what = format!(
+            "worker n{intent}: {} {}{files} as {}",
+            i.method.to_ascii_uppercase(),
+            i.url,
+            names.join(", ")
+        );
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &base,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
 
     let secrets = run.identities.secrets();
@@ -1396,7 +1765,11 @@ async fn compare_identities(
                 !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization")
             });
         }
-        let replay = replayable(&run.identities, &headers, body.as_deref());
+        let replay = replayable(
+            &run.identities.configured_secrets(),
+            &headers,
+            body.as_deref(),
+        );
         if let Some(id) = &identity {
             id.apply(&mut headers);
         }
@@ -1407,7 +1780,7 @@ async fn compare_identities(
             body: body.clone(),
             redact: secrets.clone(),
         };
-        let mut ex = run.net.send(&call, Some(intent)).await?;
+        let mut ex = crate::logins::send(&run.sender(intent), identity.as_ref(), call).await?;
         ex.replay = replay;
         if let Some(id) = &identity {
             settle_identity(&run.identities, id, &mut ex);
@@ -1527,14 +1900,19 @@ async fn race_requests(
     } = crate::forms::request(headers, i.body, &i.form)?;
     if !is_safe_method(&i.method) {
         acquire_mutation_lease(run, intent, &host).await?;
-        run.approver
-            .approve(format!(
-                "worker n{intent}: race of {} x {} {}{files}",
-                i.copies,
-                i.method.to_ascii_uppercase(),
-                i.url
-            ))
-            .await?;
+        let what = format!(
+            "worker n{intent}: race of {} x {} {}{files}",
+            i.copies,
+            i.method.to_ascii_uppercase(),
+            i.url
+        );
+        let write = Write {
+            method: &i.method,
+            url: &i.url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        approve_write(run, intent, &write, what).await?;
     }
     // One ticket for the burst: it waits out any backoff on the host. The
     // burst itself is the point of the test, so it is not spread out.
@@ -1551,6 +1929,7 @@ async fn race_requests(
         headers,
         body,
         copies: i.copies,
+        http: i.http,
     };
     let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
     let gov = run.net.governor();
@@ -1595,11 +1974,11 @@ async fn race_requests(
         }
     }
     let mut s = format!(
-        "race: {} copies of {} {} released within {} us; {} distinct outcome(s):\n",
+        "race: {} copies of {} {} released {}; {} distinct outcome(s):\n",
         groups.iter().map(|g| g.2.len()).sum::<usize>(),
         spec.method.to_ascii_uppercase(),
         spec.url,
-        out.release_spread.as_micros(),
+        out.how,
         groups.len()
     );
     for (status, _, ids) in &groups {
@@ -1696,7 +2075,7 @@ async fn prove(
     intent: NodeId,
     i: &RecordFindingInput,
 ) -> Result<david_core::Receipt, String> {
-    let plan = david_core::Plan::for_class(
+    let plan = david_core::delay::AnyPlan::new(
         &run.ledger,
         &i.request_ids,
         &i.quotes,
@@ -1704,7 +2083,7 @@ async fn prove(
         &i.vuln_type,
     )?;
     // A repeat that changes data needs the same leave as the first time.
-    for ex in plan.requests().filter(|e| changes_data(e)) {
+    for ex in plan.requests().into_iter().filter(|e| changes_data(e)) {
         acquire_mutation_lease(run, intent, &ex.host).await?;
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
@@ -1712,21 +2091,23 @@ async fn prove(
             ex.sent_method(),
             ex.url
         );
-        run.approver
-            .approve(what)
+        crate::run::approve_repeat(&run.approver, ex, what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;
     }
     let receipt = crate::prove::check(&run.sender(intent), &plan).await;
     let mut g = run.graph.lock().expect("graph poisoned");
-    for (ex, _) in plan
-        .requests()
-        .zip(&receipt.checks)
-        .filter(|(_, c)| c.repeat.is_some())
-    {
-        g.touch_asset(&ex.host, Some(intent));
+    for c in &receipt.checks {
+        if let Some(ex) = c.repeat.as_ref().and_then(|id| run.ledger.get(id)) {
+            g.touch_asset(&ex.host, Some(intent));
+        }
     }
     Ok(receipt)
+}
+
+/// A case whose attempt was taken for a finding confirmed elsewhere.
+fn not_proved_here(node: NodeId) -> String {
+    format!("it was judged the same as confirmed finding n{node}, and not proved separately")
 }
 
 async fn record_finding(
@@ -1769,6 +2150,27 @@ async fn record_finding(
             Some(r),
         ),
         Err(why) => (david_core::Verification::Unverified(why), None),
+    };
+
+    // Code has shown that it repeats. Whether that means what the finding says
+    // is a question of judgement, so a model that did not find it is asked.
+    let doubt = match (&verification, &proof) {
+        (david_core::Verification::Verified, Some(r)) => second_look(run, &i, &host, r).await,
+        _ => None,
+    };
+    let repair = match (&verification, &proof) {
+        (david_core::Verification::Unverified(_), Some(r)) => repair_note(run, &i, r),
+        _ => None,
+    };
+
+    let file = |node: NodeId, unproven: Option<&str>| {
+        run.graph.lock().expect("graph poisoned").coverage.found(
+            node,
+            intent,
+            (&i.title, &i.vuln_type, &host, i.url.as_deref()),
+            i.case_id,
+            unproven,
+        );
     };
 
     // A retry under the same title replaces the earlier attempt. Otherwise the
@@ -1819,6 +2221,7 @@ async fn record_finding(
                 if c.verification == david_core::Verification::Verified
                     && verification != david_core::Verification::Verified
                 {
+                    file(c.node, Some(&not_proved_here(c.node)));
                     return (
                         format!(
                             "not recorded: judged the same vulnerability as finding n{} ({}), \
@@ -1846,6 +2249,7 @@ async fn record_finding(
             Some(f.node) == merge_into && f.verification == david_core::Verification::Verified
         })
     {
+        file(f.node, Some(&not_proved_here(f.node)));
         return (
             format!(
                 "not recorded: finding n{} is already confirmed, and this attempt was not: {why}",
@@ -1864,6 +2268,13 @@ async fn record_finding(
             Some(host.clone()),
         ),
     };
+    file(
+        node,
+        match &verification {
+            david_core::Verification::Verified => None,
+            david_core::Verification::Unverified(why) => Some(why),
+        },
+    );
     let finding = Finding {
         node,
         intent: Some(intent),
@@ -1880,6 +2291,7 @@ async fn record_finding(
         quotes: i.quotes,
         control_id: i.control_request_id,
         verification: verification.clone(),
+        doubt: doubt.clone(),
         proof,
         retests: Vec::new(),
         at: Utc::now(),
@@ -1895,7 +2307,7 @@ async fn record_finding(
         out.push(finding.clone());
     }
 
-    let msg = match verification {
+    let mut msg = match verification {
         david_core::Verification::Verified => format!(
             "finding n{node} recorded as CONFIRMED: {}{merge_note}",
             finding
@@ -1908,7 +2320,128 @@ async fn record_finding(
             "finding n{node} recorded as UNVERIFIED: {why}{merge_note}. Record it again with the same title to replace it once the evidence checks out."
         ),
     };
+    if let Some(why) = repair {
+        msg.push_str(&format!("\nWhat to fix: {why}."));
+    }
+    if let Some(why) = doubt {
+        msg.push_str(&format!(
+            "\nA second look is not convinced: {why}\nShow what is missing and record it again \
+             with the same title, or correct its class or severity."
+        ));
+    }
     (msg, true, Step::Continue)
+}
+
+/// Why the proof failed on being sent again, if the two answers tell.
+fn repair_note(run: &Run, i: &RecordFindingInput, receipt: &david_core::Receipt) -> Option<String> {
+    receipt
+        .checks
+        .iter()
+        .filter(|c| c.role == david_core::proof::Role::Proof)
+        .find_map(|c| {
+            let original = run.ledger.get(&c.request)?;
+            let repeat = run.ledger.get(c.repeat.as_deref()?)?;
+            // A quote belongs to the cited request that shows it.
+            let quotes: Vec<String> = i
+                .quotes
+                .iter()
+                .filter(|q| original.contains(q))
+                .cloned()
+                .collect();
+            david_core::repair::why_not(&original, &repeat, &quotes)
+        })
+}
+
+/// Asks the decision model whether the evidence shows what a confirmed finding
+/// claims. Returns its doubt. Tests that code judges by an effect, such as a
+/// delay or a callback, need no reader.
+async fn second_look(
+    run: &Run,
+    i: &RecordFindingInput,
+    host: &str,
+    receipt: &david_core::Receipt,
+) -> Option<String> {
+    let decider = run.decider.as_ref()?;
+    let mut shown = String::new();
+    for c in &receipt.checks {
+        let ex = run.ledger.get(c.repeat.as_deref().unwrap_or(&c.request))?;
+        if ex.visit.is_some()
+            || ex.callback.is_some()
+            || ex.received.is_some()
+            || ex.timed.is_some()
+            || ex.probe.is_some()
+            || ex.desync.is_some()
+        {
+            return None;
+        }
+        let text = format!("{}\n{}", ex.response_head, ex.response_body);
+        let at = i.quotes.iter().find_map(|q| text.find(q.as_str()));
+        shown.push_str(&format!(
+            "--- {:?} request, sent as {} ---\n{}\n--- its response ---\n{}\n",
+            c.role,
+            ex.identity.as_deref().unwrap_or("anonymous"),
+            slice_bytes(&ex.request_raw, 0, 900),
+            slice_bytes(&ex.response_head, 0, 400),
+        ));
+        shown.push_str(slice_bytes(
+            &ex.response_body,
+            at.unwrap_or(0).saturating_sub(ex.response_head.len() + 400),
+            1_200,
+        ));
+        shown.push('\n');
+    }
+    let brief = FindingBrief {
+        title: &i.title,
+        vuln_type: &i.vuln_type,
+        host,
+        url: i.url.as_deref(),
+        description: &i.description,
+    };
+    let v = decider
+        .second_look(
+            &run.llm,
+            &run.budget,
+            &brief,
+            &i.severity,
+            &i.quotes,
+            &shown,
+        )
+        .await?;
+    (!v.shown).then(|| v.reason.trim().chars().take(400).collect())
+}
+
+/// Notes a case, or that one is blocked. Used by workers and the planner.
+pub fn record_case(run: &Run, i: RecordCaseInput) -> Result<String, String> {
+    let host = i.host.trim().to_ascii_lowercase();
+    if !run.scope.allows(&host) {
+        return Err(format!("{host} is out of scope"));
+    }
+    let target = Target::new(
+        Some(&i.vuln_class),
+        Some(&host),
+        Some(&i.endpoint),
+        i.parameter.as_deref(),
+        &i.title,
+    );
+    let mut g = run.graph.lock().expect("graph poisoned");
+    let before = g.coverage.cases.len();
+    let id = g
+        .coverage
+        .case_for(&i.title, &target)
+        .ok_or("not recorded: a case names a vuln_class, a host and an endpoint")?;
+    let blocked = i.blocked_reason.as_deref().map(str::trim);
+    if let Some(why) = blocked {
+        if why.len() < 10 {
+            return Err("blocked_reason must say what is missing".into());
+        }
+        g.coverage.block(id, david_core::Cause::Missing, why);
+        return Ok(format!("case c{id} recorded as blocked"));
+    }
+    Ok(if id > before {
+        format!("recorded case c{id}")
+    } else {
+        format!("case c{id} was known already")
+    })
 }
 
 fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String, bool, Step) {
@@ -1932,6 +2465,11 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
             .get(id)
             .is_some_and(|e| e.status.is_some() && e.host == host)
     };
+    let refused = |id: &str| {
+        run.ledger
+            .get(id)
+            .is_some_and(|e| matches!(e.status, Some(401 | 403 | 405)))
+    };
     let mut g = run.graph.lock().expect("graph poisoned");
     match g.dead_ends.record(
         target,
@@ -1940,15 +2478,19 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
         i.request_ids,
         intent,
         evidence_ok,
+        refused,
     ) {
-        Ok(d) => (
-            format!(
-                "recorded dead end d{} ({}); intents repeating it will be refused",
-                d.id, d.fingerprint
-            ),
-            true,
-            Step::Continue,
-        ),
+        Ok(d) => {
+            let (id, fingerprint, target) = (d.id, d.fingerprint.clone(), d.target.clone());
+            g.coverage.ruled_out(id, &i.claim, &target, i.case_id);
+            (
+                format!(
+                    "recorded dead end d{id} ({fingerprint}); intents repeating it will be refused"
+                ),
+                true,
+                Step::Continue,
+            )
+        }
         Err(e) => (format!("not recorded: {e}"), false, Step::Continue),
     }
 }

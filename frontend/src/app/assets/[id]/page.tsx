@@ -210,6 +210,12 @@ interface Asset {
   port_services: PortService[];
   open_ports_count: number;
   risky_ports_count: number;
+  // Set when the asset looks like a honeypot
+  honeypot?: {
+    level: 'possible' | 'likely';
+    score: number;
+    signals: Array<{ id: string; title: string; weight: number; evidence: string }>;
+  } | null;
   created_at: string;
   updated_at: string;
   // Risk and Criticality scores
@@ -763,6 +769,16 @@ export default function AssetDetailPage() {
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {asset.honeypot && (
+                <Badge
+                  variant="outline"
+                  className="gap-1 text-amber-500 border-amber-500/40"
+                  title={asset.honeypot.signals.map((s) => `${s.title} (${s.evidence})`).join('\n')}
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  {asset.honeypot.level === 'likely' ? 'Likely honeypot' : 'Possible honeypot'}
+                </Badge>
+              )}
               <Badge variant="outline" className="gap-1">
                 <Database className="h-3 w-3" />
                 Data Sources

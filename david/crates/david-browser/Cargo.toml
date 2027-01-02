@@ -1,0 +1,14 @@
+[package]
+name = "david-browser"
+description = "Runs David's browser steps in headless Chromium, inside Judah's probe sandbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true

@@ -155,6 +155,9 @@ class AssetResponse(AssetBase):
     port_services: List[PortServiceSummary] = []
     open_ports_count: int = 0
     risky_ports_count: int = 0
+
+    # Set when the asset looks like a honeypot: {level, score, signals}
+    honeypot: Optional[dict[str, Any]] = None
     
     # Vulnerability counts
     vulnerability_count: int = 0

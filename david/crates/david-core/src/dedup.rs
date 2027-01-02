@@ -121,6 +121,14 @@ const CLASSES: &[&[&str]] = &[
     ],
     &["cache-poisoning", "cache poisoning", "web cache poisoning"],
     &["prototype-pollution", "prototype pollution"],
+    &[
+        "vulnerable-component",
+        "vulnerable component",
+        "vulnerable dependency",
+        "vulnerable library",
+        "outdated component",
+        "outdated library",
+    ],
 ];
 
 /// Canonical class for an explicit class name, such as `"SQL Injection"` -> `sqli`.
@@ -170,7 +178,7 @@ pub fn infer_class(text: &str) -> Option<String> {
     }
 }
 
-fn is_id_segment(seg: &str) -> bool {
+pub(crate) fn is_id_segment(seg: &str) -> bool {
     if seg.is_empty() {
         return false;
     }
@@ -396,7 +404,9 @@ impl std::fmt::Display for DeadEndError {
 
 impl DeadEnds {
     /// Records a dead end. `evidence_ok` says whether each cited request
-    /// exists, got a response, and went to the dead end's host.
+    /// exists, got a response, and went to the dead end's host; `refused`
+    /// whether that response only turned the request away.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         target: Target,
@@ -405,6 +415,7 @@ impl DeadEnds {
         evidence: Vec<String>,
         intent: NodeId,
         evidence_ok: impl Fn(&str, &str) -> bool,
+        refused: impl Fn(&str) -> bool,
     ) -> Result<&DeadEnd, DeadEndError> {
         let Some(fingerprint) = target.fingerprint() else {
             let mut missing = Vec::new();
@@ -431,6 +442,16 @@ impl DeadEnds {
         if let Some(bad) = evidence.iter().find(|id| !evidence_ok(id, &host)) {
             return Err(DeadEndError::NoEvidence(format!(
                 "request {bad} does not exist, got no response, or did not go to {host}"
+            )));
+        }
+        // A refusal is not an answer to the test: nothing behind it was reached.
+        // For access control the refusal is the answer.
+        let class = target.class.clone().unwrap_or_default();
+        if !is_access_control(&class) && evidence.iter().all(|id| refused(id)) {
+            return Err(DeadEndError::NoEvidence(format!(
+                "every response cited is a refusal (401, 403 or 405), so {class} was not tested, \
+                 only turned away. Cite a request that got through, such as one with a valid \
+                 session, or use record_case with blocked_reason to say what is missing"
             )));
         }
         let id = self.items.len() + 1;
@@ -782,21 +803,39 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_rules_out_only_access() {
+        let mut d = DeadEnds::default();
+        let mut record = |class: &str, evidence: &[&str]| {
+            let t = Target::new(Some(class), Some("a.com"), Some("/admin"), None, "");
+            let ids = evidence.iter().map(|e| e.to_string()).collect();
+            // r1 answered 403, r2 answered 200.
+            d.record(t, "no", "", ids, 1, |_, _| true, |id| id == "r1")
+                .map(|d| d.id)
+        };
+        let err = record("jwt", &["r1"]).unwrap_err().to_string();
+        assert!(err.contains("was not tested"), "{err}");
+        assert!(record("jwt", &["r1", "r2"]).is_ok());
+        assert!(record("idor", &["r1"]).is_ok());
+    }
+
+    #[test]
     fn dead_end_requires_specific_claim_and_real_evidence() {
         let mut d = DeadEnds::default();
         let ok = |id: &str, host: &str| id == "r1" && host == "a.com";
         let broad = Target::new(Some("sqli"), Some("a.com"), None, None, "");
         assert!(matches!(
-            d.record(broad, "no sqli", "", vec!["r1".into()], 1, ok),
+            d.record(broad, "no sqli", "", vec!["r1".into()], 1, ok, |_| false),
             Err(DeadEndError::TooBroad(_))
         ));
         let t = Target::new(Some("sqli"), Some("a.com"), Some("/item"), Some("id"), "");
         assert!(matches!(
-            d.record(t.clone(), "no sqli", "", vec![], 1, ok),
+            d.record(t.clone(), "no sqli", "", vec![], 1, ok, |_| false),
             Err(DeadEndError::NoEvidence(_))
         ));
         assert!(matches!(
-            d.record(t.clone(), "no sqli", "", vec!["r9".into()], 1, ok),
+            d.record(t.clone(), "no sqli", "", vec!["r9".into()], 1, ok, |_| {
+                false
+            }),
             Err(DeadEndError::NoEvidence(_))
         ));
         let de = d
@@ -807,6 +846,7 @@ mod tests {
                 vec!["r1".into()],
                 1,
                 ok,
+                |_| false,
             )
             .unwrap();
         assert_eq!(de.id, 1);
@@ -817,8 +857,16 @@ mod tests {
     fn reopen_needs_reason_and_fresh_evidence() {
         let mut d = DeadEnds::default();
         let t = Target::new(Some("sqli"), Some("a.com"), Some("/item"), None, "");
-        d.record(t.clone(), "no sqli", "", vec!["r1".into()], 1, |_, _| true)
-            .unwrap();
+        d.record(
+            t.clone(),
+            "no sqli",
+            "",
+            vec!["r1".into()],
+            1,
+            |_, _| true,
+            |_| false,
+        )
+        .unwrap();
         let dead = d.matching(&t).unwrap().clone();
         let exists = |id: &str| matches!(id, "r1" | "r5" | "n7");
         assert!(DeadEnds::check_reopen(&dead, None, &["r5".into()], exists).is_err());
@@ -951,6 +999,7 @@ mod tests {
             vec!["r1".into()],
             1,
             |_, _| true,
+            |_| false,
         )
         .unwrap();
         assert!(d.matching(&alice).is_some());

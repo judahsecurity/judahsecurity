@@ -12,9 +12,9 @@ import os
 import time
 import uuid
 from datetime import datetime
-from typing import Optional, Literal, List
+from typing import Any, Dict, Optional, Literal, List
 from urllib.parse import urlsplit
-from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, Response
 from pydantic import BaseModel, field_validator, model_validator, Field
 
 from sqlalchemy.orm import Session
@@ -27,6 +27,7 @@ from app.models.user import User
 from app.models.organization import Organization
 from app.models.agent_conversation import AgentConversation
 from app.models.asset import Asset
+from app.services import honeypot_service
 from app.services.agent.prowl_service_bridge import provision_run
 from app.services.agent.orchestrator import get_agent_orchestrator
 from app.services.agent.state import InvokeResponse
@@ -857,6 +858,27 @@ async def steer_agent_run(
         "queued": True,
         "run_in_progress": in_flight or has_running_task(session_id),
     }
+
+
+@router.post("/sessions/{session_id}/david-browser")
+async def drive_david_browser(
+    session_id: str,
+    request: Dict[str, Any] = Body(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lets the user who started a David run sign a test account in by hand, in
+    the sandbox's browser. The body may hold a password: never log it."""
+    org_id = _require_session_org(db, current_user, session_id)
+    by = f"user {current_user.id}, organization {org_id}"
+    # The lookup's connection must not be held while the browser answers.
+    db.close()
+    from app.services import david_bridge
+
+    try:
+        return await david_bridge.browser(session_id, current_user.id, by, request)
+    except david_bridge.DavidError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.get("/sessions/{session_id}/outcome")
@@ -1899,6 +1921,21 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
             await ws_manager.send_message(session_id, payload)
             await offer_david_resume()
 
+        async def settle_stopped_david():
+            """Saves and shows the report David writes when it is stopped, then
+            offers to resume the run."""
+            from app.services import david_bridge
+
+            done = await david_bridge.stopped_report(session_id)
+            if done and done.get("answer"):
+                payload = david_bridge.response_payload(done)
+                _save_conversation(None, session_id, user_id, org_id, "agent",
+                                   payload["answer"], mode="david")
+                # A run started in the meantime has the page now.
+                if not run_in_progress():
+                    await ws_manager.send_message(session_id, payload)
+            await offer_david_resume(wait_s=10)
+
         async def offer_david_resume(wait_s: int = 0):
             """Tells the page if this session's David run can be resumed. A run
             that was just stopped needs up to ``wait_s`` seconds to settle."""
@@ -1958,7 +1995,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 if mode == "david":
                     # David, the Rust agent, runs as a separate service; the
                     # session, organization and findings stay here.
-                    from app.services import david_bridge
+                    from app.services import david_bridge, david_inventory
 
                     if not david_bridge.enabled():
                         await websocket.send_json({"type": "error", "message": "David is not configured on this server"})
@@ -1970,9 +2007,17 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if not isinstance(scope_hosts, list) or not all(isinstance(h, str) for h in scope_hosts):
                         await websocket.send_json({"type": "error", "message": "scope must be a list of hosts"})
                         continue
-                    writes = data.get("writes") or "deny"
-                    if writes not in ("deny", "allow"):
-                        await websocket.send_json({"type": "error", "message": "writes must be 'deny' or 'allow'"})
+                    try:
+                        writes, permitted = david_bridge.clean_writes(
+                            data.get("writes"), data.get("permitted_writes"))
+                    except david_bridge.DavidError as exc:
+                        await websocket.send_json({"type": "error", "message": str(exc)})
+                        continue
+                    # Black box: David gets the target and scope only. Pentest:
+                    # also what Judah knows about the hosts in scope.
+                    engagement = data.get("engagement") or "blackbox"
+                    if engagement not in ("blackbox", "pentest"):
+                        await websocket.send_json({"type": "error", "message": "engagement must be 'blackbox' or 'pentest'"})
                         continue
                     # Test accounts carry session secrets: validated, passed to
                     # David, never saved with the conversation or logged.
@@ -1997,29 +2042,39 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                     async def _run_david(
                         q=question, tgt=target, hosts=list(scope_hosts), w=writes, who=authorized_by,
-                        accts=accounts,
+                        accts=accounts, pentest=engagement == "pentest", rules=permitted,
                     ):
                         try:
+                            known = await asyncio.to_thread(
+                                david_inventory.load, org_id, tgt, hosts[:david_bridge.MAX_SCOPE_HOSTS],
+                            ) if pentest else None
+                            trap_note = await asyncio.to_thread(
+                                honeypot_service.briefing, org_id,
+                                [h for h in map(david_bridge.target_host, [tgt, *hosts]) if h],
+                            )
                             await david_bridge.start(
                                 session_id=session_id,
                                 organization_id=org_id,
                                 user_id=user_id,
                                 authorized_by=who,
                                 target=tgt,
-                                goal=q,
+                                goal=f"{q}\n\n{trap_note}" if trap_note else q,
                                 scope=hosts,
                                 writes=w,
+                                permitted_writes=rules,
                                 identities=accts,
+                                inventory=known,
                             )
                             await ws_manager.send_message(session_id, {
                                 "type": "thinking",
                                 "phase": "planning",
-                                "thought": f"David started on {david_bridge.target_host(tgt)}",
+                                "thought": f"David started on {david_bridge.target_host(tgt)}. "
+                                           f"{david_inventory.summary(known) if pentest else 'Black box: it knows only the target and scope'}",
                             })
                             await finish_david()
                         except asyncio.CancelledError:
                             await asyncio.shield(david_bridge.stop(session_id))
-                            run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
+                            run_holder["david_offer"] = asyncio.create_task(settle_stopped_david())
                             raise
                         except david_bridge.DavidError as exc:
                             await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})
@@ -2309,7 +2364,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await finish_david()
                     except asyncio.CancelledError:
                         await asyncio.shield(david_bridge.stop(session_id))
-                        run_holder["david_offer"] = asyncio.create_task(offer_david_resume(wait_s=10))
+                        run_holder["david_offer"] = asyncio.create_task(settle_stopped_david())
                         raise
                     except david_bridge.DavidError as exc:
                         await ws_manager.send_message(session_id, {"type": "error", "message": str(exc)})

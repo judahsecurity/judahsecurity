@@ -47,6 +47,20 @@ pub struct Limits {
     pub max_wait: Duration,
 }
 
+impl Limits {
+    /// The same limits as the sandbox relay takes them, for a job's requests.
+    pub fn for_relay(&self) -> serde_json::Value {
+        serde_json::json!({
+            "rate_per_second": self.rate,
+            "burst": self.burst,
+            "max_concurrent": self.max_in_flight,
+            "backoff_base_seconds": self.backoff_base.as_secs_f64(),
+            "backoff_cap_seconds": self.backoff_max.as_secs_f64(),
+            "max_wait_seconds": self.max_wait.as_secs_f64(),
+        })
+    }
+}
+
 impl NoiseProfile {
     pub fn limits(self) -> Limits {
         match self {

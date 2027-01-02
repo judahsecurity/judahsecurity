@@ -449,8 +449,8 @@ runs and receives their events and findings, filed under the user's
 organization.
 
 On the production server, `scripts/update-server.sh` sets all of this up and
-starts him whenever `.env` has a model key (`DEEPSEEK_API_KEY` or
-`ANTHROPIC_API_KEY`). `DAVID_ENABLED=false` keeps him off. By hand, add to `.env`:
+starts him whenever `.env` has a model key (`ANTHROPIC_API_KEY`,
+`DEEPSEEK_API_KEY` or `OPENAI_API_KEY`). `DAVID_ENABLED=false` keeps him off. By hand, add to `.env`:
 
 ```bash
 DAVID_SERVICE_URL=http://david:8790
@@ -477,6 +477,25 @@ DEEPSEEK_API_KEY=<your key>
 DAVID_LLM_CONFIG=/etc/david/deepseek.json
 DAVID_MODEL=deepseek-v4-pro
 DAVID_DECISION_MODEL=deepseek-flash
+```
+
+On OpenAI:
+
+```bash
+OPENAI_API_KEY=<your key>
+DAVID_LLM_CONFIG=/etc/david/openai.json
+DAVID_MODEL=gpt-6.2-sol
+DAVID_DECISION_MODEL=gpt-6-luna
+```
+
+On a local Ollama server (`OLLAMA_BASE_URL`, by default the Compose one). The
+model must support tools and be pulled already; see `david/README.md` for the
+memory it needs:
+
+```bash
+DAVID_LLM_CONFIG=/etc/david/ollama.json
+DAVID_MODEL=<a model from "ollama list">
+DAVID_DECISION_MODEL=<the same, or a smaller one>
 ```
 
 To find blind vulnerabilities (SSRF, XXE or command injection that show nothing
