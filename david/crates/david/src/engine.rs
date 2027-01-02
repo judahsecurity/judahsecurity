@@ -167,6 +167,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
     }
     // Workers aborted by a stop never reach their own cleanup.
     while workers.join_next().await.is_some() {}
+    crate::shell::close_all(&run).await;
 
     tracing::info!(
         rounds = sched.rounds(),
@@ -202,6 +203,12 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
         cp.set_status(status);
     }
     checkpoint::save(&run).await;
+    let how = match status {
+        Status::Stopped => "was stopped",
+        Status::Failed => "failed",
+        _ => "finished",
+    };
+    crate::notify::done(&run, how).await;
     Ok(())
 }
 

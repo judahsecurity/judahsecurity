@@ -52,6 +52,8 @@ pub struct ServiceConfig {
     pub llm: LlmFactory,
     pub decision_model: Option<String>,
     pub cve_lookup: bool,
+    /// Shared by all runs.
+    pub extensions: Arc<crate::extend::Extensions>,
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
@@ -287,6 +289,7 @@ async fn start_run(
         sandbox: state.0.cfg.sandbox.clone(),
         callbacks: state.0.cfg.callbacks.clone(),
         identities,
+        extensions: state.0.cfg.extensions.clone(),
     };
     let events = parts.stream.events.clone();
     match build_run(params, parts.llm, parts.decider, parts.judah, events).await {
@@ -514,6 +517,7 @@ async fn resume_run(
         state.0.cfg.sandbox.clone(),
         state.0.cfg.callbacks.clone(),
         identities,
+        state.0.cfg.extensions.clone(),
         parts.llm,
         parts.decider,
         parts.judah,

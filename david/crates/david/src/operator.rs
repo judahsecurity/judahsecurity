@@ -120,8 +120,9 @@ pub async fn ask(
         &format!("QUESTION q{id}. {who} asks you: {text}\nTo answer, steer the run with: q{id}: your answer"),
     );
     if !run.control.events.is_live() {
-        at_terminal(run.clone(), id, who, text);
+        at_terminal(run.clone(), id, who, text.clone());
     }
+    crate::notify::question(run, id, &text);
     crate::checkpoint::save(run).await;
 
     let wait = Duration::from_secs(i.wait_seconds.unwrap_or(0).min(WAIT_MAX));

@@ -65,6 +65,9 @@ pub struct RunParams {
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
+    /// Added by whoever runs David, not part of the run.
+    #[serde(skip)]
+    pub extensions: Arc<crate::extend::Extensions>,
 }
 
 fn yes() -> bool {
@@ -137,6 +140,7 @@ pub fn resume_run(
     sandbox: Option<crate::sandbox::SandboxClient>,
     callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
     identities: Identities,
+    extensions: Arc<crate::extend::Extensions>,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
@@ -149,6 +153,7 @@ pub fn resume_run(
     let mut p = state.params;
     p.sandbox = sandbox;
     p.callbacks = callbacks;
+    p.extensions = extensions;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.configured());
@@ -296,6 +301,8 @@ fn assemble(
         llm,
         decider,
         sandbox: p.sandbox,
+        extensions: p.extensions,
+        shells: Default::default(),
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,
         judah,

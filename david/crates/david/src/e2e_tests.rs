@@ -256,6 +256,8 @@ fn make_run(s: Setup) -> Arc<Run> {
         endpoints: Default::default(),
         leads: Default::default(),
         findings: Mutex::new(Vec::new()),
+        extensions: Default::default(),
+        shells: Default::default(),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
         leases: Mutex::new(MutationLeases::default()),
@@ -2428,6 +2430,7 @@ async fn start_service(mock: &MockHttpClient, callback_base: &str) -> String {
         }),
         decision_model: None,
         cve_lookup: false,
+        extensions: Default::default(),
         planner_debounce: Duration::from_millis(10),
         sandbox: None,
         callbacks: None,
@@ -3741,3 +3744,6 @@ mod operator_tests;
 
 #[path = "gaps_tests.rs"]
 mod gaps_tests;
+
+#[path = "extend_tests.rs"]
+mod extend_tests;

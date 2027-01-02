@@ -80,12 +80,12 @@ sections below.
 | ARTEX | David |
 |---|---|
 | Sandboxed commands | **done**: `run_command` |
-| Persistent Python and shells | missing: each command starts fresh, files stay |
-| Custom tools, MCP servers, skills | missing |
+| Persistent Python and shells | **done**: `shell_open`, `shell_send`, `shell_close`: any program in the sandbox with a terminal, one per worker and two at once, for 9.5 minutes at most. Scope, write policy and recording apply; `shell.rs`. It cannot receive a reverse shell |
+| Custom tools, MCP servers, skills | **done**, in one file (`--extensions`): commands with checked parameters that run in the sandbox, named tools of MCP servers (program or HTTP), and directories of skills, which the planner can assign to an intent; `extend.rs`, `mcp.rs`. No editor for them in the page |
 | `cve_lookup`, `knowledge_lookup`, web search | partial: `cve_lookup`, from the CVE program's own repository, sends the id only; no knowledge pack, no web search |
 | Proof bundles, clean-room retest | **done**: `david bundle` writes a finding, its requests and a `repro.py` that decides by David's rule, without sessions. Findings shown by a browser, a callback or a test of several requests have no script. `david retest` repeats all of them without a model; `bundle.rs` |
-| Providers other than Anthropic | missing |
-| Notifications, chat bridge, MCP server of its own | missing in David |
+| Providers other than Anthropic | **done** for everything that speaks OpenAI's chat completions, model servers of your own included (`"provider": "openai"`); `openai.rs` |
+| Notifications, chat bridge, MCP server of its own | partial: messages to Slack, Telegram or a signed webhook for findings, questions and the end of a run (`notify.rs`); `david mcp` lets an MCP client read saved runs. No chat bridge, and the MCP server starts and changes nothing |
 
 ## Scheduling and planning
 
@@ -106,7 +106,7 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 39 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 42 tools, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
@@ -139,7 +139,7 @@ sections below.
 |---|---|
 | Independent verifier, typed proof, receipts, replay | partial: `proof.rs`, `prove.rs`: code sends the proof and a control again before a finding is confirmed, and keeps a receipt; Judah stores both requests, so Validate can replay them. Timing, blind SQL injection, races, raw requests and WebSockets are repeated as whole tests, which Judah's own Validate cannot replay |
 | Scoped race probe with canaries and readback | partial: `verify_race` compares copies one after another and at once, with a fresh setup each time; no readback request |
-| Specialists with skill packs and tool allowlists | missing |
+| Specialists with skill packs and tool allowlists | partial: the planner names the skills a worker reads first; no tool allowlist per worker |
 | Governance: approvals, write ledger, autonomy limits | partial: write policy and `--authorized-by` |
 
 ## Platform integration (run from /agent, tied to the organization)
@@ -150,6 +150,6 @@ sections below.
 | Sessions and findings stored against the user's organization | **done**: the session is an `AgentConversation` (mode `david`) for the user's organization; findings are ingested under the session's organization, never one David names. Run state itself is not resumable after a restart |
 | Tool execution through `probe-runner` / `probe-egress` | **done**: `run_command` (sqlmap, ffuf, nmap -sT, curl, python3...) with exact scope rules the relay enforces, write policy, refused flags, per-worker workspaces, and every exchange recorded as evidence |
 | Traffic through Caido | missing |
-| Model failover and provider rotation | partial: Anthropic profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; OpenAI and Ollama need a message translation layer, not built |
+| Model failover and provider rotation | **done**: profiles (`--llm-config`: keys by env var, base URL, workspace, model) with round-robin worker rotation and breakers (1/5/30 min) on rate limit, overload, 5xx, timeout, connection and credit errors; profiles of Anthropic and of OpenAI-style servers may be mixed |
 | Multi-account testing (identities) | **done**: accounts with session material and cookie jars, accounts the run logs into itself (`save_identity`), `as_identity`, `compare_identities` with marker and similarity signals, secrets never shown to the model, two-identity rule for access-control findings, identity in fingerprints; set on the CLI or the /agent page. Login from username and password not yet |
 | Retest mode | partial: `david retest` gives reproduced, fixed or inconclusive without a model and adds it to the finding's history in Judah; Validate replays proofs that need no account. Missing: a retest with test accounts started from the page |

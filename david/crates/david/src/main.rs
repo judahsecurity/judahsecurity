@@ -20,6 +20,7 @@ mod e2e_tests;
 mod endpoints;
 mod engine;
 mod events;
+mod extend;
 mod filter;
 mod forms;
 mod governor;
@@ -33,9 +34,13 @@ mod llm;
 mod logins;
 mod mapper;
 mod matrix;
+mod mcp;
+mod mcp_serve;
 mod measure;
 mod modes;
 mod net;
+mod notify;
+mod openai;
 mod operator;
 mod planner;
 mod pricing;
@@ -52,6 +57,7 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod shell;
 mod socket;
 mod sources;
 mod states;
@@ -96,6 +102,9 @@ enum Command {
     /// Write findings as files others can check, with a script that sends the
     /// proof again. Sends nothing.
     Bundle(bundle::BundleArgs),
+    /// Serve saved runs to an MCP client over standard input and output, for
+    /// reading only.
+    Mcp(mcp_serve::McpArgs),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -136,6 +145,10 @@ struct ServeArgs {
     /// Do not look up CVE records on the internet.
     #[arg(long, env = "DAVID_NO_CVE_LOOKUP")]
     no_cve_lookup: bool,
+    /// JSON file with what you add to David: tools, MCP servers, skills and
+    /// notifications. See the README.
+    #[arg(long, env = "DAVID_EXTENSIONS")]
+    extensions: Option<String>,
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
 }
@@ -275,6 +288,11 @@ struct ServiceArgs {
     #[arg(long)]
     no_decision_model: bool,
 
+    /// JSON file with what you add to David: tools, MCP servers, skills and
+    /// notifications. See the README.
+    #[arg(long, env = "DAVID_EXTENSIONS")]
+    extensions: Option<String>,
+
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
 
@@ -363,6 +381,9 @@ async fn main() -> Result<()> {
         Command::Retest(args) => retest(*args).await,
         Command::ExportHar(args) => har::export(&args),
         Command::Bundle(args) => bundle::bundle(&args),
+        Command::Mcp(args) => {
+            mcp_serve::serve(&args, tokio::io::stdin(), tokio::io::stdout()).await
+        }
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
@@ -388,6 +409,7 @@ async fn main() -> Result<()> {
                     llm: factory,
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
                     cve_lookup: !args.no_cve_lookup,
+                    extensions: load_extensions(args.extensions).await?,
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
                     callbacks,
@@ -429,6 +451,7 @@ async fn run(args: RunArgs) -> Result<()> {
         sandbox,
         callbacks,
         identities,
+        extensions,
     } = connect(args.services, &out_dir).await?;
 
     let run = setup::build_run(
@@ -465,6 +488,7 @@ async fn run(args: RunArgs) -> Result<()> {
             sandbox,
             callbacks,
             identities,
+            extensions,
         },
         llm,
         decider,
@@ -497,6 +521,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         services.sandbox,
         services.callbacks,
         services.identities,
+        services.extensions,
         services.llm,
         services.decider,
         services.judah,
@@ -512,6 +537,14 @@ struct Services {
     sandbox: Option<sandbox::SandboxClient>,
     callbacks: Option<Arc<callbacks::CallbackServer>>,
     identities: identities::Identities,
+    extensions: Arc<extend::Extensions>,
+}
+
+async fn load_extensions(path: Option<String>) -> Result<Arc<extend::Extensions>> {
+    match non_empty(path) {
+        Some(p) => extend::Extensions::load(std::path::Path::new(&p)).await,
+        None => Ok(Default::default()),
+    }
 }
 
 async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Services> {
@@ -527,6 +560,7 @@ async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Service
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
         callbacks: args.callbacks.start().await?,
         identities: load_identities(args.identities)?,
+        extensions: load_extensions(args.extensions).await?,
     })
 }
 

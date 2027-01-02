@@ -19,6 +19,8 @@ pub struct PromptContext<'a> {
     /// Rules of the operator for this engagement.
     pub constraints: &'a [String],
     pub mode: crate::modes::Mode,
+    /// Tools and skills of the operator.
+    pub extensions: String,
 }
 
 fn rules(c: &PromptContext<'_>) -> String {
@@ -89,7 +91,7 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{mode}{rules}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{mode}{rules}{extensions}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -104,6 +106,7 @@ Write policy for workers: {writes}.
         boundary = c.boundary_rule,
         mode = c.mode.for_planner(),
         rules = rules(c),
+        extensions = c.extensions,
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!("Test accounts for access-control testing:\n{list}\n"),
@@ -169,7 +172,7 @@ further or what something means. Prefer going on with what does not depend on th
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 
-{mode}{rules}{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{mode}{rules}{extensions}{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. When you request a page, David reads its \
 scripts in full; list_endpoints then shows the endpoints, methods and parameters in them. Older tool results in this conversation \
@@ -211,6 +214,7 @@ A missing header or a version banner is info or low unless you show how it is ex
         boundary = c.boundary_rule,
         mode = c.mode.for_worker(),
         rules = rules(c),
+        extensions = c.extensions,
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!(
@@ -266,7 +270,8 @@ isolated sandbox held to the same scope and write policy. Prefer a targeted tool
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
 evidence like your own. Write scan results to a file in a format ingest_scan reads, and let it \
-take them in.\n\n\
+take them in. For a program that has to keep running between your turns or wants a terminal, use \
+shell_open, shell_send and shell_close.\n\n\
 open_in_browser opens a page in a real browser. To test XSS there, make your payload show the \
 calculation {calc} in an alert, such as <img src=x onerror=alert({calc})>, without quotes around \
 it: David checks the result, so text that is only repeated does not count. The answer says \

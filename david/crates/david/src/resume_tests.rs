@@ -33,6 +33,7 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         sandbox: None,
         callbacks: None,
         identities: Default::default(),
+        extensions: Default::default(),
     }
 }
 
@@ -198,6 +199,7 @@ async fn a_cut_off_worker_goes_on_without_repeating_its_request() {
         None,
         None,
         Default::default(),
+        Default::default(),
         llm(&mock),
         None,
         dry(),
@@ -304,6 +306,7 @@ async fn work_recorded_before_the_cut_is_shown_to_the_worker() {
         "t",
         None,
         None,
+        Default::default(),
         Default::default(),
         llm(&mock),
         None,
@@ -563,6 +566,7 @@ async fn only_findings_not_yet_accepted_are_sent_again() {
         None,
         None,
         Default::default(),
+        Default::default(),
         llm(&mock),
         None,
         dry(),
@@ -662,6 +666,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
             None,
             None,
             accounts(given),
+            Default::default(),
             llm(&mock),
             None,
             dry(),
@@ -686,6 +691,7 @@ async fn test_accounts_are_not_saved_and_must_be_given_again() {
         None,
         None,
         ids,
+        Default::default(),
         llm(&mock),
         None,
         dry(),

@@ -57,8 +57,14 @@ pub fn effort_from_str(s: &str) -> Option<BetaEffortLevel> {
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     pub name: String,
+    /// "anthropic" (default), or "openai" for OpenAI and for servers with the
+    /// same chat completions interface.
+    #[serde(default)]
+    pub provider: Provider,
     /// Environment variable holding the API key. Keys never go in the file.
-    pub api_key_env: String,
+    /// A model server of your own may need none.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -66,6 +72,23 @@ pub struct ProfileConfig {
     /// Overrides the run's model for this profile.
     #[serde(default)]
     pub model: Option<String>,
+    /// For "openai": how long a conversation the model takes.
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
+    /// For "openai": the longest answer the model gives.
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
+    /// For "openai": sent as it is, if given.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Anthropic,
+    OpenAi,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,10 +180,47 @@ impl Llm {
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let mut profiles = Vec::new();
         for p in cfg.profiles {
-            let key = std::env::var(&p.api_key_env)
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-                .with_context(|| format!("profile {}: {} is not set", p.name, p.api_key_env))?;
+            let key = match &p.api_key_env {
+                Some(name) => Some(
+                    std::env::var(name)
+                        .ok()
+                        .filter(|k| !k.trim().is_empty())
+                        .with_context(|| format!("profile {}: {name} is not set", p.name))?,
+                ),
+                None => None,
+            };
+            if p.provider == Provider::OpenAi {
+                if p.workspace_id.is_some() {
+                    bail!("profile {}: workspace_id is for anthropic", p.name);
+                }
+                let model = p
+                    .model
+                    .with_context(|| format!("profile {}: model is missing", p.name))?;
+                let client = crate::openai::client(crate::openai::Settings {
+                    base_url: p
+                        .base_url
+                        .unwrap_or_else(|| crate::openai::DEFAULT_URL.into()),
+                    key,
+                    model: model.clone(),
+                    context_tokens: p.context_tokens,
+                    max_output_tokens: p.max_output_tokens,
+                    reasoning_effort: p.reasoning_effort,
+                })
+                .with_context(|| format!("profile {}", p.name))?;
+                profiles.push(Profile::new(p.name, client, Some(model)));
+                continue;
+            }
+            if p.context_tokens.is_some()
+                || p.max_output_tokens.is_some()
+                || p.reasoning_effort.is_some()
+            {
+                bail!(
+                    "profile {}: context_tokens, max_output_tokens and reasoning_effort are for \
+                     the provider openai",
+                    p.name
+                );
+            }
+            let key = key.with_context(|| format!("profile {}: api_key_env is missing", p.name))?;
             let mut b = Client::builder().api_key(key).max_retries(1);
             if let Some(url) = &p.base_url {
                 b = b.base_url(url.clone());

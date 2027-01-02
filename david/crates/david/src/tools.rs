@@ -150,6 +150,40 @@ pub struct RunCommandInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ShellOpenInput {
+    /// Program to start, such as `proxychains4 nc app.example.com 25`. Default: an interactive bash.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// How long it may stay open, 0.5 to 9.5. Default 5.
+    #[serde(default)]
+    pub minutes: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ShellSendInput {
+    /// What to type; a line end is added. Empty or left out: only read what came since.
+    #[serde(default)]
+    pub input: Option<String>,
+    /// Add no line end. For single keys, such as \u0003 for Ctrl-C.
+    #[serde(default)]
+    pub raw: Option<bool>,
+    /// Longest wait for output, 1 to 60 seconds. Default 10. Returns sooner when output pauses.
+    #[serde(default)]
+    pub wait_sec: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ShellCloseInput {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadSkillInput {
+    pub name: String,
+    /// Another file of the skill that its text names. Default SKILL.md.
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadResponseInput {
     /// Request id, such as r12. Any worker's requests can be read.
     pub request_id: String,
@@ -732,6 +766,23 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              exchange it makes is recorded with its own request id, citable in findings. Returns \
              the exit code, output, and the recorded requests.",
         ));
+        tools.push(
+            BetaTool::for_type::<ShellOpenInput>("shell_open").description(
+                "Start a program in the sandbox that keeps running between your turns and has a \
+             terminal: a shell, a protocol client, an interactive interpreter. You may have one \
+             open, for up to 9.5 minutes, held to scope and write policy like run_command. For a \
+             single command, use run_command.",
+            ),
+        );
+        tools.push(
+            BetaTool::for_type::<ShellSendInput>("shell_send").description(
+                "Type into your open shell, or read what it printed since. Returns the new output.",
+            ),
+        );
+        tools.push(BetaTool::for_type::<ShellCloseInput>("shell_close").description(
+            "End your shell. Returns the requests it made with their ids: only then can you cite \
+             them.",
+        ));
         tools.push(BetaTool::for_type::<IngestScanInput>("ingest_scan").description(
             "Read the output file of a scan you ran in the sandbox: nmap -oX, nuclei -jsonl, httpx \
              -json, ffuf -of json or bbot json. Its URLs go to list_endpoints, services and \
@@ -784,6 +835,9 @@ pub struct DispatchIntentInput {
     /// another angle; settling it ends the others.
     #[serde(default)]
     pub hypothesis: Option<String>,
+    /// Names of the operator's skills the worker should read first, if there are any.
+    #[serde(default)]
+    pub skills: Vec<String>,
     /// Only to retry a dead end: request ids (r12) or fact ids (n7) the dead end did not cite.
     #[serde(default)]
     pub new_evidence: Vec<String>,

@@ -24,6 +24,10 @@ use serde_json::{Value, json};
 
 pub const MAX_COMMAND_BYTES: usize = 8_000;
 pub const MAX_TIMEOUT_SECS: f64 = 120.0;
+/// For a job that stays open for a shell.
+const MAX_SESSION_SECS: f64 = 600.0;
+/// The container runs four jobs at once, and each shell holds one.
+const MAX_SHELLS: usize = 2;
 /// Requests one job may send; the relay's own cap is 300.
 pub const MAX_REQUESTS_PER_JOB: u32 = 300;
 
@@ -86,11 +90,14 @@ pub struct SandboxClient {
     exact_scope: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The container runs one browser at a time, so visits queue here.
     browser: std::sync::Arc<tokio::sync::Semaphore>,
+    shells: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 /// What a job runs.
 pub enum Work<'a> {
     Command(&'a str),
+    /// A command that may run for up to ten minutes.
+    Session(&'a str),
     /// David's own script, in the container's browser. `pacing` holds its
     /// requests to the run's limits.
     Browser {
@@ -148,7 +155,13 @@ impl SandboxClient {
             http: reqwest::Client::builder().no_proxy().build()?,
             exact_scope: Default::default(),
             browser: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            shells: std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_SHELLS)),
         })
+    }
+
+    /// Leave to hold a job open, if there is any left.
+    pub fn shell_place(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.shells.clone().try_acquire_owned().ok()
     }
 
     /// Builds a client from `DAVID_SANDBOX_URL` and `DAVID_SANDBOX_TOKEN`.
@@ -211,7 +224,11 @@ impl SandboxClient {
 
     pub async fn run(&self, job: &Job<'_>) -> Result<RelayResult, String> {
         self.check_exact_scope().await?;
-        let timeout = job.timeout_secs.clamp(3.0, MAX_TIMEOUT_SECS);
+        let most = match job.work {
+            Work::Session(_) => MAX_SESSION_SECS,
+            _ => MAX_TIMEOUT_SECS,
+        };
+        let timeout = job.timeout_secs.clamp(3.0, most);
         let method_policy = if job.allow_writes {
             json!({ "allow_writes": true })
         } else {
@@ -229,6 +246,11 @@ impl SandboxClient {
         let _turn = match &job.work {
             Work::Command(command) => {
                 body["command"] = json!(command);
+                None
+            }
+            Work::Session(command) => {
+                body["command"] = json!(command);
+                body["scanner"] = json!(true);
                 None
             }
             Work::Browser { script, pacing } => {

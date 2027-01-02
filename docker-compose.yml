@@ -575,6 +575,8 @@ services:
       # /etc/david/deepseek.json is in the image and uses DEEPSEEK_API_KEY.
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
       - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
+      # Optional: your own tools, skills and notifications (see david/README.md).
+      - DAVID_EXTENSIONS=${DAVID_EXTENSIONS:-}
       - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
       - DAVID_LISTEN=0.0.0.0:8790
       - DAVID_CALLBACK_BASE=http://backend:8000

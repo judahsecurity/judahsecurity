@@ -170,6 +170,11 @@ pub struct Run {
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
     pub decider: Option<crate::decide::Decider>,
+    /// What the operator added: tools, skills, notifications.
+    pub extensions: Arc<crate::extend::Extensions>,
+    /// Shells that workers hold open, by intent.
+    pub shells:
+        tokio::sync::Mutex<std::collections::HashMap<david_core::NodeId, crate::shell::Shell>>,
     /// Judah's probe sandbox, if configured: enables `run_command` and
     /// `open_in_browser`.
     pub sandbox: Option<crate::sandbox::SandboxClient>,
@@ -305,6 +310,7 @@ impl Run {
             accounts: self.accounts(),
             constraints: &self.cfg.constraints,
             mode: self.cfg.mode,
+            extensions: self.extensions.describe(self.sandbox.is_some()),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

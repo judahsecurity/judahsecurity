@@ -17,20 +17,20 @@ use crate::modes::{Mode, Template};
 use crate::run::{Run, WritePolicy};
 use crate::tools::*;
 
-async fn listen(app: axum::Router) -> String {
+pub(super) async fn listen(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     url
 }
 
-fn folder() -> std::path::PathBuf {
+pub(super) fn folder() -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("david-gaps-{:x}", rand::random::<u64>()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-fn changed(f: impl FnOnce(&mut Run)) -> Arc<Run> {
+pub(super) fn changed(f: impl FnOnce(&mut Run)) -> Arc<Run> {
     let mut run = Arc::into_inner(make_run(Setup::new(MockHttpClient::new().client()))).unwrap();
     f(&mut run);
     Arc::new(run)
@@ -444,7 +444,13 @@ fn answer(id: &str) -> Response {
     format!("order {id} of customer number {id}{id}{id}").into_response()
 }
 
-fn finding(node: usize, class: &str, cited: &[&str], quote: &str, control: &str) -> Finding {
+pub(super) fn finding(
+    node: usize,
+    class: &str,
+    cited: &[&str],
+    quote: &str,
+    control: &str,
+) -> Finding {
     Finding {
         node,
         intent: Some(1),

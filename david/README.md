@@ -330,6 +330,71 @@ variables to set. Secrets under a name David does not know stay, so read the fil
 you hand them on. What was shown in a browser, by a callback or by a test of several
 requests has no script; `david retest` checks those.
 
+### Other models
+
+A profile in `--llm-config` may use any server with OpenAI's chat completions
+interface, and be mixed with Anthropic's:
+
+```json
+{"profiles": [
+  {"name": "claude", "api_key_env": "ANTHROPIC_API_KEY"},
+  {"name": "openai", "provider": "openai", "api_key_env": "OPENAI_API_KEY", "model": "..."},
+  {"name": "own", "provider": "openai", "base_url": "http://localhost:8000/v1",
+   "model": "...", "context_tokens": 128000, "max_output_tokens": 8000}
+]}
+```
+
+Set `context_tokens` to what your server really serves: David then leaves out old tool
+results in time. `reasoning_effort` is sent as it is, if given. The model has to be able
+to call tools; David shows it up to 42. Costs are only known for models in
+`pricing.rs`; others are counted in tokens.
+
+### Adding tools, skills and messages
+
+`--extensions FILE` (`DAVID_EXTENSIONS`), for `run`, `resume` and `serve`:
+
+```json
+{
+  "tools": [{
+    "name": "tls_check", "description": "Lists a host's TLS versions.",
+    "command": "proxychains4 nmap -Pn -sT -p {port} --script ssl-enum-ciphers {host}",
+    "parameters": {
+      "host": {"description": "Host in scope", "pattern": "[a-z0-9.-]+"},
+      "port": {"description": "Port", "pattern": "[0-9]+", "default": "443"}
+    }
+  }],
+  "mcp_servers": [
+    {"name": "notes", "command": ["my-mcp-server"], "env": ["NOTES_TOKEN"],
+     "tools": ["search", "add"], "read_only": ["search"]},
+    {"name": "tickets", "url": "https://mcp.example.com/mcp",
+     "headers": {"Authorization": "env:TICKETS_AUTH"}, "tools": ["find"], "read_only": ["find"]}
+  ],
+  "skills": ["./skills"],
+  "notify": [
+    {"kind": "slack", "url": "env:SLACK_WEBHOOK", "on": ["finding", "question", "done"],
+     "min_severity": "high"},
+    {"kind": "telegram", "token": "env:TELEGRAM_TOKEN", "chat": "123456"},
+    {"kind": "webhook", "url": "https://example.com/david", "secret": "env:HOOK_SECRET",
+     "details": false}
+  ]
+}
+```
+
+- **tools** run in the sandbox like `run_command`, so scope, write policy and recording
+  apply. Each value is passed as one quoted word.
+- **mcp_servers** are programs of yours. David cannot hold them to the scope: it only
+  refuses calls whose input has a URL outside it. So it offers just the tools you name,
+  treats all that are not in `read_only` as changing something, and takes no answer as
+  evidence. A program gets PATH, HOME and the variables in `env`, and nothing else.
+- **skills** are directories with a `SKILL.md` (name and description between `---`
+  lines). Both models see the list, and workers read them with `read_skill`. What they say
+  is trusted like your own instructions, so add only skills you have read.
+- **notify** sends confirmed findings, questions and the end of a run. With
+  `"details": false` no host, title or question leaves. A webhook with a secret is signed:
+  `X-David-Signature: sha256=` and the HMAC of the body.
+
+`david mcp david-runs` serves saved runs to an MCP client, for reading only.
+
 ### Retesting findings
 
 `david retest` runs the same check on the findings of a saved run, finished or
@@ -607,6 +672,10 @@ tracks ARTEX's efficiency mechanisms and Judah's platform features. In short:
 - Blind XSS confirmed by a callback from the victim's browser, and second-stage
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
+- Android and native binaries, Active Directory and cloud attack graphs, source code
+  analysis, and pivoting through a compromised host.
+- A chat bot that takes commands, and fields on the /agent page for modes, goals and
+  extensions.
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 
 ## Provenance

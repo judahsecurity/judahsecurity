@@ -360,6 +360,7 @@ pub async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, Strin
         id.map(|h| crate::hypotheses::to_follow(&g, h))
             .transpose()?
     };
+    let skills = run.extensions.assign(&i.skills)?;
     let target = Target::new(
         i.vuln_class.as_deref(),
         host.as_deref(),
@@ -442,8 +443,12 @@ pub async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, Strin
         reopened = Some(dead.id);
     }
 
+    let rationale = match skills {
+        Some(s) => format!("{}\n{s}", i.rationale),
+        None => i.rationale.clone(),
+    };
     let id = g
-        .add_intent(i.from_node, &i.title, &i.rationale, host)
+        .add_intent(i.from_node, &i.title, &rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
     if let Some(h) = follow {

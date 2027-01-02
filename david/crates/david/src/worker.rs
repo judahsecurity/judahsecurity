@@ -192,6 +192,18 @@ fn interrupted_results(
 pub async fn run_intent(
     run: Arc<Run>,
     intent: NodeId,
+    affinity: Affinity,
+    saved: Option<WorkerState>,
+    resumed: bool,
+) -> WorkerOutcome {
+    let out = work(run.clone(), intent, affinity, saved, resumed).await;
+    crate::shell::close(&run, intent).await;
+    out
+}
+
+async fn work(
+    run: Arc<Run>,
+    intent: NodeId,
     mut affinity: Affinity,
     saved: Option<WorkerState>,
     resumed: bool,
@@ -249,11 +261,15 @@ pub async fn run_intent(
         .llm
         .start(
             &system,
-            worker_tools(
-                run.sandbox.is_some(),
-                run.accounts(),
-                run.callbacks.is_some(),
-            ),
+            {
+                let mut t = worker_tools(
+                    run.sandbox.is_some(),
+                    run.accounts(),
+                    run.callbacks.is_some(),
+                );
+                t.extend(run.extensions.worker_tools(run.sandbox.is_some()));
+                t
+            },
             brief,
             run.cfg.worker_effort.clone(),
         )
@@ -844,6 +860,28 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "shell_open" => {
+            let i = input!(crate::tools::ShellOpenInput);
+            let r = crate::shell::open(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "shell_send" => {
+            let i = input!(crate::tools::ShellSendInput);
+            let r = crate::shell::send(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "read_skill" => {
+            let i = input!(crate::tools::ReadSkillInput);
+            let r = run.extensions.read_skill(&i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "shell_close" => match crate::shell::close(run, intent).await {
+            Some(s) => (s, true, Step::Continue),
+            None => ("you have no shell open".into(), false, Step::Continue),
+        },
         "save_identity" => {
             let i = input!(SaveIdentityInput);
             let r = save_identity(run, i);
@@ -957,7 +995,16 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
                 },
             )
         }
-        other => (format!("unknown tool {other}"), false, Step::Continue),
+        other => {
+            let input = serde_json::to_value(&call.input).unwrap_or_default();
+            match run.extensions.call(run, intent, other, &input).await {
+                Some(r) => {
+                    let ok = r.is_ok();
+                    (r.unwrap_or_else(|e| e), ok, Step::Continue)
+                }
+                None => (format!("unknown tool {other}"), false, Step::Continue),
+            }
+        }
     }
 }
 
@@ -1304,62 +1351,12 @@ async fn open_in_browser(
     Ok(shown)
 }
 
-async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Result<String, String> {
-    let sandbox = run
-        .sandbox
-        .as_ref()
-        .ok_or("the sandbox is not configured for this run")?;
-    let violations = crate::sandbox::command_violations(&i.command);
-    if !violations.is_empty() {
-        return Err(format!("command refused: {}", violations.join("; ")));
-    }
-
-    // The host the intent is about, for the write lock and backoff.
-    let host = run
-        .graph
-        .lock()
-        .expect("graph poisoned")
-        .node(intent)
-        .and_then(|n| n.asset.clone())
-        .unwrap_or_else(|| run.target.clone());
-
-    let mut note = String::new();
-    let allow_writes = match run.approver.policy() {
-        WritePolicy::Deny => false,
-        WritePolicy::Allow => true,
-        WritePolicy::Ask => match run
-            .approver
-            .approve(format!(
-                "worker n{intent}: run_command may send state-changing requests: {}",
-                i.command
-            ))
-            .await
-        {
-            Ok(()) => true,
-            Err(why) => {
-                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
-                false
-            }
-        },
-    };
-    if allow_writes {
-        acquire_mutation_lease(run, intent, &host).await?;
-    }
-    // Waits out any backoff the host asked for before the tool starts; the
-    // tool's requests are counted as they come back recorded.
-    run.net.governor().wait_until_clear(&host).await?;
-
-    let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
-    let rules = run.scope.sandbox_rules();
-    let job = crate::sandbox::Job {
-        work: crate::sandbox::Work::Command(&i.command),
-        rules: &rules,
-        allow_writes,
-        timeout_secs: i.timeout_sec.unwrap_or(60.0),
-        workspace: &workspace,
-    };
-    let res = sandbox.run(&job).await?;
-
+/// Takes in what a sandbox job sent, so that it can be cited, and lists it.
+pub fn record_sandbox_traffic(
+    run: &Run,
+    intent: NodeId,
+    res: &crate::sandbox::RelayResult,
+) -> String {
     // Every exchange the sandbox recorded becomes citable evidence.
     let gov = run.net.governor();
     let mut recorded = Vec::new();
@@ -1385,31 +1382,7 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
         recorded.push(format!("{id}: {line}"));
     }
 
-    let mut out = note;
-    out.push_str(&format!(
-        "exit code {}{}\n",
-        res.exit_code
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "none".into()),
-        if res.timed_out { " (timed out)" } else { "" }
-    ));
-    if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
-        out.push_str(&format!("sandbox error: {e}\n"));
-    }
-    let mut shown = format!(
-        "--- stdout ---\n{}",
-        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX)
-    );
-    if res.stdout.len() > COMMAND_OUTPUT_MAX {
-        shown.push_str("\n[stdout truncated]");
-    }
-    if !res.stderr.trim().is_empty() {
-        shown.push_str(&format!(
-            "\n--- stderr ---\n{}",
-            slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
-        ));
-    }
-    out.push_str(&run.boundary.wrap("sandbox", &shown));
+    let mut out = String::new();
     out.push_str(&format!(
         "\n{} HTTP request(s) recorded{}:\n",
         recorded.len(),
@@ -1472,6 +1445,95 @@ async fn run_command(run: &Arc<Run>, intent: NodeId, i: RunCommandInput) -> Resu
             dests.join(", ")
         ));
     }
+    out
+}
+
+pub async fn run_command(
+    run: &Arc<Run>,
+    intent: NodeId,
+    i: RunCommandInput,
+) -> Result<String, String> {
+    let sandbox = run
+        .sandbox
+        .as_ref()
+        .ok_or("the sandbox is not configured for this run")?;
+    let violations = crate::sandbox::command_violations(&i.command);
+    if !violations.is_empty() {
+        return Err(format!("command refused: {}", violations.join("; ")));
+    }
+
+    // The host the intent is about, for the write lock and backoff.
+    let host = run
+        .graph
+        .lock()
+        .expect("graph poisoned")
+        .node(intent)
+        .and_then(|n| n.asset.clone())
+        .unwrap_or_else(|| run.target.clone());
+
+    let mut note = String::new();
+    let allow_writes = match run.approver.policy() {
+        WritePolicy::Deny => false,
+        WritePolicy::Allow => true,
+        WritePolicy::Ask => match run
+            .approver
+            .approve(format!(
+                "worker n{intent}: run_command may send state-changing requests: {}",
+                i.command
+            ))
+            .await
+        {
+            Ok(()) => true,
+            Err(why) => {
+                note = format!("Ran read-only ({why}): only GET and HEAD were let out.\n");
+                false
+            }
+        },
+    };
+    if allow_writes {
+        acquire_mutation_lease(run, intent, &host).await?;
+    }
+    // Waits out any backoff the host asked for before the tool starts; the
+    // tool's requests are counted as they come back recorded.
+    run.net.governor().wait_until_clear(&host).await?;
+
+    let workspace = format!("dv-{}-{intent}", run.sandbox_nonce);
+    let rules = run.scope.sandbox_rules();
+    let job = crate::sandbox::Job {
+        work: crate::sandbox::Work::Command(&i.command),
+        rules: &rules,
+        allow_writes,
+        timeout_secs: i.timeout_sec.unwrap_or(60.0),
+        workspace: &workspace,
+    };
+    let res = sandbox.run(&job).await?;
+
+    let mut out = note;
+    out.push_str(&format!(
+        "exit code {}{}\n",
+        res.exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "none".into()),
+        if res.timed_out { " (timed out)" } else { "" }
+    ));
+    if let Some(e) = res.error.as_deref().filter(|e| !e.is_empty()) {
+        out.push_str(&format!("sandbox error: {e}\n"));
+    }
+    let mut shown = format!(
+        "--- stdout ---\n{}",
+        slice_bytes(&res.stdout, 0, COMMAND_OUTPUT_MAX)
+    );
+    if res.stdout.len() > COMMAND_OUTPUT_MAX {
+        shown.push_str("\n[stdout truncated]");
+    }
+    if !res.stderr.trim().is_empty() {
+        shown.push_str(&format!(
+            "\n--- stderr ---\n{}",
+            slice_bytes(&res.stderr, 0, COMMAND_STDERR_MAX)
+        ));
+    }
+    out.push_str(&run.boundary.wrap("sandbox", &shown));
+    out.push_str(&record_sandbox_traffic(run, intent, &res));
     if !res.ok && res.error.is_some() && res.exit_code.is_none() {
         return Err(out);
     }
@@ -2063,6 +2125,9 @@ async fn record_finding(
         retests: Vec::new(),
         at: Utc::now(),
     };
+    // Somebody was told about it already.
+    let known =
+        existing.is_some_and(|i| findings[i].verification == david_core::Verification::Verified);
     match existing {
         Some(idx) => findings[idx] = finding.clone(),
         None => findings.push(finding.clone()),
@@ -2072,6 +2137,9 @@ async fn record_finding(
         let mut out = run.outbox.lock().expect("outbox poisoned");
         out.retain(|f| f.node != node);
         out.push(finding.clone());
+    }
+    if verification == david_core::Verification::Verified && !known {
+        crate::notify::finding(run, &finding);
     }
 
     let msg = match verification {
