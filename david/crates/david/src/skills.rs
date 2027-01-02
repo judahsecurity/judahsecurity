@@ -49,6 +49,10 @@ const EMBEDDED: &[(&str, &str)] = &[
     ),
     ("known-issues.md", include_str!("../skills/known-issues.md")),
     (
+        "published-cves.md",
+        include_str!("../skills/published-cves.md"),
+    ),
+    (
         "content-discovery.md",
         include_str!("../skills/content-discovery.md"),
     ),

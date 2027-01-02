@@ -183,6 +183,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             ),
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "lookup_cve" => match call.parse_input::<LookupCveInput>() {
+                            Ok(i) => match crate::cve::lookup_cve(run, &i.id).await {
+                                Ok(text) => (text, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
                         "update_plan" => match call.parse_input::<UpdatePlanInput>() {
                             Ok(i) => {
                                 run.graph.lock().expect("graph poisoned").plan = i.notes;

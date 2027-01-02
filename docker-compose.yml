@@ -588,6 +588,8 @@ services:
       - DAVID_OOB_URL=${DAVID_OOB_URL:-}
       - DAVID_OOB_DOMAIN=${DAVID_OOB_DOMAIN:-}
       - DAVID_OOB_IP=${DAVID_OOB_IP:-}
+      # CVE lookup: empty asks NVD, or a mirror's address, or "off".
+      - DAVID_CVE_URL=${DAVID_CVE_URL:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}

@@ -20,6 +20,7 @@ rules nothing out. Every request it makes is recorded.
 A nuclei match is a claim by a template, nothing more.
 1. Read what it matched: the request id and the quote the template keyed on.
 2. Reproduce it yourself with `http_request`, and read the response.
+   For a CVE, `lookup_cve` shows which versions it affects.
 3. Judge the real impact on this target — a matched template for software that
    is not actually affected, or a page behind authentication, is not a finding.
 4. Record it with `record_finding`, citing your own reproduction and a control,

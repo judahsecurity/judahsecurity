@@ -473,6 +473,12 @@ pub struct CheckFieldsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct LookupCveInput {
+    /// One CVE number, such as CVE-2021-41773, and nothing else.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CheckOidcInput {
     /// The issuer, such as https://id.host/realms/main, or its metadata address.
     pub url: String,
@@ -516,6 +522,10 @@ pub struct ScanKnownIssuesInput {
     #[serde(default)]
     pub timeout_sec: Option<f64>,
 }
+
+const LOOKUP_CVE: &str = "Read the public record of one CVE by its number: what it is, affected \
+                          versions, severity, whether it is exploited in the wild, references. \
+                          Takes no product, version or host. Says nothing about the target.";
 
 pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaTool> {
     let mut tools = vec![
@@ -592,6 +602,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              accepts GET, and whether it runs batched or aliased queries in one request (which \
              multiplies a brute force). Each request is recorded and citable.",
         ),
+        BetaTool::for_type::<LookupCveInput>("lookup_cve").description(LOOKUP_CVE),
         BetaTool::for_type::<CheckOidcInput>("check_oidc").description(
             "Check an OpenID Connect or OAuth provider: reads its metadata and keys, then changes \
              one thing at a time in a working authorization request (redirect_uri, PKCE, response \
@@ -789,6 +800,7 @@ pub fn concluding_tools() -> Vec<BetaTool> {
 
 pub fn planner_tools() -> Vec<BetaTool> {
     vec![
+        BetaTool::for_type::<LookupCveInput>("lookup_cve").description(LOOKUP_CVE),
         BetaTool::for_type::<DispatchIntentInput>("dispatch_intent").description(
             "Queue one intent for a worker. Refused if the same work is already queued or \
              running, or if it repeats a dead end without new evidence.",

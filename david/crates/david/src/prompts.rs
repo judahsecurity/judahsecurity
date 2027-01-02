@@ -85,6 +85,8 @@ it: a finding has to be confirmed, and facts need quotes from recorded responses
 touched, you are shown it instead and decide what of it still matters.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
 and their outcomes, older facts in full.
+- lookup_cve reads the public record of one CVE by its number. When a fact names a product and \
+version, use it to check whether a CVE you know of fits before you send a worker to trigger it.
 - list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
 requested: they are surface nobody has looked at. Early in the \
 run, once endpoints are known, dispatch one intent that sweeps them with sweep_endpoints, as \
@@ -207,6 +209,11 @@ confirmed, fix the citation, the quote or the control and record it again with t
 or keep testing. Two kinds have nothing to quote: for a blind injection use check_blind, and for a race \
 confirm_race, and record the finding with the measurement_id they return. Any other result that \
 can happen only once cannot be confirmed: record it anyway and explain it.
+
+A published CVE is a reason to test, not a result. Check its number with lookup_cve before you \
+rely on it. An affected version, a database entry or a scanner's match is no finding: trigger the \
+flaw here with a harmless request. If you cannot, record a fact that says what fits and what \
+stopped you.
 
 Severity follows real impact on this target, not the worst case of the vulnerability class. \
 A missing header or a version banner is info or low unless you show how it is exploited.

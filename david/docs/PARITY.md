@@ -44,6 +44,7 @@ Status: **done**, **partial**, or **missing**.
 |---|---|---|
 | Fail-loop and anti-poll guards | Wasted turns | **done** |
 | Constant-response and decoy detection | Wasted turns | **done**: `sameness.rs`; a worker is told after 6 and 12 different requests with one answer and stopped after 20; a host that gives one page for 6 paths is named to workers and planner; tested in `account_tests.rs` |
+| CVE lookup by number | Testing what cannot apply, wrong numbers from memory | **done**: `lookup_cve` (`cve.rs`) for planner and workers; takes a CVE number only, never anything about the target; NVD record with affected versions, CISA's catalog and references; proof rules in the prompt and `published-cves.md`; tested in `cve_tests.rs` |
 | OpenID Connect and OAuth checks | Hand-testing each redirect and PKCE variant | **done**: `check_oidc` (`oidc.rs`): metadata, keys, redirect address, PKCE and response type variants against an unknown client, code reuse and verifier checks; public clients only; the client side is a skill (`oidc.md`), not code |
 | Stop at environmental failure, remember it per engagement | Fighting a broken tool | partial: stops after 6 failures, not remembered |
 | Resume a run and its workers' transcripts; operator steering | Lost work, slow correction | **done**: `checkpoint.rs` saves state, traffic and transcripts per run; `david resume`, `POST /v1/runs/{id}/resume`, automatic after a David restart, button on the page; interrupted tool calls are never re-run on their own; tested in `resume_tests.rs`. Steering reaches the planner only |

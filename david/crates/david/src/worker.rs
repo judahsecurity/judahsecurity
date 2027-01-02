@@ -865,6 +865,12 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "lookup_cve" => {
+            let i = input!(LookupCveInput);
+            let r = crate::cve::lookup_cve(run, &i.id).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "check_oidc" => {
             let i = input!(CheckOidcInput);
             let r = crate::oidc::check_oidc(run, intent, i).await;

@@ -9,6 +9,7 @@ mod browser;
 mod callbacks;
 mod checkpoint;
 mod checks;
+mod cve;
 mod decide;
 #[cfg(test)]
 mod e2e_tests;

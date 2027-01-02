@@ -208,6 +208,8 @@ struct Setup {
     decider: bool,
     writes: WritePolicy,
     judah_url: Option<String>,
+    /// Lookups are off without one: no test asks the real NVD.
+    cve_url: Option<String>,
     max_workers: usize,
     out_dir: PathBuf,
 }
@@ -223,6 +225,7 @@ impl Setup {
             decider: false,
             writes: WritePolicy::Deny,
             judah_url: None,
+            cve_url: None,
             max_workers: 1,
             out_dir: std::env::temp_dir(),
         }
@@ -247,6 +250,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         endpoints: Default::default(),
         findings: Mutex::new(Vec::new()),
         sameness: Default::default(),
+        cves: crate::cve::Cves::at(s.cve_url.as_deref()),
         trials: Mutex::new(Vec::new()),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -389,6 +393,7 @@ async fn planner_worker_evidence_and_report() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-e2e-{}", std::process::id()));
     let run = make_run(Setup {
+        cve_url: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -520,6 +525,7 @@ async fn worker_cannot_leave_scope_or_write_when_denied() {
         ],
     );
     let run = make_run(Setup {
+        cve_url: None,
         client: mock.client(),
         identities: Vec::new(),
         sandbox: None,
@@ -589,6 +595,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        cve_url: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -632,6 +639,7 @@ async fn run_ends_when_the_budget_runs_out_with_a_round_due() {
         ))],
     );
     let mut run = make_run(Setup {
+        cve_url: None,
         client: real_timer_client(&mock),
         identities: Vec::new(),
         sandbox: None,
@@ -700,6 +708,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
         .build()
         .unwrap();
     let run = make_run(Setup {
+        cve_url: None,
         client,
         identities: Vec::new(),
         sandbox: None,
@@ -3774,6 +3783,7 @@ async fn leads_handoff_and_skills_flow() {
 
     let out_dir: PathBuf = std::env::temp_dir().join(format!("david-leads-{}", std::process::id()));
     let run = make_run(Setup {
+        cve_url: None,
         max_workers: 1,
         out_dir: out_dir.clone(),
         ..Setup::new(mock.client())
@@ -3836,6 +3846,7 @@ async fn leads_handoff_and_skills_flow() {
         "check_oidc",
         "confirm_race",
         "discover_paths",
+        "lookup_cve",
     ] {
         assert!(tool_names.contains(&t.to_string()), "{t} is offered");
     }

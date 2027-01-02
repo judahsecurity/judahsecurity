@@ -249,6 +249,7 @@ fn assemble(
         endpoints: Mutex::new(start.endpoints),
         findings: Mutex::new(start.findings),
         sameness: Default::default(),
+        cves: crate::cve::Cves::shared(),
         trials: Mutex::new(start.trials),
         outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),

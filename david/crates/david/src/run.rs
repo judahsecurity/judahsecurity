@@ -165,6 +165,8 @@ pub struct Run {
     pub findings: Mutex<Vec<Finding>>,
     /// Answers that do not depend on the request.
     pub sameness: crate::sameness::Sameness,
+    /// Lookup of published vulnerabilities.
+    pub cves: std::sync::Arc<crate::cve::Cves>,
     /// Controlled tests made so far; `m1` is the first.
     pub trials: Mutex<Vec<david_core::Trial>>,
     /// Findings not yet sent to Judah.

@@ -188,6 +188,19 @@ leave to write, it also uses a code twice, without its verifier, with a wrong on
 and for another address. The results are leads for the worker to prove. A provider
 out of scope is not touched, and clients that need a secret are not exchanged.
 
+### Published CVEs
+
+`lookup_cve` (`cve.rs`) reads one record from the National Vulnerability Database
+by its CVE number: what it is, affected versions, severity, whether CISA lists it
+as exploited, and references. Planner and workers have it. The number is all that
+is sent: the tool takes no product, version or host, so nothing about the target
+reaches NVD. A record that is missing and a lookup that failed are told apart. An
+affected version is a reason to test, never a finding.
+
+David needs to reach `services.nvd.nist.gov`. It keeps to NVD's limit of five
+requests in 30 seconds and remembers records while it runs. Set `DAVID_CVE_URL`
+to a mirror with the same API, or to `off`.
+
 ### Answers that never change
 
 When six different requests in a row to one endpoint, with the same parameters,
@@ -625,7 +638,7 @@ platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- CVE lookup, and blind XSS.
+- Blind XSS.
 - OpenID Connect: clients that need a secret, and the application's side of the
   login as coded checks.
 
