@@ -257,6 +257,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         leads: Default::default(),
         findings: Mutex::new(Vec::new()),
         extensions: Default::default(),
+        code: None,
         shells: Default::default(),
         outbox: Mutex::new(Vec::new()),
         intent_ready: Notify::new(),
@@ -3745,5 +3746,7 @@ mod operator_tests;
 #[path = "gaps_tests.rs"]
 mod gaps_tests;
 
+#[path = "code_tests.rs"]
+mod code_tests;
 #[path = "extend_tests.rs"]
 mod extend_tests;

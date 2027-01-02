@@ -68,6 +68,11 @@ pub struct RunParams {
     /// Added by whoever runs David, not part of the run.
     #[serde(skip)]
     pub extensions: Arc<crate::extend::Extensions>,
+    /// Where the application's source is, so that a resume reads it again.
+    #[serde(default)]
+    pub source: Option<crate::code::Given>,
+    #[serde(skip)]
+    pub code: Option<Arc<crate::code::Code>>,
 }
 
 fn yes() -> bool {
@@ -302,6 +307,7 @@ fn assemble(
         decider,
         sandbox: p.sandbox,
         extensions: p.extensions,
+        code: p.code,
         shells: Default::default(),
         identities: p.identities,
         sandbox_nonce: start.sandbox_nonce,

@@ -34,7 +34,7 @@ static STACK: LazyLock<Regex> = LazyLock::new(|| {
         r"|System\.\w+Exception:",
     ))
 });
-static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
         r"|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bxox[abprs]-[A-Za-z0-9-]{20,}|\bsk_live_[A-Za-z0-9]{20,}",
@@ -61,6 +61,9 @@ static UUID: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Secret,
+    SourceAccess,
+    SourceFlow,
+    SourceChange,
     CrossAccount,
     DatabaseError,
     Cors,
@@ -86,6 +89,9 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Secret => "secret",
+            Self::SourceAccess => "source_access",
+            Self::SourceFlow => "source_flow",
+            Self::SourceChange => "source_change",
             Self::CrossAccount => "cross_account",
             Self::DatabaseError => "database_error",
             Self::Cors => "cors",
@@ -129,6 +135,7 @@ struct Flow {
 #[derive(Default)]
 pub struct Leads {
     read: usize,
+    sources_read: bool,
     found: BTreeMap<(Kind, String), Vec<String>>,
     /// Route -> account -> (status, request).
     routes: BTreeMap<Route, BTreeMap<String, (u16, String)>>,
@@ -233,9 +240,19 @@ impl Leads {
         let mut l = run.leads.lock().expect("leads poisoned");
         let from = l.read;
         // What source maps held is kept with the run and not in the traffic.
-        if from == 0 {
+        if !l.sources_read {
+            l.sources_read = true;
             for u in crate::sources::all(run) {
                 l.take_sources(&u);
+            }
+            for (kind, text, at) in run.code.iter().flat_map(|c| c.leads()) {
+                let kind = match kind {
+                    "secret" => Kind::Secret,
+                    "source_access" => Kind::SourceAccess,
+                    "source_flow" => Kind::SourceFlow,
+                    _ => Kind::SourceChange,
+                };
+                l.note(kind, text, &at);
             }
         }
         run.ledger.each_from(from, |ex| l.take(ex));
@@ -668,8 +685,13 @@ pub fn for_planner(run: &Run) -> Option<String> {
         .take(PLANNER_LINES)
         .collect();
     let mut s = format!(
-        "LEADS code read from the recorded traffic, {} in all. They are places to test and not \
+        "LEADS code read from the recorded traffic{}, {} in all. They are places to test and not \
          findings; skip those an intent covered:\n{}",
+        if run.code.is_some() {
+            " and the application's source"
+        } else {
+            ""
+        },
         all.len(),
         written(run, &first)
     );

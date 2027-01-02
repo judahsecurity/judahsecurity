@@ -476,7 +476,8 @@ pub struct TrafficLeadsInput {
 const TRAFFIC_LEADS: &str = "List what code found in all recorded traffic without sending anything: \
     ids that one endpoint gives and another takes, routes only one account tried, reflected input, \
     errors, exposed keys, source maps, states that objects go through, fields only the server \
-    sets, actions that should work once, and language-model endpoints. Leads to test, not findings.";
+    sets, actions that should work once, and language-model endpoints; also what the application's \
+    source suggests, if it was given. Leads to test, not findings.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CompareRecordedInput {
@@ -946,6 +947,11 @@ pub struct ProveGoalInput {
     /// Why what code lists as open may stay open. Only after that list was shown.
     #[serde(default)]
     pub left_open: Option<String>,
+}
+
+/// A tool with its input described by a type.
+pub fn describe<T: JsonSchema>(name: &str, what: &str) -> BetaTool {
+    BetaTool::for_type::<T>(name).description(what)
 }
 
 /// All that is left to do once the budget is in its reserve.

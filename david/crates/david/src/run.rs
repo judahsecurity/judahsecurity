@@ -172,6 +172,8 @@ pub struct Run {
     pub decider: Option<crate::decide::Decider>,
     /// What the operator added: tools, skills, notifications.
     pub extensions: Arc<crate::extend::Extensions>,
+    /// The application's source, if the operator gave it.
+    pub code: Option<Arc<crate::code::Code>>,
     /// Shells that workers hold open, by intent.
     pub shells:
         tokio::sync::Mutex<std::collections::HashMap<david_core::NodeId, crate::shell::Shell>>,
@@ -310,7 +312,8 @@ impl Run {
             accounts: self.accounts(),
             constraints: &self.cfg.constraints,
             mode: self.cfg.mode,
-            extensions: self.extensions.describe(self.sandbox.is_some()),
+            extensions: self.extensions.describe(self.sandbox.is_some())
+                + &crate::code::describe(self),
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

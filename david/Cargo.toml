@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/david-core", "crates/david-judah", "crates/david"]
+members = ["crates/david-core", "crates/david-source", "crates/david-judah", "crates/david"]
 
 [workspace.package]
 version = "0.1.0"
@@ -36,4 +36,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 david-core = { path = "crates/david-core" }
+david-source = { path = "crates/david-source" }
 david-judah = { path = "crates/david-judah" }

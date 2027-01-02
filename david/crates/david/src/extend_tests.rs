@@ -106,9 +106,11 @@ async fn a_shell_keeps_its_state_between_turns() {
         "{said}"
     );
     assert!(crate::shell::close(&run, 1).await.is_none());
-    let job = &seen.lock().unwrap()[0];
-    assert_eq!(job["scanner"], true);
+    // The jobs that type and read can get there before the one that holds it.
+    let jobs = seen.lock().unwrap();
+    let job = jobs.iter().find(|j| j["scanner"] == true).unwrap();
     assert_eq!(job["method_policy"]["allow_writes"], false);
+    drop(jobs);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

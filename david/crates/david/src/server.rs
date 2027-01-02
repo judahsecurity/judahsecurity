@@ -290,6 +290,8 @@ async fn start_run(
         callbacks: state.0.cfg.callbacks.clone(),
         identities,
         extensions: state.0.cfg.extensions.clone(),
+        source: None,
+        code: None,
     };
     let events = parts.stream.events.clone();
     match build_run(params, parts.llm, parts.decider, parts.judah, events).await {

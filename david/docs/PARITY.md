@@ -60,7 +60,7 @@ sections below.
 | Output of nmap, nuclei, httpx, ffuf, bbot | **done**: `--scan FILE`, and `ingest_scan` for a file a worker's own scan wrote in the sandbox. In scope only; reports are leads, never findings. nmap was tested with a file nmap wrote, the others with samples written for the tests; `scans.rs` |
 | Android APK, native binaries, Ghidra | missing |
 | Active Directory and cloud/Kubernetes graphs with attack paths | missing |
-| Source code: symbols, call graph, taint, authorization matrix, diff | missing |
+| Source code: symbols, call graph, taint, authorization matrix, diff | **done** on the command line: `--source DIR`, `--source-base` with a commit, a folder or a patch; eleven languages, routes of the common web frameworks; `code_search`, `code_read`, `code_calls`, `code_flows`, `code_access`, `code_changes`, and what stands out becomes leads and endpoints; `david source DIR` does it without a model; `david-source`, `code.rs`. Read from text, so calls by reflection or a framework can be missing. Not on the /agent page |
 
 ### Directing the work
 
@@ -106,7 +106,7 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 42 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 42 tools, 48 with the source given, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |

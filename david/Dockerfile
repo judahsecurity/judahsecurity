@@ -7,7 +7,7 @@ RUN cargo build --release --locked -p david
 
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /work david \
  && mkdir -p /work/david-runs && chown -R david /work

@@ -274,6 +274,50 @@ nmap (`-oX`), nuclei (`-jsonl`), httpx (`-json`), ffuf (`-of json`) and bbot (js
 and tells them apart itself. What is out of scope is left out and counted. What both
 say is a lead: a finding still has to cite requests David sent.
 
+### The application's source
+
+```bash
+david run --target app.example.com --scope app.example.com --authorized-by "ENG-1234" \
+  --source ./shop --source-base v1.4 ...
+```
+
+With `--source DIR`, David reads the application's code before the run starts
+and uses it to choose what to test. Its routes go on the endpoint map with
+their parameters, and these become leads:
+
+- `source_access`: a route without a login, role, tenant or ownership check
+  that at least three of four similar routes have;
+- `source_flow`: a way on which a value from a request gets to a dangerous call
+  (SQL, a shell, a file, another server, a template, ...);
+- `source_change`, with `--source-base`: checks that went away, and dangerous
+  calls and routes that are new. The base is a commit, a folder with the older
+  version, or a patch that led to this one.
+
+Workers can search and read the code, follow calls, and ask for flows between
+places they name. **A finding still needs requests that show it.** The report
+lists what was only seen in the source under a heading of its own.
+
+It reads JavaScript, TypeScript, Python, Java, Go, PHP, Ruby, C#, Rust, C and
+C++, and knows the routes of Express, Fastify, NestJS, Flask, FastAPI, Django,
+Spring, JAX-RS, net/http, gin, chi, Laravel, Symfony, Rails, Sinatra, ASP.NET,
+axum and actix. Nothing is built, run or fetched, links are not followed, and
+dependencies and build results are skipped. The limits are 6,000 files, 512 KB
+each, 48 MB in all. Calls by reflection or a framework's own magic can be
+missing, and a check with an unusual name can go unseen.
+
+**Excerpts of the code go to the model provider**, as everything a worker reads
+does. What looks like a key of a known kind is cut out first; passwords and
+other secrets written into the code are not recognised. If the application does
+not run at the root of the target, say where:
+`--source https://app.example.com/shop=./shop`. In the container, mount the code
+read-only. A resumed run reads it again from the same place, or from `--source`.
+
+The same reading without a run, a model or the network:
+
+```bash
+david source ./shop --base v1.4
+```
+
 ### Objectives, rules and questions
 
 - `--objective "Can a customer read another customer's invoice?"` (repeatable) is
@@ -655,6 +699,7 @@ main model. The report lists calls, tokens and list-price cost per model.
 |---|---|
 | `crates/david-core` | Scope, exploration graph, traffic ledger, evidence and proof checks, budgets, loop guard, untrusted-output boundary, and the repeated-work rules (intent fingerprints, dead ends, mutation leases). No network, no model. |
 | `crates/david-judah` | Client for Judah's ingest API, and the mapping to `UnifiedFinding`. |
+| `crates/david-source` | Reads an application's source: functions, calls, routes, flows, access checks, changes. No network, no model. |
 | `crates/david` | The binary: planner, workers, guarded HTTP client, run loop, CLI. |
 
 `cargo test` runs the unit tests and two scripted end-to-end runs. Those runs
@@ -672,10 +717,10 @@ tracks ARTEX's efficiency mechanisms and Judah's platform features. In short:
 - Blind XSS confirmed by a callback from the victim's browser, and second-stage
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
-- Android and native binaries, Active Directory and cloud attack graphs, source code
-  analysis, and pivoting through a compromised host.
-- A chat bot that takes commands, and fields on the /agent page for modes, goals and
-  extensions.
+- Android and native binaries, Active Directory and cloud attack graphs, and pivoting
+  through a compromised host.
+- A chat bot that takes commands, and fields on the /agent page for modes, goals,
+  extensions and the application's source.
 - David runs in the /agent page's ledger, attack-graph and replay panels.
 
 ## Provenance

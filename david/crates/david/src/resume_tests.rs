@@ -34,6 +34,8 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         callbacks: None,
         identities: Default::default(),
         extensions: Default::default(),
+        source: None,
+        code: None,
     }
 }
 

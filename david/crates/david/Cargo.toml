@@ -17,6 +17,7 @@ chrono.workspace = true
 clap.workspace = true
 david-core.workspace = true
 david-judah.workspace = true
+david-source.workspace = true
 futures-util.workspace = true
 flate2.workspace = true
 h2.workspace = true

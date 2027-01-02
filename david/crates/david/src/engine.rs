@@ -376,6 +376,7 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
         md.push('\n');
     }
     md.push_str(&crate::coverage::report(run));
+    md.push_str(&crate::code::report(run));
     md.push_str("## Model usage\n\n");
     {
         let costs = run.llm.costs.lock().expect("costs poisoned");

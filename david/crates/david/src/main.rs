@@ -11,6 +11,7 @@ mod browser;
 mod bundle;
 mod callbacks;
 mod checkpoint;
+mod code;
 mod coverage;
 mod cve;
 mod decide;
@@ -105,6 +106,9 @@ enum Command {
     /// Serve saved runs to an MCP client over standard input and output, for
     /// reading only.
     Mcp(mcp_serve::McpArgs),
+    /// Read an application's source and print its routes without checks, and the
+    /// ways from a request to a dangerous call. Uses no model and no network.
+    Source(code::SourceArgs),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -206,6 +210,15 @@ struct RunArgs {
     /// or bbot (json). Only what is in scope is taken. Repeat for more.
     #[arg(long = "scan")]
     scans: Vec<PathBuf>,
+    /// Folder with the application's source, to choose what to test. It is only
+    /// read, and excerpts go to the model provider. Where the application is, if
+    /// not at the root of the target: https://app.example.com/shop=DIR.
+    #[arg(long = "source")]
+    source: Option<String>,
+    /// What to compare the source with: a commit, a folder with the older
+    /// version, or a patch that led to it.
+    #[arg(long = "source-base", requires = "source")]
+    source_base: Option<String>,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -319,6 +332,9 @@ struct ResumeArgs {
     /// Who is resuming it. Recorded with the run.
     #[arg(long, env = "DAVID_RESUMED_BY")]
     resumed_by: String,
+    /// The application's source, if it is no longer where it was.
+    #[arg(long = "source")]
+    source: Option<String>,
     #[command(flatten)]
     services: ServiceArgs,
 }
@@ -381,6 +397,7 @@ async fn main() -> Result<()> {
         Command::Retest(args) => retest(*args).await,
         Command::ExportHar(args) => har::export(&args),
         Command::Bundle(args) => bundle::bundle(&args),
+        Command::Source(args) => code::print(&args),
         Command::Mcp(args) => {
             mcp_serve::serve(&args, tokio::io::stdin(), tokio::io::stdout()).await
         }
@@ -427,6 +444,22 @@ async fn run(args: RunArgs) -> Result<()> {
     let run_id = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let out_dir = args.out.join(format!("{run_id}-{target}"));
 
+    let limits = BudgetLimits {
+        run_tokens: args.run_tokens,
+        run_turns: args.run_turns,
+        intent_tokens: args.intent_tokens,
+        intent_turns: args.intent_turns,
+        ..BudgetLimits::default()
+    };
+    // The planner reads before the first worker can start.
+    let least = limits.reserve_tokens + limits.intent_tokens / 4 + 50_000;
+    if limits.run_tokens < least {
+        anyhow::bail!(
+            "--run-tokens {} leaves nothing for a worker: give at least {least}, or a smaller --intent-tokens",
+            limits.run_tokens
+        );
+    }
+
     // A damaged file is reported before anything starts.
     let captures = args
         .har
@@ -443,6 +476,13 @@ async fn run(args: RunArgs) -> Result<()> {
         .iter()
         .map(|p| scans::read(p))
         .collect::<Result<Vec<_>>>()?;
+
+    let source = args
+        .source
+        .as_deref()
+        .map(|s| code::Given::parse(s, args.source_base))
+        .transpose()?;
+    let code = code::load(source.clone()).await?;
 
     let Services {
         llm,
@@ -477,18 +517,14 @@ async fn run(args: RunArgs) -> Result<()> {
             get_cache_ttl: Duration::from_secs(args.get_cache_secs),
             planner_effort,
             worker_effort,
-            limits: BudgetLimits {
-                run_tokens: args.run_tokens,
-                run_turns: args.run_turns,
-                intent_tokens: args.intent_tokens,
-                intent_turns: args.intent_turns,
-                ..BudgetLimits::default()
-            },
+            limits,
             out_dir: out_dir.clone(),
             sandbox,
             callbacks,
             identities,
             extensions,
+            source,
+            code: code.clone(),
         },
         llm,
         decider,
@@ -496,6 +532,9 @@ async fn run(args: RunArgs) -> Result<()> {
         events::Events::none(),
     )
     .await?;
+    if let Some(c) = &code {
+        tracing::info!("source: {}", code::import(&run, c)?);
+    }
     for (path, c) in args.har.iter().zip(captures) {
         tracing::info!("{}: {}", path.display(), har::import(&run, c));
     }
@@ -513,7 +552,17 @@ async fn run(args: RunArgs) -> Result<()> {
 /// and budget are the ones it was started with.
 async fn resume(args: ResumeArgs) -> Result<()> {
     let services = connect(args.services, &args.dir).await?;
-    let (checkpoint, saved) = checkpoint::Checkpoint::open(&args.dir)?;
+    let (checkpoint, mut saved) = checkpoint::Checkpoint::open(&args.dir)?;
+    let params = &mut saved.state.params;
+    if let Some(s) = &args.source {
+        let old = params.source.take().unwrap_or_default();
+        let mut new = code::Given::parse(s, old.base)?;
+        new.at = new.at.or(old.at);
+        params.source = Some(new);
+    }
+    params.code = code::load(params.source.clone()).await.context(
+        "the run was given the application's source; if it is elsewhere now, say where with --source",
+    )?;
     let run = setup::resume_run(
         checkpoint,
         saved,

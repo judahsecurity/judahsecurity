@@ -787,7 +787,10 @@ impl EndpointMap {
                 if !u.host_str().is_some_and(&in_scope) {
                     continue;
                 }
-                let rest = u[url::Position::BeforePath..].replace("DAVIDHOLE", HOLE);
+                let rest = u[url::Position::BeforePath..]
+                    .replace("DAVIDHOLE", HOLE)
+                    .replace("%7B", "{")
+                    .replace("%7D", "}");
                 (u.origin().ascii_serialization(), rest)
             } else {
                 let path = if f.url.starts_with('/') {

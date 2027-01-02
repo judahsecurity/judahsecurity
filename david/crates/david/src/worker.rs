@@ -268,6 +268,9 @@ async fn work(
                     run.callbacks.is_some(),
                 );
                 t.extend(run.extensions.worker_tools(run.sandbox.is_some()));
+                if let Some(c) = &run.code {
+                    t.extend(crate::code::tools(c.changes.is_some()));
+                }
                 t
             },
             brief,
@@ -799,6 +802,13 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "read_source" => {
             let i = input!(crate::tools::ReadSourceInput);
             let r = crate::sources::read(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "code_search" | "code_read" | "code_calls" | "code_flows" | "code_access"
+        | "code_changes" => {
+            let input = serde_json::to_value(&call.input).unwrap_or_default();
+            let r = crate::code::call(run, &call.name, input).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
