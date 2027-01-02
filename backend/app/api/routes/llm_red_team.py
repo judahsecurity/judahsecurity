@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_active_user, get_db
 from app.api.roe_guard import enforce_rules_of_engagement
 from app.models.user import User
 from app.db.database import SessionLocal
@@ -80,7 +80,7 @@ class LLMRedTeamScanResponse(BaseModel):
 
 @router.get("/categories")
 async def list_categories(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """List available LLM red team test categories with metadata."""
     return get_category_metadata()
@@ -89,7 +89,7 @@ async def list_categories(
 @router.get("/payloads")
 async def list_payloads(
     category: Optional[str] = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """List available test payloads, optionally filtered by category."""
     categories = [category] if category else None
@@ -111,7 +111,7 @@ async def list_payloads(
 async def discover_endpoints(
     request: DiscoverEndpointsRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Discover chatbot/AI endpoints on a target URL."""
     enforce_rules_of_engagement(db, current_user.organization_id, [request.target_url], ScanType.LLM_RED_TEAM.value)
@@ -145,7 +145,7 @@ async def run_llm_red_team_scan(
     request: LLMRedTeamRequest,
     background_tasks: BackgroundTasks,
     guard_db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Run an LLM red team scan against chatbot/AI endpoints.
@@ -250,7 +250,7 @@ async def run_llm_red_team_scan(
 @router.get("/scan/{scan_id}")
 async def get_scan_results(
     scan_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Get results for a specific LLM red team scan."""
     db = SessionLocal()

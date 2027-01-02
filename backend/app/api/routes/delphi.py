@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from app.models.user import User
 from app.services.delphi_enrichment_service import TIER_RANK, get_delphi_service
 
@@ -128,13 +128,13 @@ async def delphi_status():
 
 
 @router.post("/refresh", response_model=StatusResponse)
-async def delphi_refresh(current_user: User = Depends(get_current_user)):
+async def delphi_refresh(current_user: User = Depends(get_current_active_user)):
     """Force an immediate refetch of CISA KEV + EPSS into the on-disk cache."""
     return StatusResponse(**get_delphi_service().refresh())
 
 
 @router.get("/lookup/{cve_id}", response_model=LookupResponse)
-async def delphi_lookup(cve_id: str, current_user: User = Depends(get_current_user)):
+async def delphi_lookup(cve_id: str, current_user: User = Depends(get_current_active_user)):
     """Lookup Delphi signals for a CVE. Works for any CVE, even ones you don't own."""
     svc = get_delphi_service()
     result = svc.lookup(cve_id)
@@ -142,7 +142,7 @@ async def delphi_lookup(cve_id: str, current_user: User = Depends(get_current_us
 
 
 @router.post("/enrich/{vulnerability_id}", response_model=LookupResponse)
-async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(get_current_user)):
+async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(get_current_active_user)):
     """Enrich a single vulnerability by id and persist the result to metadata."""
     svc = get_delphi_service()
     result = svc.enrich_and_update(vulnerability_id)
@@ -154,7 +154,7 @@ async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(
 @router.post("/batch-enrich", response_model=BatchEnrichResponse)
 async def delphi_batch_enrich(
     limit: Optional[int] = Query(None, ge=1, le=10000),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Enrich every CVE-bearing finding in the caller's organization."""
     org_id = getattr(current_user, "organization_id", None)
@@ -172,7 +172,7 @@ async def delphi_batch_enrich(
 async def delphi_priorities(
     limit: int = Query(50, ge=1, le=500),
     include_resolved: bool = Query(False),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Return the caller's highest-priority open findings according to Delphi's

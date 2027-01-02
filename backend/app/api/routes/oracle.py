@@ -19,7 +19,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_active_user, get_current_user
+from app.api.deps import get_current_active_user
 from app.db.database import get_db
 from app.models.user import User
 from app.models.vulnerability import Vulnerability
@@ -64,7 +64,7 @@ class AnalyzeRequest(BaseModel):
 @router.post("/chat")
 async def oracle_chat(
     body: ChatRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """
     Natural-language CVE and findings query with recent conversation context.
@@ -101,7 +101,7 @@ async def oracle_chat(
 @router.post("/analyze")
 async def oracle_analyze(
     body: AnalyzeRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Directly trigger analysis for a (CVE, asset) pair."""
     async with _oracle_client() as client:
@@ -119,7 +119,7 @@ async def oracle_analyze(
 async def oracle_findings(
     cve_id: Optional[str] = None,
     asset_id: Optional[str] = None,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Return open findings, optionally filtered."""
     async with _oracle_client() as client:
@@ -139,7 +139,7 @@ async def oracle_findings(
 
 
 @router.get("/health")
-async def oracle_health(current_user=Depends(get_current_user)) -> Dict[str, Any]:
+async def oracle_health(current_user=Depends(get_current_active_user)) -> Dict[str, Any]:
     """Liveness check — verifies Oracle service is reachable."""
     async with _oracle_client() as client:
         try:
@@ -156,7 +156,7 @@ async def oracle_health(current_user=Depends(get_current_user)) -> Dict[str, Any
 @router.get("/cve/{cve_id}")
 async def oracle_cve_lookup(
     cve_id: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Phase-A-only CVE intelligence — no asset required.
 

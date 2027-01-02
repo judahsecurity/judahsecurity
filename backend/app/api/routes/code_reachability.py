@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_active_user, require_admin
 from app.db.database import SessionLocal, get_db
 from app.models.asset import Asset
 from app.models.code_repository import CodeRepository
@@ -50,7 +50,7 @@ def _checked(db: Session, org_id: int, body: RepoIn) -> None:
 
 
 @router.get("/repos")
-def list_repos(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_repos(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
     org_id = _org(current_user)
     return [_out(r) for r in db.query(CodeRepository).filter(CodeRepository.organization_id == org_id)
             .order_by(CodeRepository.name).all()]

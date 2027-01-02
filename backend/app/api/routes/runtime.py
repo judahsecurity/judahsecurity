@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_active_user, require_admin
 from app.api.routes.ingestion import get_agent_key
 from app.db.database import get_db
 from app.models.agent_api_key import AgentAPIKey
@@ -93,7 +93,7 @@ def _host_out(host: RuntimeHost) -> dict:
 
 
 @router.get("/hosts")
-def list_hosts(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_hosts(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
     if not current_user.organization_id:
         raise HTTPException(status_code=400, detail="User has no associated organization.")
     hosts = db.query(RuntimeHost).filter(
