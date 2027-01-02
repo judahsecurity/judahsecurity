@@ -37,7 +37,7 @@
     "lucide-react": "^0.303.0",
     "next": "15.5.29",
     "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "react-dom": "^19.3.1",
     "react-force-graph-2d": "^1.25.0",
     "react-simple-maps": "^3.0.0",
     "recharts": "^2.10.3",
@@ -48,7 +48,7 @@
   "devDependencies": {
     "@types/node": "^20.10.6",
     "@types/react": "^18.2.46",
-    "@types/react-dom": "^18.2.18",
+    "@types/react-dom": "^19.3.0",
     "@types/react-simple-maps": "^3.0.0",
     "@types/topojson-client": "^3.1.0",
     "autoprefixer": "^10.4.16",
