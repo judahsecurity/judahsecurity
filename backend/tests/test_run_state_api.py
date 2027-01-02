@@ -19,7 +19,7 @@ from app.services.agent import egress_audit, run_goals, run_snapshot
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent as routes
     from app.db import database as db_module
     from app.db.database import get_db
@@ -61,7 +61,7 @@ def env(monkeypatch, tmp_path):
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=12)
     yield SimpleNamespace(client=TestClient(app), factory=factory)
     egress_audit.forget("run-1")
     run_goals._spec_cache.clear()
@@ -122,9 +122,9 @@ def test_goals_cannot_change_during_a_run(env, monkeypatch):
 
 
 def test_other_users_sessions_are_not_found(env):
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
 
-    env.client.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+    env.client.app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(
         id=8, organization_id=12)
     assert env.client.get("/agent/sessions/s1/run-state").status_code == 404
     assert env.client.put("/agent/sessions/s1/run-goals",

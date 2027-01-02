@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from app.db.database import get_db
 from app.models.user import User
 from app.services.agent import session_artifacts
@@ -42,7 +42,7 @@ async def upload_artifact(
     session_id: str,
     file: UploadFile = File(...),
     kind: Optional[str] = Form(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Store a HAR, APK, native binary or gRPC descriptor (``kind`` optional: har|apk|binary|proto).
@@ -66,7 +66,7 @@ async def upload_artifact(
 @router.get("/sessions/{session_id}/artifacts")
 async def list_artifacts(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     org_id = _owned(db, session_id, current_user)
@@ -78,7 +78,7 @@ async def list_artifacts(
 async def download_artifact(
     session_id: str,
     artifact_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     org_id = _owned(db, session_id, current_user)
@@ -95,7 +95,7 @@ async def download_artifact(
 async def delete_artifact(
     session_id: str,
     artifact_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     org_id = _owned(db, session_id, current_user)
@@ -111,7 +111,7 @@ async def export_traffic_har(
     session_id: str,
     host: str = Query("", max_length=253),
     limit: int = Query(1000, ge=1, le=1000),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Redacted HAR 1.2 of the conversation's persisted HTTP evidence.

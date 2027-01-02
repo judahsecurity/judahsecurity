@@ -19,7 +19,7 @@ from pydantic import BaseModel, field_validator, model_validator, Field
 
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from app.api.roe_guard import enforce_rules_of_engagement
 from app.core.security import decode_token
 from app.db.database import get_db, SessionLocal
@@ -511,7 +511,7 @@ def _build_agent_response(result, session_id: str) -> AgentResponse:
 @router.post("/scoped-assessments", status_code=201)
 async def start_scoped_assessment(
     request: ScopedAssessmentStartRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Operator provisions an exact-origin executor for an Aegis agent session."""
@@ -557,7 +557,7 @@ async def start_scoped_assessment(
 @router.post("/query", response_model=AgentResponse)
 async def query_agent(
     request: AgentQueryRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Send a query to the AI security agent."""
@@ -696,7 +696,7 @@ async def query_agent(
 @router.post("/approve", response_model=AgentResponse)
 async def approve_phase_transition(
     request: AgentApprovalRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Respond to a phase transition approval request."""
@@ -747,7 +747,7 @@ async def approve_phase_transition(
 @router.post("/answer", response_model=AgentResponse)
 async def answer_agent_question(
     request: AgentAnswerRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Answer a question from the AI agent."""
@@ -813,7 +813,7 @@ def _require_session_org(db: Session, current_user: User, session_id: str) -> in
 @router.post("/sessions/{session_id}/stop")
 async def stop_agent_run(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Cancel an in-flight agent run so it stops spending LLM tokens."""
@@ -838,7 +838,7 @@ async def stop_agent_run(
 async def steer_agent_run(
     session_id: str,
     request: AgentSteerRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Inject an operator instruction into a live hunt without cancelling it."""
@@ -864,7 +864,7 @@ async def steer_agent_run(
 async def drive_david_browser(
     session_id: str,
     request: Dict[str, Any] = Body(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Lets the user who started a David run sign a test account in by hand, in
@@ -884,7 +884,7 @@ async def drive_david_browser(
 @router.get("/sessions/{session_id}/outcome")
 async def agent_run_outcome(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """What a run achieved and cost: findings by disposition, spend, requests
@@ -903,7 +903,7 @@ class SideQuestionRequest(BaseModel):
 async def ask_side_question(
     session_id: str,
     request: SideQuestionRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Answer a question about the run from its saved state, without touching
@@ -925,7 +925,7 @@ async def ask_side_question(
 @router.get("/sessions/{session_id}/ask")
 async def side_question_history(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     _require_session_org(db, current_user, session_id)
@@ -937,7 +937,7 @@ async def side_question_history(
 @router.get("/skill-gaps")
 async def agent_skill_gaps(
     limit: int = 50,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Tools specialists asked for but lacked, and tools the environment could
@@ -953,7 +953,7 @@ async def agent_skill_gaps(
 @router.post("/sessions/{session_id}/compact")
 async def compact_agent_run(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Queue a CAI-style context compact for the next think turn."""
@@ -968,7 +968,7 @@ async def compact_agent_run(
 async def load_prior_hunt(
     session_id: str,
     request: AgentLoadRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Queue a prior conversation brief into this session (CAI /load)."""
@@ -1014,7 +1014,7 @@ def _owned_conversation(db: Session, session_id: str, current_user: User) -> tup
 
 
 @router.get("/proof-classes")
-async def get_proof_classes(current_user: User = Depends(get_current_user)):
+async def get_proof_classes(current_user: User = Depends(get_current_active_user)):
     """PROOFS_BY_CLASS, coverage classes and severity caps (read-only)."""
     from app.services.agent.external_candidates import proof_class_catalog
 
@@ -1026,7 +1026,7 @@ async def submit_session_candidate(
     session_id: str,
     request: ExternalCandidateRequest,
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Add an external candidate as *pending* to a session's engagement brain.
@@ -1084,7 +1084,7 @@ def _capture_http_error(exc) -> HTTPException:
 async def issue_capture_token(
     session_id: str,
     payload: CaptureTokenRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Short-lived token the Judah capture extension uses to stream one
@@ -1127,7 +1127,7 @@ async def ingest_extension_capture(
 async def upload_har_capture(
     session_id: str,
     payload: HarUpload,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Upload a DevTools HAR of a logged-in session as a named test identity."""
@@ -1149,7 +1149,7 @@ async def upload_har_capture(
 @router.get("/sessions/{session_id}/captures")
 async def capture_status(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Number of captured batches waiting for the assessment to pick up."""
@@ -1162,7 +1162,7 @@ async def capture_status(
 @router.get("/sessions/{session_id}/candidates")
 async def list_session_candidates(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Candidate status from the durable snapshot plus undrained inbox items (status "queued")."""
@@ -1180,7 +1180,7 @@ class RunGoalsRequest(BaseModel):
 @router.get("/sessions/{session_id}/run-state")
 async def get_session_run_state(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Run goals, the exploration graph and the egress audit of a session (ARTEX task view)."""
@@ -1223,7 +1223,7 @@ def _run_in_progress(session_id: str) -> bool:
 async def put_session_run_goals(
     session_id: str,
     body: RunGoalsRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Set the goals this session's runs close on proof. Not while a run is going."""
@@ -1241,7 +1241,7 @@ async def put_session_run_goals(
 @router.delete("/sessions/{session_id}/run-goals", status_code=204)
 async def delete_session_run_goals(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Go back to the default goal template."""
@@ -1316,7 +1316,7 @@ async def get_agent_status():
 
 
 @router.get("/pilot/status")
-async def get_pilot_status(current_user: User = Depends(get_current_user)):
+async def get_pilot_status(current_user: User = Depends(get_current_active_user)):
     """Report bounded-pilot launch readiness without exposing the egress IP."""
     import ipaddress
 
@@ -1354,7 +1354,7 @@ async def get_pilot_status(current_user: User = Depends(get_current_user)):
 
 @router.get("/conversations", response_model=List[ConversationSummary])
 async def list_conversations(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     limit: int = Query(default=50, le=200),
 ):
@@ -1392,7 +1392,7 @@ async def list_conversations(
 @router.get("/conversations/{session_id}")
 async def get_conversation(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Load a single conversation with full message history."""
@@ -1428,7 +1428,7 @@ async def get_conversation(
 async def get_conversation_asset(
     session_id: str,
     host: Optional[str] = Query(None, max_length=300),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """The asset a run is assessing, for the agent page's application graph.
@@ -1468,7 +1468,7 @@ async def get_conversation_asset(
 @router.get("/conversations/{session_id}/ledger")
 async def get_conversation_ledger(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Return persisted run receipts while a hunt is active or after it ends."""
@@ -1515,7 +1515,7 @@ async def save_workflow_plan_message(
     session_id: str,
     plan_id: str,
     body: WorkflowPlanSaveRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Store (or update) a workflow plan card in the chat so it survives a reload."""
@@ -1560,7 +1560,7 @@ async def save_workflow_plan_message(
 @router.delete("/conversations/{session_id}")
 async def delete_conversation(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Delete a conversation."""
@@ -1624,7 +1624,7 @@ async def delete_conversation(
 async def get_session_chain(
     session_id: str,
     include_attack_paths: bool = Query(default=False),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Fetch the EvoGraph attack chain for a session as graph nodes/edges.
@@ -1659,7 +1659,7 @@ async def get_session_chain(
 @router.get("/sessions/{session_id}/attack-graph")
 async def get_session_attack_graph(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """Entity-centric attack path for a session: Internet → host → endpoint →
@@ -1754,7 +1754,8 @@ def _authenticate_ws_token(token: str):
     db = SessionLocal()
     try:
         user = db.query(User).filter((User.username == subject) | (User.email == subject)).first()
-        if not user:
+        # Same gate as get_current_active_user on the REST routes.
+        if not user or not user.is_active or user.must_change_password:
             return None, None
         org_id = _resolve_agent_organization_id(user, db)
         return user, org_id

@@ -56,7 +56,7 @@ def _client(monkeypatch, driver, org):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent as agent_routes
     from app.db.database import get_db
 
@@ -64,7 +64,7 @@ def _client(monkeypatch, driver, org):
     app = FastAPI()
     app.include_router(agent_routes.router)
     app.dependency_overrides[get_db] = lambda: SimpleNamespace()
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1, organization_id=org["id"])
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=1, organization_id=org["id"])
     monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda user, db: user.organization_id)
     return TestClient(app), agent_routes.router.prefix or ""
 
@@ -103,7 +103,7 @@ def test_run_control_refuses_other_org_session(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent as agent_routes
     from app.db.database import get_db
     from app.services.agent import run_control
@@ -126,7 +126,7 @@ def test_run_control_refuses_other_org_session(monkeypatch):
     app = FastAPI()
     app.include_router(agent_routes.router)
     app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=9, organization_id=org["id"])
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=9, organization_id=org["id"])
     monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda user, db: user.organization_id)
     stopped, steered, compacted = [], [], []
     monkeypatch.setattr(agent_routes, "_stop_agent_session", lambda sid: stopped.append(sid) or False)

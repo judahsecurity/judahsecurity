@@ -10,7 +10,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from app.models.asset import AssetStatus
 from app.models.user import User
 from app.services.graph_service import get_graph_service
@@ -79,7 +79,7 @@ class SyncResult(BaseModel):
 # =============================================================================
 
 @router.get("/status")
-async def get_graph_status(current_user: User = Depends(get_current_user)):
+async def get_graph_status(current_user: User = Depends(get_current_active_user)):
     """
     Check if the graph database is available.
     """
@@ -134,7 +134,7 @@ async def get_graph_status(current_user: User = Depends(get_current_user)):
 @router.post("/sync")
 async def sync_organization_graph(
     organization_id: Optional[int] = Query(default=None),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Sync organization's assets to the graph database.
@@ -170,7 +170,7 @@ async def get_asset_relationships(
     asset_id: int,
     depth: int = Query(default=2, ge=1, le=5),
     organization_id: Optional[int] = Query(None),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Get all relationships for an asset up to a specified depth.
@@ -223,7 +223,7 @@ async def get_attack_paths(
     target_id: Optional[int] = None,
     organization_id: Optional[int] = None,
     max_paths: int = Query(default=5, ge=1, le=20),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Find potential attack paths between assets.
@@ -304,7 +304,7 @@ async def get_attack_paths(
 @router.get("/vulnerability/{vuln_id}/impact", response_model=VulnerabilityImpact)
 async def get_vulnerability_impact(
     vuln_id: int,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Analyze the potential impact of a vulnerability.
@@ -331,7 +331,7 @@ async def get_vulnerability_impact(
 @router.post("/query")
 async def execute_graph_query(
     query: str,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Execute a custom Cypher query (admin only).
@@ -367,7 +367,7 @@ async def execute_graph_query(
 async def get_discovery_tree(
     asset_id: int = Query(..., description="Asset ID to trace provenance for"),
     organization_id: Optional[int] = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Return the full discovery provenance graph for an asset.
@@ -414,7 +414,7 @@ async def get_discovery_tree(
 async def get_shared_infrastructure(
     ip: str = Query(..., description="IP address to find co-hosted assets for"),
     organization_id: Optional[int] = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Return all assets that share the same IP, ASN, or hosting provider.
@@ -438,7 +438,7 @@ async def get_shared_infrastructure(
 async def get_cert_expansion(
     domain: str = Query(..., description="Domain to expand via TLS certificate SANs"),
     organization_id: Optional[int] = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Return subdomains that share a TLS certificate with a given domain.
@@ -461,7 +461,7 @@ async def get_cert_expansion(
 @router.get("/discovery-sources")
 async def get_discovery_sources(
     organization_id: Optional[int] = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Return asset counts grouped by discovery source.
@@ -513,7 +513,7 @@ async def get_discovery_sources(
 async def get_assets_by_technology(
     organization_id: Optional[int] = Query(None, description="Filter by organization"),
     category: Optional[str] = Query(None, description="Filter by technology category (e.g., 'cms', 'web-servers')"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Group assets by technology for attack surface analysis.
@@ -600,7 +600,7 @@ async def get_assets_by_technology(
 async def get_assets_by_port(
     organization_id: Optional[int] = Query(None, description="Filter by organization"),
     risky_only: bool = Query(False, description="Only show risky ports"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Group assets by open ports for attack surface analysis.
@@ -689,7 +689,7 @@ async def get_assets_by_port(
 @router.get("/attack-surface-overview")
 async def get_attack_surface_overview(
     organization_id: Optional[int] = Query(None, description="Filter by organization"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Get a comprehensive attack surface overview with groupings.
@@ -809,7 +809,7 @@ async def get_attack_surface_overview(
 
 @router.get("/statistics")
 async def get_graph_statistics(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Get statistics about the graph database.
@@ -868,7 +868,7 @@ async def get_graph_statistics(
 @router.get("/fallback/group-by-technology")
 async def get_assets_by_technology_fallback(
     organization_id: Optional[int] = Query(None, description="Filter by organization"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Group assets by technology using PostgreSQL (works without Neo4j).
@@ -970,7 +970,7 @@ async def get_assets_by_technology_fallback(
 async def get_assets_by_port_fallback(
     organization_id: Optional[int] = Query(None, description="Filter by organization"),
     risky_only: bool = Query(False, description="Only show risky ports"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Group assets by open ports using PostgreSQL (works without Neo4j).
@@ -1081,7 +1081,7 @@ async def get_assets_by_port_fallback(
 @router.get("/fallback/attack-surface-overview")
 async def get_attack_surface_overview_fallback(
     organization_id: Optional[int] = Query(None, description="Filter by organization"),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Get attack surface overview using PostgreSQL (works without Neo4j).

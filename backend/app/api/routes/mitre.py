@@ -9,7 +9,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from app.models.user import User
 from app.services.mitre_enrichment_service import get_mitre_service
 from app.core.config import settings
@@ -84,7 +84,7 @@ async def get_enrichment_status():
 @router.post("/enrich/{vulnerability_id}", response_model=EnrichmentResult)
 async def enrich_vulnerability(
     vulnerability_id: int,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Enrich a single vulnerability with MITRE ATT&CK data.
@@ -103,7 +103,7 @@ async def enrich_vulnerability(
 
 @router.post("/batch-enrich", response_model=BatchEnrichmentResult)
 async def batch_enrich_vulnerabilities(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Enrich all vulnerabilities in the organization with MITRE data.
@@ -129,7 +129,7 @@ async def batch_enrich_vulnerabilities(
 @router.get("/lookup/{cwe_id}", response_model=CWELookupResult)
 async def lookup_cwe_mappings(
     cwe_id: str,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Look up MITRE mappings for a specific CWE.
@@ -166,7 +166,7 @@ async def lookup_cwe_mappings(
 
 @router.get("/cwes")
 async def list_supported_cwes(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     List all CWEs that have MITRE mappings.
@@ -196,7 +196,7 @@ async def list_supported_cwes(
 @router.get("/techniques/{technique_id}")
 async def get_technique_details(
     technique_id: str,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Get details for an ATT&CK technique.

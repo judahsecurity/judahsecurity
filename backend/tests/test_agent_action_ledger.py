@@ -251,7 +251,7 @@ def test_http_evidence_writes_transport_metadata(monkeypatch):
 
 
 def test_live_ledger_api_and_outer_timeout_keep_a_partial_record(monkeypatch):
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent as routes
     from app.db.database import get_db
 
@@ -272,7 +272,7 @@ def test_live_ledger_api_and_outer_timeout_keep_a_partial_record(monkeypatch):
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=12)
     client = TestClient(app)
     live = client.get("/agent/conversations/live-session/ledger")
     assert live.status_code == 200
@@ -280,12 +280,12 @@ def test_live_ledger_api_and_outer_timeout_keep_a_partial_record(monkeypatch):
     assert live.json()["input_testing"]["checks"] == 0
     assert "secret" not in live.text
 
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=8, organization_id=12)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=8, organization_id=12)
     assert client.get("/agent/conversations/live-session/ledger").status_code == 404
 
     timeout_result = routes._timeout_result("live-session", 12, 7)
     assert "execute_httpx" in timeout_result.answer
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=12)
     ended = client.get("/agent/conversations/live-session/ledger")
     assert ended.status_code == 200
     assert ended.json()["status"] == "timeout"
@@ -293,7 +293,7 @@ def test_live_ledger_api_and_outer_timeout_keep_a_partial_record(monkeypatch):
 
 
 def test_active_run_cannot_be_deleted_from_another_api_request(monkeypatch, tmp_path):
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent as routes
     from app.db.database import get_db
 
@@ -329,7 +329,7 @@ def test_active_run_cannot_be_deleted_from_another_api_request(monkeypatch, tmp_
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=12)
     client = TestClient(app)
     assert client.delete("/agent/conversations/active-session").status_code == 409
     action_ledger.finish_run(run_id, "completed")

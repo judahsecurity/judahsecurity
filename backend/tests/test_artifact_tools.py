@@ -188,7 +188,7 @@ def client(monkeypatch, tmp_path):
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent_artifacts
     from app.db.database import get_db
     from app.models.agent_conversation import AgentConversation
@@ -214,7 +214,7 @@ def client(monkeypatch, tmp_path):
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=12)
     return TestClient(app)
 
 

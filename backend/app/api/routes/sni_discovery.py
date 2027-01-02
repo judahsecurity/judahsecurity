@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_current_user
+from app.api.deps import get_db, get_current_active_user
 from app.models.user import User
 from app.services.sni_scanner_service import (
     get_sni_service,
@@ -120,7 +120,7 @@ class CloudProviderInfo(BaseModel):
 
 @router.get("/providers", response_model=List[CloudProviderInfo])
 async def list_providers(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     List available cloud providers for SNI discovery.
@@ -140,7 +140,7 @@ async def list_providers(
 
 @router.get("/stats", response_model=SNIStatsResponse)
 async def get_stats(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Get statistics about loaded SNI data.
@@ -156,7 +156,7 @@ async def get_stats(
 async def sync_sni_data(
     request: SNISyncRequest,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Sync SNI data from kaeferjaeger.gay.
@@ -205,7 +205,7 @@ async def sync_sni_data(
 @router.post("/sync/foreground")
 async def sync_sni_data_foreground(
     request: SNISyncRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Sync SNI data synchronously (blocking).
@@ -236,7 +236,7 @@ async def sync_sni_data_foreground(
 @router.post("/search", response_model=SNISearchResponse)
 async def search_sni(
     request: SNISearchRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Search SNI data for matching domains.
@@ -278,7 +278,7 @@ async def search_sni(
 @router.post("/search/organization", response_model=SNISearchResponse)
 async def search_organization(
     request: SNIOrgSearchRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Comprehensive organization search across all cloud providers.
@@ -322,7 +322,7 @@ async def import_sni_results_to_assets(
     request: SNIOrgSearchRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Search SNI data and import discovered domains/IPs as assets.
@@ -477,7 +477,7 @@ async def import_sni_results_to_assets(
 
 @router.get("/s3/stats")
 async def get_s3_stats(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Get statistics about the S3-backed SNI index.
@@ -491,7 +491,7 @@ async def get_s3_stats(
 @router.post("/s3/sync")
 async def sync_s3_index(
     force: bool = False,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Sync the S3 index to local cache.
@@ -518,7 +518,7 @@ async def sync_s3_index(
 @router.post("/s3/search", response_model=SNISearchResponse)
 async def search_s3_index(
     request: SNISearchRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Fast search on S3-backed index (binary search, <100ms).
@@ -550,7 +550,7 @@ async def search_s3_index(
 @router.post("/s3/search/organization", response_model=SNISearchResponse)
 async def search_s3_organization(
     request: SNIOrgSearchRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Fast organization search on S3-backed index.
@@ -587,7 +587,7 @@ async def search_s3_organization(
 async def build_s3_index(
     providers: Optional[List[str]] = None,
     background_tasks: BackgroundTasks = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Build the S3 index from source data (kaeferjaeger.gay).

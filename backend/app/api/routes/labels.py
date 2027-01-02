@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.db.database import get_db
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from app.models.user import User
 from app.models.label import Label, asset_labels
 from app.models.asset import Asset
@@ -30,7 +30,7 @@ def list_labels(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """List all labels, optionally filtered by organization."""
     query = db.query(Label)
@@ -73,7 +73,7 @@ def get_label_colors():
 def get_label(
     label_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Get a single label with its assets."""
     label = db.query(Label).filter(Label.id == label_id).first()
@@ -97,7 +97,7 @@ def get_label(
 def create_label(
     label_in: LabelCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Create a new label."""
     # Check if label with same name exists in the organization
@@ -140,7 +140,7 @@ def quick_create_label(
     organization_id: int = Query(...),
     color: Optional[str] = Query(None, pattern="^#[0-9a-fA-F]{6}$"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Quick create a label with just a name (for inline creation in UI)."""
     # Check if label exists
@@ -192,7 +192,7 @@ def update_label(
     label_id: int,
     label_in: LabelUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Update a label."""
     label = db.query(Label).filter(Label.id == label_id).first()
@@ -237,7 +237,7 @@ def update_label(
 def delete_label(
     label_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Delete a label."""
     label = db.query(Label).filter(Label.id == label_id).first()
@@ -253,7 +253,7 @@ def assign_assets_to_label(
     label_id: int,
     asset_ids: List[int],
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Assign assets to a label."""
     label = db.query(Label).filter(Label.id == label_id).first()
@@ -289,7 +289,7 @@ def remove_assets_from_label(
     label_id: int,
     asset_ids: List[int] = Query(...),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Remove assets from a label."""
     label = db.query(Label).filter(Label.id == label_id).first()
@@ -319,7 +319,7 @@ def remove_assets_from_label(
 def bulk_assign_labels(
     request: BulkLabelRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Bulk assign or remove labels from multiple assets."""
     assets = db.query(Asset).filter(Asset.id.in_(request.asset_ids)).all()
@@ -352,7 +352,7 @@ def bulk_assign_labels(
 def get_labels_for_asset(
     asset_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Get all labels assigned to an asset."""
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
@@ -382,7 +382,7 @@ def search_assets_by_labels(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Search for assets that have specific labels."""
     if match_all:

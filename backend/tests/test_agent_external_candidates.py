@@ -19,7 +19,7 @@ from app.services.agent.proof_policy import PROOFS_BY_CLASS
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    from app.api.deps import get_current_user
+    from app.api.deps import get_current_active_user
     from app.api.routes import agent as routes
     from app.db.database import get_db
 
@@ -62,8 +62,8 @@ def env(monkeypatch, tmp_path):
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
-    return SimpleNamespace(app=app, client=TestClient(app), get_current_user=get_current_user,
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    return SimpleNamespace(app=app, client=TestClient(app), get_current_active_user=get_current_active_user,
                            factory=factory)
 
 
@@ -153,10 +153,10 @@ def test_intake_session_state_checks(env, monkeypatch):
 
 
 def test_other_user_cannot_read_or_write(env):
-    env.app.dependency_overrides[env.get_current_user] = lambda: SimpleNamespace(id=8, organization_id=12)
+    env.app.dependency_overrides[env.get_current_active_user] = lambda: SimpleNamespace(id=8, organization_id=12)
     assert env.client.get("/agent/sessions/s1/candidates").status_code == 404
     assert env.client.post("/agent/sessions/s1/candidates", json=BODY).status_code == 404
-    env.app.dependency_overrides[env.get_current_user] = lambda: SimpleNamespace(id=7, organization_id=99)
+    env.app.dependency_overrides[env.get_current_active_user] = lambda: SimpleNamespace(id=7, organization_id=99)
     assert env.client.get("/agent/sessions/s1/candidates").status_code == 404
 
 
