@@ -536,9 +536,12 @@ func (t *getAssetTool) Run(ctx context.Context, args map[string]any) (string, er
 	if assetID == "" {
 		return "", fmt.Errorf("asset_id is required")
 	}
-	asset, err := t.store.GetAsset(ctx, assetID)
-	if err != nil {
-		return "", fmt.Errorf("store: %w", err)
+	var asset *schema.Asset
+	if assetAllowed(ctx, assetID) {
+		var err error
+		if asset, err = t.store.GetAsset(ctx, assetID); err != nil {
+			return "", fmt.Errorf("store: %w", err)
+		}
 	}
 	if asset == nil {
 		return fmt.Sprintf(`{"found":false,"asset_id":%q,"note":"Asset not found in inventory. Proceed with unknown asset signals — preconditions will be marked unknown."}`, assetID), nil
@@ -830,9 +833,15 @@ func (t *getOpenFindingsTool) Run(ctx context.Context, args map[string]any) (str
 	cveID, _ := args["cve_id"].(string)
 	assetID, _ := args["asset_id"].(string)
 
-	findings, err := t.store.GetOpenFindings(ctx, cveID, assetID)
+	all, err := t.store.GetOpenFindings(ctx, cveID, assetID)
 	if err != nil {
 		return "", fmt.Errorf("store: %w", err)
+	}
+	findings := make([]*schema.Finding, 0, len(all))
+	for _, f := range all {
+		if assetAllowed(ctx, f.AssetID) {
+			findings = append(findings, f)
+		}
 	}
 	b, _ := json.MarshalIndent(map[string]any{
 		"findings": findings,
@@ -909,6 +918,9 @@ func (t *runAnalysisTool) Run(ctx context.Context, args map[string]any) (string,
 	assetID, _ := args["asset_id"].(string)
 	if cveID == "" || assetID == "" {
 		return "", fmt.Errorf("both cve_id and asset_id are required")
+	}
+	if !assetAllowed(ctx, assetID) {
+		return "", fmt.Errorf("asset %q not found in inventory", assetID)
 	}
 
 	exploitation := schema.ExploitationEvidence{}

@@ -264,30 +264,11 @@ sudo docker compose logs -f
 
 ### 4. Create Admin User
 
-```bash
-sudo docker exec -it asm_backend python -c "
-from app.db.database import SessionLocal
-from app.models.user import User
-from app.core.security import get_password_hash
+The command prints a one-time password for the `admin` account. Copy it; you
+are asked to change it at first login.
 
-db = SessionLocal()
-existing = db.query(User).filter(User.email == 'admin@judahsecurity.com').first()
-if existing:
-    print('Admin already exists')
-else:
-    admin = User(
-        email='admin@judahsecurity.com',
-        username='admin',
-        hashed_password=get_password_hash('admin123'),
-        full_name='Admin User',
-        role='admin',
-        is_active=True
-    )
-    db.add(admin)
-    db.commit()
-    print('Admin user created!')
-db.close()
-"
+```bash
+sudo docker exec -it asm_backend python -m app.scripts.init_db
 ```
 
 ### 5. Access the Application
@@ -296,14 +277,12 @@ db.close()
 |---------|-----|
 | **Frontend Dashboard** | `http://localhost` |
 | **Backend API** | `http://localhost:8000` |
-| **API Documentation** | `http://localhost:8000/api/docs` |
+| **API Documentation** | `http://localhost:8000/api/docs` (set `ENABLE_API_DOCS=true`) |
 | **MCP (agent tools)** | `GET/POST /api/v1/mcp/tools`, `/api/v1/mcp/call` — see [MCP & TLDFinder](docs/MCP_AND_TLDFINDER.md) |
 
-**Default Login:**
+**First login:**
 - Username: `admin`
-- Password: `admin123`
-
-⚠️ **Change the default password immediately!**
+- Password: the one-time password printed in step 4
 
 ## ⚙️ Configuring API Keys
 
@@ -489,7 +468,7 @@ judahsecurity/
 
 ## 📊 API Endpoints
 
-All endpoints are prefixed with `/api/v1/`. Full interactive docs available at `/api/docs`.
+All endpoints are prefixed with `/api/v1/`. Full interactive docs are available at `/api/docs` when `ENABLE_API_DOCS=true`; they are off by default.
 
 ### Core APIs
 

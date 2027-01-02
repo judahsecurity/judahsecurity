@@ -46,7 +46,7 @@ class NucleiFinding(BaseModel):
     created_at: str
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(get_current_active_user)])
 async def get_nuclei_status():
     """Check if Nuclei is installed and get version info."""
     import shutil
@@ -110,7 +110,7 @@ async def run_nuclei_scan(
     import uuid
     
     # Check organization access
-    if current_user.role.value != "admin" and current_user.organization_id != request.organization_id:
+    if not current_user.is_superuser and current_user.organization_id != request.organization_id:
         raise HTTPException(status_code=403, detail="Access denied")
     
     enforce_rules_of_engagement(db, request.organization_id, request.targets, ScanType.VULNERABILITY.value)

@@ -23,7 +23,7 @@ from app.db.database import get_db
 from app.models.user import User
 from app.models.organization import Organization
 from app.models.agent_knowledge import AgentKnowledge
-from app.api.deps import require_analyst, get_current_user_optional
+from app.api.deps import require_analyst, require_org_access, get_current_user_optional
 from app.services import recon_jobs_service as jobs
 
 router = APIRouter(tags=["Recon"])
@@ -98,15 +98,22 @@ def _require_worker(
     authorization: Optional[str],
     x_worker_token: Optional[str],
     current_user: Optional[User],
-) -> None:
+) -> Optional[int]:
+    """Authenticate a worker; returns the only organization it may serve.
+
+    None means every organization: a shared worker token or a superuser.
+    """
     token = jobs.get_worker_token_from_header(authorization, x_worker_token)
     if jobs.worker_token_ok(token):
-        return
+        return None
     if current_user is not None:
         role = getattr(current_user, "role", None)
         role_val = getattr(role, "value", role)
-        if getattr(current_user, "is_superuser", False) or role_val in ("admin", "analyst"):
-            return
+        if getattr(current_user, "is_superuser", False):
+            return None
+        org_id = getattr(current_user, "organization_id", None)
+        if role_val in ("admin", "analyst") and org_id is not None:
+            return org_id
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid Interceptor worker token (set INTERCEPTOR_WORKER_TOKEN / X-Worker-Token)",
@@ -268,9 +275,11 @@ def next_recon_job(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Claim the next queued job for this worker kind (preference-aware)."""
-    _require_worker(authorization, x_worker_token, current_user)
+    org_id = _require_worker(authorization, x_worker_token, current_user)
     try:
-        view = jobs.claim_next_job(worker_kind=worker, worker_id=worker_id)
+        view = jobs.claim_next_job(
+            worker_kind=worker, worker_id=worker_id, organization_id=org_id
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if not view:
@@ -288,6 +297,7 @@ def get_recon_job(
     view = jobs.get_job(job_id)
     if not view:
         raise HTTPException(status_code=404, detail="job not found")
+    require_org_access(current_user, view.organization_id)
     return view.to_dict()
 
 
@@ -301,10 +311,12 @@ async def complete_recon_job(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Worker posts crawl results; builds capability_map and notifies the agent session."""
-    _require_worker(authorization, x_worker_token, current_user)
+    org_id = _require_worker(authorization, x_worker_token, current_user)
     existing = jobs.get_job(job_id)
     if not existing:
         raise HTTPException(status_code=404, detail="job not found")
+    if org_id is not None and existing.organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
 
     if body.result and isinstance(body.result, dict) and body.result.get("capability_map"):
         envelope = body.result

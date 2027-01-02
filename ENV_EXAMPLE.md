@@ -122,6 +122,14 @@ RATE_LIMIT_ENABLED=true
 RATE_LIMIT_LOGIN=5/minute
 RATE_LIMIT_REGISTER=5/hour
 RATE_LIMIT_REFRESH=20/minute
+# Per-IP ceiling across the whole API. Empty disables it.
+RATE_LIMIT_GLOBAL=1200/minute
+# Proxies whose X-Forwarded-For header is believed (IPs/CIDRs, comma-separated).
+# The default covers loopback and private networks. Behind a CDN such as
+# Cloudflare, append its published ranges, or all its visitors share one limit.
+# TRUSTED_PROXIES=127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8
+# Serve the interactive API docs at /api/docs (anonymous access; keep off in production)
+ENABLE_API_DOCS=false
 
 # --- Dashboard cache ---
 # Seconds the prioritization funnel is cached in Redis, per organization. 0 = off.

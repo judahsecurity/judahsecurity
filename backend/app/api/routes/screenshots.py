@@ -46,7 +46,7 @@ router = APIRouter(prefix="/screenshots", tags=["screenshots"])
 
 def check_org_access(user: User, org_id: int) -> bool:
     """Check if user has access to organization."""
-    if user.role.value == "admin":
+    if user.is_superuser:
         return True
     return user.organization_id == org_id
 
@@ -628,16 +628,8 @@ def get_screenshot_image(
     """
     # If no user from header, try token from query param
     if not current_user and token:
-        from app.core.security import decode_token
-        try:
-            payload = decode_token(token)
-            if payload and "sub" in payload:
-                subject = payload["sub"]
-                current_user = db.query(User).filter(
-                    (User.username == subject) | (User.email == subject)
-                ).first()
-        except Exception:
-            pass
+        # Same checks as the header: access tokens only, active accounts only
+        current_user = get_current_user_optional(db=db, token=token)
     
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -648,7 +640,9 @@ def get_screenshot_image(
     
     # Check access via asset
     asset = db.query(Asset).filter(Asset.id == screenshot.asset_id).first()
-    if asset and not check_org_access(current_user, asset.organization_id):
+    if not asset:
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+    if not check_org_access(current_user, asset.organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
     
     if not screenshot.file_path:

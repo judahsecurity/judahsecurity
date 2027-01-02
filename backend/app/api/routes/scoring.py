@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_analyst, require_org_access
 from app.models.user import User
 from app.models.vulnerability import Vulnerability
 from app.models.asset import Asset
@@ -82,7 +82,7 @@ async def submit_vulnerability(
     vuln_id: int,
     force: bool = Query(default=False, description="Re-score even if enriched recently"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_analyst),
 ) -> SubmitResponse:
     """
     Manually submit a single vulnerability for OPES scoring.
@@ -93,6 +93,7 @@ async def submit_vulnerability(
     vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
     if vuln is None:
         raise HTTPException(status_code=404, detail=f"Vulnerability {vuln_id} not found")
+    require_org_access(current_user, vuln.asset.organization_id if vuln.asset else None)
 
     severity = (
         vuln.severity.value
@@ -114,7 +115,7 @@ async def submit_vulnerability(
 async def batch_submit(
     request: BatchSubmitRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_analyst),
 ) -> BatchSubmitResponse:
     """
     Submit all unscored (or stale) vulnerabilities for an organization.
@@ -122,6 +123,7 @@ async def batch_submit(
     Use this to bootstrap scoring for existing findings after enabling
     the pipeline, or to force a full re-score after a scoring logic update.
     """
+    require_org_access(current_user, request.organization_id)
     q = (
         db.query(Vulnerability)
         .join(Asset, Vulnerability.asset_id == Asset.id)
@@ -172,7 +174,7 @@ async def batch_submit(
 async def rescore_all(
     organization_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_analyst),
 ) -> BatchSubmitResponse:
     """
     Force re-score of ALL open findings for an organization.
@@ -182,6 +184,7 @@ async def rescore_all(
     """
     from app.models.vulnerability import VulnerabilityStatus
 
+    require_org_access(current_user, organization_id)
     vulns = (
         db.query(Vulnerability)
         .join(Asset, Vulnerability.asset_id == Asset.id)

@@ -36,8 +36,9 @@ def _client(request: Any) -> tuple:
         return "", ""
     ip = ""
     try:
-        forwarded = request.headers.get("x-forwarded-for") or ""
-        ip = forwarded.split(",")[0].strip() or (request.client.host if request.client else "")
+        # Already resolved from X-Forwarded-For by ProxyHeadersMiddleware, for
+        # trusted proxies only. The raw header is client-controlled.
+        ip = request.client.host if request.client else ""
     except Exception:
         pass
     try:

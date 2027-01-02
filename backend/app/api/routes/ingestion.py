@@ -140,6 +140,8 @@ async def create_api_key(
     """
     org_id = getattr(current_user, "organization_id", None)
     if not org_id:
+        if not current_user.is_superuser:
+            raise HTTPException(status_code=403, detail="User is not assigned to an organization")
         from app.models.organization import Organization
         first_org = db.query(Organization).order_by(Organization.id).first()
         if first_org:
@@ -179,6 +181,8 @@ async def list_api_keys(
     """List all agent API keys for the current organization."""
     org_id = getattr(current_user, "organization_id", None)
     if not org_id:
+        if not current_user.is_superuser:
+            raise HTTPException(status_code=403, detail="User is not assigned to an organization")
         from app.models.organization import Organization
         first_org = db.query(Organization).order_by(Organization.id).first()
         if first_org:
@@ -215,7 +219,6 @@ async def revoke_api_key(
     db: Session = Depends(get_db),
 ):
     """Revoke an agent API key."""
-    org_id = getattr(current_user, "organization_id", None)
     record = (
         db.query(AgentAPIKey)
         .filter(AgentAPIKey.key_id == key_id)
@@ -225,9 +228,8 @@ async def revoke_api_key(
     if not record:
         raise HTTPException(status_code=404, detail="API key not found")
 
-    if org_id and record.organization_id != org_id:
-        if not getattr(current_user, "is_superuser", False):
-            raise HTTPException(status_code=403, detail="Cannot revoke keys from other organizations")
+    if not current_user.is_superuser and record.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Cannot revoke keys from other organizations")
 
     record.is_active = False
     record.revoked_at = datetime.utcnow()

@@ -228,15 +228,17 @@ The scanner worker automatically falls back to database polling if SQS is not co
 |---------|-----|
 | Frontend | `http://YOUR_IP` |
 | API | `http://YOUR_IP:8000` |
-| API Docs | `http://YOUR_IP:8000/api/docs` |
+| API Docs | `http://YOUR_IP:8000/api/docs` (set `ENABLE_API_DOCS=true`) |
 
-### Default Credentials
+### First Login
 
-| User | Password | Role |
-|------|----------|------|
-| admin@judahsecurity.com | admin123 | Admin |
+Sign in as `admin` with the one-time password printed by:
 
-⚠️ **Change the password immediately!**
+```bash
+docker compose exec backend python -m app.scripts.init_db
+```
+
+You are asked to change it at first login.
 
 ### Verify SQS Connection
 
@@ -257,7 +259,7 @@ docker compose logs scanner | grep -i sqs
 # Login and get token
 TOKEN=$(curl -s -X POST "http://localhost:8000/api/v1/auth/login" \
   -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "username=admin@judahsecurity.com&password=admin123" \
+  -d "username=admin@judahsecurity.com&password=YOUR_PASSWORD" \
   | jq -r '.access_token')
 
 # Create a scan

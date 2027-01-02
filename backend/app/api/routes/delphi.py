@@ -18,8 +18,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst, require_finding_access
+from app.db.database import get_db
 from app.models.user import User
 from app.services.delphi_enrichment_service import TIER_RANK, get_delphi_service
 
@@ -121,14 +123,14 @@ class PriorityFinding(BaseModel):
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@router.get("/status", response_model=StatusResponse)
+@router.get("/status", dependencies=[Depends(get_current_user)], response_model=StatusResponse)
 async def delphi_status():
     """Return catalog stats (KEV count, EPSS date, refresh window)."""
     return StatusResponse(**get_delphi_service().stats())
 
 
 @router.post("/refresh", response_model=StatusResponse)
-async def delphi_refresh(current_user: User = Depends(get_current_user)):
+async def delphi_refresh(current_user: User = Depends(require_analyst)):
     """Force an immediate refetch of CISA KEV + EPSS into the on-disk cache."""
     return StatusResponse(**get_delphi_service().refresh())
 
@@ -142,8 +144,13 @@ async def delphi_lookup(cve_id: str, current_user: User = Depends(get_current_us
 
 
 @router.post("/enrich/{vulnerability_id}", response_model=LookupResponse)
-async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(get_current_user)):
+async def delphi_enrich_one(
+    vulnerability_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
     """Enrich a single vulnerability by id and persist the result to metadata."""
+    require_finding_access(db, current_user, vulnerability_id)
     svc = get_delphi_service()
     result = svc.enrich_and_update(vulnerability_id)
     if result.get("error"):
@@ -154,7 +161,7 @@ async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(
 @router.post("/batch-enrich", response_model=BatchEnrichResponse)
 async def delphi_batch_enrich(
     limit: Optional[int] = Query(None, ge=1, le=10000),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
 ):
     """Enrich every CVE-bearing finding in the caller's organization."""
     org_id = getattr(current_user, "organization_id", None)

@@ -1,5 +1,6 @@
 """Tools status and management API routes."""
 
+import re
 import subprocess
 import shutil
 from typing import Dict, List, Optional
@@ -7,11 +8,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_analyst
 from app.models.user import User
 from app.models.api_config import APIConfig
 
 router = APIRouter(prefix="/tools", tags=["Tools"])
+
+# One hostname or IPv4 address; never starts with "-".
+_TEST_TARGET_RE = re.compile(
+    r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+)
 
 
 # Tool definitions with their check commands and categories
@@ -477,7 +484,7 @@ async def test_tool(
     tool_id: str,
     target: Optional[str] = "example.com",
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_analyst),
 ):
     """Test a specific tool with a sample target."""
     if tool_id not in TOOLS:
@@ -487,6 +494,12 @@ async def test_tool(
     
     if tool_config["type"] != "cli":
         return {"error": "Only CLI tools can be tested directly"}
+
+    # The target becomes a command-line argument, so it must not be able to pass
+    # for an option ("-iL/etc/passwd") or a range.
+    target = (target or "").strip()
+    if not _TEST_TARGET_RE.fullmatch(target):
+        raise HTTPException(status_code=422, detail="target must be a single hostname or IPv4 address")
     
     # Map tool to test command
     test_commands = {

@@ -149,6 +149,11 @@ main() {
     docker compose ps
     echo
     
+    # Create the first administrator (does nothing if one exists)
+    docker compose exec -T backend python -m app.scripts.init_db \
+        || echo "Admin not created yet. Once the backend is up, run: docker compose exec backend python -m app.scripts.init_db"
+    echo
+
     # Get the IP again for the final message
     PUBLIC_IP=$(get_public_ip)
     
@@ -158,13 +163,9 @@ main() {
     echo
     echo "Access your application:"
     echo "  - Frontend: http://${PUBLIC_IP}/"
-    echo "  - API Docs: http://${PUBLIC_IP}:8000/api/docs"
     echo
-    echo "Default login:"
-    echo "  - Email:    admin@judahsecurity.com"
-    echo "  - Password: admin123"
-    echo
-    echo "⚠️  Change the default password immediately!"
+    echo "First login: user 'admin' with the one-time password printed above."
+    echo "You will be asked to change it."
     echo
     echo "Useful commands:"
     echo "  - View logs:   docker compose logs -f"

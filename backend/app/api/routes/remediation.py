@@ -7,15 +7,25 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.models.vulnerability import Vulnerability
 from app.models.user import User
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_analyst, require_org_access
 from app.services.remediation_playbook_service import (
     RemediationPlaybookService,
     RemediationPlaybook,
     REMEDIATION_PLAYBOOKS,
 )
 from app.services.cwe_service import get_cwe_service
+from app.services.threat_intel_timeline import resolve_organization_id
 
 router = APIRouter(prefix="/remediation", tags=["Remediation"])
+
+
+def _get_finding(db: Session, user: User, finding_id: int) -> Vulnerability:
+    """Load a finding the caller's organization owns."""
+    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    require_org_access(user, finding.asset.organization_id if finding.asset else None)
+    return finding
 
 
 @router.get("/playbooks")
@@ -114,7 +124,7 @@ def get_cwe_info(cwe_id: str, current_user: User = Depends(get_current_active_us
 
 
 @router.post("/cwe/refresh")
-def refresh_cwe_cache(current_user: User = Depends(get_current_active_user)):
+def refresh_cwe_cache(current_user: User = Depends(require_analyst)):
     """Force refresh of CWE data from MITRE (e.g. after CWE list updates)."""
     ok = get_cwe_service().refresh()
     return {"success": ok, "message": "CWE cache refreshed" if ok else "Refresh failed, using fallback"}
@@ -133,10 +143,7 @@ def get_remediation_for_finding(
     title, template ID, port, or tags.
     """
     # Get the finding
-    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-    
-    if not finding:
-        raise HTTPException(status_code=404, detail="Finding not found")
+    finding = _get_finding(db, current_user, finding_id)
     
     # Extract matching criteria from finding
     title = finding.title
@@ -193,16 +200,14 @@ def assign_playbook_to_finding(
     finding_id: int,
     playbook_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Assign a specific playbook to a finding.
     
     This copies the playbook's remediation guidance to the finding's remediation field.
     """
-    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-    if not finding:
-        raise HTTPException(status_code=404, detail="Finding not found")
+    finding = _get_finding(db, current_user, finding_id)
     
     playbook = RemediationPlaybookService.get_playbook(playbook_id)
     if not playbook:
@@ -231,7 +236,7 @@ def assign_playbook_to_finding(
     finding.remediation = remediation_text
     
     # Store playbook reference in metadata
-    metadata = finding.metadata_ or {}
+    metadata = dict(finding.metadata_ or {})
     metadata["assigned_playbook"] = playbook_id
     finding.metadata_ = metadata
     
@@ -256,23 +261,31 @@ def get_remediation_stats(
     Returns counts by priority, effort, and status.
     """
     from sqlalchemy import func
+    from app.models.asset import Asset
     from app.models.vulnerability import VulnerabilityStatus
     
+    def scoped(query):
+        if current_user.is_superuser:
+            return query
+        return query.join(Asset, Vulnerability.asset_id == Asset.id).filter(
+            Asset.organization_id == current_user.organization_id
+        )
+
     # Count findings by status
-    status_counts = db.query(
+    status_counts = scoped(db.query(
         Vulnerability.status,
         func.count(Vulnerability.id)
-    ).group_by(Vulnerability.status).all()
+    )).group_by(Vulnerability.status).all()
     
     status_dict = {str(s.value): c for s, c in status_counts}
     
     # Count findings with remediation
-    with_remediation = db.query(func.count(Vulnerability.id)).filter(
+    with_remediation = scoped(db.query(func.count(Vulnerability.id))).filter(
         Vulnerability.remediation.isnot(None),
         Vulnerability.remediation != ""
     ).scalar()
     
-    total_findings = db.query(func.count(Vulnerability.id)).scalar()
+    total_findings = scoped(db.query(func.count(Vulnerability.id))).scalar()
     
     return {
         "total_findings": total_findings,
@@ -328,6 +341,8 @@ def get_remediation_workload(
         "info": 0.25,
     }
     
+    organization_id = resolve_organization_id(current_user, organization_id)
+
     try:
         # Build base query for open findings with eager loading
         query = db.query(Vulnerability).options(
@@ -343,7 +358,7 @@ def get_remediation_workload(
         if not include_info:
             query = query.filter(Vulnerability.severity != Severity.INFO)
         
-        if organization_id:
+        if organization_id is not None:
             query = query.join(Asset).filter(Asset.organization_id == organization_id)
         
         findings = query.all()
@@ -507,6 +522,8 @@ def get_prioritized_remediation_list(
     import logging
     logger = logging.getLogger(__name__)
     
+    organization_id = resolve_organization_id(current_user, organization_id)
+
     try:
         query = db.query(Vulnerability).options(
             joinedload(Vulnerability.asset)
@@ -521,7 +538,7 @@ def get_prioritized_remediation_list(
         if not include_info:
             query = query.filter(Vulnerability.severity != Severity.INFO)
         
-        if organization_id:
+        if organization_id is not None:
             query = query.join(Asset).filter(Asset.organization_id == organization_id)
         
         # Order by severity first
@@ -712,7 +729,7 @@ def generate_playbooks_from_templates(
     severity: Optional[str] = Query(None, description="Filter by severity (comma-separated)"),
     only_with_remediation: bool = Query(True, description="Only include templates with remediation text"),
     limit: int = Query(500, ge=1, le=5000),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Generate playbook stubs from Nuclei templates.

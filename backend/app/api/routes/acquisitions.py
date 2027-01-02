@@ -12,10 +12,25 @@ from app.models.organization import Organization
 from app.models.asset import Asset
 from app.models.api_config import APIConfig
 from app.models.user import User
-from app.api.deps import get_current_active_user, require_analyst
+from app.api.deps import (
+    get_current_active_user,
+    require_analyst,
+    require_org_access,
+    required_organization_id,
+)
+from app.services.threat_intel_timeline import resolve_organization_id
 
 
 router = APIRouter(prefix="/acquisitions", tags=["Acquisitions"])
+
+
+def _get_acquisition(db: Session, user: User, acquisition_id: int) -> Acquisition:
+    """Load an acquisition the caller's organization owns."""
+    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
+    if not acquisition:
+        raise HTTPException(status_code=404, detail="Acquisition not found")
+    require_org_access(user, acquisition.organization_id)
+    return acquisition
 
 
 # Pydantic schemas
@@ -101,7 +116,8 @@ def list_acquisitions(
     """List acquisitions for an organization."""
     query = db.query(Acquisition)
     
-    if organization_id:
+    organization_id = resolve_organization_id(current_user, organization_id)
+    if organization_id is not None:
         query = query.filter(Acquisition.organization_id == organization_id)
     
     if status:
@@ -146,11 +162,12 @@ def list_acquisitions(
 
 @router.get("/summary")
 def get_acquisitions_summary(
-    organization_id: int = 1,
+    organization_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
     """Get summary statistics for acquisitions."""
+    organization_id = required_organization_id(current_user, organization_id)
     acquisitions = db.query(Acquisition).filter(
         Acquisition.organization_id == organization_id
     ).all()
@@ -175,10 +192,7 @@ def get_acquisition(
     current_user: User = Depends(get_current_active_user)
 ):
     """Get a single acquisition by ID."""
-    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
-    
-    if not acquisition:
-        raise HTTPException(status_code=404, detail="Acquisition not found")
+    acquisition = _get_acquisition(db, current_user, acquisition_id)
     
     return acquisition.to_dict()
 
@@ -190,6 +204,7 @@ def create_acquisition(
     current_user: User = Depends(require_analyst)
 ):
     """Create a new acquisition record."""
+    require_org_access(current_user, data.organization_id)
     # Verify organization exists
     org = db.query(Organization).filter(Organization.id == data.organization_id).first()
     if not org:
@@ -246,10 +261,7 @@ def update_acquisition(
     current_user: User = Depends(require_analyst)
 ):
     """Update an acquisition record."""
-    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
-    
-    if not acquisition:
-        raise HTTPException(status_code=404, detail="Acquisition not found")
+    acquisition = _get_acquisition(db, current_user, acquisition_id)
     
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
@@ -271,10 +283,7 @@ def delete_acquisition(
     current_user: User = Depends(require_analyst)
 ):
     """Delete an acquisition record."""
-    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
-    
-    if not acquisition:
-        raise HTTPException(status_code=404, detail="Acquisition not found")
+    acquisition = _get_acquisition(db, current_user, acquisition_id)
     
     db.delete(acquisition)
     db.commit()
@@ -288,10 +297,7 @@ def add_domain_to_acquisition(
     current_user: User = Depends(require_analyst)
 ):
     """Add a domain to an acquisition's domain list."""
-    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
-    
-    if not acquisition:
-        raise HTTPException(status_code=404, detail="Acquisition not found")
+    acquisition = _get_acquisition(db, current_user, acquisition_id)
     
     acquisition.add_domain(domain)
     db.commit()
@@ -306,7 +312,7 @@ def add_domain_to_acquisition(
 
 @router.post("/import-from-tracxn")
 async def import_from_tracxn(
-    organization_id: int = 1,
+    organization_id: Optional[int] = None,
     organization_name: str = Query(..., description="Acquirer name to search"),
     limit: int = 20,
     db: Session = Depends(get_db),
@@ -318,6 +324,8 @@ async def import_from_tracxn(
     Requires Tracxn API key to be configured in settings.
     """
     from app.services.tracxn_service import fetch_acquisitions_for_org
+
+    organization_id = required_organization_id(current_user, organization_id)
     
     # Get Tracxn API key
     tracxn_config = db.query(APIConfig).filter(
@@ -415,10 +423,7 @@ async def discover_domains_for_acquisition(
     
     Uses the target domain's registrant information to find related domains.
     """
-    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
-    
-    if not acquisition:
-        raise HTTPException(status_code=404, detail="Acquisition not found")
+    acquisition = _get_acquisition(db, current_user, acquisition_id)
     
     if not acquisition.target_domain:
         raise HTTPException(
@@ -528,10 +533,7 @@ def get_acquisition_assets(
     current_user: User = Depends(get_current_active_user)
 ):
     """Get all assets linked to an acquisition."""
-    acquisition = db.query(Acquisition).filter(Acquisition.id == acquisition_id).first()
-    
-    if not acquisition:
-        raise HTTPException(status_code=404, detail="Acquisition not found")
+    acquisition = _get_acquisition(db, current_user, acquisition_id)
     
     # Find assets by acquisition metadata or by domain matching
     assets = db.query(Asset).filter(

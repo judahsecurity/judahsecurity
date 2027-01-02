@@ -53,3 +53,12 @@ def decode_token(token: str) -> Optional[dict]:
         return payload
     except JWTError:
         return None
+
+
+_WEAK_DEFAULT_PASSWORDS = {"admin123", "admin", "password", "changeme", "changeme123", "change-me"}
+
+
+def is_weak_default_password(password: Optional[str]) -> bool:
+    """True if this must not be used to bootstrap an administrator."""
+    value = (password or "").strip()
+    return len(value) < 8 or value.lower() in _WEAK_DEFAULT_PASSWORDS

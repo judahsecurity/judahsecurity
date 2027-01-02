@@ -12,7 +12,7 @@ directly to Oracle's JSON API through the ASM auth layer.
 
 import logging
 import os
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Set
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_active_user, get_current_user
 from app.db.database import get_db
+from app.models.asset import Asset
 from app.models.user import User
 from app.models.vulnerability import Vulnerability
 from app.services.oracle_enrichment_service import (
@@ -38,6 +39,20 @@ router = APIRouter(prefix="/oracle", tags=["oracle"])
 
 ORACLE_URL = os.getenv("ORACLE_URL", "http://aegis-oracle:8742").rstrip("/")
 ORACLE_TIMEOUT = float(os.getenv("ORACLE_TIMEOUT", "180"))
+
+
+def _owned_oracle_assets(db: Session, user: User) -> Optional[Set[str]]:
+    """Oracle asset ids the caller may see; None means all (superusers).
+
+    Oracle keeps every tenant's findings in one table with no organization
+    column. ASM assets are stored there as ``asm-<asset id>``.
+    """
+    if user.is_superuser:
+        return None
+    if user.organization_id is None:
+        return set()
+    rows = db.query(Asset.id).filter(Asset.organization_id == user.organization_id)
+    return {f"asm-{asset_id}" for (asset_id,) in rows}
 
 
 def _oracle_client() -> httpx.AsyncClient:
@@ -64,7 +79,8 @@ class AnalyzeRequest(BaseModel):
 @router.post("/chat")
 async def oracle_chat(
     body: ChatRequest,
-    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     """
     Natural-language CVE and findings query with recent conversation context.
@@ -74,12 +90,16 @@ async def oracle_chat(
     # Route everything through Oracle's ReAct /chat endpoint.
     # The Go ReAct loop handles CVE+asset analysis, findings questions,
     # KB lookups, and follow-ups using recent conversation context.
+    payload: Dict[str, Any] = {
+        "question": body.question,
+        "history": [turn.model_dump() for turn in body.history[-6:]],
+    }
+    owned = _owned_oracle_assets(db, current_user)
+    if owned is not None:
+        payload["allowed_asset_ids"] = sorted(owned)
     async with _oracle_client() as client:
         try:
-            resp = await client.post("/chat", json={
-                "question": body.question,
-                "history": [turn.model_dump() for turn in body.history[-6:]],
-            })
+            resp = await client.post("/chat", json=payload)
             resp.raise_for_status()
             data = resp.json()
             return {
@@ -101,9 +121,13 @@ async def oracle_chat(
 @router.post("/analyze")
 async def oracle_analyze(
     body: AnalyzeRequest,
-    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     """Directly trigger analysis for a (CVE, asset) pair."""
+    owned = _owned_oracle_assets(db, current_user)
+    if owned is not None and body.asset_id not in owned:
+        raise HTTPException(status_code=403, detail="not authorised for this asset")
     async with _oracle_client() as client:
         try:
             resp = await client.post("/analyze", json={"cve_id": body.cve_id, "asset_id": body.asset_id})
@@ -119,7 +143,8 @@ async def oracle_analyze(
 async def oracle_findings(
     cve_id: Optional[str] = None,
     asset_id: Optional[str] = None,
-    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     """Return open findings, optionally filtered."""
     async with _oracle_client() as client:
@@ -131,7 +156,12 @@ async def oracle_findings(
                 params["asset_id"] = asset_id
             resp = await client.get("/findings", params=params)
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            owned = _owned_oracle_assets(db, current_user)
+            if owned is None:
+                return data
+            findings = [f for f in data.get("findings") or [] if f.get("asset_id") in owned]
+            return {"findings": findings, "count": len(findings)}
         except httpx.RequestError:
             # Oracle might not be running yet — return empty rather than 503
             # so the UI renders gracefully.

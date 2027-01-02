@@ -421,30 +421,11 @@ sudo docker compose ps
 
 #### Step 8: Create Admin User
 
-```bash
-sudo docker exec asm_backend python -c "
-from app.db.database import SessionLocal
-from app.models.user import User
-from app.core.security import get_password_hash
+The command prints a one-time password for the `admin` account. Copy it; you
+are asked to change it at first login.
 
-db = SessionLocal()
-existing = db.query(User).filter(User.email == 'admin@judahsecurity.com').first()
-if existing:
-    print('Admin already exists')
-else:
-    admin = User(
-        email='admin@judahsecurity.com',
-        username='admin',
-        hashed_password=get_password_hash('admin123'),
-        full_name='Admin User',
-        role='admin',
-        is_active=True
-    )
-    db.add(admin)
-    db.commit()
-    print('Admin user created!')
-db.close()
-"
+```bash
+sudo docker exec asm_backend python -m app.scripts.init_db
 ```
 
 ---
@@ -457,22 +438,35 @@ db.close()
 |---------|-----|
 | **Frontend Dashboard** | `http://YOUR_EC2_IP` |
 | **Backend API** | `http://YOUR_EC2_IP:8000` |
-| **API Documentation** | `http://YOUR_EC2_IP:8000/api/docs` |
+| **API Documentation** | `http://YOUR_EC2_IP:8000/api/docs` (set `ENABLE_API_DOCS=true`) |
 | **Health Check** | `http://YOUR_EC2_IP:8000/health` |
 
-### Default Credentials
+### First Login
 
 | Field | Value |
 |-------|-------|
 | **Email** | `admin@judahsecurity.com` |
-| **Password** | `admin123` |
+| **Password** | the one-time password printed above |
 
-⚠️ **IMPORTANT: Change the default password immediately after first login!**
+### Upgrading from an older install
+
+Older instructions created `admin` / `admin123`, and the seed script also added
+`analyst` / `analyst123` and `viewer` / `viewer123`. Change or delete those
+accounts on any install that still has them.
+
+`role=admin` administers one organization. Only `is_superuser` accounts can see
+every organization. If your platform administrator was created by the older
+recipe, promote it once:
+
+```bash
+sudo docker exec asm_database psql -U asm_user -d asm_db \
+  -c "UPDATE users SET is_superuser = true WHERE username = 'admin';"
+```
 
 ### Verify Everything Works
 
 1. Open `http://YOUR_EC2_IP` in your browser
-2. Login with the default credentials
+2. Login with the one-time password
 3. Navigate to **Organizations** and create your first organization
 4. Go to **Discovery** to start finding assets
 
@@ -1052,7 +1046,7 @@ sudo rm -rf /opt/asm
 - [Main README](README.md) - Full feature documentation
 - [AWS EC2 Single Instance Guide](aws/ec2-single/README.md) - Detailed EC2 setup
 - [Common Crawl Setup](aws/commoncrawl/README.md) - S3 index configuration
-- [API Documentation](http://YOUR_IP:8000/api/docs) - Interactive API docs
+- [API Documentation](http://YOUR_IP:8000/api/docs) - Interactive API docs (set `ENABLE_API_DOCS=true`)
 
 ---
 

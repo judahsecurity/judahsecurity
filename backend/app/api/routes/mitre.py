@@ -8,8 +8,10 @@ import logging
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst, require_finding_access
+from app.db.database import get_db
 from app.models.user import User
 from app.services.mitre_enrichment_service import get_mitre_service
 from app.core.config import settings
@@ -70,7 +72,7 @@ class CWELookupResult(BaseModel):
 # ENDPOINTS
 # =============================================================================
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(get_current_user)])
 async def get_enrichment_status():
     """
     Check if MITRE enrichment is enabled.
@@ -84,7 +86,8 @@ async def get_enrichment_status():
 @router.post("/enrich/{vulnerability_id}", response_model=EnrichmentResult)
 async def enrich_vulnerability(
     vulnerability_id: int,
-    current_user: User = Depends(get_current_user)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst)
 ):
     """
     Enrich a single vulnerability with MITRE ATT&CK data.
@@ -92,6 +95,7 @@ async def enrich_vulnerability(
     Maps the vulnerability's CWE to CAPEC attack patterns and
     ATT&CK techniques, then updates the vulnerability metadata.
     """
+    require_finding_access(db, current_user, vulnerability_id)
     service = get_mitre_service()
     result = service.enrich_and_update(vulnerability_id)
     
@@ -103,7 +107,7 @@ async def enrich_vulnerability(
 
 @router.post("/batch-enrich", response_model=BatchEnrichmentResult)
 async def batch_enrich_vulnerabilities(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Enrich all vulnerabilities in the organization with MITRE data.

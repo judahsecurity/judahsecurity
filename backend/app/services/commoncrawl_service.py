@@ -11,6 +11,7 @@ Two modes:
 API Reference: https://index.commoncrawl.org/
 """
 
+import re
 import asyncio
 import logging
 import os
@@ -240,12 +241,13 @@ class CommonCrawlService:
             # Use sgrep for fast sorted file search
             # Falls back to grep if sgrep not available
             if self._command_exists("sgrep"):
-                cmd = f"sgrep '{search_pattern}' '{self.local_index_path}'"
+                cmd = ["sgrep", search_pattern, self.local_index_path]
             else:
-                cmd = f"grep '^{search_pattern}' '{self.local_index_path}'"
+                cmd = ["grep", "-e", f"^{re.escape(search_pattern)}", self.local_index_path]
             
-            proc = await asyncio.create_subprocess_shell(
-                cmd,
+            # No shell: the domain is caller-supplied
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )

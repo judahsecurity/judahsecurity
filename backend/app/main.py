@@ -13,10 +13,10 @@ from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.core.rate_limit import register_rate_limiting
+from app.core.rate_limit import enforce_global_rate_limit, register_rate_limiting
 from app.db.database import engine, Base, SessionLocal
 from app.db.ddl import run_ddl
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, is_weak_default_password
 from app.models.user import User, UserRole
 from app.models.scan_profile import ScanProfile, DEFAULT_PROFILES
 from app.models.netblock import Netblock  # Import to ensure table creation
@@ -112,6 +112,8 @@ async def _evidence_cleanup_loop() -> None:
 # Create database tables
 Base.metadata.create_all(bind=engine)
 
+_api_docs_enabled = settings.DEBUG or settings.ENABLE_API_DOCS
+
 # Create FastAPI app
 app = FastAPI(
     title=settings.APP_NAME,
@@ -138,10 +140,10 @@ Track and report on exposed services with structured data:
 - **Reports**: Distribution by port, service, risky ports summary
 - **Risk Flagging**: Automatic flagging of dangerous ports
     """,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
-    dependencies=[Depends(enforce_route_permission)],
+    docs_url="/api/docs" if _api_docs_enabled else None,
+    redoc_url="/api/redoc" if _api_docs_enabled else None,
+    openapi_url="/api/openapi.json" if _api_docs_enabled else None,
+    dependencies=[Depends(enforce_global_rate_limit), Depends(enforce_route_permission)],
 )
 
 # Trust proxy headers from nginx so FastAPI knows requests arrive over HTTPS.
@@ -149,11 +151,11 @@ Track and report on exposed services with structured data:
 # browsers block as Mixed Content when the page is served over HTTPS.
 try:
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware as _ProxyHeadersMiddleware
-    app.add_middleware(_ProxyHeadersMiddleware, trusted_hosts="*")
+    app.add_middleware(_ProxyHeadersMiddleware, trusted_hosts=settings.TRUSTED_PROXIES)
 except ImportError:
     try:
         from starlette.middleware.proxy_headers import ProxyHeadersMiddleware as _ProxyHeadersMiddleware  # type: ignore[no-redef]
-        app.add_middleware(_ProxyHeadersMiddleware, trusted_hosts="*")
+        app.add_middleware(_ProxyHeadersMiddleware, trusted_hosts=settings.TRUSTED_PROXIES)
     except ImportError:
         pass  # Neither middleware available in this env; nginx handles SSL termination
 
@@ -302,7 +304,7 @@ def root():
         "name": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "description": "Attack Surface Management API with Nuclei Integration",
-        "docs": "/api/docs"
+        "docs": "/api/docs" if _api_docs_enabled else None
     }
 
 
@@ -356,7 +358,8 @@ async def _stalled_run_loop():
 async def startup_event():
     """Run on application startup."""
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
-    logger.info("API documentation available at /api/docs")
+    if _api_docs_enabled:
+        logger.info("API documentation available at /api/docs")
 
     # Apply Oracle schema migrations so the Go service's tables exist
     apply_oracle_migrations()
@@ -903,8 +906,7 @@ def ensure_default_admin():
     default_username = os.getenv("DEFAULT_ADMIN_USERNAME", "admin")
     default_password = os.getenv("DEFAULT_ADMIN_PASSWORD")
 
-    _weak_passwords = {"admin123", "admin", "password", "changeme", "change-me"}
-    if not default_password or default_password.strip().lower() in _weak_passwords:
+    if is_weak_default_password(default_password):
         logger.warning(
             "Skipping default admin bootstrap: DEFAULT_ADMIN_PASSWORD is unset or weak. "
             "Set a strong DEFAULT_ADMIN_PASSWORD to auto-provision the admin account."

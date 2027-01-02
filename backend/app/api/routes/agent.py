@@ -1253,13 +1253,13 @@ async def delete_session_run_goals(
     run_goals.clear_spec(session_id)
 
 
-@router.get("/playbooks")
+@router.get("/playbooks", dependencies=[Depends(get_current_user)])
 async def get_agent_playbooks():
     """List preset playbook objectives for the agent."""
     return list_playbooks()
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(get_current_user)])
 async def get_agent_status():
     """Check if the AI agent is available."""
     from app.services.agent.model_router import global_runtime_model_spec, ollama_fallback_available
@@ -1754,7 +1754,7 @@ def _authenticate_ws_token(token: str):
     db = SessionLocal()
     try:
         user = db.query(User).filter((User.username == subject) | (User.email == subject)).first()
-        if not user:
+        if not user or not user.is_active or user.must_change_password:
             return None, None
         org_id = _resolve_agent_organization_id(user, db)
         return user, org_id

@@ -1332,7 +1332,7 @@ async def get_cve_detail(
 async def analyze_kev_cve(
     cve_id: str,
     db: Session = Depends(get_db),
-    _current_user=Depends(get_current_active_user),
+    current_user=Depends(get_current_active_user),
 ):
     """
     Trigger Oracle intrinsic analysis for a CVE from the threat-intel feed.
@@ -1400,8 +1400,14 @@ async def analyze_kev_cve(
 
     # If this CVE exists as a Vulnerability in the DB, persist the result
     try:
+        from app.models.asset import Asset
         from app.models.vulnerability import Vulnerability
-        vuln = db.query(Vulnerability).filter(Vulnerability.cve_id == cve_id).first()
+        finding_query = db.query(Vulnerability).filter(Vulnerability.cve_id == cve_id)
+        if not current_user.is_superuser:
+            finding_query = finding_query.join(Asset, Vulnerability.asset_id == Asset.id).filter(
+                Asset.organization_id == current_user.organization_id
+            )
+        vuln = finding_query.first()
         if vuln:
             meta = dict(vuln.metadata_) if isinstance(vuln.metadata_, dict) else {}
             meta["oracle"] = result

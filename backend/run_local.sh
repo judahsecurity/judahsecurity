@@ -59,4 +59,4 @@ if [ "${1:-}" = "init" ]; then
   exec "$PY" -m app.scripts.init_db
 fi
 
-exec "$PY" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 300
+exec "$PY" -m uvicorn app.main:app --host "${HOST:-127.0.0.1}" --port 8000 --timeout-keep-alive 300
