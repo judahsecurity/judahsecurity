@@ -78,6 +78,17 @@ pub struct AssetCoverage {
     pub requests: u32,
 }
 
+/// One question the engagement has to answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Objective {
+    pub text: String,
+    /// `None` until the planner settles it.
+    pub met: Option<bool>,
+    pub why: String,
+    /// Confirmed findings and requests that show it.
+    pub evidence: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExplorationGraph {
     pub nodes: Vec<Node>,
@@ -87,6 +98,9 @@ pub struct ExplorationGraph {
     /// following and which steps wait on which facts.
     pub plan: String,
     pub goal_proved: Option<String>,
+    /// What the operator wants settled, next to the goal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objectives: Vec<Objective>,
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
@@ -100,6 +114,7 @@ impl ExplorationGraph {
             assets: BTreeMap::new(),
             plan: String::new(),
             goal_proved: None,
+            objectives: Vec::new(),
             dead_ends: DeadEnds::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);

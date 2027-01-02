@@ -16,6 +16,24 @@ pub struct PromptContext<'a> {
     pub accounts: bool,
     /// Names, notes and markers of the configured test accounts, if any.
     pub identities: Option<String>,
+    /// Rules of the operator for this engagement.
+    pub constraints: &'a [String],
+}
+
+fn rules(c: &PromptContext<'_>) -> String {
+    if c.constraints.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = c
+        .constraints
+        .iter()
+        .map(|r| format!("- {}", r.trim()))
+        .collect();
+    format!(
+        "RULES OF THE OPERATOR for this engagement. They bind everything you do, and where one \
+conflicts with a test, the test is not done:\n{}\n\n",
+        list.join("\n")
+    )
 }
 
 pub fn planner(c: &PromptContext<'_>) -> String {
@@ -39,7 +57,13 @@ ends, are recognised and refused.
 - update_plan keeps your notes across rounds: the attack chains you are following and which next \
 step waits on which fact. Rounds do not share a conversation, so anything you want to remember \
 goes there.
-- prove_goal ends the engagement with a summary of what was established.
+- prove_goal ends the engagement with a summary of what was established. The first call is \
+answered with what code sees untested, if anything: dispatch what is worth it, and call it again \
+with the reason in left_open for the rest.
+- settle_objective, when the operator named objectives: settle each, as met with evidence or as \
+not met with what was tried. Plan for them first.
+- ask_operator asks the person running this engagement what only they can decide. The answer \
+comes with a later round; plan on meanwhile.
 - direct_worker tells a running worker something another one found that changes its task, or \
 stops an intent that is no longer worth its cost. Use it rarely: a worker knows its own task best.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
@@ -59,7 +83,7 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{rules}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -72,6 +96,7 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        rules = rules(c),
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!("Test accounts for access-control testing:\n{list}\n"),
@@ -131,10 +156,13 @@ same write policy and per-host lock as any other write.
 
 Send every file upload with the form parameter, not a body you type.
 
+ask_operator asks the person running this engagement, when only they can say whether a test may go \
+further or what something means. Prefer going on with what does not depend on the answer.
+
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 
-{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{rules}{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. When you request a page, David reads its \
 scripts in full; list_endpoints then shows the endpoints, methods and parameters in them. Older tool results in this conversation \
@@ -171,6 +199,7 @@ A missing header or a version banner is info or low unless you show how it is ex
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        rules = rules(c),
         accounts = if c.accounts {
             let list = match &c.identities {
                 Some(list) => format!(
@@ -225,7 +254,8 @@ which works where outgoing connections are blocked"
 isolated sandbox held to the same scope and write policy. Prefer a targeted tool run over many \
 hand-made requests when a tool does the job better, keep runs small and specific (one parameter, \
 one path list), and never point a tool at anything out of scope. Its recorded requests are \
-evidence like your own.\n\n\
+evidence like your own. Write scan results to a file in a format ingest_scan reads, and let it \
+take them in.\n\n\
 open_in_browser opens a page in a real browser. To test XSS there, make your payload show the \
 calculation {calc} in an alert, such as <img src=x onerror=alert({calc})>, without quotes around \
 it: David checks the result, so text that is only repeated does not count. The answer says \

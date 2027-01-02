@@ -31,6 +31,12 @@ pub struct RunParams {
     pub exclude: Vec<String>,
     pub authorized_by: String,
     pub goal: Option<String>,
+    /// What has to be settled, each with evidence or a reason.
+    #[serde(default)]
+    pub objectives: Vec<String>,
+    /// Rules for this engagement beyond scope and write policy.
+    #[serde(default)]
+    pub constraints: Vec<String>,
     pub writes: WritePolicy,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
@@ -75,6 +81,14 @@ pub async fn build_run(
         });
     let mut graph = ExplorationGraph::new(&goal);
     graph.discover_asset(&p.target.trim().to_ascii_lowercase());
+    graph.objectives = p
+        .objectives
+        .iter()
+        .map(|o| david_core::Objective {
+            text: o.trim().to_string(),
+            ..Default::default()
+        })
+        .collect();
     let start = Start {
         boundary: Boundary::new(),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
@@ -86,6 +100,7 @@ pub async fn build_run(
         outbox: Vec::new(),
         leases: MutationLeases::default(),
         steering: Vec::new(),
+        questions: Vec::new(),
     };
     assemble(p, scope, checkpoint, start, llm, decider, judah, events)
 }
@@ -170,6 +185,7 @@ pub fn resume_run(
         endpoints: state.endpoints,
         leases,
         steering: state.steering,
+        questions: state.questions,
     };
     let run = assemble(p, scope, checkpoint, start, llm, decider, judah, events)?;
     for (host, status) in sent {
@@ -190,11 +206,20 @@ struct Start {
     outbox: Vec<Finding>,
     leases: MutationLeases,
     steering: Vec<String>,
+    questions: Vec<crate::operator::Question>,
 }
 
 fn check(p: &RunParams) -> Result<Arc<Scope>> {
     if p.authorized_by.trim().is_empty() {
         bail!("the run must record who authorized it");
+    }
+    for (what, all) in [
+        ("objectives", &p.objectives),
+        ("constraints", &p.constraints),
+    ] {
+        if all.len() > 20 || all.iter().any(|t| t.trim().is_empty() || t.len() > 500) {
+            bail!("{what}: at most 20, each of 1 to 500 characters");
+        }
     }
     if p.max_workers == 0 {
         bail!("max_workers must be at least 1");
@@ -225,6 +250,7 @@ fn assemble(
     let net = Net::new(scope.clone(), p.allow_internal, p.noise.limits())?;
     net.logins().protect(p.identities.login_names());
     *control.steering.lock().expect("steering poisoned") = start.steering;
+    *control.questions.lock().expect("questions poisoned") = start.questions;
     Ok(Arc::new(Run {
         id: p.id,
         target: p.target.trim().to_ascii_lowercase(),
@@ -253,6 +279,7 @@ fn assemble(
         judah,
         approver: Approver::new(p.writes),
         cfg: RunConfig {
+            constraints: p.constraints,
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
@@ -281,6 +308,11 @@ pub fn final_answer(run: &Run) -> String {
             .as_deref()
             .unwrap_or("The planner did not write a conclusion."),
     );
+    drop(g);
+    let closing = crate::operator::closing(run);
+    if !closing.is_empty() {
+        s.push_str(&format!("\n\n{closing}"));
+    }
     let mut findings = run.findings.lock().expect("findings poisoned").clone();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     s.push_str(&format!("\n\n**Findings ({})**\n", findings.len()));

@@ -74,6 +74,7 @@ enum Kind {
     StackTrace,
     SourceMap,
     Listing,
+    ApiDescription,
     AiSurface,
     UrlParameter,
     WeakToken,
@@ -98,6 +99,7 @@ impl Kind {
             Self::StackTrace => "stack_trace",
             Self::SourceMap => "source_map",
             Self::Listing => "listing",
+            Self::ApiDescription => "api_description",
             Self::AiSurface => "ai_surface",
             Self::UrlParameter => "url_parameter",
             Self::WeakToken => "weak_token",
@@ -252,6 +254,13 @@ impl Leads {
         }
     }
 
+    /// Notes what an API description at `path` says that is worth a test.
+    pub fn describe(&mut self, doc: &Value, path: &str, request: &str) {
+        for r in crate::apidoc::remarks(doc) {
+            self.note(Kind::ApiDescription, format!("{path} says {r}"), request);
+        }
+    }
+
     /// Notes the keys in original source files. Returns where they are.
     pub fn take_sources(&mut self, u: &crate::sources::Unpacked) -> Vec<String> {
         let mut out = Vec::new();
@@ -335,6 +344,11 @@ impl Leads {
                     id,
                 );
             }
+        }
+        if (200..300).contains(&status)
+            && let Some(doc) = crate::apidoc::parse(&ex.response_body)
+        {
+            self.describe(&doc, url.path(), id);
         }
         let allow = headers(&ex.response_head, "access-control-allow-origin").next();
         let with_session = headers(&ex.response_head, "access-control-allow-credentials")

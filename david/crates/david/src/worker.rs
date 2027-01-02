@@ -570,6 +570,17 @@ pub async fn acquire_mutation_lease(
 
 /// Ends the leases a finished turn no longer needs; see
 /// [`david_core::MutationLeases`].
+pub fn release_leases(run: &Run, intent: NodeId) {
+    let held = run
+        .leases
+        .lock()
+        .expect("leases poisoned")
+        .release_all(intent);
+    if held {
+        run.lease_released.notify_waiters();
+    }
+}
+
 fn end_lease_turn(run: &Run, intent: NodeId) {
     let ended = run.leases.lock().expect("leases poisoned").end_turn(intent);
     if ended {
@@ -591,14 +602,7 @@ fn lease_news(run: &Run, intent: NodeId) -> Option<String> {
 }
 
 fn finish(run: &Run, intent: NodeId, status: IntentStatus, summary: String) -> WorkerOutcome {
-    if run
-        .leases
-        .lock()
-        .expect("leases poisoned")
-        .release_all(intent)
-    {
-        run.lease_released.notify_waiters();
-    }
+    release_leases(run, intent);
     {
         let mut g = run.graph.lock().expect("graph poisoned");
         g.set_status(intent, status);
@@ -774,6 +778,18 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "read_source" => {
             let i = input!(crate::tools::ReadSourceInput);
             let r = crate::sources::read(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "ingest_scan" => {
+            let i = input!(crate::tools::IngestScanInput);
+            let r = crate::scans::ingest(run, intent, &i.file).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "ask_operator" => {
+            let i = input!(crate::tools::AskOperatorInput);
+            let r = crate::operator::ask(run, Some(intent), i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }

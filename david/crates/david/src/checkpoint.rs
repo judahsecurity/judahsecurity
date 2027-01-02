@@ -107,6 +107,8 @@ pub struct State {
     pub costs: CostLedger,
     pub leases: MutationLeases,
     pub steering: Vec<String>,
+    #[serde(default)]
+    pub questions: Vec<crate::operator::Question>,
     /// Names of the run's test accounts. Their session values are not saved.
     pub identities: Vec<String>,
     /// Accounts the run logged into itself. The traffic log next to this file
@@ -446,6 +448,12 @@ impl Checkpoint {
             .lock()
             .expect("steering poisoned")
             .clone();
+        let questions = run
+            .control
+            .questions
+            .lock()
+            .expect("questions poisoned")
+            .clone();
         let requests = run.ledger.len();
         self.traffic
             .lock()
@@ -468,6 +476,7 @@ impl Checkpoint {
             costs: run.llm.costs.lock().expect("costs poisoned").clone(),
             leases: run.leases.lock().expect("leases poisoned").clone(),
             steering,
+            questions,
             identities: run.identities.configured(),
             saved_identities: run.identities.saved(),
             requests,

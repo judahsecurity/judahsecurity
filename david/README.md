@@ -260,6 +260,40 @@ writes a run's requests for other tools, also while the run goes on. Sessions ar
 removed the same way unless you add `--with-sessions`. Bodies are as recorded, so
 at most 512 KB, and binary ones are not exact.
 
+### API descriptions and scan results
+
+```
+david run --target app.example.com --scope app.example.com \
+  --api-doc https://app.example.com/api/v2=openapi.yaml --scan nmap.xml --scan nuclei.jsonl ...
+```
+
+`--api-doc` takes OpenAPI 3 or Swagger 2 as JSON or YAML. Without an address in
+front, the one in the file counts; if that is out of scope, the run does not start.
+Descriptions the target serves are read on their own. `--scan` takes the output of
+nmap (`-oX`), nuclei (`-jsonl`), httpx (`-json`), ffuf (`-of json`) and bbot (json)
+and tells them apart itself. What is out of scope is left out and counted. What both
+say is a lead: a finding still has to cite requests David sent.
+
+### Objectives, rules and questions
+
+- `--objective "Can a customer read another customer's invoice?"` (repeatable) is
+  something the run has to settle: met, citing a confirmed finding or requests that
+  were answered, or not met, with what was tried. Code checks that what is cited
+  exists, not that it shows the objective. The report lists each.
+- `--constraint "Send no messages to real users"` (repeatable) is stated in every
+  prompt. Nothing but the model's reading enforces it; what must not happen belongs
+  into `--scope` and `--writes`.
+- David can ask you something (`ask_operator`). The question appears in the terminal,
+  or on the page among David's thoughts; answer there by steering with `q1: your
+  answer`. Work that does not depend on it goes on.
+- The first time the planner wants to conclude, code lists what it sees open:
+  endpoints and hosts nothing was sent to, open objectives, running work. It then
+  has to go on, or give a reason that goes into the report. A run out of budget ends
+  without this.
+
+The service takes `objectives` and `constraints` in `POST /v1/runs`; the /agent page
+has no fields for them yet.
+
 ### Retesting findings
 
 `david retest` runs the same check on the findings of a saved run, finished or
@@ -538,7 +572,6 @@ tracks ARTEX's efficiency mechanisms and Judah's platform features. In short:
   files (such as an external DTD) on the callback server.
 - Retests of findings proved with a login from the page (today: `david retest`).
 - David runs in the /agent page's ledger, attack-graph and replay panels.
-- nuclei and httpx in the sandbox: the probe-runner image does not ship them.
 
 ## Provenance
 

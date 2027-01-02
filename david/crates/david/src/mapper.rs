@@ -12,9 +12,7 @@ use std::time::Duration;
 use david_core::{Exchange, NodeId};
 use url::Url;
 
-use crate::endpoints::{
-    Requested, in_api_description, in_page, in_script, line, scripts_in_page, scripts_in_script,
-};
+use crate::endpoints::{Requested, in_page, in_script, line, scripts_in_page, scripts_in_script};
 use crate::identities::Identity;
 use crate::net::{BODY_STORE_MAX, HttpCall};
 use crate::prove::{replayable, settle_identity};
@@ -83,14 +81,28 @@ pub async fn learn(
         }
         // Read again in full: the recorded copy may be cut short.
         Kind::Script => queue.push_back(page.clone()),
-        Kind::Json => {
-            if ex.response_body.contains("\"paths\"")
-                && let Ok(doc) = serde_json::from_str(&ex.response_body)
-            {
-                add(run, &page, in_api_description(&doc));
+        Kind::Json | Kind::Other if matches!(ex.status, Some(200..=299)) => {
+            let cut = ex.body_truncated;
+            let whole = if ex.body_truncated && may_describe(ex) {
+                fetch(run, intent, &page, identity, Want::Document)
+                    .await
+                    .map(|(t, ..)| t)
+            } else {
+                None
+            };
+            let text = whole.unwrap_or_else(|| ex.response_body.clone());
+            let doc = tokio::task::spawn_blocking(move || crate::apidoc::parse(&text));
+            if let Ok(Some(doc)) = doc.await {
+                if cut {
+                    run.leads
+                        .lock()
+                        .expect("leads poisoned")
+                        .describe(&doc, page.path(), &ex.id);
+                }
+                add(run, &page, crate::apidoc::endpoints(&doc));
             }
         }
-        Kind::Other => {}
+        Kind::Json | Kind::Other => {}
     }
 
     let started = tokio::time::Instant::now();
@@ -305,14 +317,11 @@ pub fn learn_import(run: &Run, ex: &Exchange) {
         Kind::Page => add(run, &url, in_page(&ex.response_body)),
         // A script is surface for what it names, not as an endpoint.
         Kind::Script => return add(run, &url, in_script(&ex.response_body)),
-        Kind::Json => {
-            if ex.response_body.contains("\"paths\"")
-                && let Ok(doc) = serde_json::from_str(&ex.response_body)
-            {
-                add(run, &url, in_api_description(&doc));
+        Kind::Json | Kind::Other => {
+            if let Some(doc) = crate::apidoc::parse(&ex.response_body) {
+                add(run, &url, crate::apidoc::endpoints(&doc));
             }
         }
-        Kind::Other => {}
     }
     saw(run, ex);
 }
@@ -328,6 +337,13 @@ fn add(run: &Run, base: &Url, found: Vec<crate::endpoints::Found>) {
 enum Want {
     Script,
     Map,
+    Document,
+}
+
+/// Whether the start of an answer reads like an API description.
+fn may_describe(ex: &Exchange) -> bool {
+    let start: String = ex.response_body.chars().take(2_000).collect();
+    start.contains("openapi") || start.contains("swagger")
 }
 
 /// Fetches one script or source map, and returns its text, response headers
@@ -352,7 +368,7 @@ async fn fetch(
         redact: run.identities.secrets(),
     };
     let max = match want {
-        Want::Script => SCRIPT_MAX,
+        Want::Script | Want::Document => SCRIPT_MAX,
         Want::Map => crate::sources::MAP_MAX,
     };
     let sent = run.net.send_up_to(&call, Some(intent), max).await;
@@ -372,7 +388,7 @@ async fn fetch(
     // A missing file is often answered with the site's start page.
     let right = match want {
         Want::Script => kind(&ex) == Kind::Script,
-        Want::Map => matches!(ex.status, Some(200..=299)),
+        Want::Map | Want::Document => matches!(ex.status, Some(200..=299)),
     };
     let source = right.then(|| ex.response_body.clone());
     let head = ex.response_head.clone();
@@ -428,6 +444,20 @@ fn counts(run: &Run) -> (usize, usize) {
     let map = run.endpoints.lock().expect("endpoints poisoned");
     let all = map.with_use(&sent);
     (all.len(), all.iter().filter(|(_, used)| !used).count())
+}
+
+/// Endpoints no request of any kind went to, leaving out those the run has no
+/// leave to call.
+pub fn untouched(run: &Run) -> Vec<String> {
+    let sent = requested(run);
+    let may_write = run.approver.policy() != crate::run::WritePolicy::Deny;
+    let map = run.endpoints.lock().expect("endpoints poisoned");
+    map.with_use(&sent)
+        .iter()
+        .filter(|(e, used)| !used && map.sweep_of(e).is_none())
+        .filter(|(e, _)| may_write || e.method.as_deref().is_none_or(crate::run::is_safe_method))
+        .map(|(e, _)| line(e, true))
+        .collect()
 }
 
 /// Endpoints listed for the planner each round.

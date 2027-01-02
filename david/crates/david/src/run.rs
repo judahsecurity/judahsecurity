@@ -77,6 +77,12 @@ impl Approver {
         self.policy
     }
 
+    /// Holds the terminal, so only one thing is asked there at a time. Not for
+    /// async code.
+    pub fn terminal(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lock.blocking_lock()
+    }
+
     /// Decides a state-changing request. Returns `Err` with the reason when refused.
     pub async fn approve(&self, what: String) -> Result<(), String> {
         match self.policy {
@@ -113,6 +119,8 @@ pub const LEASE_WAIT_SECS: u64 = 180;
 
 pub struct RunConfig {
     pub max_workers: usize,
+    /// Rules of the operator that no tool enforces, for every prompt.
+    pub constraints: Vec<String>,
     pub max_planner_rounds: u32,
     /// How long the planner waits after a worker finishes, to batch several
     /// completions into one round.
@@ -183,6 +191,10 @@ pub struct Control {
     pub events: crate::events::Events,
     /// Operator notes for the planner, oldest first.
     pub steering: Mutex<Vec<String>>,
+    /// Questions to the operator, in the order of their numbers.
+    pub questions: Mutex<Vec<crate::operator::Question>>,
+    /// The planner was shown what is open, after it first wanted to conclude.
+    pub told_gaps: std::sync::atomic::AtomicBool,
     /// What the planner has for a worker, until its next turn: messages, and
     /// why it should stop.
     orders: Mutex<std::collections::HashMap<david_core::NodeId, Orders>>,
@@ -245,10 +257,13 @@ impl Control {
         if msg.is_empty() {
             return;
         }
-        self.steering
-            .lock()
-            .expect("steering poisoned")
-            .push(msg.clone());
+        // An answer is shown with its question, not as a further instruction.
+        if !crate::operator::take_answer(self, &msg) {
+            self.steering
+                .lock()
+                .expect("steering poisoned")
+                .push(msg.clone());
+        }
         self.events
             .emit(serde_json::json!({ "type": "steered", "message": msg }));
         self.wake_planner.notify_one();
@@ -285,6 +300,7 @@ impl Run {
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
+            constraints: &self.cfg.constraints,
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

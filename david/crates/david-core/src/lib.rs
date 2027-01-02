@@ -22,7 +22,7 @@ pub use budget::{Budget, BudgetLimits};
 pub use dedup::{DeadEnd, DeadEnds, Lease, MutationLeases, Target};
 pub use evidence::{Exchange, Imported, Replayable, Test, TrafficLedger, VISIT, Visit};
 pub use finding::{Confidence, Finding, Severity, Verification};
-pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, OverviewLimits};
+pub use graph::{ExplorationGraph, IntentStatus, NodeId, NodeKind, Objective, OverviewLimits};
 pub use loop_guard::{LoopGuard, Verdict};
 pub use proof::{Plan, Receipt};
 pub use scope::{SandboxRules, Scope};

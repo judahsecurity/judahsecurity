@@ -430,7 +430,7 @@ pub struct DirectWorkerInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct TrafficLeadsInput {
     /// Only this kind: secret, cross_account, database_error, cors, redirect, reflection,
-    /// object_flow, access_gap, stack_trace, source_map, listing, ai_surface, url_parameter,
+    /// object_flow, access_gap, stack_trace, source_map, listing, api_description, ai_surface, url_parameter,
     /// weak_token, message_handler, cookie, workflow, mass_assignment or race.
     #[serde(default)]
     pub kind: Option<String>,
@@ -681,6 +681,7 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              host and endpoint exactly, and cite the requests that tested it. Only what those \
              requests covered is closed: other parameters, methods and accounts stay open.",
         ),
+        BetaTool::for_type::<AskOperatorInput>("ask_operator").description(ASK_OPERATOR),
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
@@ -720,6 +721,11 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              through a recording proxy; with writes denied, only GET and HEAD get out. Every HTTP \
              exchange it makes is recorded with its own request id, citable in findings. Returns \
              the exit code, output, and the recorded requests.",
+        ));
+        tools.push(BetaTool::for_type::<IngestScanInput>("ingest_scan").description(
+            "Read the output file of a scan you ran in the sandbox: nmap -oX, nuclei -jsonl, httpx \
+             -json, ffuf -of json or bbot json. Its URLs go to list_endpoints, services and \
+             reported problems become facts, without you reading it.",
         ));
         tools.push(
             BetaTool::for_type::<OpenInBrowserInput>("open_in_browser").description(
@@ -776,20 +782,55 @@ pub struct UpdatePlanInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettleObjectiveInput {
+    /// Number of the objective, from 1.
+    pub objective: usize,
+    /// true if it was shown, false if testing it did not show it.
+    pub met: bool,
+    /// For met: confirmed findings (n12) or requests (r34) that show it.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// What shows it, or what was tried and why it was not met.
+    pub why: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AskOperatorInput {
+    /// One short question that can be answered without reading anything else.
+    pub question: String,
+    /// Workers only: seconds to wait for the answer, up to 600. Without it you go on at once.
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
+const ASK_OPERATOR: &str = "Ask the person responsible for this engagement something only they can \
+    know or decide: whether a test may go further, which of two meanings a rule has, a code sent to \
+    their phone. Not for what testing can answer, never for a password, and not to widen the scope.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct IngestScanInput {
+    /// The file your command wrote in the sandbox, such as scan.xml.
+    pub file: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProveGoalInput {
     /// What the engagement established, and what remains untested.
     pub summary: String,
+    /// Why what code lists as open may stay open. Only after that list was shown.
+    #[serde(default)]
+    pub left_open: Option<String>,
 }
 
 /// All that is left to do once the budget is in its reserve.
-pub fn concluding_tools() -> Vec<BetaTool> {
-    let mut tools = planner_tools();
-    tools.retain(|t| t.name == "prove_goal");
+pub fn concluding_tools(objectives: bool) -> Vec<BetaTool> {
+    let mut tools = planner_tools(objectives);
+    tools.retain(|t| matches!(t.name.as_str(), "prove_goal" | "settle_objective"));
     tools
 }
 
-pub fn planner_tools() -> Vec<BetaTool> {
-    vec![
+pub fn planner_tools(objectives: bool) -> Vec<BetaTool> {
+    let mut tools = vec![
         BetaTool::for_type::<DispatchIntentInput>("dispatch_intent").description(
             "Queue one intent for a worker. Refused if the same work is already queued or \
              running, or if it repeats a dead end without new evidence.",
@@ -808,6 +849,19 @@ pub fn planner_tools() -> Vec<BetaTool> {
         BetaTool::for_type::<UpdatePlanInput>("update_plan")
             .description("Replace your plan notes, which you will see again next round."),
         BetaTool::for_type::<ProveGoalInput>("prove_goal")
-            .description("End the engagement with a final summary."),
-    ]
+            .description(
+            "End the engagement with a final summary. Code first says what it sees untested; then \
+             test it, or give the reason in left_open.",
+        ),
+        BetaTool::for_type::<AskOperatorInput>("ask_operator").description(ASK_OPERATOR),
+    ];
+    if objectives {
+        tools.push(
+            BetaTool::for_type::<SettleObjectiveInput>("settle_objective").description(
+                "Settle one of the operator's objectives: met, with the evidence that shows it, or \
+                 not met, with what was tried.",
+            ),
+        );
+    }
+    tools
 }

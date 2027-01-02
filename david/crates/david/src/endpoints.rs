@@ -316,7 +316,7 @@ fn literal(src: &str, i: usize) -> Option<&str> {
     src.get(i + 1..string_end(b, i)? - 1)
 }
 
-fn verb(s: &str) -> Option<String> {
+pub fn verb(s: &str) -> Option<String> {
     let v = s.trim().to_ascii_uppercase();
     matches!(
         v.as_str(),
@@ -432,57 +432,7 @@ pub fn in_script(src: &str) -> Vec<Found> {
             .into_iter::<Value>()
             .next()
         {
-            out.extend(in_api_description(&v));
-        }
-    }
-    out
-}
-
-/// Endpoints of an OpenAPI or Swagger document.
-pub fn in_api_description(doc: &Value) -> Vec<Found> {
-    let Some(paths) = doc["paths"].as_object() else {
-        return Vec::new();
-    };
-    let base = doc["servers"][0]["url"]
-        .as_str()
-        .or(doc["basePath"].as_str())
-        .unwrap_or("")
-        .trim_end_matches('/');
-    // Follows one `$ref` within the document.
-    let resolve = |v: &Value| -> Value {
-        v["$ref"]
-            .as_str()
-            .and_then(|r| r.strip_prefix('#'))
-            .and_then(|r| doc.pointer(r))
-            .unwrap_or(v)
-            .clone()
-    };
-    let mut out = Vec::new();
-    for (path, item) in paths {
-        for (m, op) in item.as_object().into_iter().flatten() {
-            let Some(method) = verb(m) else { continue };
-            let mut params = BTreeSet::new();
-            for p in [&item["parameters"], &op["parameters"]]
-                .into_iter()
-                .filter_map(Value::as_array)
-                .flatten()
-            {
-                params.extend(resolve(p)["name"].as_str().map(str::to_string));
-            }
-            for c in op["requestBody"]["content"]
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.values())
-            {
-                let schema = resolve(&c["schema"]);
-                let fields = schema["properties"].as_object().into_iter().flatten();
-                params.extend(fields.map(|(k, _)| k.clone()));
-            }
-            out.push(Found {
-                method: Some(method),
-                url: format!("{base}{path}"),
-                params,
-            });
+            out.extend(crate::apidoc::endpoints(&v));
         }
     }
     out
@@ -817,6 +767,17 @@ impl EndpointMap {
 
     /// Adds what a file at `base` named. `in_scope` decides about other hosts.
     pub fn add(&mut self, base: &Url, found: Vec<Found>, in_scope: impl Fn(&str) -> bool) {
+        self.add_from(base, base.path(), found, in_scope);
+    }
+
+    /// `add`, with what to call the source.
+    pub fn add_from(
+        &mut self,
+        base: &Url,
+        source: &str,
+        found: Vec<Found>,
+        in_scope: impl Fn(&str) -> bool,
+    ) {
         for f in found {
             // The placeholder is not URL syntax, so it is kept out of `join`.
             let (origin, path) = if f.url.starts_with("http") || f.url.starts_with("//") {
@@ -860,7 +821,7 @@ impl EndpointMap {
                     method: f.method,
                     path,
                     params,
-                    source: base.path().to_string(),
+                    source: source.to_string(),
                 });
             }
         }
@@ -1071,7 +1032,7 @@ mod tests {
                     "schema": { "$ref": "#/components/schemas/Order" } } } } } } }
         });
         let want = ["POST /b2b/v2/orders/{orderId} (cid, lines, orderId)"];
-        let m = map(&[("http://a.test/openapi.json", in_api_description(&doc))]);
+        let m = map(&[("http://a.test/openapi.json", crate::apidoc::endpoints(&doc))]);
         assert_eq!(lines(&m), want);
         let js =
             format!("window.onload=function(){{var options={{\"swaggerDoc\": {doc}, \"x\":1}};}}");

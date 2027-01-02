@@ -56,8 +56,8 @@ sections below.
 
 | ARTEX | David |
 |---|---|
-| OpenAPI | partial: JSON descriptions the target serves; no YAML, no file from the operator |
-| Output of nmap, nuclei, httpx, ffuf, bbot | missing: a worker reads tool output itself |
+| OpenAPI | **done**: OpenAPI 3 and Swagger 2, JSON or YAML, served by the target or given with `--api-doc`; operations that change data without declared authentication, and deprecated ones, become leads. References to other files are not followed, and of several servers the first is used; `apidoc.rs` |
+| Output of nmap, nuclei, httpx, ffuf, bbot | **done**: `--scan FILE`, and `ingest_scan` for a file a worker's own scan wrote in the sandbox. In scope only; reports are leads, never findings. nmap was tested with a file nmap wrote, the others with samples written for the tests; `scans.rs` |
 | Android APK, native binaries, Ghidra | missing |
 | Active Directory and cloud/Kubernetes graphs with attack paths | missing |
 | Source code: symbols, call graph, taint, authorization matrix, diff | missing |
@@ -67,10 +67,10 @@ sections below.
 | ARTEX | David |
 |---|---|
 | `steer_work`, `kill_work` | **done**: `direct_worker`, at the worker's next turn |
-| Goals with `goal_met`, constraints | partial: one goal in text and `prove_goal` |
+| Goals with `goal_met`, constraints | **done** on the command line and in the service API: `--objective`, met only with a confirmed finding or answered requests (code checks that they exist, not that they show it), and `prove_goal` is refused while one is open; `--constraint` is stated in every prompt and not enforced by code. No fields for either on the /agent page; `operator.rs` |
 | Hypotheses, tournaments, negation audit | partial: plan notes and dead ends |
-| `ask_operator` | missing: the operator can steer, David cannot ask |
-| Coverage ledger and gate before concluding | partial: shown to the planner, not enforced |
+| `ask_operator` | **done**: shown on the page among the thoughts, or in the terminal; answered with a steer `q1: ...`; a worker can wait up to 10 minutes; `operator.rs` |
+| Coverage ledger and gate before concluding | partial: the first `prove_goal` is refused while known endpoints or hosts were never requested, objectives are open or work is running; what stays open needs a reason, which goes into the report. No record of which risk class was examined where |
 | Search over worker transcripts | missing |
 | Pivots and network access through a compromised host | missing |
 | CTF and coverage modes, objective templates | missing |
@@ -96,7 +96,7 @@ sections below.
 | One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken for a non-read request and held through the worker's next turn; a steady writer gives way after four turns; waiters queue in order and give up after `--lease-wait-secs` |
 | Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
 | Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
-| Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and from the requests pages make in the browser, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; no gate; `endpoints.rs`, `mapper.rs`, `sweep.rs` |
+| Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and from the requests pages make in the browser, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; the first `prove_goal` is refused while some were never requested; `endpoints.rs`, `mapper.rs`, `sweep.rs` |
 
 ## Context and tokens
 
@@ -106,7 +106,7 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 33 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 35 tools, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |

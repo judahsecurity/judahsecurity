@@ -5,6 +5,7 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod apidoc;
 mod body;
 mod browser;
 mod callbacks;
@@ -30,6 +31,7 @@ mod mapper;
 mod matrix;
 mod measure;
 mod net;
+mod operator;
 mod planner;
 mod pricing;
 mod probe;
@@ -40,6 +42,7 @@ mod raw;
 mod retest;
 mod run;
 mod sandbox;
+mod scans;
 mod scheduler;
 mod server;
 mod sessions;
@@ -142,12 +145,31 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// Something the run has to settle, such as "can a customer read another
+    /// customer's invoice?". It is settled by evidence or with a reason.
+    /// Repeat for more.
+    #[arg(long = "objective")]
+    objectives: Vec<String>,
+    /// A rule for this engagement, such as "send no messages to real users".
+    /// Every prompt states it; only scope, writes and pacing are enforced by
+    /// code. Repeat for more.
+    #[arg(long = "constraint")]
+    constraints: Vec<String>,
 
     /// HAR 1.2 file with requests someone made, such as an export from the
     /// browser's developer tools. In-scope ones show the run where to look;
     /// sessions and passwords in them are removed. Repeat for more files.
     #[arg(long = "har")]
     har: Vec<PathBuf>,
+    /// OpenAPI or Swagger description, JSON or YAML. Where the API is, if the
+    /// file does not say so: https://app.example.com/api/v2=openapi.yaml.
+    /// Repeat for more.
+    #[arg(long = "api-doc")]
+    api_docs: Vec<String>,
+    /// Output of nmap (-oX), nuclei (-jsonl), httpx (-json), ffuf (-of json)
+    /// or bbot (json). Only what is in scope is taken. Repeat for more.
+    #[arg(long = "scan")]
+    scans: Vec<PathBuf>,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -364,6 +386,16 @@ async fn run(args: RunArgs) -> Result<()> {
         .iter()
         .map(|p| har::read(p))
         .collect::<Result<Vec<_>>>()?;
+    let docs = args
+        .api_docs
+        .iter()
+        .map(|a| apidoc::read(a))
+        .collect::<Result<Vec<_>>>()?;
+    let scans = args
+        .scans
+        .iter()
+        .map(|p| scans::read(p))
+        .collect::<Result<Vec<_>>>()?;
 
     let Services {
         llm,
@@ -382,6 +414,8 @@ async fn run(args: RunArgs) -> Result<()> {
             exclude: args.exclude,
             authorized_by: args.authorized_by,
             goal: args.goal,
+            objectives: args.objectives,
+            constraints: args.constraints,
             writes: args.writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
@@ -412,6 +446,13 @@ async fn run(args: RunArgs) -> Result<()> {
     .await?;
     for (path, c) in args.har.iter().zip(captures) {
         tracing::info!("{}: {}", path.display(), har::import(&run, c));
+    }
+    for (name, d) in args.api_docs.iter().zip(&docs) {
+        tracing::info!("{name}: {}", apidoc::import(&run, d)?);
+    }
+    for (path, s) in args.scans.iter().zip(scans) {
+        let goal = david_core::ExplorationGraph::GOAL;
+        tracing::info!("{}: {}", path.display(), scans::apply(&run, s, goal));
     }
     drive(run).await
 }

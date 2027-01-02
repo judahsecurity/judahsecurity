@@ -136,6 +136,15 @@ fn script(mock: &MockHttpClient, planner: Vec<Reply>, worker: Vec<Reply>) {
     script_routes(mock, vec![("You are the planner", planner), ("", worker)]);
 }
 
+/// The planner's second try to conclude, after code said what is open.
+fn conclude_anyway(summary: &str) -> Reply {
+    reply(tool_use(
+        "pz",
+        "prove_goal",
+        json!({ "summary": summary, "left_open": "what is left is not needed for the goal" }),
+    ))
+}
+
 /// A marker and the replies for requests whose body contains it.
 type Route = (&'static str, Mutex<VecDeque<Reply>>);
 
@@ -282,6 +291,7 @@ fn make_run(s: Setup) -> Arc<Run> {
         checkpoint: None,
         control: crate::run::Control::default(),
         cfg: RunConfig {
+            constraints: Vec::new(),
             max_workers: s.max_workers,
             max_planner_rounds: 5,
             planner_debounce: Duration::from_millis(10),
@@ -566,6 +576,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
                 wait_for: Some(worker_started.clone()),
             },
             reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+            conclude_anyway("done"),
         ],
         vec![Reply {
             body: tool_use(
@@ -602,7 +613,7 @@ async fn worker_starts_while_planner_round_is_still_running() {
     assert_eq!(mock.remaining(), 0);
     let g = run.graph.lock().unwrap();
     assert_eq!(g.count_status(IntentStatus::Done), 1);
-    assert_eq!(g.goal_proved.as_deref(), Some("done"));
+    assert!(g.goal_proved.as_deref().unwrap().starts_with("done"));
 }
 
 /// The last turn of the budget goes to a worker, whose end makes a planner round
@@ -678,6 +689,7 @@ async fn queued_intents_left_at_conclusion_are_skipped() {
                 signal: None,
                 wait_for: Some(worker_started.clone()),
             },
+            conclude_anyway("enough"),
         ],
         vec![Reply {
             body: tool_use(
@@ -2478,6 +2490,7 @@ async fn service_run_streams_events_to_the_backend() {
                 "prove_goal",
                 json!({ "summary": "One confirmed SQL injection." }),
             )),
+            conclude_anyway("One confirmed SQL injection."),
         ],
         vec![
             reply(tool_use(
@@ -2743,6 +2756,7 @@ async fn service_steer_reaches_the_planner() {
                 signal: Some(release.clone()),
                 wait_for: None,
             },
+            conclude_anyway("steered and done"),
         ],
         vec![Reply {
             body: tool_use(
@@ -3713,3 +3727,6 @@ mod traffic_tests;
 
 #[path = "web_tests.rs"]
 mod web_tests;
+
+#[path = "operator_tests.rs"]
+mod operator_tests;

@@ -27,6 +27,13 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     // another can stop the run for good.
     let endpoints = crate::mapper::for_planner(run);
     let leads = crate::leads::for_planner(run);
+    let from_operator = crate::operator::for_planner(run);
+    let objectives = !run
+        .graph
+        .lock()
+        .expect("graph poisoned")
+        .objectives
+        .is_empty();
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -60,6 +67,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                 s.push_str(&format!("- {m}\n"));
             }
         }
+        s.push_str(&from_operator);
         s.push('\n');
         s.push_str(&g.overview());
         if let Some(endpoints) = endpoints {
@@ -94,9 +102,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
     let mut params = run.llm.start(
         &system,
         if concluding {
-            concluding_tools()
+            concluding_tools(objectives)
         } else {
-            planner_tools()
+            planner_tools(objectives)
         },
         situation,
         run.cfg.planner_effort.clone(),
@@ -168,6 +176,24 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                             Ok(i) => (crate::leads::list(run, i), true),
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
+                        "ask_operator" => match call.parse_input::<AskOperatorInput>() {
+                            Ok(mut i) => {
+                                // Workers go on meanwhile, and so does planning.
+                                i.wait_seconds = None;
+                                match crate::operator::ask(run, None, i).await {
+                                    Ok(s) => (s, true),
+                                    Err(e) => (e, false),
+                                }
+                            }
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "settle_objective" => match call.parse_input::<SettleObjectiveInput>() {
+                            Ok(i) => match crate::operator::settle(run, i) {
+                                Ok(s) => (s, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
                         "direct_worker" => match call.parse_input::<DirectWorkerInput>() {
                             Ok(i) => match direct(run, i) {
                                 Ok(s) => (s, true),
@@ -184,10 +210,15 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                         },
                         "prove_goal" => match call.parse_input::<ProveGoalInput>() {
                             Ok(i) => {
-                                run.graph.lock().expect("graph poisoned").goal_proved =
-                                    Some(i.summary);
-                                proved = true;
-                                ("engagement concluded".into(), true)
+                                // No round would follow a refusal.
+                                let last = concluding || number >= run.cfg.max_planner_rounds;
+                                match crate::operator::conclude(run, i, last) {
+                                    Ok(s) => {
+                                        proved = true;
+                                        (s, true)
+                                    }
+                                    Err(e) => (e, false),
+                                }
                             }
                             Err(e) => (format!("invalid input: {e}"), false),
                         },

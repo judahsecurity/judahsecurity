@@ -322,6 +322,10 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             .as_deref()
             .unwrap_or("The planner did not conclude the engagement."),
     );
+    let closing = crate::operator::closing(run);
+    if !closing.is_empty() {
+        md.push_str(&format!("\n\n{closing}"));
+    }
     md.push_str("\n\n## Findings\n\n");
     if findings.is_empty() {
         md.push_str("None.\n");
