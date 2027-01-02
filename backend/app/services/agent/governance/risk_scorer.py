@@ -27,7 +27,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 POLICY_VERSION = "prowl-risk-v1"
@@ -89,6 +89,8 @@ class CallContext:
     taint_reason: str = ""
     taint_severity: str = ""
     indicators: Iterable[str] = ()
+    # Host -> why it looks like a honeypot (honeypot_service).
+    honeypots: Mapping[str, str] = field(default_factory=dict)
     nonproduction_patterns: Iterable[str] = ()
     readonly: bool = False
     threshold: float = 0.65
@@ -293,6 +295,12 @@ def assess(tool_name: str, tool_args: Any, ctx: Optional[CallContext] = None) ->
         if token and (token in lowered or any(h == token or h.endswith("." + token) for h in hosts)):
             v.add("ioc_match", "matches a configured indicator (IOC) rule", "high", 0.45, token)
             break
+
+    # The target may be a trap. One signal: it needs another to reach approval.
+    trap = next((h for h in hosts if h in ctx.honeypots), None)
+    if trap and not ctx.readonly:
+        v.add("possible_honeypot", "the target looks like a honeypot", "medium", 0.4,
+              f"{trap}: {ctx.honeypots[trap]}")
 
     # Prompt-injection taint (Ultra: untrusted_followup).
     if ctx.tainted and not ctx.readonly:

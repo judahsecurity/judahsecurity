@@ -62,6 +62,16 @@ pub struct Node {
     /// For an intent: what it tests, used to refuse duplicates and dead ends.
     #[serde(default)]
     pub target: Option<Target>,
+    /// For an intent: the follow-up of a finding it takes on; see `follow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<String>,
+    /// For an intent: what the worker says it did not test.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_open: Vec<String>,
+    /// For an intent: its worker ran out of budget or lost the model before it
+    /// could conclude.
+    #[serde(default)]
+    pub cut_off: bool,
     pub at: DateTime<Utc>,
 }
 
@@ -90,6 +100,12 @@ pub struct ExplorationGraph {
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
+    /// The goal, split into what has to be found out.
+    #[serde(default)]
+    pub objectives: crate::objectives::Objectives,
+    /// Every case the run came across, and what is known about each.
+    #[serde(default)]
+    pub coverage: crate::coverage::Coverage,
 }
 
 impl ExplorationGraph {
@@ -101,6 +117,8 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             dead_ends: DeadEnds::default(),
+            objectives: Default::default(),
+            coverage: Default::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);
         g
@@ -126,6 +144,9 @@ impl ExplorationGraph {
             status,
             outcome: None,
             target: None,
+            follow_up: None,
+            left_open: Vec::new(),
+            cut_off: false,
             at: Utc::now(),
         });
         id
@@ -185,6 +206,19 @@ impl ExplorationGraph {
                 crate::dedup::same_work(target, title, &other, &n.title)
             })
             .map(|n| n.id)
+    }
+
+    /// Whether any intent, in whatever state, or a dead end is about exactly
+    /// this class, host, endpoint and parameter.
+    pub fn worked_on(&self, target: &Target) -> bool {
+        let Some(print) = target.fingerprint() else {
+            return false;
+        };
+        let same = |t: &Target| t.fingerprint().as_ref() == Some(&print);
+        self.nodes
+            .iter()
+            .any(|n| n.target.as_ref().is_some_and(same))
+            || self.dead_ends.matching(target).is_some()
     }
 
     /// Queued or running intents on the same host whose titles are similar
@@ -443,6 +477,8 @@ impl ExplorationGraph {
             }
         }
 
+        self.cases_overview(&mut s, lim.cases);
+
         // Coverage: every untested asset matters; tested ones are summarized.
         let _ = writeln!(s, "\nASSET COVERAGE:");
         if self.assets.is_empty() {
@@ -491,6 +527,56 @@ impl ExplorationGraph {
             );
         }
         s
+    }
+
+    /// Cases that still need an answer, then the blocked ones.
+    fn cases_overview(&self, s: &mut String, max: usize) {
+        use crate::coverage::Outcome;
+        let rows = self.coverage_rows(false);
+        if rows.is_empty() {
+            return;
+        }
+        let count = |o| rows.iter().filter(|r| r.outcome == o).count();
+        let _ = writeln!(
+            s,
+            "\nCASES ({}: {} demonstrated, {} ruled out, {} blocked, {} open). Each must end as \
+             one of the first three:",
+            rows.len(),
+            count(Outcome::Demonstrated),
+            count(Outcome::RuledOut),
+            count(Outcome::Blocked),
+            count(Outcome::Open),
+        );
+        for outcome in [Outcome::Open, Outcome::Blocked] {
+            let these: Vec<_> = rows.iter().filter(|r| r.outcome == outcome).collect();
+            for r in these.iter().take(max) {
+                let why = match (outcome, r.basis.is_empty()) {
+                    (Outcome::Blocked, _) => clip(&r.reason, 160),
+                    (_, true) => "nobody was sent to test it".into(),
+                    (_, false) => format!("sent to {}", r.basis.join(", ")),
+                };
+                let _ = writeln!(
+                    s,
+                    "- [c{}] {}: {} at {}{}: {why}",
+                    r.case.unwrap_or_default(),
+                    outcome.as_str().to_uppercase(),
+                    clip(&r.title, 120),
+                    r.endpoint.as_deref().unwrap_or("?"),
+                    r.parameter
+                        .as_deref()
+                        .map(|p| format!(" ({p})"))
+                        .unwrap_or_default(),
+                );
+            }
+            if these.len() > max {
+                let _ = writeln!(
+                    s,
+                    "- ... and {} more {}",
+                    these.len() - max,
+                    outcome.as_str()
+                );
+            }
+        }
     }
 
     /// Everything known about some nodes: the full text an overview may have
@@ -595,6 +681,8 @@ pub struct OverviewLimits {
     pub older_fact_titles: usize,
     pub untested_assets: usize,
     pub tested_assets: usize,
+    /// Open cases shown, and blocked ones.
+    pub cases: usize,
 }
 
 impl Default for OverviewLimits {
@@ -607,6 +695,7 @@ impl Default for OverviewLimits {
             older_fact_titles: 40,
             untested_assets: 60,
             tested_assets: 30,
+            cases: 40,
         }
     }
 }
@@ -750,6 +839,7 @@ mod tests {
             older_fact_titles: 0,
             untested_assets: usize::MAX,
             tested_assets: usize::MAX,
+            cases: usize::MAX,
         });
         assert!(full.len() > 4 * o.len());
     }

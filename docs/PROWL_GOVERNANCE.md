@@ -156,6 +156,10 @@ a title, a level, a weight and evidence:
 - **Payload class:** RCE or deserialization, SQLi, XSS, traversal, cloud
   metadata or loopback SSRF.
 - **Tool family:** high-impact, credential or OOB tools.
+- **Possible honeypot:** the target looks like a honeypot (+0.4). Judged by
+  `backend/app/services/honeypot_service.py` from stored ports and technologies;
+  no request is sent, and an exposed `.git`, `.env` or backup is never a sign.
+  `query_assets` and the asset pages show the same verdict.
 - **Taint:** `untrusted_followup`.
 
 How signals become a verdict:

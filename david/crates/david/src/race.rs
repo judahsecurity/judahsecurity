@@ -1,35 +1,32 @@
 //! Race-condition requests: several copies of one request, released so they
 //! reach the server at the same moment.
 //!
-//! Technique: last-byte synchronisation over HTTP/1.1. One connection per
-//! copy is opened (TLS included) and each request is written except its final
-//! byte. Once every copy is primed, the final bytes are written together, so
-//! the server finishes reading all of them within a very small window and
-//! starts processing them concurrently. That is what exposes check-then-act
-//! bugs such as a single-use coupon redeemed twice.
+//! Each request is written except its end. Once every copy is primed, the ends
+//! are sent together, so the server finishes reading all of them within a very
+//! small window and starts processing them concurrently. That is what exposes
+//! check-then-act bugs such as a single-use coupon redeemed twice.
 //!
-//! Connections go straight to the target, not through an HTTP proxy, because
-//! the technique needs raw control of each socket. Names are resolved with
-//! the same internal-address block as every other request.
+//! Over HTTP/2 the copies share a connection and all ends fit into one packet,
+//! so the network cannot spread them (single-packet attack). Over HTTP/1.1
+//! each copy has its own connection and the last bytes are written at the same
+//! moment (last-byte synchronisation), which jitter on the way can spread.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
 use david_core::Exchange;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Barrier;
 use tokio::time::Instant;
 
-use crate::net::{BODY_STORE_MAX, is_internal};
+use crate::h2::{Conn, DATA, END_HEADERS, END_STREAM, HEADERS, Header, PING, encode, frame};
+use crate::net::BODY_STORE_MAX;
+use crate::tools::HttpVersion;
+use crate::wire::{USER_AGENT, address, authority, connect, target};
 
 pub const MAX_COPIES: usize = 20;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
-
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 pub struct RaceSpec {
     pub method: String,
@@ -38,12 +35,13 @@ pub struct RaceSpec {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub copies: usize,
+    pub http: HttpVersion,
 }
 
 pub struct RaceOutcome {
     pub exchanges: Vec<Exchange>,
-    /// Time between the first and the last final byte being written.
-    pub release_spread: Duration,
+    /// How the ends were released.
+    pub how: String,
 }
 
 /// The request exactly as it goes on the wire.
@@ -52,16 +50,11 @@ pub fn build_request(spec: &RaceSpec) -> Result<Vec<u8>, String> {
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(format!("invalid HTTP method {:?}", spec.method));
     }
-    let mut target = spec.url.path().to_string();
-    if let Some(q) = spec.url.query() {
-        target.push('?');
-        target.push_str(q);
-    }
-    let host_header = match spec.url.port() {
-        Some(p) => format!("{}:{p}", spec.url.host_str().unwrap_or_default()),
-        None => spec.url.host_str().unwrap_or_default().to_string(),
-    };
-    let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {host_header}\r\n");
+    let mut req = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}\r\n",
+        target(&spec.url),
+        authority(&spec.url)
+    );
     let has = |name: &str| {
         spec.headers
             .iter()
@@ -77,11 +70,7 @@ pub fn build_request(spec: &RaceSpec) -> Result<Vec<u8>, String> {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     if !has("user-agent") {
-        req.push_str(concat!(
-            "User-Agent: Mozilla/5.0 (compatible; JudahDavid/",
-            env!("CARGO_PKG_VERSION"),
-            "; authorized security test)\r\n"
-        ));
+        req.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
     }
     if !has("accept-encoding") {
         // Plain bodies, so responses can be quoted as evidence.
@@ -98,53 +87,6 @@ pub fn build_request(spec: &RaceSpec) -> Result<Vec<u8>, String> {
         return Err("request too short to hold back a final byte".into());
     }
     Ok(req)
-}
-
-async fn resolve(
-    host: &str,
-    port: u16,
-    allow_internal: bool,
-) -> Result<std::net::SocketAddr, String> {
-    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| format!("lookup of {host} failed: {e}"))?
-        .collect();
-    addrs
-        .iter()
-        .find(|a| allow_internal || !is_internal(a.ip()))
-        .copied()
-        .ok_or_else(|| format!("{host} resolves only to internal addresses, which are not allowed"))
-}
-
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
-    use rustls_platform_verifier::BuilderVerifierExt;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_platform_verifier()
-        .map_err(|e| e.to_string())?
-        .with_no_client_auth();
-    Ok(Arc::new(cfg))
-}
-
-async fn connect(spec: &RaceSpec, addr: std::net::SocketAddr) -> Result<Box<dyn Io>, String> {
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| format!("connecting to {addr} timed out"))?
-        .map_err(|e| format!("connecting to {addr} failed: {e}"))?;
-    tcp.set_nodelay(true).map_err(|e| e.to_string())?;
-    if spec.url.scheme() == "https" {
-        let name = rustls::pki_types::ServerName::try_from(spec.host.clone())
-            .map_err(|e| format!("invalid TLS name {}: {e}", spec.host))?;
-        let tls = tokio_rustls::TlsConnector::from(tls_config()?)
-            .connect(name, tcp)
-            .await
-            .map_err(|e| format!("TLS handshake with {} failed: {e}", spec.host))?;
-        Ok(Box::new(tls))
-    } else {
-        Ok(Box::new(tcp))
-    }
 }
 
 /// Splits a raw response into (status, head, body), de-chunking the body.
@@ -192,7 +134,71 @@ pub fn dechunk(mut b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `spec.copies` copies with last-byte synchronisation.
+/// The same request for HTTP/2, without the headers that it has no use for.
+fn http2_headers(spec: &RaceSpec) -> Vec<Header> {
+    const DROPPED: &[&str] = &[
+        "connection",
+        "content-length",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    let pair = |k: &str, v: &str| (k.as_bytes().to_vec(), v.trim().as_bytes().to_vec());
+    let mut out = vec![
+        pair(":method", &spec.method.trim().to_ascii_uppercase()),
+        pair(":scheme", spec.url.scheme()),
+        pair(":authority", &authority(&spec.url)),
+        pair(":path", &target(&spec.url)),
+    ];
+    let given: Vec<(String, &String)> = spec
+        .headers
+        .iter()
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v))
+        .filter(|(k, _)| !DROPPED.contains(&k.as_str()))
+        .collect();
+    let has = |name: &str| given.iter().any(|(k, _)| k == name);
+    if !has("user-agent") {
+        out.push(pair("user-agent", USER_AGENT));
+    }
+    if !has("accept-encoding") {
+        out.push(pair("accept-encoding", "identity"));
+    }
+    out.extend(given.iter().map(|(k, v)| pair(k, v)));
+    if let Some(b) = spec.body.as_ref().filter(|b| !b.is_empty()) {
+        out.push(pair("content-length", &b.len().to_string()));
+    }
+    out
+}
+
+fn blank(spec: &RaceSpec, intent: Option<usize>, request_raw: &str) -> Exchange {
+    Exchange {
+        id: String::new(),
+        intent,
+        method: spec.method.trim().to_ascii_uppercase(),
+        url: spec.url.to_string(),
+        host: spec.host.clone(),
+        request_raw: request_raw.to_string(),
+        status: None,
+        response_head: String::new(),
+        response_body: String::new(),
+        body_truncated: false,
+        error: None,
+        elapsed_ms: 0,
+        identity: None,
+        replay: None,
+        visit: None,
+        callback: None,
+        timed: None,
+        probe: None,
+        desync: None,
+        received: None,
+        at: Utc::now(),
+    }
+}
+
+/// Sends the copies and says how. HTTP/2 is used where the server takes it.
 pub async fn race(
     spec: &RaceSpec,
     allow_internal: bool,
@@ -201,21 +207,126 @@ pub async fn race(
     if !(2..=MAX_COPIES).contains(&spec.copies) {
         return Err(format!("copies must be between 2 and {MAX_COPIES}"));
     }
-    let wire = build_request(spec)?;
-    let port = spec.url.port_or_known_default().ok_or("URL has no port")?;
-    let addr = match spec.host.parse::<std::net::IpAddr>() {
-        Ok(ip) if !allow_internal && is_internal(ip) => {
-            return Err(format!("{ip} is an internal address, which is not allowed"));
+    // Checks the request for both versions.
+    build_request(spec)?;
+    let https = spec.url.scheme() == "https";
+    let mut note = String::new();
+    if spec.http == HttpVersion::Two || (spec.http == HttpVersion::Auto && https) {
+        // It fails only before the release, so nothing is ever sent twice.
+        match race_http2(spec, allow_internal, intent).await {
+            Ok(out) => return Ok(out),
+            Err(e) if spec.http == HttpVersion::Two => return Err(e),
+            Err(e) => note = format!(" (not HTTP/2: {e})"),
         }
-        Ok(ip) => std::net::SocketAddr::new(ip, port),
-        Err(_) => resolve(&spec.host, port, allow_internal).await?,
-    };
+    }
+    let mut out = race_http1(spec, allow_internal, intent).await?;
+    out.how.push_str(&note);
+    Ok(out)
+}
+
+async fn race_http2(
+    spec: &RaceSpec,
+    allow_internal: bool,
+    intent: Option<usize>,
+) -> Result<RaceOutcome, String> {
+    let addr = address(&spec.url, &spec.host, allow_internal).await?;
+    let (io, took) = connect(&spec.url, &spec.host, addr, true).await?;
+    if spec.url.scheme() == "https" && !took {
+        return Err("the server does not take it".into());
+    }
+    let mut c = Conn::open(io).await?;
+    if c.max_streams() < spec.copies {
+        return Err(format!(
+            "the server takes only {} requests at a time",
+            c.max_streams()
+        ));
+    }
+    let headers = http2_headers(spec);
+    let block = encode(&headers);
+    if block.len() > 16_000 {
+        return Err("the headers are too long".into());
+    }
+    let body = spec.body.as_deref().unwrap_or_default();
+    c.room(spec.copies, body.len()).await?;
+    let streams: Vec<u32> = (0..spec.copies as u32).map(|n| 2 * n + 1).collect();
+    let (most, last) = body.split_at(body.len().saturating_sub(1));
+    let (mut prime, mut release) = (Vec::new(), Vec::new());
+    for s in &streams {
+        prime.extend(frame(HEADERS, END_HEADERS, *s, &block));
+        for part in most.chunks(16_000) {
+            prime.extend(frame(DATA, 0, *s, part));
+        }
+        release.extend(frame(DATA, END_STREAM, *s, last));
+    }
+    c.write(&prime).await?;
+    // Everything before the ends has to be read and out of the way. The ping
+    // wakes the connection, so the release is not held back as its first packet.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    c.write(&frame(PING, 0, 0, b"david-go")).await?;
+    let at = Utc::now();
+    let sent = c.write(&release).await;
+    let released = Instant::now();
+    let replies = c.collect(&streams, released + RESPONSE_TIMEOUT).await;
+
+    let lines: Vec<String> = headers
+        .iter()
+        .map(|(k, v)| {
+            let (k, v) = (String::from_utf8_lossy(k), String::from_utf8_lossy(v));
+            format!("{k}: {v}\n")
+        })
+        .collect();
+    let request_raw = format!(
+        "{} {} HTTP/2\n{}\n{}",
+        spec.method.trim().to_ascii_uppercase(),
+        target(&spec.url),
+        lines.concat(),
+        crate::net::recorded(body)
+    );
+    let exchanges = replies
+        .into_iter()
+        .map(|r| {
+            let mut ex = blank(spec, intent, &request_raw);
+            ex.at = at;
+            ex.status = r.status;
+            if let Some(s) = r.status {
+                ex.response_head = format!("HTTP/2 {s}\n{}", r.head);
+            }
+            ex.response_body = String::from_utf8_lossy(&r.body).into_owned();
+            ex.body_truncated = r.truncated;
+            ex.elapsed_ms = r
+                .done
+                .map_or_else(
+                    || released.elapsed(),
+                    |t| t.saturating_duration_since(released),
+                )
+                .as_millis() as u64;
+            ex.error = match &sent {
+                Err(e) => Some(e.clone()),
+                Ok(()) => r.error,
+            };
+            ex
+        })
+        .collect();
+    Ok(RaceOutcome {
+        exchanges,
+        how: format!("in one packet over HTTP/2 ({} bytes)", release.len()),
+    })
+}
+
+/// Last-byte synchronisation.
+async fn race_http1(
+    spec: &RaceSpec,
+    allow_internal: bool,
+    intent: Option<usize>,
+) -> Result<RaceOutcome, String> {
+    let wire = build_request(spec)?;
+    let addr = address(&spec.url, &spec.host, allow_internal).await?;
 
     // Prime every connection with all but the final byte.
     let (prefix, last) = wire.split_at(wire.len() - 1);
     let mut conns = Vec::with_capacity(spec.copies);
     for _ in 0..spec.copies {
-        let mut c = connect(spec, addr).await?;
+        let (mut c, _) = connect(&spec.url, &spec.host, addr, false).await?;
         c.write_all(prefix)
             .await
             .map_err(|e| format!("priming failed: {e}"))?;
@@ -281,26 +392,8 @@ pub async fn race(
     for t in tasks {
         let (released, sent_at, res) = t.await.map_err(|e| format!("race task failed: {e}"))?;
         releases.push(released);
-        let mut ex = Exchange {
-            id: String::new(),
-            intent,
-            method: spec.method.trim().to_ascii_uppercase(),
-            url: spec.url.to_string(),
-            host: spec.host.clone(),
-            request_raw: request_raw.clone(),
-            status: None,
-            response_head: String::new(),
-            response_body: String::new(),
-            body_truncated: false,
-            error: None,
-            elapsed_ms: 0,
-            identity: None,
-            replay: None,
-            visit: None,
-            callback: None,
-            received: None,
-            at: sent_at,
-        };
+        let mut ex = blank(spec, intent, &request_raw);
+        ex.at = sent_at;
         match res {
             Ok((raw, elapsed)) => {
                 ex.elapsed_ms = elapsed.as_millis() as u64;
@@ -327,7 +420,7 @@ pub async fn race(
     };
     Ok(RaceOutcome {
         exchanges,
-        release_spread,
+        how: format!("within {} us over HTTP/1.1", release_spread.as_micros()),
     })
 }
 
@@ -344,6 +437,7 @@ mod tests {
             headers: vec![("Cookie".into(), "s=1".into())],
             body: body.map(|b| b.as_bytes().to_vec()),
             copies: 2,
+            http: HttpVersion::Auto,
         }
     }
 

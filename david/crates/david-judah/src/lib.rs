@@ -254,6 +254,9 @@ fn evidence(f: &Finding, role: Role, ex: &Exchange) -> Option<Value> {
         _ if ex.visit.is_some() => {
             "[redacted: a page opened in a browser; retest this finding with David]".into()
         }
+        _ if replay.wire.is_some() => {
+            "[redacted: a request written byte by byte; retest this finding with David]".into()
+        }
         Ok(None) => String::new(),
         Ok(Some(b)) if replay.body_base64.is_none() && b.len() <= REQUEST_BODY_MAX => {
             replay.body.clone().unwrap_or_default()
@@ -340,7 +343,9 @@ pub fn to_unified(
     };
 
     let evidence: Vec<Value> = match &f.proof {
-        Some(r) if verified => r
+        // A finding shown by a delay has no quote. Judah's own replay compares
+        // responses, which for these say nothing, so it is not given any.
+        Some(r) if verified && f.quotes.iter().any(|q| !q.trim().is_empty()) => r
             .checks
             .iter()
             .filter_map(|c| evidence(f, c.role, &traffic(&c.request)?))
@@ -419,6 +424,9 @@ mod tests {
             replay: Some(david_core::Replayable::default()),
             visit: None,
             callback: None,
+            timed: None,
+            probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         });
@@ -438,6 +446,7 @@ mod tests {
             quotes: vec!["error in your SQL syntax".into()],
             control_id: Some("r2".into()),
             verification: Verification::Verified,
+            doubt: None,
             proof: None,
             retests: Vec::new(),
             at: Utc::now(),
@@ -458,6 +467,13 @@ mod tests {
         );
         assert_eq!(v["raw_data"]["exchanges"][0]["id"], id);
         assert_eq!(v["raw_data"]["evidence"], json!([]), "no proof, no replay");
+
+        // Judah could not send these bytes, so it must not try.
+        let mut raw = ledger.get(&id).unwrap();
+        raw.replay.as_mut().unwrap().wire = Some("R0VUIC8=".into());
+        let v = evidence(&f, Role::Proof, &raw).unwrap();
+        let body = v["request"]["body"].as_str().unwrap();
+        assert!(body.starts_with("[redacted: a request written byte by byte"));
     }
 
     #[test]
@@ -490,6 +506,9 @@ mod tests {
             }),
             visit: None,
             callback: None,
+            timed: None,
+            probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         };
@@ -526,6 +545,7 @@ mod tests {
             quotes: quotes.clone(),
             control_id: Some("r2".into()),
             verification: Verification::Verified,
+            doubt: None,
             proof: Some(plan.judge(&again)),
             retests: Vec::new(),
             at: Utc::now(),

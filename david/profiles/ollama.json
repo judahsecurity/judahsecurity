@@ -1,0 +1,9 @@
+{
+  "profiles": [
+    {
+      "name": "ollama",
+      "kind": "ollama",
+      "base_url_env": "OLLAMA_BASE_URL"
+    }
+  ]
+}

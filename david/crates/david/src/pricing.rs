@@ -26,6 +26,9 @@ const fn p(input: f64, output: f64, cache_read: f64) -> Price {
     }
 }
 
+/// Local models cost nothing per token.
+const FREE: Price = deepseek(0.0, 0.0, 0.0);
+
 const fn deepseek(input: f64, output: f64, cache_read: f64) -> Price {
     Price {
         input,
@@ -53,6 +56,22 @@ const TABLE: &[(&str, Price)] = &[
     // overstates a run made then. Cache writes are not billed separately.
     ("deepseek-v4-pro", deepseek(1.32, 3.96, 0.044)),
     ("deepseek-flash", deepseek(0.30, 1.20, 0.006)),
+    // OpenAI, standard rates (December 2026). A request of more than 272,000
+    // tokens costs more; David's stay far below that.
+    ("gpt-6.3-astra", p(8.0, 40.0, 0.40)),
+    ("gpt-6.2-astra", p(8.0, 40.0, 0.40)),
+    ("gpt-6-astra", p(10.0, 50.0, 1.0)),
+    ("gpt-6.2-sol", p(2.0, 10.0, 0.10)),
+    ("gpt-6.1-sol", p(2.0, 10.0, 0.10)),
+    ("gpt-6-sol", p(2.0, 10.0, 0.20)),
+    ("gpt-6.1-terra", p(1.0, 5.0, 0.05)),
+    ("gpt-6-luna", p(0.10, 0.50, 0.01)),
+    ("gpt-6-cyber", p(20.0, 100.0, 2.0)),
+    ("gpt-5.6-sol", p(5.0, 30.0, 0.50)),
+    ("gpt-5.6-terra", p(2.0, 12.0, 0.20)),
+    ("gpt-5.6-luna", p(0.20, 1.20, 0.02)),
+    ("gpt-5.6-cyber", p(12.5, 75.0, 1.25)),
+    ("ollama/", FREE),
 ];
 
 pub fn price(model: &str) -> Option<Price> {

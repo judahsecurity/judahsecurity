@@ -1,12 +1,13 @@
 //! State shared by the planner and all workers during one engagement.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Write as _};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anthropic::types::beta::messages::BetaEffortLevel;
 use david_core::{
-    Boundary, Budget, ExplorationGraph, Finding, MutationLeases, Scope, TrafficLedger,
+    Boundary, Budget, ExplorationGraph, Finding, MutationLeases, PermittedWrites, Scope,
+    TrafficLedger,
 };
 use david_judah::JudahClient;
 
@@ -23,6 +24,8 @@ pub enum WritePolicy {
     Deny,
     /// Ask the operator on the terminal for every other method.
     Ask,
+    /// Only the requests on the run's list of permitted writes.
+    Listed,
     /// Allow every method.
     Allow,
 }
@@ -36,6 +39,12 @@ impl WritePolicy {
             WritePolicy::Ask => {
                 "GET, HEAD and OPTIONS run freely; every other method waits for the operator's \
                  approval and may be declined"
+            }
+            WritePolicy::Listed => {
+                "GET, HEAD and OPTIONS run freely; of the other methods only the requests listed \
+                 here are allowed, and only with http_request, compare_identities and \
+                 race_requests (commands and browser visits stay read-only). Everything else is \
+                 refused"
             }
             WritePolicy::Allow => {
                 "all HTTP methods are allowed, but avoid changing or deleting data you did not create"
@@ -59,15 +68,26 @@ pub fn is_safe_method(m: &str) -> bool {
     )
 }
 
+/// A state-changing request as it would be sent, without the account's session.
+pub struct Write<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(String, String)],
+    pub body: Option<&'a [u8]>,
+}
+
 pub struct Approver {
     policy: WritePolicy,
+    permitted: PermittedWrites,
     lock: tokio::sync::Mutex<()>,
 }
 
 impl Approver {
-    pub fn new(policy: WritePolicy) -> Self {
+    /// `permitted` counts only under [`WritePolicy::Listed`].
+    pub fn new(policy: WritePolicy, permitted: PermittedWrites) -> Self {
         Self {
             policy,
+            permitted,
             lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -76,9 +96,36 @@ impl Approver {
         self.policy
     }
 
-    /// Decides a state-changing request. Returns `Err` with the reason when refused.
-    pub async fn approve(&self, what: String) -> Result<(), String> {
+    /// The policy in words, with the list if there is one.
+    pub fn describe(&self) -> String {
         match self.policy {
+            WritePolicy::Listed => format!("{}: {}", self.policy.describe(), self.permitted),
+            p => p.describe().to_string(),
+        }
+    }
+
+    /// Whether the policy itself rules out this method at this place.
+    pub fn rules_out(&self, method: &str, host: &str, path: &str) -> bool {
+        match self.policy {
+            WritePolicy::Deny => true,
+            WritePolicy::Listed => !self.permitted.covers(method, host, path),
+            WritePolicy::Ask | WritePolicy::Allow => false,
+        }
+    }
+
+    /// Decides a state-changing request. Returns `Err` with the reason when
+    /// refused. `write` is `None` for a command or a page that may send any
+    /// number of them, which a list cannot permit.
+    pub async fn approve(&self, what: String, write: Option<&Write<'_>>) -> Result<(), String> {
+        match self.policy {
+            WritePolicy::Listed => match write {
+                Some(w) => self.permitted.check(w.method, w.url, w.headers, w.body),
+                None => Err(
+                    "this run permits only listed requests, sent with http_request, \
+                     compare_identities or race_requests"
+                        .into(),
+                ),
+            },
             WritePolicy::Allow => Ok(()),
             WritePolicy::Deny => Err("state-changing requests are disabled for this run".into()),
             WritePolicy::Ask => {
@@ -106,9 +153,38 @@ impl Approver {
     }
 }
 
+/// Decides whether a recorded exchange that changes data may be sent again.
+pub async fn approve_repeat(
+    approver: &Approver,
+    ex: &david_core::Exchange,
+    what: String,
+) -> Result<(), String> {
+    let recipe = ex.replay.clone().unwrap_or_default();
+    let body = recipe.bytes()?;
+    let write = Write {
+        method: ex.sent_method(),
+        url: &ex.url,
+        headers: &recipe.headers,
+        body: body.as_deref(),
+    };
+    // A visit can send more than the page's own request, and the repeat of a
+    // test that varies its request sends others than the one recorded.
+    let fixed = ex.visit.is_none()
+        && ex.timed.is_none()
+        && ex.probe.is_none()
+        && ex.desync.is_none()
+        && recipe.wire.is_none();
+    let write = fixed.then_some(&write);
+    approver.approve(what, write).await
+}
+
 /// Default for [`RunConfig::lease_wait`]. A steady writer gives way after
 /// [`david_core::dedup::LEASE_TURNS`] turns, usually about a minute.
 pub const LEASE_WAIT_SECS: u64 = 180;
+
+/// [`RunConfig::tool_time`]. Longer than any tool needs: a finding's proof can
+/// wait for a lease, open pages twice and wait for callbacks.
+pub const TOOL_TIME_SECS: u64 = 600;
 
 pub struct RunConfig {
     pub max_workers: usize,
@@ -119,14 +195,17 @@ pub struct RunConfig {
     /// How long a worker waits for its turn to change state on a host before
     /// its request is refused.
     pub lease_wait: std::time::Duration,
+    /// How long one tool call may take before the worker goes on without its
+    /// result. Does not apply while an operator is asked to approve writes.
+    pub tool_time: std::time::Duration,
     /// How long an identical GET or HEAD is answered from the earlier
     /// exchange. Zero turns the cache off.
     pub get_cache_ttl: std::time::Duration,
+    /// Code starts the first tests on new inputs by itself.
+    pub sweep_inputs: bool,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub out_dir: PathBuf,
-    /// Trial: give workers playbooks that fit their intent (see `skills`).
-    pub skills: bool,
 }
 
 pub struct Run {
@@ -142,6 +221,8 @@ pub struct Run {
     pub ledger: TrafficLedger,
     /// Endpoints named by the target's pages and scripts.
     pub endpoints: Mutex<crate::endpoints::EndpointMap>,
+    /// Signs that a host is a honeypot, from the traffic so far.
+    pub honeypots: Mutex<david_core::honeypot::Watch>,
     pub findings: Mutex<Vec<Finding>>,
     /// Findings not yet sent to Judah.
     pub outbox: Mutex<Vec<Finding>>,
@@ -154,6 +235,10 @@ pub struct Run {
     pub lease_released: tokio::sync::Notify,
     /// Cache key of a read-only request -> (request id, when it was answered).
     pub get_cache: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    /// Tools that keep failing: the last failure and how often in a row.
+    pub trouble: Mutex<std::collections::BTreeMap<String, (String, u32)>>,
+    /// Scripts and pages `map_javascript` has read.
+    pub js_files: crate::jsmap::Files,
     pub net: Net,
     pub llm: Llm,
     /// Small model for borderline yes/no decisions; `None` turns them off.
@@ -167,6 +252,15 @@ pub struct Run {
     pub sandbox_nonce: String,
     /// Test accounts for access-control testing; may be empty.
     pub identities: crate::identities::Identities,
+    /// What Judah knew before the run. `None` in a black-box run.
+    pub inventory: Option<crate::inventory::Inventory>,
+    /// What earlier runs learned of the hosts, and what was reported back.
+    pub memory: crate::memory::Memory,
+    /// Published vulnerabilities; `None` turns the lookup off.
+    pub cves: Option<Arc<crate::cves::CveSource>>,
+    /// Recognised products with the CVEs of their versions, as of the last
+    /// planner round.
+    pub exposures: Mutex<Vec<crate::cves::Exposure>>,
     pub judah: JudahClient,
     pub approver: Approver,
     pub cfg: RunConfig,
@@ -174,6 +268,7 @@ pub struct Run {
     pub checkpoint: Option<crate::checkpoint::Checkpoint>,
     /// Live reporting and operator control (stop, steer).
     pub control: Control,
+    pub takeovers: crate::takeover::Takeovers,
 }
 
 /// How a run is watched and steered while it runs.
@@ -253,18 +348,43 @@ impl Run {
         }
     }
 
+    /// Hosts whose traffic so far looks like a honeypot's.
+    pub fn honeypots(&self) -> Vec<david_core::honeypot::Suspect> {
+        let mut watch = self.honeypots.lock().expect("honeypots poisoned");
+        let mut skip = watch.seen();
+        self.ledger.map(|ex| {
+            if skip > 0 {
+                skip -= 1;
+            } else {
+                watch.read(ex);
+            }
+        });
+        watch.suspects()
+    }
+
+    /// One line per such host, for the planner, the report and the answer.
+    pub fn honeypot_lines(&self) -> Option<String> {
+        let lines: Vec<String> = self
+            .honeypots()
+            .iter()
+            .map(|s| format!("- {}: {}", s.host, s.reasons.join("; ")))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     pub fn prompt_context(&self) -> crate::prompts::PromptContext<'_> {
         crate::prompts::PromptContext {
             target: &self.target,
             scope: &self.scope_text,
             authorized_by: &self.authorized_by,
             boundary_rule: &self.boundary_text,
-            writes_policy: self.approver.policy().describe(),
+            writes_policy: self.approver.describe(),
             sandbox: self.sandbox.is_some(),
-            skills: self.cfg.skills,
             callbacks: self.callbacks.as_ref().map(|c| c.dns()),
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
+            informed: self.inventory.is_some(),
+            sweeps: self.cfg.sweep_inputs,
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

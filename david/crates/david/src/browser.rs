@@ -1,30 +1,30 @@
 //! `open_in_browser`: a page as a visitor's browser shows it.
 //!
-//! The browser is Prowl's: Chromium in Judah's probe sandbox, whose only way
-//! out is the relay that checks scope and records every request. So pages of a
-//! target never load next to David's own keys. David's script drives it; the
-//! model only fills in the page, the steps and the values.
+//! `david-browser` drives Chromium in Judah's probe sandbox, whose only way out
+//! is the relay that checks scope and records every request. So pages of a
+//! target never load next to David's own keys. The model only gives the page,
+//! the steps and the values.
 //!
 //! Whether injected script ran is not left to the model either. A payload has
 //! to show the result of a calculation in an alert. A page that only repeats
-//! the payload shows the calculation, never its result.
+//! the payload shows the calculation, never its result. A visit in which the
+//! model ran script itself (`eval`) shows nothing either way.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
+use david_browser::{Report, Session, Step};
 use david_core::{Exchange, Replayable, VISIT, Visit};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::identities::scrub;
-use crate::prove::{Sender, settle_identity};
+use std::sync::Arc;
+
+use crate::identities::{Identity, LoginSpec, scrub};
+use crate::prove::{Sender, replayable};
 use crate::sandbox::{Job, Work, to_exchange};
 use crate::tools::OpenInBrowserInput;
 
-const SCRIPT: &str = include_str!("browse.py");
 const TIMEOUT_SECS: f64 = 100.0;
-const STEPS_MAX: usize = 12;
 const REQUESTS_LISTED: usize = 20;
 
 /// The calculation a run's payloads must show, and its result. It follows from
@@ -39,52 +39,45 @@ pub fn calculation(run_id: &str) -> (String, String) {
 }
 
 /// What the browser is to do, kept with the visit so it can be done again.
+/// The account's session is never part of it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Recipe {
+    /// Begins with opening the page.
+    steps: Vec<Step>,
+    local_storage: Vec<(String, String)>,
+    calculation: String,
+    result: String,
+}
+
 pub fn recipe(i: OpenInBrowserInput, calculation: (String, String)) -> Result<Value, String> {
     let base = page_url(&i.url)?;
-    if i.steps.len() > STEPS_MAX {
-        return Err(format!("at most {STEPS_MAX} steps per visit"));
-    }
-    let mut steps = Vec::new();
-    for (n, s) in i.steps.into_iter().enumerate() {
-        let action = s.action.trim().to_ascii_lowercase();
-        let fail = |why: &str| Err(format!("step {}: {why}", n + 1));
-        let selector = s.selector.filter(|s| !s.trim().is_empty());
-        let mut value = s.value;
-        match action.as_str() {
-            "fill" | "click" | "select" if selector.is_none() => {
-                return fail("give the element's selector");
-            }
-            "fill" | "select" | "press" | "goto" | "wait" if value.is_none() => {
-                return fail("give value");
-            }
-            "goto" => {
-                let to = value.as_deref().unwrap_or_default();
-                let to = base.join(to).map_err(|e| e.to_string())?;
-                page_url(to.as_str())?;
-                value = Some(to.into());
-            }
-            "wait" => match value.as_deref().unwrap_or_default().trim().parse::<u64>() {
-                Ok(ms) => value = Some(ms.min(10_000).to_string()),
-                Err(_) => return fail("value is a number of milliseconds"),
-            },
-            "fill" | "click" | "press" | "select" => {}
-            _ => return fail("action is fill, click, press, select, goto or wait"),
+    let mut steps = vec![Step::Open {
+        url: i.url.trim().to_string(),
+    }];
+    for mut step in i.steps {
+        if let Step::Open { url } = &mut step {
+            let to = base
+                .join(url.trim())
+                .map_err(|e| format!("{url:?} is not a URL: {e}"))?;
+            *url = page_url(to.as_str())?.into();
         }
-        steps.push(json!({ "action": action, "selector": selector, "value": value }));
+        steps.push(step);
     }
-    let storage: Vec<(String, String)> = i
-        .local_storage
-        .into_iter()
-        .map(|e| (e.name, e.value))
-        .collect();
-    Ok(json!({
-        "steps": steps,
-        "local_storage": storage,
-        "find": i.find.filter(|f| !f.is_empty()),
-        "wait_ms": i.wait_ms.unwrap_or(1_500).min(10_000),
-        "calculation": calculation.0,
-        "result": calculation.1,
-    }))
+    let violations = david_browser::violations(&steps);
+    if !violations.is_empty() {
+        return Err(format!("steps refused: {}", violations.join("; ")));
+    }
+    let recipe = Recipe {
+        steps,
+        local_storage: i
+            .local_storage
+            .into_iter()
+            .map(|e| (e.name, e.value))
+            .collect(),
+        calculation: calculation.0,
+        result: calculation.1,
+    };
+    serde_json::to_value(recipe).map_err(|e| e.to_string())
 }
 
 fn page_url(text: &str) -> Result<Url, String> {
@@ -102,30 +95,6 @@ fn host_of(url: &Url) -> String {
         .to_ascii_lowercase()
 }
 
-/// What `browse.py` prints.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct Seen {
-    status: Option<u16>,
-    url: String,
-    title: String,
-    text: String,
-    cut: bool,
-    html: Vec<String>,
-    fields: Vec<String>,
-    alerts: Vec<Alert>,
-    errors: Vec<String>,
-    error: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct Alert {
-    kind: String,
-    message: String,
-    url: String,
-}
-
 /// Opens a page, records the visit and its requests, and returns the visit's
 /// id with what to show the model. The caller has cleared `changes_data`.
 pub async fn open(
@@ -135,87 +104,290 @@ pub async fn open(
     recipe: &Value,
     changes_data: bool,
 ) -> Result<(String, String), String> {
+    let who = s.identities.resolve_name(identity)?;
+    let v = visit(s, url, who, recipe, changes_data, By::Steps).await?;
+    Ok((v.id, v.shown))
+}
+
+/// What a visit came to.
+pub struct Visited {
+    pub id: String,
+    pub shown: String,
+    pub error: Option<String>,
+    /// Password fields in the page at the end.
+    pub password_fields: usize,
+    /// Whether the step that fills in the password was reached.
+    pub password_sent: bool,
+    /// Why a person's visit ended, unless they ended it.
+    pub left: Option<String>,
+}
+
+/// Signs an account in: `steps` hold placeholders for the values of `login`,
+/// and `trial` takes over the session that the site issues.
+pub async fn sign_in(
+    s: &Sender<'_>,
+    page: &str,
+    steps: Vec<Step>,
+    trial: &Arc<Identity>,
+    login: &LoginSpec,
+) -> Result<Visited, String> {
+    let input = OpenInBrowserInput {
+        url: page.to_string(),
+        as_identity: None,
+        steps,
+        local_storage: Vec::new(),
+        changes_data: true,
+    };
+    let recipe = recipe(input, Default::default())?;
+    let by = By::Password(login);
+    visit(s, page, Some(trial.clone()), &recipe, true, by).await
+}
+
+/// Who acts in a visit.
+#[derive(Clone, Copy)]
+enum By<'a> {
+    Steps,
+    /// The steps sign the account in with this.
+    Password(&'a LoginSpec),
+    /// A person signs it in, in the browser of this secret name.
+    Person(&'a str),
+}
+
+/// Lets a person drive the browser; `trial` takes over the session.
+pub async fn by_person(
+    s: &Sender<'_>,
+    page: &str,
+    trial: &Arc<Identity>,
+    live: &str,
+) -> Result<Visited, String> {
+    let input = OpenInBrowserInput {
+        url: page.to_string(),
+        as_identity: None,
+        steps: Vec::new(),
+        local_storage: Vec::new(),
+        changes_data: true,
+    };
+    let recipe = recipe(input, Default::default())?;
+    visit(
+        s,
+        page,
+        Some(trial.clone()),
+        &recipe,
+        true,
+        By::Person(live),
+    )
+    .await
+}
+
+/// An address without the values a sign-in passes on in it.
+fn plain_address(text: &str, base: Option<&Url>) -> Option<String> {
+    const SECRET: &[&str] = &[
+        "pass", "pwd", "otp", "code", "token", "secret", "ticket", "saml", "state", "sid",
+    ];
+    let mut url = match base {
+        Some(b) => b.join(text).ok()?,
+        None => Url::parse(text).ok()?,
+    };
+    // Some sign-ins hand over the token there.
+    if url.fragment().is_some_and(|f| f.contains('=')) {
+        url.set_fragment(None);
+    }
+    if url.query().is_some() {
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| {
+                let low = k.to_ascii_lowercase();
+                let hide = SECRET.iter().any(|s| low.contains(s));
+                let v = if hide {
+                    "hidden".into()
+                } else {
+                    v.into_owned()
+                };
+                (k.into_owned(), v)
+            })
+            .collect();
+        url.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    Some(url.into())
+}
+
+/// Takes what a person typed out of a recorded request, and what may be a
+/// session out of its answer.
+fn hide_typed(raw: &mut Value) {
+    let at = raw["request"]["url"]
+        .as_str()
+        .and_then(|u| Url::parse(u).ok());
+    if let Some(u) = at.as_ref().and_then(|u| plain_address(u.as_str(), None)) {
+        raw["request"]["url"] = json!(u);
+    }
+    for side in ["request", "response"] {
+        for (k, v) in raw[side]["headers"].as_object_mut().into_iter().flatten() {
+            let address = ["location", "referer"]
+                .iter()
+                .any(|h| k.eq_ignore_ascii_case(h));
+            if address && let Some(u) = v.as_str().and_then(|t| plain_address(t, at.as_ref())) {
+                *v = json!(u);
+            }
+        }
+    }
+    if raw["request"]["method"] == "GET" {
+        return;
+    }
+    if let Some(body) = raw["request"]["body"].as_str().filter(|b| !b.is_empty()) {
+        raw["request"]["body"] = json!(without_values(body));
+    }
+    if let Some(body) = raw["response"]["body"].as_str() {
+        raw["response"]["body"] = json!(crate::logins::masked(body));
+    }
+}
+
+/// The names in a body; only their values are what somebody typed.
+fn without_values(body: &str) -> String {
+    fn clear(v: &mut Value) {
+        match v {
+            Value::Object(m) => m.values_mut().for_each(clear),
+            Value::Array(a) => a.iter_mut().for_each(clear),
+            other => *other = json!("[hidden]"),
+        }
+    }
+    if let Ok(mut v) = serde_json::from_str::<Value>(body)
+        && (v.is_object() || v.is_array())
+    {
+        clear(&mut v);
+        return v.to_string();
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-.[]%$:".contains(c);
+    let names: Option<Vec<&str>> = body
+        .split('&')
+        .map(|p| Some(p.split_once('=')?.0).filter(|k| !k.is_empty() && k.chars().all(plain)))
+        .collect();
+    match names {
+        Some(names) => {
+            let pairs: Vec<String> = names.iter().map(|n| format!("{n}=[hidden]")).collect();
+            pairs.join("&")
+        }
+        None => format!("[hidden: {} bytes]", body.len()),
+    }
+}
+
+async fn visit(
+    s: &Sender<'_>,
+    url: &str,
+    who: Option<Arc<Identity>>,
+    recipe: &Value,
+    changes_data: bool,
+    by: By<'_>,
+) -> Result<Visited, String> {
+    let signing = !matches!(by, By::Steps);
+    // What is known of the account's password is hidden either way.
+    let login = who
+        .as_ref()
+        .filter(|_| signing)
+        .and_then(|i| i.login.clone());
+    let hide = |t: &str, name: &str| login.as_ref().map_or(t.to_string(), |l| l.hide(name, t));
     let sandbox = s
         .sandbox
         .ok_or("this needs the browser of the sandbox, which is not configured")?;
     let url = url.trim();
-    let page = page_url(url)?;
-    let host = host_of(&page);
-    let mut hosts = vec![host.clone()];
-    for step in recipe["steps"].as_array().into_iter().flatten() {
-        if step["action"] == "goto" {
-            hosts.push(host_of(&page_url(step["value"].as_str().unwrap_or(""))?));
+    let host = host_of(&page_url(url)?);
+    let todo: Recipe = serde_json::from_value(recipe.clone())
+        .map_err(|_| "the visit was recorded by an earlier version and cannot be repeated")?;
+    for step in &todo.steps {
+        if let Step::Open { url } = step {
+            let h = host_of(&page_url(url)?);
+            if !s.net.scope().allows(&h) {
+                return Err(format!("{h} is out of scope"));
+            }
         }
-    }
-    if let Some(h) = hosts.iter().find(|h| !s.net.scope().allows(h)) {
-        return Err(format!("{h} is out of scope"));
     }
 
-    // The account's session is added here and is not part of the recipe.
-    let who = s.identities.resolve_name(identity)?;
-    let mut headers = Vec::new();
-    if let Some(id) = &who {
-        id.apply(&mut headers);
-    }
-    let token = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-        .map(|(_, v)| v.rsplit(' ').next().unwrap_or(v).to_string());
-    let mut cookies: Vec<(String, String)> = Vec::new();
-    headers.retain(|(k, v)| {
-        if !k.eq_ignore_ascii_case("cookie") {
-            return true;
-        }
-        cookies.extend(
-            v.split("; ")
-                .filter_map(|c| c.split_once('='))
-                .map(|(k, v)| (k.to_string(), v.to_string())),
-        );
-        false
-    });
-    let mut job = recipe.clone();
-    for entry in job["local_storage"].as_array_mut().into_iter().flatten() {
-        let value = entry[1].as_str().unwrap_or_default().to_string();
+    let mut session = who
+        .as_ref()
+        .map(|id| id.browser_session())
+        .unwrap_or_default();
+    session.signing_in = signing;
+    let steps = match by {
+        By::Password(l) => crate::logins::filled_steps(&todo.steps, l),
+        _ => todo.steps.clone(),
+    };
+    // Entries that hold the session, which the app may renew.
+    let mut own_entries = Vec::new();
+    for (name, value) in &todo.local_storage {
+        let mut value = value.clone();
         if value.contains("{token}") {
-            let token = token
-                .as_deref()
+            let token = who
+                .as_ref()
+                .and_then(|id| id.token())
                 .ok_or("{token} needs as_identity with an account that has a token")?;
-            entry[1] = json!(value.replace("{token}", token));
+            value = value.replace("{token}", &token);
+            own_entries.push(name.clone());
         }
+        session.local_storage.insert(name.clone(), value);
     }
-    job["url"] = json!(url);
-    job["origin"] = json!(page.origin().ascii_serialization());
-    job["cookies"] = json!(cookies);
-    job["headers"] = json!(headers);
-    let script = SCRIPT.replace("@JOB@", &STANDARD.encode(job.to_string()));
 
     let gov = s.net.governor();
     gov.wait_until_clear(&host).await?;
-    let l = gov.limits();
     let started = std::time::Instant::now();
-    let res = sandbox
+    let pacing = gov.limits().for_relay();
+    // Values from before and after the visit: it may renew the session.
+    let (mut secrets, mut configured) = (s.identities.secrets(), s.identities.configured_secrets());
+    let mut res = sandbox
         .run(&Job {
             work: Work::Browser {
-                script: &script,
-                pacing: json!({
-                    "rate_per_second": l.rate,
-                    "burst": l.burst,
-                    "max_concurrent": l.max_in_flight,
-                    "backoff_base_seconds": l.backoff_base.as_secs_f64(),
-                    "backoff_cap_seconds": l.backoff_max.as_secs_f64(),
-                    "max_wait_seconds": l.max_wait.as_secs_f64(),
-                }),
+                steps: &steps,
+                session: (session != Session::default()).then_some(&session),
+                pacing: &pacing,
+                live: match by {
+                    By::Person(live) => Some(live),
+                    _ => None,
+                },
             },
             rules: &s.net.scope().sandbox_rules(),
             allow_writes: changes_data,
-            timeout_secs: TIMEOUT_SECS,
-            workspace: "",
+            timeout_secs: match by {
+                By::Person(_) => crate::takeover::SECONDS,
+                _ => TIMEOUT_SECS,
+            },
+            workspace: &sandbox.visits,
         })
         .await?;
+    let mut seen: Option<Report> = serde_json::from_str(res.stdout.trim()).ok();
+    if let Some(changes) = seen.as_mut().and_then(|r| r.session.take())
+        && let Some(id) = &who
+    {
+        match signing {
+            true => id.adopt_browser(changes),
+            false => id.absorb_browser(&session, changes, &own_entries),
+        }
+    }
+    if let Some(id) = who.as_ref().filter(|_| signing) {
+        learn_token(id, &res.exchanges);
+        let own = id.secrets();
+        secrets.extend(own.iter().cloned());
+        configured.extend(own);
+        // A label repeats what was typed.
+        for (done, step) in seen.iter_mut().flat_map(|r| &mut r.steps).zip(&todo.steps) {
+            done.step = step.label();
+            done.result = hide(&done.result, &id.name);
+        }
+    }
+    for (list, new) in [
+        (&mut secrets, s.identities.secrets()),
+        (&mut configured, s.identities.configured_secrets()),
+    ] {
+        list.extend(new);
+        list.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+    }
 
     let mut requests: Vec<String> = Vec::new();
     let mut made = Vec::new();
-    for raw in &res.exchanges {
+    for raw in &mut res.exchanges {
+        if let Some(id) = &who {
+            id.label_recorded(raw);
+        }
+        if matches!(by, By::Person(_)) {
+            hide_typed(raw);
+        }
         let Some(mut ex) = to_exchange(raw, s.intent) else {
             continue;
         };
@@ -226,24 +398,33 @@ pub async fn open(
             continue;
         }
         if let Some(id) = &who {
-            settle_identity(s.identities, id, &mut ex);
+            ex.identity = Some(id.name.clone());
             // A repeat gets the account's current session.
             if let Some(r) = &mut ex.replay {
-                r.headers.retain(|(k, _)| {
-                    !k.eq_ignore_ascii_case("cookie")
-                        && !headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
-                });
+                r.headers.retain(|(k, _)| !id.carries(k));
             }
         }
-        let secrets = s.identities.configured_secrets();
-        let holds_secret = ex.replay.as_ref().is_some_and(|r| {
-            let body = r.body.as_deref().unwrap_or_default();
-            secrets.iter().any(|(v, _)| {
-                body.contains(v.as_str()) || r.headers.iter().any(|(_, h)| h.contains(v.as_str()))
-            })
+        ex.replay = ex.replay.and_then(|r| {
+            replayable(
+                &configured,
+                &r.headers,
+                r.body.as_deref().map(str::as_bytes),
+            )
         });
-        if holds_secret {
-            ex.replay = None;
+        if let Some(id) = who.as_ref().filter(|_| signing) {
+            if ex.method != "GET" || matches!(by, By::Person(_)) {
+                ex.replay = None;
+            }
+            ex.request_raw = hide(&ex.request_raw, &id.name);
+            ex.url = hide(&ex.url, &id.name);
+        }
+        for part in [
+            &mut ex.url,
+            &mut ex.request_raw,
+            &mut ex.response_head,
+            &mut ex.response_body,
+        ] {
+            *part = scrub(part, &secrets);
         }
         let line = format!("{} {} -> {}", ex.method, ex.url, ex.status.unwrap_or(0));
         let id = s.ledger.record(ex);
@@ -254,29 +435,35 @@ pub async fn open(
         }
     }
 
-    let secrets = s.identities.secrets();
-    let seen: Seen = match res.stdout.lines().last().map(serde_json::from_str) {
-        Some(Ok(seen)) => seen,
-        _ => {
-            let why = res.error.unwrap_or_else(|| {
-                let last = res.stderr.lines().rev().find(|l| !l.trim().is_empty());
-                last.unwrap_or("it printed no result").to_string()
-            });
-            return Err(format!(
-                "the browser did not work: {}",
-                scrub(&why, &secrets)
-            ));
-        }
+    let Some(seen) = seen else {
+        let last = res.stderr.lines().rev().find(|l| !l.trim().is_empty());
+        let why = res.error.as_deref().or(last);
+        return Err(format!(
+            "the browser did not work: {}",
+            scrub(why.unwrap_or("it printed no result"), &secrets)
+        ));
     };
+    if let (Some(e), 0) = (&seen.error, seen.steps.len()) {
+        return Err(format!("the browser did not work: {}", scrub(e, &secrets)));
+    }
 
-    let result = recipe["result"].as_str().unwrap_or_default();
+    let mut seen = seen;
+    if matches!(by, By::Person(_)) {
+        seen.url = plain_address(&seen.url, None).unwrap_or_default();
+    }
+    let evaluated = todo.steps.iter().any(|s| matches!(s, Step::Eval { .. }));
     let in_scope = |u: &str| page_url(u).is_ok_and(|u| s.net.scope().allows(&host_of(&u)));
-    let ran: Vec<String> = seen
-        .alerts
+    let shows_result: Vec<_> = seen
+        .dialogs
         .iter()
-        .filter(|a| !result.is_empty() && a.message.contains(result) && in_scope(&a.url))
-        .map(|a| format!("{} at {}", a.message, a.url))
+        .filter(|d| !todo.result.is_empty() && d.message.contains(&todo.result) && in_scope(&d.url))
+        .map(|d| format!("{} at {}", d.message, d.url))
         .collect();
+    let ran = if evaluated {
+        Vec::new()
+    } else {
+        shows_result.clone()
+    };
 
     let mut head = format!(
         "Page opened in a browser, status {}\nended at: {}\nscript ran: {}\n",
@@ -284,38 +471,68 @@ pub async fn open(
         seen.url,
         if ran.is_empty() { "no" } else { "yes" },
     );
-    for a in &seen.alerts {
-        head.push_str(&format!("{} on {}: {:?}\n", a.kind, a.url, a.message));
+    for d in &seen.dialogs {
+        head.push_str(&format!("{} on {}: {:?}\n", d.kind, d.url, d.message));
     }
+    let cut = seen.text.ends_with("[...]");
     let mut body = format!("title: {}\n{}", seen.title, seen.text);
-    if seen.cut {
-        body.push_str("\n[text cut short]");
-    }
-    for h in &seen.html {
-        body.push_str(&format!("\n--- html ---\n{h}"));
+    // Only what the page showed: a label repeats what the model typed, and an
+    // eval returns what it asked for.
+    for (n, (done, step)) in seen.steps.iter().zip(&todo.steps).enumerate() {
+        if done.ok && matches!(step, Step::Read { .. }) {
+            body.push_str(&format!(
+                "\n--- read in step {} ---\n{}",
+                n + 1,
+                done.result
+            ));
+        }
     }
     let (head, body) = (scrub(&head, &secrets), scrub(&body, &secrets));
 
+    let failed = seen.steps.iter().enumerate().find(|(_, s)| !s.ok);
+    let error = failed
+        .map(|(n, s)| format!("step {} ({}) failed: {}", n + 1, s.step, s.result))
+        .or(seen.error.clone())
+        .map(|e| scrub(&e, &secrets));
     let mut shown = head.clone();
-    if let Some(e) = &seen.error {
-        shown.push_str(&format!("NOT FINISHED: {}\n", scrub(e, &secrets)));
+    if let Some(id) = &who {
+        shown.push_str(&format!("signed in as {}\n", id.name));
     }
-    let calculation = recipe["calculation"].as_str().unwrap_or_default();
-    if ran.is_empty() && seen.alerts.iter().any(|a| a.message.contains(calculation)) {
+    if let Some(e) = &error {
+        shown.push_str(&format!("NOT FINISHED: {e}\n"));
+    }
+    if evaluated && !shows_result.is_empty() {
+        shown.push_str(
+            "An alert showed the calculation's result, but the visit has an eval step, which could \
+             have shown it itself. Repeat the visit without eval.\n",
+        );
+    } else if ran.is_empty()
+        && seen
+            .dialogs
+            .iter()
+            .any(|d| d.message.contains(&todo.calculation))
+    {
         shown.push_str(
             "An alert showed the calculation as text and not its result: the payload was \
              repeated, or it has quotes around the calculation.\n",
         );
     }
-    shown.push_str(&body);
+    shown.push_str(&scrub(&seen.steps_text(), &secrets));
+    shown.push_str(&scrub(
+        &format!("title: {}\n{}", seen.title, seen.text),
+        &secrets,
+    ));
+    if !seen.elements.is_empty() {
+        let elements = scrub(&seen.elements, &secrets);
+        shown.push_str(&format!("\n\nlinks, buttons and fields:\n{elements}"));
+    }
     let mut list = |name: &str, lines: &[String]| {
         if !lines.is_empty() {
             let lines = scrub(&lines.join("\n- "), &secrets);
             shown.push_str(&format!("\n\n{name}:\n- {lines}"));
         }
     };
-    list("fields, buttons and links (as selectors)", &seen.fields);
-    list("script errors", &seen.errors);
+    list("script errors and console", &seen.console);
     let more = requests.len().saturating_sub(REQUESTS_LISTED);
     list(
         "requests (scripts, styles and images are left out)",
@@ -334,6 +551,28 @@ pub async fn open(
         &refused,
     );
 
+    let over = res.refused_over_limit();
+    if over > 0 {
+        shown.push_str(&format!(
+            "\n\nThe limit of requests per visit was reached and {over} later request(s) were \
+             refused, so this result is partial."
+        ));
+    }
+
+    let fills_password =
+        |s: &Step| matches!(s, Step::Fill { text, .. } if text.contains("{{password}}"));
+    let password_sent = matches!(by, By::Password(_))
+        && todo
+            .steps
+            .iter()
+            .position(fills_password)
+            .is_some_and(|at| seen.steps.get(at).is_some_and(|s| s.ok));
+    let password_fields = seen
+        .elements
+        .lines()
+        .filter(|l| l.contains("type=password"))
+        .count();
+    let failure = error.clone();
     let id = s.ledger.record(Exchange {
         id: String::new(),
         intent: s.intent,
@@ -344,8 +583,8 @@ pub async fn open(
         status: seen.status,
         response_head: head,
         response_body: body,
-        body_truncated: seen.cut,
-        error: seen.error.map(|e| scrub(&e, &secrets)),
+        body_truncated: cut,
+        error,
         elapsed_ms: started.elapsed().as_millis() as u64,
         identity: who.map(|i| i.name.clone()),
         replay: Some(Replayable::default()),
@@ -356,10 +595,45 @@ pub async fn open(
             requests: made,
         }),
         callback: None,
+        timed: None,
+        probe: None,
+        desync: None,
         received: None,
         at: Utc::now(),
     });
-    Ok((id, shown))
+    Ok(Visited {
+        id,
+        shown,
+        error: failure,
+        password_fields,
+        password_sent,
+        left: seen.left,
+    })
+}
+
+/// Finds the token an app got while signing in: the one it sent afterwards, or
+/// else the one in the answer to a request that sent something.
+fn learn_token(id: &Identity, exchanges: &[Value]) {
+    let sent = exchanges.iter().rev().find_map(|raw| {
+        let headers = raw["request"]["headers"].as_object()?;
+        let (_, v) = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))?;
+        v.as_str().filter(|v| v.len() > 12).map(str::to_string)
+    });
+    let issued = || {
+        exchanges.iter().rev().find_map(|raw| {
+            let sends = raw["request"]["method"]
+                .as_str()
+                .is_some_and(|m| m != "GET");
+            let ok = raw["response"]["status"].as_u64().is_some_and(|s| s < 300);
+            let body = raw["response"]["body"].as_str().filter(|_| sends && ok)?;
+            crate::sessions::token_in(body).map(|t| format!("Bearer {t}"))
+        })
+    };
+    if let Some(v) = sent.or_else(issued) {
+        id.set_header("Authorization", v);
+    }
 }
 
 fn is_static(ex: &Exchange) -> bool {
@@ -383,8 +657,10 @@ fn is_static(ex: &Exchange) -> bool {
 fn refused(egress: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let refused = egress.iter().filter(|e| {
-        // The second is Chromium's own, not the page's.
-        e["allowed"] == false && e["host"] != "content-autofill.googleapis.com"
+        // Chromium's own requests are not the page's.
+        let host = e["host"].as_str().unwrap_or_default();
+        let own = host == "content-autofill.googleapis.com" || host.ends_with(".gvt1.com");
+        e["allowed"] == false && !own
     });
     for e in refused {
         let of = |k: &str| e[k].as_str().unwrap_or("?").to_string();
@@ -399,21 +675,10 @@ fn refused(egress: &[Value]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::BrowserStepInput;
 
-    fn with(action: &str, selector: Option<&str>, value: Option<&str>) -> Result<Value, String> {
-        recipe(
-            OpenInBrowserInput {
-                url: "http://a.example.com/app/#/x".into(),
-                steps: vec![BrowserStepInput {
-                    action: action.into(),
-                    selector: selector.map(str::to_string),
-                    value: value.map(str::to_string),
-                }],
-                ..Default::default()
-            },
-            calculation("run"),
-        )
+    fn with(step: Value) -> Result<Value, String> {
+        let input = json!({ "url": "http://a.example.com/app/#/x", "steps": [step] });
+        recipe(serde_json::from_value(input).unwrap(), calculation("run"))
     }
 
     #[test]
@@ -428,18 +693,13 @@ mod tests {
 
     #[test]
     fn steps_are_checked_before_a_browser_starts() {
-        assert!(with("fill", None, Some("x")).is_err());
-        assert!(with("fill", Some("#q"), None).is_err());
-        assert!(with("eval", None, Some("1")).is_err());
-        assert!(with("wait", None, Some("soon")).is_err());
-        assert!(with("goto", None, Some("javascript:alert(1)")).is_err());
-        let r = with("goto", None, Some("/next")).unwrap();
-        assert_eq!(r["steps"][0]["value"], "http://a.example.com/next");
-        assert!(with("click", Some("text=Go"), None).is_ok());
-    }
-
-    #[test]
-    fn the_job_cannot_leave_its_place_in_the_script() {
-        assert_eq!(SCRIPT.matches("@JOB@").count(), 1);
+        let to = |url: &str| with(json!({ "action": "open", "url": url }));
+        assert!(to("javascript:alert(1)").is_err());
+        assert!(to("file:///etc/passwd").is_err());
+        assert!(with(json!({ "action": "wait" })).is_err());
+        let r = to("/next").unwrap();
+        assert_eq!(r["steps"][0]["url"], "http://a.example.com/app/#/x");
+        assert_eq!(r["steps"][1]["url"], "http://a.example.com/next");
+        assert!(with(json!({ "action": "click", "selector": "#go" })).is_ok());
     }
 }

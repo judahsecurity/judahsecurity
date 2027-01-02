@@ -4745,12 +4745,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 query = query.filter(Asset.value.ilike(f"%{search}%"))
             
             # Limit results
-            assets = query.limit(limit).all()
+            from sqlalchemy.orm import selectinload
+            from app.services import honeypot_service
+            assets = query.options(
+                selectinload(Asset.port_services), selectinload(Asset.technologies)
+            ).limit(limit).all()
             
             result = []
             for asset in assets:
+                trap = honeypot_service.judge_asset(asset)
                 result.append({
                     "id": asset.id,
+                    "honeypot": f" [{trap['level'].upper()} HONEYPOT: {honeypot_service.reasons(trap)}]" if trap else "",
                     "value": asset.value,
                     "type": asset.asset_type.value if asset.asset_type else None,
                     "first_seen": asset.first_seen.isoformat() if asset.first_seen else None,
@@ -4759,7 +4765,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 })
             
             return f"Found {len(result)} assets:\n" + "\n".join(
-                f"- [{a['type']}] {a['value']} (ID: {a['id']}, Risk: {a.get('risk_score', 'N/A')})"
+                f"- [{a['type']}] {a['value']} (ID: {a['id']}, Risk: {a.get('risk_score', 'N/A')}){a['honeypot']}"
                 for a in result
             )
         except Exception as e:

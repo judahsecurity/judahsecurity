@@ -507,6 +507,8 @@ def ingest_urls_for_asset(
             continue
         seen_keys.add(rec["path_key"])
         rows.append(rec)
+        if isinstance(item, dict) and isinstance(item.get("extra"), dict):
+            rec["extra"] = dict(item["extra"])
         if parsed.get("query_template"):
             rec["parameters"] = _merge_params(
                 rec.get("parameters"),
@@ -544,7 +546,8 @@ def ingest_urls_for_asset(
                 ],
                 source=source if source != "interceptor" else "vespasian",
             )
-        for r in ([] if source == "scoped_assessment" else rows):
+        # An assessment's addresses are recorded, never fetched from here.
+        for r in ([] if source in ("scoped_assessment", "david") else rows):
             url = r.get("url") or r.get("path") or ""
             if looks_like_spec_url(url):
                 fetch_and_store_spec(asset, url if str(url).startswith("http") else r.get("url") or url, source="openapi")

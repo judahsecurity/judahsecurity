@@ -80,6 +80,9 @@ pub struct Finding {
     #[serde(default)]
     pub control_id: Option<String>,
     pub verification: Verification,
+    /// Why a second look at a confirmed finding was not convinced by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<String>,
     /// The check that confirmed it, or the last one that failed to.
     #[serde(default)]
     pub proof: Option<Receipt>,
@@ -90,9 +93,11 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// Confidence that Judah should show: only verified evidence is "confirmed".
+    /// Confidence that Judah should show: only verified evidence that nothing
+    /// speaks against is "confirmed".
     pub fn confidence(&self) -> Confidence {
         match self.verification {
+            Verification::Verified if self.doubt.is_some() => Confidence::High,
             Verification::Verified => Confidence::Confirmed,
             Verification::Unverified(_) if self.request_ids.is_empty() => Confidence::Low,
             Verification::Unverified(_) => Confidence::Medium,

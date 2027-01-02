@@ -28,7 +28,6 @@ Inputs:
 - Anything else (AntiFox, Burp, ZAP): a JSON list of findings, or
   ``{"findings": [...]}``, each with ``title`` and optionally ``severity``,
   ``url``/``target``/``endpoint``, ``vulnerability_class`` and ``verified``.
-  David's ``findings.json`` is read as it is.
 
 Usage::
 
@@ -81,9 +80,6 @@ def _status_of(row: Dict[str, Any], source: str) -> str:
             return "reproduced"
         return status if status in ("confirmed", "refuted", "inconclusive", "pending") else "pending"
     verified = row.get("verified")
-    # David's findings.json: {"verification": {"status": "verified" | "unverified"}}.
-    if isinstance(row.get("verification"), dict):
-        verified = row["verification"].get("status") == "verified"
     if verified is True or str(row.get("status") or "").lower() in ("confirmed", "verified"):
         return "confirmed"
     if str(row.get("status") or "").lower() in ("refuted", "false_positive", "rejected"):

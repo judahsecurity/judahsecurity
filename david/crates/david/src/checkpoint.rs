@@ -113,6 +113,9 @@ pub struct State {
     /// holds the same sessions, in the login responses.
     #[serde(default)]
     pub saved_identities: Vec<crate::identities::SavedIdentity>,
+    /// How the operator's accounts were signed in, without their passwords.
+    #[serde(default)]
+    pub sign_ins: std::collections::BTreeMap<String, crate::identities::SignIn>,
     /// Exchanges recorded when this was saved; the log has at least as many.
     requests: usize,
 }
@@ -458,6 +461,7 @@ impl Checkpoint {
             steering,
             identities: run.identities.configured(),
             saved_identities: run.identities.saved(),
+            sign_ins: run.identities.sign_in_state(),
             requests,
         };
         replace(&self.dir.join(STATE), &serde_json::to_vec(&state)?)
@@ -533,6 +537,9 @@ mod tests {
             replay: None,
             visit: None,
             callback: None,
+            timed: None,
+            probe: None,
+            desync: None,
             received: None,
             at: Utc::now(),
         };

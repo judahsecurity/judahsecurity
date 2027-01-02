@@ -402,11 +402,16 @@ services:
       context: ./backend
       dockerfile: probe_sandbox/Dockerfile
       target: runner
+      # Source of david-browser (Docker Compose 2.17 or later).
+      additional_contexts:
+        david: ./david
     image: ${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
     command: ["python", "-I", "/app/runner.py"]
     restart: unless-stopped
     depends_on:
       - probe-egress
+    # Collects the processes of jobs that are killed at their time limit.
+    init: true
     read_only: true
     tmpfs:
       # Per-task workspaces live under /tmp/ws (64 MB each, 32 max, 30 min idle TTL).
@@ -573,8 +578,11 @@ services:
       - DAVID_MODEL=${DAVID_MODEL:-claude-opus-5-5}
       - DAVID_DECISION_MODEL=${DAVID_DECISION_MODEL:-claude-haiku-5-5}
       # Optional: a profiles file for rotation and failover (see david/README.md).
-      # /etc/david/deepseek.json is in the image and uses DEEPSEEK_API_KEY.
+      # In the image: /etc/david/deepseek.json (DEEPSEEK_API_KEY), openai.json
+      # (OPENAI_API_KEY) and ollama.json (OLLAMA_BASE_URL). Set the two models too.
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
       - DAVID_LLM_CONFIG=${DAVID_LLM_CONFIG:-}
       - DAVID_SERVICE_TOKEN=${DAVID_SERVICE_TOKEN:-}
       - DAVID_LISTEN=0.0.0.0:8790
@@ -589,6 +597,10 @@ services:
       - DAVID_OOB_URL=${DAVID_OOB_URL:-}
       - DAVID_OOB_DOMAIN=${DAVID_OOB_DOMAIN:-}
       - DAVID_OOB_IP=${DAVID_OOB_IP:-}
+      # Published vulnerabilities are looked up at NVD by product name; "off"
+      # turns it off. NVD_API_KEY (optional) raises NVD's request limit.
+      - DAVID_CVE_URL=${DAVID_CVE_URL:-}
+      - NVD_API_KEY=${NVD_API_KEY:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}
