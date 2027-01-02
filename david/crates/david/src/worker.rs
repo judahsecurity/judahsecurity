@@ -2087,12 +2087,15 @@ async fn prove(
         for host in &hosts {
             acquire_mutation_lease(run, intent, host).await?;
         }
-        let what = format!(
+        let mut what = format!(
             "worker n{intent}: repeat {} {} {}",
             ex.id,
             ex.sent_method(),
             ex.url
         );
+        if let david_core::delay::AnyPlan::Race(p) = &plan {
+            what.push_str(&format!(", {}", p.race.size(p.most)));
+        }
         crate::run::approve_repeat(&run.approver, ex, what)
             .await
             .map_err(|e| format!("request {} was not sent again: {e}", ex.id))?;

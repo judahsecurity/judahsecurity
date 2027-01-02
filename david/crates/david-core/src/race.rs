@@ -3,13 +3,18 @@
 //! Copies of a request are sent one after another, which shows how many the
 //! server lets through, and then at the same moment. Every round starts with
 //! something unused, so each can show the limit again. More than one race must
-//! let more through than the limit: one could be an accident. This module
-//! checks the test and judges the answers; it sends nothing.
+//! let more through than the limit: one could be an accident.
+//!
+//! What a request did is best read back from the server, such as a balance:
+//! a server may answer copies alike and count them once. Without a place to
+//! read it, the answers are counted. This module checks the test and judges
+//! what came back; it sends nothing.
 
 use std::collections::BTreeSet;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::dedup::normalize_class;
 use crate::evidence::Exchange;
@@ -21,6 +26,9 @@ pub const MAX_COPIES: usize = 10;
 pub const MAX_RACES: usize = 4;
 /// Races that must break the limit.
 pub const RACES_NEEDED: usize = 2;
+/// Races of a retest. A race that was won in half of its rounds or more loses
+/// this many in a row by chance less than once in 200 times.
+pub const RETEST_RACES: usize = 8;
 const MAX_PREPARE: usize = 5;
 /// Values that one test needs, one for each round.
 const VALUES_NEEDED: usize = RACES_NEEDED * 2;
@@ -29,6 +37,41 @@ const VALUES_NEEDED: usize = RACES_NEEDED * 2;
 pub struct Step {
     pub method: String,
     pub template: Template,
+}
+
+/// Where the server says how much took effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Readback {
+    /// Read with GET; `{{value}}` is that of the round.
+    pub template: Template,
+    /// JSON field with a number, or a list whose length counts.
+    #[serde(default)]
+    pub field: Option<String>,
+    /// Or text whose occurrences count.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+impl Readback {
+    pub fn number(&self, body: &str) -> Option<f64> {
+        if let Some(t) = &self.text {
+            return Some(body.matches(t.as_str()).count() as f64);
+        }
+        let json = serde_json::from_str(body).ok()?;
+        find(&json, self.field.as_deref()?, &|v| match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse().ok().filter(|n: &f64| n.is_finite()),
+            Value::Array(a) => Some(a.len() as f64),
+            _ => None,
+        })
+    }
+
+    pub fn what(&self) -> String {
+        match (&self.text, &self.field) {
+            (Some(t), _) => format!("the count of {t:?}"),
+            (_, f) => format!("{:?}", f.as_deref().unwrap_or_default()),
+        }
+    }
 }
 
 /// A race test in full, so that it can be made again.
@@ -49,6 +92,8 @@ pub struct Race {
     /// Or unused values for `{{value}}`, one per round.
     #[serde(default)]
     pub values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readback: Option<Readback>,
 }
 
 /// Kept with a request of a race test.
@@ -65,6 +110,12 @@ pub struct Raced {
 pub struct Round {
     pub together: bool,
     pub answers: Vec<Exchange>,
+    /// How far the number that is read back moved.
+    pub moved: Option<f64>,
+}
+
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0)
 }
 
 /// Whether the class is one that a race can show.
@@ -75,21 +126,25 @@ pub fn shown_by_a_race(vuln_type: &str) -> bool {
     )
 }
 
+/// What `read` makes of a field of this name, anywhere in the JSON.
+fn find<T>(v: &Value, name: &str, read: &impl Fn(&Value) -> Option<T>) -> Option<T> {
+    match v {
+        Value::Object(o) => o
+            .get(name)
+            .and_then(read)
+            .or_else(|| o.values().find_map(|v| find(v, name, read))),
+        Value::Array(a) => a.iter().find_map(|v| find(v, name, read)),
+        _ => None,
+    }
+}
+
 /// The value of a field of this name, anywhere in a JSON answer.
 pub fn field(body: &str, name: &str) -> Option<String> {
-    fn find(v: &serde_json::Value, name: &str) -> Option<String> {
-        use serde_json::Value::*;
-        match v {
-            Object(o) => match o.get(name) {
-                Some(String(s)) => Some(s.clone()),
-                Some(Number(n)) => Some(n.to_string()),
-                _ => o.values().find_map(|v| find(v, name)),
-            },
-            Array(a) => a.iter().find_map(|v| find(v, name)),
-            _ => None,
-        }
-    }
-    find(&serde_json::from_str(body).ok()?, name)
+    find(&serde_json::from_str(body).ok()?, name, &|v| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
 }
 
 impl Race {
@@ -98,20 +153,20 @@ impl Race {
         std::iter::once(&self.request).chain(&self.prepare)
     }
 
-    /// Most races that the test makes.
-    pub fn races(&self) -> usize {
+    /// Races that the test makes, `most` at most.
+    pub fn races(&self, most: usize) -> usize {
         match self.values.len() {
-            0 => MAX_RACES,
-            n => (n / 2).min(MAX_RACES),
+            0 => most,
+            n => (n / 2).min(most),
         }
     }
 
     /// How much it sends, for whoever allows it.
-    pub fn size(&self) -> String {
+    pub fn size(&self, most: usize) -> String {
         format!(
             "up to {} rounds of {} copies, in turn and at the same moment, with {} prepare \
              request(s) before each",
-            self.races() * 2,
+            self.races(most) * 2,
             self.copies,
             self.prepare.len()
         )
@@ -145,6 +200,12 @@ impl Race {
         }
         if self.take.is_some() && !self.values.is_empty() {
             return Err("give either take or values".into());
+        }
+        if let Some(r) = &self.readback {
+            let given = |t: &Option<String>| t.as_ref().is_some_and(|t| !t.trim().is_empty());
+            if given(&r.field) == given(&r.text) {
+                return Err("readback needs either field or text, which says what to count".into());
+            }
         }
         let filled = self.take.is_some() || !self.values.is_empty();
         match (filled, self.request.template.marks() > 0) {
@@ -208,16 +269,76 @@ impl Race {
                 "sent one after another, not every round let the same number through".into(),
             );
         }
+        if let Some(r) = &self.readback {
+            let moves: Vec<f64> = rounds
+                .iter()
+                .filter(|r| !r.together)
+                .filter_map(|r| r.moved)
+                .collect();
+            let usual = *moves.first().ok_or("nothing was read back")?;
+            if same(usual, 0.0) {
+                return Err(format!(
+                    "sent one after another, requests took effect but {} did not move. Read \
+                     back something that they change",
+                    r.what()
+                ));
+            }
+            if moves.iter().any(|m| !same(*m, usual)) {
+                return Err(format!(
+                    "sent one after another, {} did not move by the same each time",
+                    r.what()
+                ));
+            }
+        }
         Ok(first)
+    }
+
+    /// How far the number read back moves in a round in turn.
+    fn usual(rounds: &[Round]) -> Option<f64> {
+        rounds.iter().find(|r| !r.together)?.moved
+    }
+
+    /// Whether a race did more than the limit allows: to the number that is
+    /// read back, or else by its answers.
+    fn is_broken(&self, r: &Round, limit: usize, usual: Option<f64>) -> bool {
+        match (&self.readback, r.moved, usual) {
+            (Some(_), Some(m), Some(u)) => {
+                !same(m, u) && m.signum() == u.signum() && m.abs() > u.abs()
+            }
+            (Some(_), ..) => false,
+            (None, ..) => self.wins(r) > limit,
+        }
     }
 
     /// Races that let more through than the limit.
     pub fn broken(&self, rounds: &[Round], limit: usize) -> usize {
-        let over = |r: &&Round| r.together && self.wins(r) > limit;
+        let usual = Self::usual(rounds);
+        let over = |r: &&Round| r.together && self.is_broken(r, limit, usual);
         rounds.iter().filter(over).count()
     }
 
-    /// Never says that there is no race: not winning one is no proof of that.
+    /// Whether every race did just what the limit allows, with each copy
+    /// answered by the application and not turned away before it.
+    fn holds(&self, rounds: &[Round], limit: usize) -> bool {
+        let usual = Self::usual(rounds);
+        let reached = |e: &Exchange| {
+            e.error.is_none()
+                && e.status
+                    .is_some_and(|s| !matches!(s, 401 | 407 | 429 | 502..=504))
+        };
+        rounds.iter().filter(|r| r.together).all(|r| {
+            self.wins(r) == limit
+                && r.answers.len() == self.copies
+                && r.answers.iter().all(reached)
+                && match (r.moved, usual) {
+                    (Some(m), Some(u)) => same(m, u),
+                    _ => self.readback.is_none(),
+                }
+        })
+    }
+
+    /// Losing a few races is no proof that there is none. Only as many as a
+    /// retest makes, each with the limit kept exactly, say that it is gone.
     pub fn judge(&self, rounds: &[Round], stopped: Option<String>) -> (Outcome, String) {
         let unclear = |why| (Outcome::Unclear, why);
         if let Some(why) = stopped {
@@ -230,27 +351,50 @@ impl Race {
             Ok(n) => n,
             Err(why) => return unclear(why),
         };
-        let races: Vec<usize> = rounds
-            .iter()
-            .filter(|r| r.together)
-            .map(|r| self.wins(r))
-            .collect();
+        let races: Vec<&Round> = rounds.iter().filter(|r| r.together).collect();
         let (won, all) = (self.broken(rounds, limit), races.len());
-        if won < RACES_NEEDED {
-            let n = if won == 0 { "none" } else { "only 1" };
-            return unclear(format!(
-                "{n} of {all} races let more through than the limit of {limit}"
-            ));
+        let usual = Self::usual(rounds);
+        if won >= RACES_NEEDED {
+            let how = match (&self.readback, usual) {
+                (Some(r), Some(u)) => {
+                    let far = races.iter().filter_map(|r| r.moved);
+                    let far = far.fold(u, |a, b| if b.abs() > a.abs() { b } else { a });
+                    format!(
+                        "{} of {} requests sent one after another took effect and moved {} by {u} \
+                         every time; sent at the same moment, they moved it by up to {far}, \
+                         further than that in {won} of {all} races",
+                        limit,
+                        self.copies,
+                        r.what()
+                    )
+                }
+                _ => format!(
+                    "sent one after another, {limit} of {} requests took effect every time; sent \
+                     at the same moment, up to {} did, in {won} of {all} races. This counts \
+                     answers; nothing was read back",
+                    self.copies,
+                    races.iter().map(|r| self.wins(r)).max().unwrap_or(0),
+                ),
+            };
+            return (Outcome::Shown, how);
         }
-        (
-            Outcome::Shown,
-            format!(
-                "sent one after another, {limit} of {} requests took effect every time; sent at \
-                 the same moment, up to {} did, in {won} of {all} races",
-                self.copies,
-                races.iter().max().unwrap_or(&0),
-            ),
-        )
+        if all >= RETEST_RACES && won == 0 && self.holds(rounds, limit) {
+            return (
+                Outcome::Absent,
+                format!("in all {all} races no more took effect than the limit of {limit}"),
+            );
+        }
+        let n = if won == 0 { "none" } else { "only 1" };
+        let more = races.iter().any(|r| self.wins(r) > limit) && self.readback.is_some();
+        unclear(format!(
+            "{n} of {all} races let more through than the limit of {limit}{}",
+            match more {
+                true =>
+                    ". More requests were answered as if they worked, but what was read back \
+                         moved no further",
+                false => "",
+            }
+        ))
     }
 
     /// Such as "4 sent at the same moment (r5, r6, r7, r8): 3 took effect".
@@ -261,10 +405,11 @@ impl Race {
             false => "one after another",
         };
         format!(
-            "{} sent {how} ({}): {} took effect",
+            "{} sent {how} ({}): {} took effect{}",
             ids.len(),
             ids.join(", "),
-            self.wins(r)
+            self.wins(r),
+            r.moved.map_or(String::new(), |m| format!(", moved by {m}"))
         )
     }
 }
@@ -275,6 +420,13 @@ pub struct RacePlan {
     pub proof: Exchange,
     pub control: Exchange,
     pub race: Race,
+    /// Most races it makes.
+    pub most: usize,
+}
+
+/// Such as HTTP/2.
+fn version(ex: &Exchange) -> &str {
+    ex.response_head.split_whitespace().next().unwrap_or("")
 }
 
 impl RacePlan {
@@ -303,11 +455,59 @@ impl RacePlan {
             proof,
             control,
             race,
+            most: MAX_RACES,
         })
     }
 
+    /// Makes it a retest of a finding, with values that the operator gives in
+    /// place of those that are spent. Only one that was `confirmed` can turn
+    /// out to be fixed.
+    pub fn for_retest(&mut self, values: &[String], confirmed: bool) -> Result<(), String> {
+        let own = self.race.values.is_empty();
+        if own && !values.is_empty() {
+            return Err("this race makes its own values, so it takes none".into());
+        }
+        let need = VALUES_NEEDED;
+        let different: BTreeSet<&String> = values.iter().collect();
+        if !own && values.is_empty() {
+            return Err(format!(
+                "the unused values this race was confirmed with are spent, so nothing was sent. \
+                 Give new ones with --race-value: {need} or more, {} to tell that it is fixed",
+                RETEST_RACES * 2
+            ));
+        }
+        if !own
+            && (different.len() != values.len()
+                || values.len() < need
+                || values.iter().any(|v| self.race.values.contains(v)))
+        {
+            return Err(format!(
+                "nothing was sent: it needs {need} or more different values that were not used \
+                 before"
+            ));
+        }
+        self.race.values = values.to_vec();
+        if confirmed {
+            self.most = RETEST_RACES;
+        }
+        Ok(())
+    }
+
     pub fn judge(&self, rounds: &[Round], stopped: Option<String>) -> Receipt {
-        let (outcome, why) = self.race.judge(rounds, stopped);
+        let (mut outcome, mut why) = self.race.judge(rounds, stopped);
+        // Over another version of HTTP the copies arrive less closely together.
+        let raced = rounds
+            .iter()
+            .filter(|r| r.together)
+            .flat_map(|r| &r.answers);
+        if outcome == Outcome::Absent
+            && raced
+                .into_iter()
+                .any(|e| version(e) != version(&self.proof))
+        {
+            outcome = Outcome::Unclear;
+            why.push_str(", but over another version of HTTP than when it was found");
+        }
         let checks = rounds
             .iter()
             .filter_map(|r| {
@@ -371,6 +571,7 @@ mod tests {
             prepare: Vec::new(),
             take: None,
             values: (0..values).map(|n| format!("c{n}")).collect(),
+            readback: None,
         }
     }
 
@@ -385,9 +586,13 @@ mod tests {
     }
 
     fn rounds(wins: &[(bool, usize)]) -> (Outcome, String) {
-        let all: Vec<Round> = wins
-            .iter()
+        race(8).judge(&made(wins), None)
+    }
+
+    fn made(wins: &[(bool, usize)]) -> Vec<Round> {
+        wins.iter()
             .map(|(together, wins)| Round {
+                moved: None,
                 together: *together,
                 answers: (0..4)
                     .map(|n| match n < *wins {
@@ -397,8 +602,7 @@ mod tests {
                     })
                     .collect(),
             })
-            .collect();
-        race(8).judge(&all, None)
+            .collect()
     }
 
     #[test]
@@ -423,6 +627,97 @@ mod tests {
             assert_eq!(o, Outcome::Unclear);
             assert!(why.contains(expect), "{why}");
         }
+    }
+
+    /// Rounds that each move what is read back.
+    fn moving(wins: &[(bool, usize)], moved: &[f64]) -> (Outcome, String) {
+        let mut all = made(wins);
+        for (r, m) in all.iter_mut().zip(moved) {
+            r.moved = Some(*m);
+        }
+        let mut r = race(8);
+        r.readback = Some(Readback {
+            template: step("https://a.example.com/me").template,
+            field: Some("balance".into()),
+            text: None,
+        });
+        r.judge(&all, None)
+    }
+
+    #[test]
+    fn what_is_read_back_decides_and_not_the_answers() {
+        let wins = [(false, 1), (true, 3), (false, 1), (true, 3)];
+        let (o, why) = moving(&wins, &[-5.0, -15.0, -5.0, -10.0]);
+        assert_eq!(o, Outcome::Shown, "{why}");
+        assert!(why.contains("by -5 every time"), "{why}");
+        assert!(why.contains("by up to -15"), "{why}");
+        // Copies that are answered alike and counted once.
+        let (o, why) = moving(&wins, &[5.0; 4]);
+        assert_eq!(o, Outcome::Unclear);
+        assert!(why.contains("moved no further"), "{why}");
+        for (moved, expect) in [
+            ([0.0, 9.0, 0.0, 9.0], "did not move. Read"),
+            ([5.0, 15.0, 6.0, 15.0], "by the same each time"),
+            ([5.0, -15.0, 5.0, -15.0], "none of 2"),
+        ] {
+            let (o, why) = moving(&wins, &moved);
+            assert_eq!(o, Outcome::Unclear);
+            assert!(why.contains(expect), "{why}");
+        }
+    }
+
+    #[test]
+    fn what_is_read_back_is_a_number_a_list_or_a_count() {
+        let read = |field: Option<&str>, text: Option<&str>, body: &str| {
+            let r = Readback {
+                template: step("https://a.example.com/me").template,
+                field: field.map(Into::into),
+                text: text.map(Into::into),
+            };
+            r.number(body)
+        };
+        let body = r#"{"me":{"balance":"42.50","uses":[1,2,3],"n":7}}"#;
+        assert_eq!(read(Some("balance"), None, body), Some(42.5));
+        assert_eq!(read(Some("uses"), None, body), Some(3.0));
+        assert_eq!(read(Some("n"), None, body), Some(7.0));
+        assert_eq!(read(Some("me"), None, body), None);
+        assert_eq!(read(None, Some("<li>"), "<li>a<li>b"), Some(2.0));
+    }
+
+    #[test]
+    fn only_a_long_retest_with_the_limit_kept_says_fixed() {
+        let kept = [(false, 1), (true, 1)].repeat(RETEST_RACES);
+        assert_eq!(rounds(&kept).0, Outcome::Absent);
+        assert_eq!(rounds(&kept[2..]).0, Outcome::Unclear, "too few");
+        let mut odd = kept.clone();
+        odd[5].1 = 0;
+        assert_eq!(rounds(&odd).0, Outcome::Unclear, "a race none got through");
+        odd[5].1 = 2;
+        assert_eq!(rounds(&odd).0, Outcome::Unclear, "one that was won");
+        let mut all = made(&kept);
+        all[1].answers[3].status = Some(429);
+        assert_eq!(race(8).judge(&all, None).0, Outcome::Unclear, "turned away");
+    }
+
+    #[test]
+    fn a_retest_takes_new_values_for_spent_ones() {
+        let ex = |id: &str, race: Race, together| {
+            answer(id, 200, "redeemed", Some(Raced { race, together }))
+        };
+        let plan = |n| RacePlan::new(&[ex("r5", race(n), true)], Some(ex("r1", race(n), false)));
+        let new = |n: usize| -> Vec<String> { (0..n).map(|n| format!("new{n}")).collect() };
+        let mut p = plan(4).unwrap();
+        assert!(p.for_retest(&[], true).unwrap_err().contains("are spent"));
+        assert!(p.for_retest(&new(3), true).is_err());
+        let mut used = new(4);
+        used[2] = "c1".into();
+        assert!(p.for_retest(&used, true).is_err());
+        p.for_retest(&new(16), true).unwrap();
+        assert_eq!(p.race.races(p.most), RETEST_RACES);
+        let mut p = plan(0).unwrap();
+        assert!(p.for_retest(&new(4), true).is_err(), "it takes none");
+        p.for_retest(&[], false).unwrap();
+        assert_eq!(p.most, MAX_RACES, "never confirmed, so never fixed");
     }
 
     #[test]
@@ -458,8 +753,8 @@ mod tests {
         let (now, later) = race(9).split().unwrap();
         assert_eq!((now.values.len(), later.values.len()), (4, 5));
         assert!(!later.values.iter().any(|v| now.values.contains(v)));
-        assert_eq!((now.races(), later.races()), (2, 2));
-        assert_eq!(race(0).races(), MAX_RACES);
+        assert_eq!((now.races(4), later.races(4)), (2, 2));
+        assert_eq!(race(0).races(8), 8);
     }
 
     #[test]

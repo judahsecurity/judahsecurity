@@ -56,6 +56,9 @@ pub struct IdentitySpec {
     /// For an account that David signs in itself.
     #[serde(default)]
     pub login: Option<LoginSpec>,
+    /// Secrets of OAuth clients, by client id, for the exchange of codes.
+    #[serde(default)]
+    pub client_secrets: BTreeMap<String, String>,
     /// What the account is, such as "owner of order 1001, normal user".
     #[serde(default)]
     pub notes: String,
@@ -139,6 +142,7 @@ pub struct Identity {
     cookies: Mutex<BTreeMap<String, String>>,
     local_storage: Mutex<BTreeMap<String, String>>,
     pub login: Option<LoginSpec>,
+    client_secrets: BTreeMap<String, String>,
     pub sign_in: Mutex<SignIn>,
     /// Held while signing in, so that two workers do not do it at once.
     pub signing_in: tokio::sync::Mutex<()>,
@@ -150,6 +154,32 @@ pub struct Identity {
 #[derive(Clone, Debug, Default)]
 pub struct Identities {
     list: Arc<Mutex<Vec<Arc<Identity>>>>,
+}
+
+/// A secret as it may stand in a request: plain, in a form and in JSON.
+fn forms_of(p: &str) -> Vec<String> {
+    let form = form_encoded(p);
+    let json = serde_json::Value::from(p).to_string();
+    let mut all = vec![
+        form.replace('+', "%20"),
+        form,
+        json[1..json.len() - 1].to_string(),
+        p.to_string(),
+    ];
+    all.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    all.dedup();
+    all
+}
+
+fn form_encoded(t: &str) -> String {
+    url::form_urlencoded::byte_serialize(t.as_bytes()).collect()
+}
+
+/// What an OAuth client sends after `Basic`.
+pub fn basic_auth(client: &str, secret: &str) -> String {
+    use base64::Engine as _;
+    let pair = format!("{}:{}", form_encoded(client), form_encoded(secret));
+    base64::engine::general_purpose::STANDARD.encode(pair)
 }
 
 fn valid_name(n: &str) -> bool {
@@ -230,17 +260,7 @@ impl LoginSpec {
         if p.is_empty() {
             return Vec::new();
         }
-        let form: String = url::form_urlencoded::byte_serialize(p.as_bytes()).collect();
-        let json = serde_json::Value::from(p.as_str()).to_string();
-        let mut all = vec![
-            form.replace('+', "%20"),
-            form,
-            json[1..json.len() - 1].to_string(),
-            p.clone(),
-        ];
-        all.sort_by_key(|f| std::cmp::Reverse(f.len()));
-        all.dedup();
-        all
+        forms_of(p)
     }
 
     /// Replaces the password where it stands as a whole value: in a form, in
@@ -344,6 +364,15 @@ impl Identities {
                     resolve(v, allow_env, &format!("identity {name} local storage {k}"))?,
                 );
             }
+            let mut client_secrets = BTreeMap::new();
+            for (k, v) in &s.client_secrets {
+                let v = resolve(v, allow_env, &format!("identity {name} client secret {k}"))?;
+                // A shorter one could not be kept out of the record.
+                if k.is_empty() || v.len() < 8 {
+                    bail!("identity {name}: a client secret needs a client id and 8 characters");
+                }
+                client_secrets.insert(k.clone(), v);
+            }
             let size = |m: &BTreeMap<String, String>| -> usize {
                 m.iter().map(|(k, v)| k.len() + v.len()).sum()
             };
@@ -376,6 +405,7 @@ impl Identities {
                 cookies: Mutex::new(cookies),
                 local_storage: Mutex::new(local_storage),
                 login,
+                client_secrets,
                 notes: s.notes.trim().to_string(),
                 markers,
                 ..Identity::default()
@@ -798,6 +828,13 @@ impl Identities {
         self.secrets_where(|_| true)
     }
 
+    /// The secret the operator gave for an OAuth client.
+    pub fn client_secret(&self, client: &str) -> Option<String> {
+        let all = self.all();
+        all.iter()
+            .find_map(|i| i.client_secrets.get(client).cloned())
+    }
+
     /// Those of the operator's accounts, which must not be stored at all.
     pub fn configured_secrets(&self) -> Vec<(String, String)> {
         self.secrets_where(|i| i.account.is_none())
@@ -1013,6 +1050,11 @@ impl Identity {
                 out.push((v.clone(), label));
             }
         }
+        for (client, v) in &self.client_secrets {
+            let label = format!("[{}: client secret]", self.name);
+            out.extend(forms_of(v).into_iter().map(|f| (f, label.clone())));
+            out.push((basic_auth(client, v), label));
+        }
         if let Some(l) = self.login.as_ref().filter(|l| l.distinctive()) {
             let label = format!("[{}: password]", self.name);
             out.extend(l.password_forms().into_iter().map(|p| (p, label.clone())));
@@ -1152,6 +1194,7 @@ mod tests {
 
     fn spec(name: &str, auth: &str, cookie: Option<(&str, &str)>) -> IdentitySpec {
         IdentitySpec {
+            client_secrets: Default::default(),
             name: name.into(),
             headers: [("Authorization".to_string(), auth.to_string())].into(),
             cookies: cookie
@@ -1180,6 +1223,7 @@ mod tests {
         nl.markers.clear();
         assert!(Identities::from_specs(vec![nl], false).is_err());
         let empty = IdentitySpec {
+            client_secrets: Default::default(),
             name: "e".into(),
             headers: Default::default(),
             cookies: Default::default(),

@@ -2,9 +2,10 @@
 //! be made again. What the answers mean is `david_core::race`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use david_core::proof::Outcome;
-use david_core::race::{RACES_NEEDED, Race, Raced, Round, Step, field};
+use david_core::race::{MAX_RACES, RACES_NEEDED, Race, Raced, Readback, Round, Step, field};
 use david_core::{Exchange, NodeId};
 
 use crate::net::Net;
@@ -30,6 +31,10 @@ impl HttpVersion {
         }
     }
 }
+
+/// Between two looks at what is read back, which may lag behind.
+const LOOK: Duration = Duration::from_millis(200);
+const LOOKS: usize = 10;
 
 /// Hosts that the test may change data on, each in scope.
 pub fn written_hosts(net: &Net, race: &Race) -> Result<Vec<String>, String> {
@@ -78,16 +83,64 @@ async fn prepare(
     Ok(value)
 }
 
-/// Sends the copies of one round, in turn or together.
+/// Reads the number that says what took effect, until it stands still.
+async fn read_back(
+    s: &Sender<'_>,
+    r: &Readback,
+    identity: Option<&str>,
+    value: &str,
+) -> Result<f64, String> {
+    let mut last: Option<f64> = None;
+    for _ in 0..LOOKS {
+        let ex = send_filled(s, "GET", identity, r.template.fill(value)?, |_| {}).await?;
+        let ok = ex.error.is_none() && ex.status.is_some_and(|c| c < 300);
+        let now = r.number(&ex.response_body).filter(|_| ok).ok_or(format!(
+            "request {} to read back was answered {} without {}",
+            ex.id,
+            crate::checks::status(&ex),
+            r.what()
+        ))?;
+        if last == Some(now) {
+            return Ok(now);
+        }
+        last = Some(now);
+        tokio::time::sleep(LOOK).await;
+    }
+    Err(format!("{} keeps changing by itself", r.what()))
+}
+
+/// Makes one round: what comes before it, the copies, and what they did.
 async fn round(
     s: &Sender<'_>,
     race: &Race,
     identity: Option<&str>,
     n: usize,
     mark: &Raced,
-) -> Result<Vec<Exchange>, String> {
+) -> Result<Round, String> {
     let value = prepare(s, race, identity, n).await?;
-    let (method, filled) = (&race.request.method, race.request.template.fill(&value)?);
+    let look = async || match &race.readback {
+        Some(r) => read_back(s, r, identity, &value).await.map(Some),
+        None => Ok(None),
+    };
+    let before = look().await?;
+    let answers = copies(s, race, identity, &value, mark).await?;
+    let after = look().await?;
+    Ok(Round {
+        together: mark.together,
+        answers,
+        moved: before.zip(after).map(|(b, a)| a - b),
+    })
+}
+
+/// Sends the copies of one round, in turn or together.
+async fn copies(
+    s: &Sender<'_>,
+    race: &Race,
+    identity: Option<&str>,
+    value: &str,
+    mark: &Raced,
+) -> Result<Vec<Exchange>, String> {
+    let (method, filled) = (&race.request.method, race.request.template.fill(value)?);
     if mark.together {
         let (url, headers, body) = filled;
         let (url, host) = s.net.check_url(&url)?;
@@ -115,9 +168,10 @@ async fn round(
 pub async fn rounds(
     s: &Sender<'_>,
     race: &Race,
+    most: usize,
     identity: Option<&str>,
 ) -> (Vec<Round>, Option<String>) {
-    rounds_with_proof(s, race, race, identity).await
+    rounds_with_proof(s, race, race, most, identity).await
 }
 
 /// The same; `proof` is the test that a finding citing these requests makes.
@@ -125,19 +179,17 @@ async fn rounds_with_proof(
     s: &Sender<'_>,
     race: &Race,
     proof: &Race,
+    most: usize,
     identity: Option<&str>,
 ) -> (Vec<Round>, Option<String>) {
     let mut done = Vec::new();
-    for n in 0..race.races() * 2 {
+    for n in 0..race.races(most) * 2 {
         let mark = Raced {
             race: proof.clone(),
             together: n % 2 == 1,
         };
         match round(s, race, identity, n, &mark).await {
-            Ok(answers) => done.push(Round {
-                together: mark.together,
-                answers,
-            }),
+            Ok(r) => done.push(r),
             Err(why) => return (done, Some(why)),
         }
         // Rounds in turn that say nothing will not say more the next time.
@@ -178,14 +230,19 @@ pub async fn confirm_race(
             .collect(),
         take: i.take,
         values: i.values,
+        readback: i.readback.map(|r| Readback {
+            template: step("GET".into(), r.url, r.headers, None).template,
+            field: r.field,
+            text: r.text,
+        }),
     };
     race.check()?;
     let (race, proof) = race.split()?;
 
     // The test is saved with its requests, and a session must not be.
     let secrets = run.identities.configured_secrets();
-    for s in race.steps() {
-        let t = &s.template;
+    let read = race.readback.iter().map(|r| &r.template);
+    for t in race.steps().map(|s| &s.template).chain(read) {
         let (_, host) = run.net.check_url(&t.fill("1")?.0)?;
         if run.net.check_url(&t.fill("2")?.0)?.1 != host {
             return Err("{{value}} cannot be in the host name".into());
@@ -205,14 +262,15 @@ pub async fn confirm_race(
             "worker n{intent}: race {} {}: {}",
             race.request.method,
             race.request.template.url,
-            race.size()
+            race.size(MAX_RACES)
         );
         // No `Write`: a list of permitted writes cannot vet requests this tool varies.
         run.approver.approve(what, None).await?;
     }
 
     let name = identity.as_ref().map(|id| id.name.as_str());
-    let (rounds, stopped) = rounds_with_proof(&run.sender(intent), &race, &proof, name).await;
+    let (rounds, stopped) =
+        rounds_with_proof(&run.sender(intent), &race, &proof, MAX_RACES, name).await;
     {
         let mut g = run.graph.lock().expect("graph poisoned");
         for ex in rounds.iter().filter_map(|r| r.answers.first()) {
@@ -239,10 +297,16 @@ pub async fn confirm_race(
     };
     Ok(match outcome {
         Outcome::Shown => format!(
-            "SHOWN\n{shown}\nRead back what changed (a balance, a count): a server may answer \
-             copies alike and count them once. To record it, use vuln_type race, cite \
+            "SHOWN\n{shown}\n{}To record it, use vuln_type race, cite \
              request_ids [{:?}], leave quotes empty and give control_request_id {:?}; the test \
              is then run again.",
+            match race.readback {
+                Some(_) => "",
+                None =>
+                    "Only the answers were counted, and a server may answer copies alike and \
+                     count them once. If anything shows what changed (a balance, a list), test \
+                     again with readback before you record it. ",
+            },
             cite(true),
             cite(false)
         ),

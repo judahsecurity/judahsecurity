@@ -460,7 +460,7 @@ mkdir -p data/david-runs && sudo chown 10001 data/david-runs
 
 `ANTHROPIC_API_KEY` is shared with the backend. Optional: `DAVID_MODEL`,
 `DAVID_DECISION_MODEL`, `DAVID_LLM_CONFIG`, `DAVID_MAX_RUNS` (default 4),
-`DAVID_PLAYBOOKS_DIR`.
+`DAVID_PLAYBOOKS_DIR` (`/work/playbooks` for the files in `data/david-playbooks`).
 See `david/README.md`.
 
 To run David on DeepSeek instead of Claude, set all four:

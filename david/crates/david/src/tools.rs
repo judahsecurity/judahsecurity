@@ -423,6 +423,22 @@ pub struct PrepareInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadbackInput {
+    /// Absolute URL on an in-scope host, read with GET before and after each round, such as the
+    /// account or cart. {{value}} in it is that of the round.
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderInput>,
+    /// JSON field with a number that the raced request moves, such as "balance", or with a list
+    /// that it adds to.
+    #[serde(default)]
+    pub field: Option<String>,
+    /// Instead of field: text to count in the answer, for a page that is not JSON.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ConfirmRaceInput {
     /// The request to race, as in race_requests. {{value}} in the url, a header or the body is
     /// replaced with something unused in every round.
@@ -447,6 +463,10 @@ pub struct ConfirmRaceInput {
     /// round uses one up. Half are for this test, half for the proof when you record the finding.
     #[serde(default)]
     pub values: Vec<String>,
+    /// Where the server says how much took effect. Give it whenever there is one: code then
+    /// judges by it and not by the answers.
+    #[serde(default)]
+    pub readback: Option<ReadbackInput>,
     /// Leave out to use HTTP/2 where an https server takes it.
     #[serde(default)]
     pub http: HttpVersion,
@@ -466,6 +486,7 @@ pub struct CheckOidcInput {
     pub authorization_url: Option<String>,
     /// Also exchange codes at the token endpoint: reuse, missing and wrong PKCE verifier, another
     /// redirect_uri. Sends POST requests, and needs an account that gets a code at once.
+    /// A client secret that the operator gave is used by itself.
     #[serde(default)]
     pub redeem: bool,
     /// Send the authorization requests as this test account, or "anonymous".
@@ -782,7 +803,8 @@ pub fn worker_tools(
             "Prove a race condition in code, once race_requests suggests one. In up to 4 rounds \
              the copies are sent one after another, which shows the limit, and then at the same \
              moment; at least two races must let more through than the limit. Every round needs \
-             something unused: requests that prepare it, or values you have. It sends up to 80 \
+             something unused: requests that prepare it, or values you have. With readback, code \
+             compares what the server counted before and after each round. It sends up to 80 \
              copies, and record_finding runs it again.",
         ),
         BetaTool::for_type::<CheckOidcInput>("check_oidc").description(

@@ -497,6 +497,8 @@ def test_identities_are_validated():
                    "notes": "normal user", "markers": ["bob@x.com"]}]
     spa = {"name": "a", "headers": {"Authorization": "x"}, "local_storage": {"token": "t=1"}}
     assert david_bridge.clean_identities([spa])[0]["local_storage"] == {"token": "t=1"}
+    client = {"name": "a", "cookies": {"sid": "x"}, "client_secrets": {"shop": "s3cret-value"}}
+    assert david_bridge.clean_identities([client])[0]["client_secrets"] == {"shop": "s3cret-value"}
     assert david_bridge.clean_identities(None) == []
     login = {"username": " a@x.com ", "password": " p;w ", "url": "https://x.com/login"}
     assert david_bridge.clean_identities([{"name": "a", "login": login}]) == [
@@ -519,6 +521,7 @@ def test_identities_are_validated():
         [{"name": "a", "headers": {"Authorization": "env:HOME"}}],
         [{"name": "a", "headers": {"Authorization": 5}}],
         [{"name": "a", "headers": {"A": "b"}, "local_storage": {"t": "env:HOME"}}],
+        [{"name": "a", "headers": {"A": "b"}, "client_secrets": {"shop": "env:HOME"}}],
         [{"name": f"u{i}", "headers": {"A": "b"}} for i in range(11)],
     ):
         with pytest.raises(david_bridge.DavidError):

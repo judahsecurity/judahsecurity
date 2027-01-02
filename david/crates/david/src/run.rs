@@ -184,10 +184,6 @@ pub async fn approve_repeat(
         && ex.race.is_none()
         && recipe.wire.is_none();
     let write = fixed.then_some(&write);
-    let what = match &ex.race {
-        Some(r) => format!("{what} ({})", r.race.size()),
-        None => what,
-    };
     approver.approve(what, write).await
 }
 

@@ -300,6 +300,11 @@ struct RetestArgs {
     /// Who asked for the retest and is responsible for it. Recorded with the result.
     #[arg(long, env = "DAVID_RETESTED_BY")]
     retested_by: String,
+    /// Unused value, such as a coupon code, for a race that was confirmed with
+    /// codes. Repeat it: 4 or more, and 16 to tell that it is fixed. Needs one
+    /// --finding.
+    #[arg(long = "race-value")]
+    race_values: Vec<String>,
     /// JSON file of the run's test accounts, as for `run`. Findings that need
     /// an account that is not in it are reported as inconclusive.
     #[arg(long, env = "DAVID_IDENTITIES")]
@@ -543,6 +548,7 @@ async fn retest(args: RetestArgs) -> Result<()> {
         dir: args.dir.clone(),
         findings: args.findings,
         by: args.retested_by,
+        race_values: args.race_values,
         identities: load_identities(args.identities)?,
         judah: connect_judah(args.judah, &args.dir)?,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,

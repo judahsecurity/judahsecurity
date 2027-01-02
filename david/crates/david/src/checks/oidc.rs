@@ -23,11 +23,12 @@ use serde_json::Value;
 use url::Url;
 
 use super::{deliver, leave_to_write, status};
+use crate::identities::basic_auth;
 use crate::run::Run;
 use crate::tools::CheckOidcInput;
 
 /// Code exchanges that one check sends at most.
-const EXCHANGES: usize = 5;
+const EXCHANGES: usize = 8;
 
 fn random() -> String {
     format!(
@@ -449,6 +450,39 @@ async fn authorization(
 
 // ---------- codes ----------
 
+/// How the client shows who it is when it exchanges a code.
+#[derive(Clone)]
+enum Client {
+    /// By its id only, as an app without a server does.
+    Public,
+    Basic(String),
+    Post(String),
+}
+
+impl Client {
+    /// Ways to try, those the provider names first.
+    fn ways(secret: Option<String>, meta: &Value) -> Vec<Self> {
+        let Some(secret) = secret else {
+            return vec![Self::Public];
+        };
+        let named = list(meta, "token_endpoint_auth_methods_supported");
+        let at = |m: &str| named.iter().position(|n| n == m).unwrap_or(usize::MAX);
+        let (basic, post) = (Self::Basic(secret.clone()), Self::Post(secret));
+        match at("client_secret_post") < at("client_secret_basic") {
+            true => vec![post, basic],
+            false => vec![basic, post],
+        }
+    }
+
+    fn with_secret(&self, secret: String) -> Self {
+        match self {
+            Self::Public => Self::Public,
+            Self::Basic(_) => Self::Basic(secret),
+            Self::Post(_) => Self::Post(secret),
+        }
+    }
+}
+
 struct Codes<'a> {
     run: &'a Arc<Run>,
     intent: NodeId,
@@ -485,6 +519,7 @@ impl Codes<'_> {
         code: &str,
         verifier: Option<&str>,
         redirect: &str,
+        as_client: &Client,
     ) -> Result<(Exchange, bool), String> {
         let mut form = vec![
             ("grant_type", "authorization_code"),
@@ -493,14 +528,22 @@ impl Codes<'_> {
             ("client_id", &self.client),
         ];
         form.extend(verifier.map(|v| ("code_verifier", v)));
+        let kind = "application/x-www-form-urlencoded";
+        let mut headers = vec![("Content-Type".to_string(), kind.to_string())];
+        match as_client {
+            Client::Public => {}
+            Client::Basic(s) => {
+                // One way at a time: a provider may refuse an id given twice.
+                form.retain(|(k, _)| *k != "client_id");
+                let auth = format!("Basic {}", basic_auth(&self.client, s));
+                headers.push(("Authorization".into(), auth));
+            }
+            Client::Post(s) => form.push(("client_secret", s)),
+        }
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(form)
             .finish();
-        let kind = "application/x-www-form-urlencoded";
-        let recipe = Replayable::new(
-            vec![("Content-Type".into(), kind.into())],
-            Some(body.as_bytes()),
-        );
+        let recipe = Replayable::new(headers, Some(body.as_bytes()));
         let ex = deliver(self.run, self.intent, "POST", self.token, &recipe, None).await?;
         let gave = matches!(ex.status, Some(200..=299))
             && serde_json::from_str::<Value>(&ex.response_body)
@@ -508,18 +551,35 @@ impl Codes<'_> {
         Ok((ex, gave))
     }
 
-    async fn check(&self) -> Result<Vec<String>, String> {
-        let (code, verifier, nonce) = self.code().await?;
+    async fn check(&self, ways: &[Client]) -> Result<Vec<String>, String> {
         let right = self.redirect.as_str();
-        let (ex, ok) = self.exchange(&code, Some(&verifier), right).await?;
-        if !ok {
-            return Ok(vec![format!(
-                "CANNOT TELL: a correct exchange ({}) was answered {}, so the client may \
-                 need its secret. Nothing else was tried.",
-                ex.id,
-                status(&ex)
-            )]);
+        let mut tried = Vec::new();
+        let mut worked = None;
+        for way in ways {
+            let (code, verifier, nonce) = self.code().await?;
+            let (ex, ok) = self.exchange(&code, Some(&verifier), right, way).await?;
+            if ok {
+                worked = Some((code, verifier, nonce, ex, way));
+                break;
+            }
+            tried.push(format!("{} was answered {}", ex.id, status(&ex)));
         }
+        let Some((code, verifier, nonce, ex, way)) = worked else {
+            let why = match matches!(ways, [Client::Public]) {
+                true => {
+                    "The client may need its secret: the operator can give it with an account \
+                     (client_secrets)"
+                }
+                false => {
+                    "The client secret that was given may be wrong, or the client may sign in \
+                     another way, such as with a key"
+                }
+            };
+            return Ok(vec![format!(
+                "CANNOT TELL: a correct exchange did not work ({}). {why}. Nothing else was tried.",
+                tried.join("; ")
+            )]);
+        };
         let mut lines = vec![format!(
             "control, a correct exchange ({}): gave tokens",
             ex.id
@@ -529,7 +589,7 @@ impl Codes<'_> {
             lines.extend(self.id_token(&t.1, &t.0, &nonce));
         }
         let verdict = |gave: bool| if gave { "ACCEPTED" } else { "turned down" };
-        let (ex, gave) = self.exchange(&code, Some(&verifier), right).await?;
+        let (ex, gave) = self.exchange(&code, Some(&verifier), right, way).await?;
         lines.push(format!(
             "the same code again ({}): {}",
             ex.id,
@@ -553,8 +613,21 @@ impl Codes<'_> {
         ] {
             let (code, own, _) = self.code().await?;
             let sent = verifier_sent.map(|v| if v.is_empty() { own.as_str() } else { v });
-            let (ex, gave) = self.exchange(&code, sent, to).await?;
+            let (ex, gave) = self.exchange(&code, sent, to, way).await?;
             lines.push(format!("{what} ({}): {}", ex.id, verdict(gave)));
+        }
+        if !matches!(way, Client::Public) {
+            for (what, client) in [
+                ("a code without the client secret", Client::Public),
+                (
+                    "a code with a wrong client secret",
+                    way.with_secret(random()),
+                ),
+            ] {
+                let (code, own, _) = self.code().await?;
+                let (ex, gave) = self.exchange(&code, Some(&own), right, &client).await?;
+                lines.push(format!("{what} ({}): {}", ex.id, verdict(gave)));
+            }
         }
         Ok(lines)
     }
@@ -671,7 +744,8 @@ pub async fn check(run: &Arc<Run>, intent: NodeId, i: CheckOidcInput) -> Result<
             redirect: asked.get("redirect_uri").cloned().unwrap_or_default(),
             identity,
         };
-        match codes.check().await {
+        let ways = Client::ways(run.identities.client_secret(&codes.client), &meta);
+        match codes.check(&ways).await {
             Ok(l) => lines.extend(l),
             Err(e) => lines.push(format!("the code checks ended early: {e}")),
         }

@@ -119,10 +119,17 @@ one after another, which shows how many the server lets through, and then at
 the same moment. At least two races must let more through than that limit, which
 must hold every time in turn. Every round needs something unused: requests that
 make or reset it, or 8 unused values, half for the test and half for the proof.
-Recording the finding runs the test again, and so does a retest, unless the
-values are spent. Losing every race says "cannot tell", never "fixed". Code
-counts the answers that say a request worked; whether the state changed as often
-is for the worker to read back.
+With `readback`, a page that shows what changed (a balance, a list), code reads
+it before and after every round and judges by that, not by the answers: a server
+may answer copies alike and count them once. Without one it counts the answers,
+and the receipt says so. Recording the finding runs the test again, and so does
+a retest.
+
+A lost race during the run says "cannot tell". A retest of a confirmed race
+makes up to 8 races, and says "fixed" if in every one exactly the limit got
+through, no copy was turned away before the application, and the HTTP version is
+that of the proof. A race confirmed with codes needs new ones, since its own are
+spent: `--race-value CODE`, 4 or more, 16 to tell that it is fixed.
 
 Some real vulnerabilities cannot be confirmed this way: a one-time coupon with
 no second one, or a missing header. They are reported as unverified with the
@@ -157,7 +164,8 @@ The model decides what to try. Code decides what it may not forget or claim:
   on, such as `sqli.md`, replaces them; any other, such as `payments.md`, is
   offered to workers by its name and first line. They are instructions to the
   model, so use only files you trust. They are not saved with a run: give the
-  folder again to `resume`.
+  folder again to `resume`. With Docker Compose, put them in
+  `data/david-playbooks` and set `DAVID_PLAYBOOKS_DIR=/work/playbooks`.
 
 ### Possible honeypots
 
@@ -338,6 +346,8 @@ not, to see whether they were fixed. It uses no model:
 | fixed | The proof no longer works, and the control still answers normally. |
 | inconclusive | Neither can be said, with the reason: the target is down or blocks, a session expired, only part of the proof works, an account is missing, or the finding has no control. |
 
+- A race confirmed with codes needs new ones: `--finding n4 --race-value CODE`,
+  repeated (see above).
 - Without `--finding`, every finding of the run is checked.
 - The run's scope, exclusions and write policy apply. Findings proved with test
   accounts you gave need the same `--identities`. Sessions of accounts David
@@ -516,8 +526,13 @@ report names the requests to cite; "not shown" covers only what they try:
   that does not exist; if that one is answered the same, it says CANNOT TELL.
   With `redeem` and leave to write it also uses a code twice, without its
   verifier, with a wrong one and for another address. It reports leads, which
-  the worker proves as usual. A provider out of scope is not touched, redirects
-  are not followed, and clients that need a secret are not exchanged.
+  the worker proves as usual. A provider out of scope is not touched, and
+  redirects are not followed. A client that needs a secret is exchanged if you
+  give it with an account: `"client_secrets": {"shop": "env:SHOP_SECRET"}`, by
+  client id, or `client: shop=…` in the **Test accounts** box. It is sent in the
+  header or the form, whichever works, and then also left out and replaced with
+  a wrong one. Clients that sign in with a key or a certificate are not
+  exchanged.
 - `check_graphql` tries introspection and lists the operations, then field-name
   hints, several operations in one request and form posts. It sends queries only,
   and with writes denied or listed, only as GET.
@@ -689,6 +704,9 @@ read or change what belongs to another.
   `--identities accounts.json` (values may be `env:NAME`); on the /agent
   page, the **Test accounts** box in David mode. Over the service API only
   literal values are accepted.
+- **OAuth client secrets.** `"client_secrets": {"<client id>": "…"}`, 8
+  characters or more, for `check_oidc`. Hidden from the model and the record like
+  a session.
 - **User name and password.** Instead of a session, an account can have
   `"login": {"username": "…", "password": "…", "url": "https://…/login"}`.
   David then signs it in itself; see below.

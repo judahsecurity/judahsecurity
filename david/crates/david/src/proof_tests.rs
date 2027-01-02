@@ -230,11 +230,30 @@ pub(super) async fn retest_all(dir: &std::path::Path) -> david_core::Receipt {
     done.remove(0).1
 }
 
+/// The same with new values for a race.
+pub(super) async fn retest_with(dir: &std::path::Path, values: Vec<String>) -> david_core::Receipt {
+    let all = || Request {
+        race_values: values.clone(),
+        ..request(dir, &[])
+    };
+    let why = retest(all()).await.err().unwrap().to_string();
+    assert!(why.contains("name the one finding"), "{why}");
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    let id = format!("n{}", state["findings"][0]["node"]);
+    let one = Request {
+        findings: vec![id],
+        ..all()
+    };
+    retest(one).await.unwrap().remove(0).1
+}
+
 fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
     Request {
         dir: dir.into(),
         findings: findings.iter().map(|s| s.to_string()).collect(),
         by: "tester".into(),
+        race_values: vec![],
         identities: Default::default(),
         judah: JudahClient::new(JudahConfig {
             base_url: None,

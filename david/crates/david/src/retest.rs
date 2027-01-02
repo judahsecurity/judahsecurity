@@ -29,6 +29,8 @@ pub struct Request {
     /// Such as `n4`; empty means every finding.
     pub findings: Vec<String>,
     pub by: String,
+    /// Unused values for a race whose own are spent.
+    pub race_values: Vec<String>,
     pub identities: Identities,
     pub judah: JudahClient,
     /// To open pages in a browser again.
@@ -61,6 +63,9 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
     let by = req.by.trim().to_string();
     if by.is_empty() {
         bail!("a retest must record who asked for it");
+    }
+    if !req.race_values.is_empty() && req.findings.len() != 1 {
+        bail!("values for a race are used up, so name the one finding they are for");
     }
     let mut held = Held::open(&req.dir)?;
     let wanted = req
@@ -112,7 +117,7 @@ pub async fn retest(req: Request) -> Result<Vec<(Finding, Receipt)>> {
                 callbacks: callbacks.as_ref(),
                 intent: f.intent,
             };
-            check(f, &recorded, &sender, &approver).await
+            check(f, &recorded, &sender, &approver, &req.race_values).await
         };
         receipt.by = Some(by.clone());
         tracing::info!(finding = f.node, "retest: {}", receipt_line(&receipt));
@@ -163,8 +168,9 @@ async fn check(
     recorded: &TrafficLedger,
     sender: &crate::prove::Sender<'_>,
     approver: &Approver,
+    race_values: &[String],
 ) -> Receipt {
-    let plan = match AnyPlan::new(
+    let mut plan = match AnyPlan::new(
         recorded,
         &f.request_ids,
         &f.quotes,
@@ -174,11 +180,16 @@ async fn check(
         Ok(p) => p,
         Err(why) => return Receipt::inconclusive(why),
     };
-    if let AnyPlan::Race(p) = &plan
-        && !p.race.values.is_empty()
-    {
+    let mut size = String::new();
+    if let AnyPlan::Race(p) = &mut plan {
+        let confirmed = f.verification == Verification::Verified;
+        if let Err(why) = p.for_retest(race_values, confirmed) {
+            return Receipt::inconclusive(why);
+        }
+        size = format!(", {}", p.race.size(p.most));
+    } else if !race_values.is_empty() {
         return Receipt::inconclusive(
-            "the unused values this race was confirmed with are spent, so nothing was sent",
+            "this is no race that confirm_race showed, so it takes no values",
         );
     }
     // Without every account the answer is known to be unclear, so nothing is sent.
@@ -188,7 +199,12 @@ async fn check(
         }
     }
     for ex in plan.requests().into_iter().filter(|e| changes_data(e)) {
-        let what = format!("retest of n{}: {} {}", f.node, ex.sent_method(), ex.url);
+        let what = format!(
+            "retest of n{}: {} {}{size}",
+            f.node,
+            ex.sent_method(),
+            ex.url
+        );
         if let Err(e) = approve_repeat(approver, ex, what).await {
             return Receipt::inconclusive(format!("request {} was not sent: {e}", ex.id));
         }

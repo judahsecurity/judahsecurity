@@ -141,6 +141,7 @@ async fn only_listed_writes_reach_the_target() {
         dir: dir.clone(),
         findings: vec![],
         by: "tester".into(),
+        race_values: vec![],
         identities: Default::default(),
         judah: dry(),
         sandbox: None,

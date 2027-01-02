@@ -272,7 +272,7 @@ pub async fn check(sender: &Sender<'_>, plan: &AnyPlan) -> Receipt {
         AnyPlan::Desync(p) => p.judge(&crate::smuggle::full(sender, &p.proof.url, &p.desync).await),
         AnyPlan::Race(p) => {
             let identity = p.proof.identity.as_deref();
-            let (rounds, stopped) = crate::confirm::rounds(sender, &p.race, identity).await;
+            let (rounds, stopped) = crate::confirm::rounds(sender, &p.race, p.most, identity).await;
             p.judge(&rounds, stopped)
         }
         AnyPlan::Condition(p) => {

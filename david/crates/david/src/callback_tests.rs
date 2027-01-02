@@ -408,6 +408,7 @@ async fn a_retest_plants_a_new_address() {
             dir: dir.clone(),
             findings: vec![],
             by: "tester".into(),
+            race_values: vec![],
             identities: Default::default(),
             judah: super::resume::dry(),
             sandbox: None,

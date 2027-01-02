@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use super::proof::{one_worker, retest_all, saved_by};
+use super::proof::{one_worker, retest_all, retest_with, saved_by};
 use super::resume::finish_worker;
 use super::*;
 use david_core::proof::Verdict;
@@ -26,7 +26,11 @@ async fn start(app: axum::Router) -> String {
 struct Coupons {
     used: Mutex<HashSet<String>>,
     made: AtomicUsize,
+    /// How many were applied.
+    applied: AtomicUsize,
     fixed: AtomicBool,
+    /// Copies are answered alike, but a coupon is counted once.
+    counts_once: AtomicBool,
 }
 
 /// Coupons that can be made and redeemed. Until it is fixed it checks a
@@ -34,6 +38,10 @@ struct Coupons {
 async fn coupons() -> (String, Arc<Coupons>) {
     async fn answer(State(c): State<Arc<Coupons>>, r: Req) -> Response {
         let path = r.uri().path().to_string();
+        if path == "/me" {
+            let n = c.applied.load(Ordering::SeqCst);
+            return format!(r#"{{"me":{{"discount":"{}.00"}}}}"#, n * 5).into_response();
+        }
         let Some(code) = path.strip_prefix("/redeem/").map(str::to_string) else {
             let n = c.made.fetch_add(1, Ordering::SeqCst);
             return format!(r#"{{"coupon":{{"code":"C{n}"}}}}"#).into_response();
@@ -43,11 +51,17 @@ async fn coupons() -> (String, Arc<Coupons>) {
         } else {
             let free = !c.used.lock().unwrap().contains(&code);
             tokio::time::sleep(Duration::from_millis(80)).await;
-            c.used.lock().unwrap().insert(code);
+            let first = c.used.lock().unwrap().insert(code);
+            if free && !first && c.counts_once.load(Ordering::SeqCst) {
+                return "coupon applied".into_response();
+            }
             free
         };
         match free {
-            true => "coupon applied".into_response(),
+            true => {
+                c.applied.fetch_add(1, Ordering::SeqCst);
+                "coupon applied".into_response()
+            }
             false => (StatusCode::CONFLICT, "already used").into_response(),
         }
     }
@@ -62,6 +76,12 @@ fn race(url: &str) -> Value {
         "success": "coupon applied",
         "prepare": [{ "method": "POST", "url": format!("{url}/coupons") }], "take": "code"
     })
+}
+
+fn with_readback(url: &str) -> Value {
+    let mut v = race(url);
+    v["readback"] = json!({ "url": format!("{url}/me"), "field": "discount" });
+    v
 }
 
 fn with_values(url: &str, n: usize) -> Value {
@@ -121,9 +141,31 @@ async fn a_race_is_confirmed_by_racing_again_and_retested() {
     assert_eq!(r.verdict, Verdict::Reproduced, "{}", r.reason);
     c.fixed.store(true, Ordering::SeqCst);
     let r = retest_all(&dir).await;
-    // Losing every race does not show that there is none.
-    assert_eq!(r.verdict, Verdict::Inconclusive);
-    assert!(r.reason.contains("none of 4 races"), "{}", r.reason);
+    assert_eq!(r.verdict, Verdict::Fixed, "{}", r.reason);
+    assert!(r.reason.contains("in all 8 races"), "{}", r.reason);
+}
+
+#[tokio::test]
+async fn what_the_server_counted_decides() {
+    let (url, c) = coupons().await;
+    let steps = vec![confirm("w1", with_readback(&url)), finish_worker("w2")];
+    let (_, told) = one_worker(steps, WritePolicy::Allow).await;
+    assert!(told[1].contains("SHOWN"), "{}", told[1]);
+    assert!(told[1].contains("by 5 every time"), "{}", told[1]);
+    assert!(told[1].contains("by up to 20"), "{}", told[1]);
+    assert!(!told[1].contains("Only the answers"), "{}", told[1]);
+
+    // The same answers, but each coupon counted once.
+    c.counts_once.store(true, Ordering::SeqCst);
+    let steps = vec![
+        confirm("w1", race(&url)),
+        confirm("w2", with_readback(&url)),
+        finish_worker("w3"),
+    ];
+    let (_, told) = one_worker(steps, WritePolicy::Allow).await;
+    assert!(told[1].contains("Only the answers were counted"));
+    assert!(told[2].contains("CANNOT TELL"), "{}", told[2]);
+    assert!(told[2].contains("moved no further"), "{}", told[2]);
 }
 
 #[tokio::test]
@@ -142,9 +184,20 @@ async fn codes_are_spent_once_for_the_test_and_once_for_the_proof() {
     assert_eq!(run.ledger.len(), 2 * 4 * 4);
     assert_eq!(c.used.lock().unwrap().len(), 8);
     drop(run);
+    let sent = c.used.lock().unwrap().len();
     let r = retest_all(&dir).await;
     assert_eq!(r.verdict, Verdict::Inconclusive);
     assert!(r.reason.contains("are spent"), "{}", r.reason);
+    assert_eq!(c.used.lock().unwrap().len(), sent);
+
+    let new = |from: usize, n: usize| (from..from + n).map(|n| format!("new{n}")).collect();
+    let r = retest_with(&dir, new(0, 4)).await;
+    assert_eq!(r.verdict, Verdict::Reproduced, "{}", r.reason);
+    c.fixed.store(true, Ordering::SeqCst);
+    let r = retest_with(&dir, new(4, 4)).await;
+    assert_eq!(r.verdict, Verdict::Inconclusive, "too few to tell");
+    let r = retest_with(&dir, new(8, 16)).await;
+    assert_eq!(r.verdict, Verdict::Fixed, "{}", r.reason);
 }
 
 #[tokio::test]
@@ -173,6 +226,11 @@ async fn a_limit_that_holds_is_no_finding_and_a_hidden_write_needs_leave() {
 
 /// A provider. `strict` checks what it should.
 async fn provider(strict: bool) -> String {
+    provider_with(strict, None).await
+}
+
+/// `secret`: what the client needs, and whether it goes in the form.
+async fn provider_with(strict: bool, secret: Option<(&'static str, bool)>) -> String {
     /// What was asked for, and whether the code was used.
     type Code = (HashMap<String, String>, bool);
     let codes: Arc<Mutex<HashMap<String, Code>>> = Arc::default();
@@ -199,7 +257,22 @@ async fn provider(strict: bool) -> String {
                 return authorize(strict, q, &codes);
             }
             let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
-            redeem(strict, &form(&body), &codes)
+            let mut f = form(&body);
+            if let Some((secret, in_form)) = secret {
+                let basic = crate::identities::basic_auth("shop", secret);
+                let by_header = head
+                    .headers
+                    .get("authorization")
+                    .is_some_and(|h| h.to_str().unwrap() == format!("Basic {basic}"));
+                let by_form = f.get("client_secret").is_some_and(|s| s == secret);
+                let ok = if in_form { by_form } else { by_header };
+                if strict && !ok {
+                    let why = r#"{"error":"invalid_client"}"#;
+                    return (StatusCode::UNAUTHORIZED, why).into_response();
+                }
+                f.remove("client_secret");
+            }
+            redeem(strict, &f, &codes)
         }
     };
     fn authorize(
@@ -263,8 +336,18 @@ async fn checked(
     writes: WritePolicy,
     change: impl FnOnce(&mut Value),
 ) -> (std::result::Result<String, String>, Arc<Run>) {
+    checked_as(url, writes, Vec::new(), change).await
+}
+
+async fn checked_as(
+    url: &str,
+    writes: WritePolicy,
+    identities: Vec<crate::identities::IdentitySpec>,
+    change: impl FnOnce(&mut Value),
+) -> (std::result::Result<String, String>, Arc<Run>) {
     let mut setup = Setup::new(MockHttpClient::new().client());
     setup.writes = writes;
+    setup.identities = identities;
     let run = make_run(setup);
     let mut call = json!({
         "url": url, "redeem": true,
@@ -353,4 +436,54 @@ async fn codes_are_exchanged_only_with_leave_and_nothing_goes_out_of_scope() {
     let (out, run) = checked("https://id.example.com", WritePolicy::Allow, |_| {}).await;
     assert!(out.is_err());
     assert_eq!(run.ledger.len(), 0);
+}
+
+#[tokio::test]
+async fn a_client_secret_is_used_and_never_recorded() {
+    const SECRET: &str = "s3cret+of/the shop";
+    let account = || -> Vec<crate::identities::IdentitySpec> {
+        serde_json::from_value(json!([{
+            "name": "alice", "cookies": { "sid": "alice-session" },
+            "client_secrets": { "shop": SECRET }
+        }]))
+        .unwrap()
+    };
+    for in_form in [false, true] {
+        let url = provider_with(true, Some((SECRET, in_form))).await;
+        let (out, _) = checked(&url, WritePolicy::Allow, |_| {}).await;
+        let out = out.unwrap();
+        assert!(
+            line(&out, "CANNOT TELL").contains("client_secrets"),
+            "{out}"
+        );
+
+        let (out, run) = checked_as(&url, WritePolicy::Allow, account(), |_| {}).await;
+        let out = out.unwrap();
+        line(&out, "control, a correct exchange");
+        for what in [
+            "the same code again",
+            "without its PKCE verifier",
+            "without the client secret",
+            "with a wrong client secret",
+        ] {
+            let l = line(&out, what);
+            assert!(l.contains("turned down"), "{l}");
+        }
+        let all = serde_json::to_string(&run.ledger.all()).unwrap();
+        assert!(all.contains("[alice: client secret]"));
+        let basic = crate::identities::basic_auth("shop", SECRET);
+        for text in [&out, &all] {
+            for secret in [SECRET, "s3cret%2Bof%2Fthe+shop", &basic] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
+    }
+    // A provider that does not look at the secret.
+    let url = provider_with(false, Some((SECRET, false))).await;
+    let (out, _) = checked_as(&url, WritePolicy::Allow, account(), |_| {}).await;
+    let out = out.unwrap();
+    for what in ["without the client secret", "with a wrong client secret"] {
+        let l = line(&out, what);
+        assert!(l.contains("ACCEPTED"), "{l}");
+    }
 }

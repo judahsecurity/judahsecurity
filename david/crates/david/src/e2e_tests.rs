@@ -3299,6 +3299,7 @@ async fn browser_acts_as_a_test_account_without_showing_its_session() {
     let mut setup = Setup::new(mock.client());
     setup.sandbox = Some(crate::sandbox::SandboxClient::new(relay, RELAY_TOKEN).unwrap());
     setup.identities = vec![crate::identities::IdentitySpec {
+        client_secrets: Default::default(),
         name: "alice".into(),
         headers: [(
             "Authorization".to_string(),
@@ -3602,6 +3603,7 @@ async fn orders_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 fn account(name: &str, token: &str) -> crate::identities::IdentitySpec {
     crate::identities::IdentitySpec {
+        client_secrets: Default::default(),
         name: name.into(),
         headers: [("Authorization".to_string(), format!("Bearer {token}"))].into(),
         cookies: Default::default(),
@@ -3996,6 +3998,7 @@ async fn unknown_identity_and_bad_specs_are_refused() {
     assert!(
         crate::identities::Identities::from_specs(
             vec![crate::identities::IdentitySpec {
+                client_secrets: Default::default(),
                 name: "x".into(),
                 headers: [(
                     "Authorization".to_string(),

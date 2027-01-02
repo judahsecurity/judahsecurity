@@ -2003,11 +2003,11 @@ function AgentPageContent() {
   const permittedWrites = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
 
   // Parses David's test accounts: one per line,
-  // "name; Header: value; cookie: name=value; storage: key=value; marker: text; notes: text", or
+  // "name; Header: value; cookie: name=value; storage: key=value; client: id=secret; marker: text; notes: text", or
   // "name; user: text; login: URL; password: anything to the end of the line".
   // Without the password the operator signs the account in by hand.
   const parseDavidAccounts = (text: string) => {
-    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; markers: string[]; notes: string; login?: { username: string; password?: string; url?: string } }[] = [];
+    const accounts: { name: string; headers: Record<string, string>; cookies: Record<string, string>; local_storage: Record<string, string>; client_secrets: Record<string, string>; markers: string[]; notes: string; login?: { username: string; password?: string; url?: string } }[] = [];
     for (const [index, raw] of text.split('\n').entries()) {
       // The password comes last, because it may hold any character.
       const secret = raw.match(/;\s*password:[ \t]?([^\n]*)$/i);
@@ -2016,7 +2016,7 @@ function AgentPageContent() {
       if (!line) continue;
       const [name, ...parts] = line.split(';').map((part) => part.trim());
       if (!name || /[\s:]/.test(name)) throw new Error(`Line ${index + 1}: start with the account name, then ";"`);
-      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, local_storage: {} as Record<string, string>, markers: [] as string[], notes: '' };
+      const account = { name, headers: {} as Record<string, string>, cookies: {} as Record<string, string>, local_storage: {} as Record<string, string>, client_secrets: {} as Record<string, string>, markers: [] as string[], notes: '' };
       let username = '';
       let url = '';
       for (const part of parts.filter(Boolean)) {
@@ -2029,10 +2029,10 @@ function AgentPageContent() {
         else if (lower === 'notes') account.notes = value;
         else if (lower === 'user') username = value;
         else if (lower === 'login') url = value;
-        else if (lower === 'cookie' || lower === 'storage') {
+        else if (lower === 'cookie' || lower === 'storage' || lower === 'client') {
           const eq = value.indexOf('=');
           if (eq < 1) throw new Error(`Line ${index + 1}: ${lower} must be name=value`);
-          (lower === 'cookie' ? account.cookies : account.local_storage)[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
+          (lower === 'cookie' ? account.cookies : lower === 'client' ? account.client_secrets : account.local_storage)[value.slice(0, eq).trim()] = value.slice(eq + 1).trim();
         } else account.headers[key] = value;
       }
       if (username || url || secret) {
@@ -2614,7 +2614,7 @@ function AgentPageContent() {
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Test accounts</summary>
             <div className="mt-2 w-96 space-y-1">
-              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in.</p>
+              <p>For access-control testing, one account per line: <code>name; Authorization: Bearer …; cookie: session=…; marker: alice@example.com; notes: owns order 1001</code>. If the app keeps its token in the browser&apos;s local storage, add <code>storage: key=value</code> so David can browse signed in. For an OAuth client that needs a secret, add <code>client: id=secret</code>.</p>
               <p>Or let David sign in: <code>name; user: alice@example.com; login: https://app.example.com/login; password: …</code>. Put the password last; everything after it on the line belongs to it. David signs in again when the session ends, and stops after three refusals so the account is not locked.</p>
               <p>For a second factor, a CAPTCHA, or a password you want to keep to yourself, leave <code>password</code> out: David shows you its browser during the run, and you sign in there.</p>
               <p>Sessions and passwords are sent to David for this run only and never saved; David never shows them to the model.</p>
