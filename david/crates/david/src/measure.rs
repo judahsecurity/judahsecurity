@@ -149,6 +149,7 @@ fn record(
             changes_data,
             passed,
         }),
+        imported: None,
         at: chrono::Utc::now(),
     };
     ex.id = s.ledger.record(ex.clone());

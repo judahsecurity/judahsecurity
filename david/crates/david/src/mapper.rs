@@ -66,7 +66,12 @@ pub async fn learn(
 ) -> Option<String> {
     let page = Url::parse(&ex.url).ok()?;
     let mut queue: VecDeque<Url> = VecDeque::new();
+    let mut maps = Maps::default();
     match kind(ex) {
+        _ if matches!(ex.status, Some(200..=299)) && page.path().ends_with(".map") => {
+            maps.read(run, intent, &page, &page, page.as_str(), identity, Some(ex))
+                .await;
+        }
         Kind::Page => {
             let html = ex.response_body.clone();
             let (found, scripts) =
@@ -105,15 +110,27 @@ pub async fn learn(
             continue;
         }
         // The script the worker asked for, if recorded whole, needs no request.
-        let source = if url == page && ex.status == Some(200) && !ex.body_truncated {
-            Some(ex.response_body.clone())
+        let got = if url == page && ex.status == Some(200) && !ex.body_truncated {
+            Some((ex.response_body.clone(), ex.response_head.clone()))
         } else {
             // A session is only sent to the site it was used on.
             let same_site = url.origin() == page.origin();
-            fetch(run, intent, &url, identity.filter(|_| same_site)).await
+            fetch(
+                run,
+                intent,
+                &url,
+                identity.filter(|_| same_site),
+                Want::Script,
+            )
+            .await
+            .map(|(s, head, _)| (s, head))
         };
-        let Some(source) = source else { continue };
+        let Some((source, head)) = got else { continue };
         read += 1;
+        if let Some(named) = crate::sources::named_in(&source, &head) {
+            maps.read(run, intent, &page, &url, &named, identity, None)
+                .await;
+        }
         // A few megabytes of text take a while; the other workers go on.
         let (found, scripts) =
             tokio::task::spawn_blocking(move || (in_script(&source), scripts_in_script(&source)))
@@ -127,14 +144,114 @@ pub async fn learn(
         }
     }
     if read == 0 {
-        return None;
+        return maps.note();
     }
     let (total, unused) = counts(run);
+    let of_maps = maps.note().map(|n| format!("\n{n}")).unwrap_or_default();
     Some(format!(
         "[David: read {read} script file(s) of this site in full. {total} endpoints are known now, \
          {unused} of them never requested; list_endpoints shows them with methods and parameters, \
-         so there is no need to search the scripts for them.]"
+         so there is no need to search the scripts for them.]{of_maps}"
     ))
+}
+
+/// What one round read from source maps.
+#[derive(Default)]
+struct Maps {
+    files: usize,
+    keys: Vec<String>,
+}
+
+impl Maps {
+    /// Reads the map that the script at `script` names, once per run.
+    /// `have` is the map itself, if a worker asked for it.
+    #[allow(clippy::too_many_arguments)]
+    async fn read(
+        &mut self,
+        run: &Arc<Run>,
+        intent: NodeId,
+        page: &Url,
+        script: &Url,
+        named: &str,
+        identity: Option<&Identity>,
+        have: Option<&Exchange>,
+    ) {
+        let (text, url, request) = if let Some(text) = crate::sources::inline(named) {
+            (text, format!("{script} (inline)"), None)
+        } else {
+            let Ok(mut url) = script.join(named) else {
+                return;
+            };
+            url.set_fragment(None);
+            if run.net.check_url(url.as_str()).is_err()
+                || !run
+                    .endpoints
+                    .lock()
+                    .expect("endpoints poisoned")
+                    .claim(url.as_str())
+            {
+                return;
+            }
+            match have.filter(|e| !e.body_truncated) {
+                Some(e) => (
+                    e.response_body.clone(),
+                    url.to_string(),
+                    Some(e.id.clone()).filter(|i| !i.is_empty()),
+                ),
+                None => {
+                    let who = identity.filter(|_| url.origin() == page.origin());
+                    let Some((text, _, id)) = fetch(run, intent, &url, who, Want::Map).await else {
+                        return;
+                    };
+                    (text, url.to_string(), Some(id))
+                }
+            }
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            let u = crate::sources::unpack(&text, &url, request)?;
+            let found: Vec<_> = u.files.iter().flat_map(|f| in_script(&f.text)).collect();
+            Some((u, found))
+        });
+        let Ok(Some((u, found))) = read.await else {
+            return;
+        };
+        if u.files.is_empty() {
+            return;
+        }
+        // The source is relative to nothing; its calls go where the page's do.
+        add(run, page, found);
+        if let Err(e) = crate::sources::keep(run, &u) {
+            tracing::warn!("the source files of {} were not kept: {e:#}", u.map);
+            return;
+        }
+        self.keys
+            .extend(run.leads.lock().expect("leads poisoned").take_sources(&u));
+        self.files += u.files.len();
+    }
+
+    fn note(&self) -> Option<String> {
+        if self.files == 0 {
+            return None;
+        }
+        let keys = if self.keys.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " What look like keys are in {}.",
+                self.keys
+                    .iter()
+                    .take(10)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        Some(format!(
+            "[David: this site's source maps are public and hold {} original source file(s). \
+             read_source lists, searches and reads them.{keys}]",
+            self.files
+        ))
+    }
 }
 
 /// Learns from a page opened in the browser: the requests its scripts made,
@@ -151,29 +268,53 @@ pub async fn learn_visit(
         let Some(ex) = run.ledger.get(id) else {
             continue;
         };
-        let Ok(url) = Url::parse(&ex.url) else {
-            continue;
-        };
-        if ex.status.is_some_and(|s| s != 404) && kind(&ex) != Kind::Page {
-            let params = crate::leads::parameters(&ex)
-                .into_iter()
-                .filter_map(|(n, _)| n.split('.').next().map(str::to_string))
-                .collect();
-            let found = crate::endpoints::Found {
-                method: Some(ex.method.to_ascii_uppercase()),
-                url: crate::leads::template(url.path()),
-                params,
-            };
-            run.endpoints
-                .lock()
-                .expect("endpoints poisoned")
-                .add_seen(&url, found, |h| run.scope.allows(h));
-        }
+        saw(run, &ex);
         if matches!(kind(&ex), Kind::Page | Kind::Json) {
             note = learn(run, intent, &ex, identity.as_deref()).await.or(note);
         }
     }
     note
+}
+
+/// Adds a request that was made to the map, unless it only loaded a page.
+fn saw(run: &Run, ex: &Exchange) {
+    let Ok(url) = Url::parse(&ex.url) else { return };
+    if ex.status.is_none_or(|s| s == 404) || kind(ex) == Kind::Page {
+        return;
+    }
+    let params = crate::leads::parameters(ex)
+        .into_iter()
+        .filter_map(|(n, _)| n.split('.').next().map(str::to_string))
+        .collect();
+    let found = crate::endpoints::Found {
+        method: Some(ex.method.to_ascii_uppercase()),
+        url: crate::leads::template(url.path()),
+        params,
+    };
+    run.endpoints
+        .lock()
+        .expect("endpoints poisoned")
+        .add_seen(&url, found, |h| run.scope.allows(h));
+}
+
+/// Learns from an imported request without sending anything: the scripts it
+/// names are read once a worker opens the page.
+pub fn learn_import(run: &Run, ex: &Exchange) {
+    let Ok(url) = Url::parse(&ex.url) else { return };
+    match kind(ex) {
+        Kind::Page => add(run, &url, in_page(&ex.response_body)),
+        // A script is surface for what it names, not as an endpoint.
+        Kind::Script => return add(run, &url, in_script(&ex.response_body)),
+        Kind::Json => {
+            if ex.response_body.contains("\"paths\"")
+                && let Ok(doc) = serde_json::from_str(&ex.response_body)
+            {
+                add(run, &url, in_api_description(&doc));
+            }
+        }
+        Kind::Other => {}
+    }
+    saw(run, ex);
 }
 
 fn add(run: &Run, base: &Url, found: Vec<crate::endpoints::Found>) {
@@ -183,13 +324,21 @@ fn add(run: &Run, base: &Url, found: Vec<crate::endpoints::Found>) {
         .add(base, found, |h| run.scope.allows(h));
 }
 
-/// Fetches one script. The ledger keeps as much of it as of any response.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    Script,
+    Map,
+}
+
+/// Fetches one script or source map, and returns its text, response headers
+/// and request id. The ledger keeps as much of it as of any response.
 async fn fetch(
     run: &Run,
     intent: NodeId,
     url: &Url,
     identity: Option<&Identity>,
-) -> Option<String> {
+    want: Want,
+) -> Option<(String, String, String)> {
     let mut headers = Vec::new();
     let replay = replayable(&run.identities, &headers, None);
     if let Some(id) = identity {
@@ -202,7 +351,11 @@ async fn fetch(
         body: None,
         redact: run.identities.secrets(),
     };
-    let sent = run.net.send_up_to(&call, Some(intent), SCRIPT_MAX).await;
+    let max = match want {
+        Want::Script => SCRIPT_MAX,
+        Want::Map => crate::sources::MAP_MAX,
+    };
+    let sent = run.net.send_up_to(&call, Some(intent), max).await;
     let answered = matches!(&sent, Ok(ex) if ex.error.is_none()
         && ex.status.is_some_and(|s| s != 429 && s < 500));
     if !answered {
@@ -217,7 +370,12 @@ async fn fetch(
         settle_identity(&run.identities, id, &mut ex);
     }
     // A missing file is often answered with the site's start page.
-    let source = (kind(&ex) == Kind::Script).then(|| ex.response_body.clone());
+    let right = match want {
+        Want::Script => kind(&ex) == Kind::Script,
+        Want::Map => matches!(ex.status, Some(200..=299)),
+    };
+    let source = right.then(|| ex.response_body.clone());
+    let head = ex.response_head.clone();
     if ex.response_body.len() > BODY_STORE_MAX {
         let mut end = BODY_STORE_MAX;
         while !ex.response_body.is_char_boundary(end) {
@@ -230,8 +388,8 @@ async fn fetch(
         .lock()
         .expect("graph poisoned")
         .touch_asset(&ex.host, Some(intent));
-    run.ledger.record(ex);
-    source
+    let id = run.ledger.record(ex);
+    source.map(|s| (s, head, id))
 }
 
 /// Every answered request except those of sweeps and those a page made by
@@ -255,6 +413,7 @@ pub fn requested(run: &Run) -> Vec<Requested> {
                     e.visit.is_none()
                         && e.received.is_none()
                         && e.test.is_none()
+                        && e.imported.is_none()
                         && !skip.contains(&e.id)
                 })
                 .and_then(|_| Requested::new(&e.method, &e.url))

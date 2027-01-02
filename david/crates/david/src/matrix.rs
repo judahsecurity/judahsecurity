@@ -86,6 +86,9 @@ pub async fn run_matrix(
         }
         let worked = matches!(ex.status, Some(200..=299)) && party != ANONYMOUS;
         let route = format!("{}{}", u.origin().ascii_serialization(), template(u.path()));
+        if ex.imported.is_some() {
+            continue;
+        }
         // The first that worked for an account stands for the route.
         if worked {
             chosen.entry(route).or_insert(ex.url.clone());

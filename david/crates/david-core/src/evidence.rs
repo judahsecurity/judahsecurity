@@ -58,7 +58,19 @@ pub struct Exchange {
     /// answer in a conversation that only makes sense as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<Test>,
+    /// Set when David did not send this: it came from a file the operator gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
     pub at: DateTime<Utc>,
+}
+
+/// A request somebody else made, as in a HAR file. It tells where to look and
+/// proves nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Imported {
+    /// Whether it carried a session that no test account is known by. The
+    /// session itself is not kept.
+    pub session: bool,
 }
 
 /// A procedure of several requests, which is repeated as a whole.
@@ -177,8 +189,18 @@ impl Exchange {
     pub fn party(&self) -> Option<&str> {
         match self.identity.as_deref() {
             Some(name) => Some(name),
+            None if self.imported.as_ref().is_some_and(|i| i.session) => None,
             None => self.session_values().is_empty().then_some("anonymous"),
         }
+    }
+
+    /// Why an imported request is no evidence.
+    pub fn not_ours(&self) -> String {
+        format!(
+            "request {} was imported from a file, so David did not see it happen. Send the \
+             request again and cite that one",
+            self.id
+        )
     }
 
     /// Whether this is a visit in which injected script ran.
@@ -376,6 +398,9 @@ impl TrafficLedger {
         let mut cited = Vec::new();
         for id in request_ids {
             match self.get(id) {
+                Some(e) if e.imported.is_some() => {
+                    return Verification::Unverified(e.not_ours());
+                }
                 Some(e) if e.status.is_some() || e.received.is_some() => cited.push(e),
                 Some(_) => {
                     return Verification::Unverified(format!("request {id} got no response"));
@@ -431,6 +456,7 @@ mod tests {
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: Utc::now(),
         }
     }

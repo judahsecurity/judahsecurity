@@ -494,6 +494,7 @@ pub async fn race(
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: sent_at,
         };
         match res {

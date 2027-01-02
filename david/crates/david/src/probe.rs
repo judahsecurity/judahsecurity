@@ -97,6 +97,12 @@ impl Base {
                 "{rid} is a browser visit, a test or belongs to a callback; give a plain request"
             ));
         }
+        if ex.imported.as_ref().is_some_and(|i| i.session) {
+            return Err(format!(
+                "{rid} was imported and its session was not kept. Send the request with \
+                 http_request, as an account if it needs one, and give that id"
+            ));
+        }
         let base = Self::of(&run.net, &run.identities, &ex)?;
         if base.method == "DELETE" {
             return Err("a DELETE request is not repeated by a probe".into());

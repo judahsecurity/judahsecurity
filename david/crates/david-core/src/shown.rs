@@ -282,6 +282,7 @@ mod tests {
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: Utc::now(),
         }
     }

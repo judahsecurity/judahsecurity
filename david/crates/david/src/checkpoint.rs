@@ -168,7 +168,7 @@ fn private(options: &mut OpenOptions) -> &mut OpenOptions {
 }
 
 /// Replaces `path` so a reader sees the old or the new content, never a part.
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = private(OpenOptions::new().create(true).write(true).truncate(true))
         .open(&tmp)
@@ -261,8 +261,20 @@ fn read_traffic(file: &mut File) -> Result<Vec<Exchange>> {
         file.set_len(complete as u64)?;
     }
     file.seek(SeekFrom::End(0))?;
+    parse_traffic(&bytes[..complete])
+}
+
+/// The traffic of a run that may still be going on, read and not touched.
+pub fn traffic(dir: &Path) -> Result<Vec<Exchange>> {
+    let path = dir.join(TRAFFIC);
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+    parse_traffic(&bytes[..complete])
+}
+
+fn parse_traffic(bytes: &[u8]) -> Result<Vec<Exchange>> {
     let mut out: Vec<Exchange> = Vec::new();
-    for (n, line) in bytes[..complete].split(|b| *b == b'\n').enumerate() {
+    for (n, line) in bytes.split(|b| *b == b'\n').enumerate() {
         if line.is_empty() {
             continue;
         }
@@ -535,6 +547,7 @@ mod tests {
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: Utc::now(),
         };
         serde_json::to_string(&ex).unwrap() + "\n"

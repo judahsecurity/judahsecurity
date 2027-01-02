@@ -144,7 +144,7 @@ pub fn resume_run(
     *llm.costs.lock().expect("costs poisoned") = state.costs;
     let sent: Vec<_> = exchanges
         .iter()
-        .filter(|e| e.received.is_none())
+        .filter(|e| e.received.is_none() && e.imported.is_none())
         .map(|e| (e.host.clone(), e.status))
         .collect();
     let mut leases = state.leases;

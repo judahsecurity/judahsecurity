@@ -339,6 +339,7 @@ pub fn to_exchange(raw: &Value, intent: Option<usize>) -> Option<Exchange> {
         callback: None,
         received: None,
         test: None,
+        imported: None,
         at: Utc::now(),
     })
 }

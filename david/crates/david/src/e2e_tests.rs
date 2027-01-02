@@ -3708,5 +3708,8 @@ mod callback;
 #[path = "probe_tests.rs"]
 mod probe_tests;
 
+#[path = "traffic_tests.rs"]
+mod traffic_tests;
+
 #[path = "web_tests.rs"]
 mod web_tests;

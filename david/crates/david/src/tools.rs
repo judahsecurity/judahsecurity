@@ -431,7 +431,7 @@ pub struct DirectWorkerInput {
 pub struct TrafficLeadsInput {
     /// Only this kind: secret, cross_account, database_error, cors, redirect, reflection,
     /// object_flow, access_gap, stack_trace, source_map, listing, ai_surface, url_parameter,
-    /// weak_token, message_handler or cookie.
+    /// weak_token, message_handler, cookie, workflow, mass_assignment or race.
     #[serde(default)]
     pub kind: Option<String>,
     /// Only leads that contain this text, such as a path.
@@ -441,7 +441,37 @@ pub struct TrafficLeadsInput {
 
 const TRAFFIC_LEADS: &str = "List what code found in all recorded traffic without sending anything: \
     ids that one endpoint gives and another takes, routes only one account tried, reflected input, \
-    errors, exposed keys, source maps and more. Leads to test, not findings.";
+    errors, exposed keys, source maps, states that objects go through, fields only the server \
+    sets, actions that should work once, and language-model endpoints. Leads to test, not findings.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CompareRecordedInput {
+    /// Two or more answers to the normal request.
+    #[serde(default)]
+    pub baseline_ids: Vec<String>,
+    /// Requests with the payload: a true condition, a delay, or the marker.
+    pub probe_ids: Vec<String>,
+    /// The same with a false condition.
+    #[serde(default)]
+    pub false_ids: Vec<String>,
+    /// Marker the probes carried: letters and digits first, then the special characters, such
+    /// as david7'"<>.
+    #[serde(default)]
+    pub canary: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ReadSourceInput {
+    /// Name of a source file, or part of it.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Text to find, in all files or in those file names.
+    #[serde(default)]
+    pub find: Option<String>,
+    /// Line to read the file from.
+    #[serde(default)]
+    pub line: Option<usize>,
+}
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SearchTrafficInput {
@@ -627,6 +657,15 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
         BetaTool::for_type::<SearchTrafficInput>("search_traffic").description(
             "Find recorded requests of any worker by text, URL, method, status or account. Use it \
              before sending something again.",
+        ),
+        BetaTool::for_type::<CompareRecordedInput>("compare_recorded").description(
+            "Decide by code what recorded answers show together, without sending anything: whether \
+             a true and a false condition change the answer, whether probes were late, and where \
+             a marker came back in a page and which of its characters were not escaped.",
+        ),
+        BetaTool::for_type::<ReadSourceInput>("read_source").description(
+            "Read the site's original source files, which David took from its source maps: no \
+             input lists them, find searches them, file reads one.",
         ),
         BetaTool::for_type::<DnsLookupInput>("dns_lookup")
             .description("Resolve an in-scope host name to its IP addresses."),

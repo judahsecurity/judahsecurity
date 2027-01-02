@@ -432,6 +432,29 @@ impl Identities {
         Ok(name)
     }
 
+    /// The account whose whole session a request recorded elsewhere carried.
+    pub fn session_in(&self, headers: &[(String, String)]) -> Option<Arc<Identity>> {
+        let named = |k: &str| {
+            let k = k.to_string();
+            headers
+                .iter()
+                .filter(move |(h, _)| h.eq_ignore_ascii_case(&k))
+                .map(|(_, v)| v.trim())
+        };
+        let sent: Vec<&str> = named("cookie")
+            .flat_map(|c| c.split(';'))
+            .map(str::trim)
+            .collect();
+        self.all().into_iter().find(|i| {
+            let jar = i.cookies.lock().expect("jar poisoned");
+            (!i.headers.is_empty() || !jar.is_empty())
+                && i.headers.iter().all(|(k, v)| named(k).any(|s| s == v))
+                && jar
+                    .iter()
+                    .all(|(k, v)| sent.contains(&format!("{k}={v}").as_str()))
+        })
+    }
+
     /// The account whose session these headers carry, if a worker copied it in
     /// by hand and set nothing else that would be lost by naming the account.
     pub fn holder_of(&self, headers: &[(String, String)]) -> Option<Arc<Identity>> {
@@ -818,6 +841,7 @@ mod tests {
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: chrono::Utc::now(),
         }
     }

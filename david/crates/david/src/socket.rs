@@ -162,6 +162,7 @@ async fn talk(
             changes_data: !w.messages.is_empty(),
             passed: true,
         }),
+        imported: None,
         at: chrono::Utc::now(),
     };
     if let Some(id) = &id {

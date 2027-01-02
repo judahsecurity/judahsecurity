@@ -116,7 +116,11 @@ filter reads a payload it refuses, verify_jwt forges tokens, and verify_graphql 
 recorded request (verify_graphql a URL), so send a normal one first. A verdict of not_detected \
 covers only the payloads it sent: it does not by itself make a dead end. traffic_leads lists \
 what code noticed in all recorded traffic, and search_traffic finds requests by their content; \
-look there before you send more.
+look there before you send more. compare_recorded judges answers you already have: a true \
+against a false condition, late answers, and where a marker came back unescaped. read_source reads \
+the original source files that David took from the site's source maps: when there are any, search \
+them for routes, checks done only in the browser, and keys. Requests marked imported were made by \
+a person and come from a file: learn from them, and send your own to prove anything.
 
 verify_sqli, verify_timing and verify_race record what they confirm as a test with an id of its \
 own. Cite that id with the quote and control they name: David then repeats the whole test.

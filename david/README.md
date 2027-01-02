@@ -102,6 +102,15 @@ API that Aegis Vanguard uses.
   sees the most telling each round, `traffic_leads` lists them all, and
   `search_traffic` finds any recorded request by its content. None of it sends
   anything.
+  It also follows the states objects go through (and steps that could be skipped),
+  fields only the server sets, actions that should work once, and endpoints of
+  language models and their tools. `compare_recorded` judges answers that are
+  already there: a true against a false condition, late answers, and where a marker
+  came back unescaped.
+- **Original source.** Where a script names its source map, David reads the map,
+  learns the endpoints in it, looks for keys, and keeps the original files in the
+  run's `sources/` directory. `read_source` lists, searches and reads them.
+- **HAR files.** See [below](#har-files).
 - **Direction.** The planner can send a running worker a message or stop it
   (`direct_worker`); it takes effect at the worker's next turn.
 - **Evidence.** Every request and response is stored in the traffic ledger with
@@ -224,6 +233,32 @@ them. Neither are the sessions of test accounts you gave: such a run needs the s
 `--identities` (or the **Test accounts** box) to resume, with sessions that still
 work. Starting a run again under the same id keeps the earlier files in
 `<id>.1`, `<id>.2` and so on.
+
+### HAR files
+
+Give a run what a person already did in the browser (developer tools, Network,
+"Save all as HAR") or in a proxy:
+
+```
+david run --target app.example.com --scope app.example.com --har shop.har ...
+```
+
+In-scope requests are recorded before the run starts, and their endpoints and
+leads are known from the first round. They count neither as tested nor as
+evidence: a finding has to cite requests David sent. Cookies, credential headers,
+tokens and fields such as `password` are replaced by `[removed]`, wherever in the
+file their values appear; a secret under a name David does not know stays, so look
+at a capture before you give it. A request with the session of a test account from
+`--identities` is known as that account's. At most 5,000 entries and 128 MB a file;
+damaged entries are left out and named.
+
+```
+david export-har david-runs/<run> --out run.har [--host H] [--url TEXT] [--method M] [--status N]
+```
+
+writes a run's requests for other tools, also while the run goes on. Sessions are
+removed the same way unless you add `--with-sessions`. Bodies are as recorded, so
+at most 512 KB, and binary ones are not exact.
 
 ### Retesting findings
 

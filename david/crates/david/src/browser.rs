@@ -358,6 +358,7 @@ pub async fn open(
         callback: None,
         received: None,
         test: None,
+        imported: None,
         at: Utc::now(),
     });
     Ok((id, shown))

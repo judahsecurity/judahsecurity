@@ -765,6 +765,18 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "compare_recorded" => {
+            let i = input!(crate::tools::CompareRecordedInput);
+            let r = crate::diff::compare(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "read_source" => {
+            let i = input!(crate::tools::ReadSourceInput);
+            let r = crate::sources::read(run, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "traffic_leads" => {
             let i = input!(crate::tools::TrafficLeadsInput);
             (crate::leads::list(run, i), true, Step::Continue)
@@ -983,6 +995,7 @@ async fn http_request(
         .expect("graph poisoned")
         .touch_asset(&ex.host, Some(intent));
     let id = run.ledger.record(ex.clone());
+    ex.id = id.clone();
 
     let as_who = ex
         .identity
@@ -998,10 +1011,7 @@ async fn http_request(
         (None, None) => format!("request {id}: {} {} got no response", ex.method, ex.url),
     };
     let came = match &ex.callback {
-        Some(_) => {
-            ex.id = id.clone();
-            format!("\n{}", after_planting(run, &ex).await)
-        }
+        Some(_) => format!("\n{}", after_planting(run, &ex).await),
         None => String::new(),
     };
     let Some(status) = ex.status else {
@@ -1750,6 +1760,11 @@ fn read_response(run: &Run, i: ReadResponseInput) -> Result<String, String> {
             .map(|s| s.to_string())
             .unwrap_or_else(|| "no response".into())
     );
+    if ex.imported.is_some() {
+        out.push_str(
+            "imported from a file, not sent by David: no evidence, and sessions are removed\n",
+        );
+    }
     if i.include_request {
         out.push_str(&format!(
             "--- request ---\n{}\n",

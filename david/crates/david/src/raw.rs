@@ -214,6 +214,7 @@ async fn converse(
                 changes_data: true,
                 passed: true,
             }),
+            imported: None,
             at: chrono::Utc::now(),
         };
         if let Some(id) = id.as_ref().filter(|_| r.requests[index].contains(SESSION)) {

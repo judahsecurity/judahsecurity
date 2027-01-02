@@ -46,10 +46,11 @@ sections below.
 | `traffic_surface` | **done**: endpoint map, which now also takes the requests a page makes in the browser |
 | `traffic_object_flow` | **done**: `traffic_leads`, kinds `object_flow` and `cross_account` |
 | Access gaps | **done**: `traffic_leads`, kind `access_gap` |
-| `traffic_ai_surface` | partial: endpoints are named by path only |
-| `traffic_blind_diff`, `traffic_state_twin` | missing |
-| Reading source maps | partial: named as a lead, not unpacked |
-| HAR import and export | missing |
+| `traffic_ai_surface` | **done**: `traffic_leads`, kind `ai_surface`: chat, tool, MCP and retrieval endpoints told by what they send and answer, with model and tool names; generic paths only next to a sure sign. Names of the credential headers are not listed; `states.rs` |
+| `traffic_blind_diff` | **done**: `compare_recorded`: conditions, delays, and where a marker came back with which characters unescaped; `diff.rs` |
+| `traffic_state_twin` | **done**: `traffic_leads`, kinds `workflow`, `mass_assignment`, `race`, and two accounts changing one object under `cross_account`; `states.rs` |
+| Reading source maps | **done**: maps that scripts name, inline or as a file, are read with the scripts; `read_source` lists, searches and reads the original files. Maps no script names are not guessed; `sources.rs` |
+| HAR import and export | **done** on the command line: `david run --har FILE`, `david export-har DIR --out FILE`; imported requests are leads and never evidence, sessions are removed. Not on Judah's /agent page, and not into a run that already started; `har.rs` |
 
 ### Bringing in other surface
 
@@ -105,7 +106,7 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 31 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 33 tools, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
@@ -129,7 +130,7 @@ sections below.
 | Recording proxy for all agent traffic | Lost evidence | **done**: David's own requests go through one recorded path, and sandboxed tool traffic is recorded by probe-egress (HTTPS intercepted) and added to the same ledger |
 | Browser for DOM XSS and JavaScript apps | Real vulnerabilities stay unverified | **done**: `open_in_browser` uses the probe sandbox's Chromium; code decides from a calculation whether injected script ran, and the proof check opens the page again; `browser.rs`, `browse.py` |
 | Callback server for blind vulnerabilities | Real vulnerabilities never seen | **done**: HTTP and optional DNS listener inside David; an address per request, callbacks recorded as evidence, proof repeated with a new address against a silent control; `callbacks.rs`. No second-stage files, no blind XSS yet |
-| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | partial: identity diffs (`compare_identities`), passive signals (`traffic_leads`); blind diffs missing |
+| Passive signals, blind diffs, identity diffs over recorded traffic | Extra requests | **done**: `compare_identities`, `traffic_leads`, `compare_recorded` |
 | Race tools: last-byte sync, HTTP/2 single packet | Missed race bugs | **done**: `race_requests` and `verify_race`, 2 to 20 copies, every copy recorded |
 
 ## Prowl features to carry over

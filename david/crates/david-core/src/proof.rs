@@ -245,6 +245,9 @@ impl Plan {
         let control = ledger
             .get(control)
             .ok_or(format!("control request {control} does not exist"))?;
+        if control.imported.is_some() {
+            return Err(control.not_ours());
+        }
         let id = &control.id;
         if control.status.is_none() {
             return Err(format!("control request {id} got no response"));
@@ -576,6 +579,7 @@ mod tests {
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: Utc::now(),
         }
     }

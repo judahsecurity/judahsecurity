@@ -10,6 +10,7 @@ mod browser;
 mod callbacks;
 mod checkpoint;
 mod decide;
+mod diff;
 #[cfg(test)]
 mod e2e_tests;
 mod endpoints;
@@ -19,6 +20,7 @@ mod filter;
 mod forms;
 mod governor;
 mod graphql;
+mod har;
 mod identities;
 mod jwt;
 mod leads;
@@ -43,6 +45,8 @@ mod server;
 mod sessions;
 mod setup;
 mod socket;
+mod sources;
+mod states;
 mod sweep;
 mod tools;
 mod worker;
@@ -78,6 +82,8 @@ enum Command {
     Retest(Box<RetestArgs>),
     /// Run as a service that Judah's backend starts runs on (the /agent page).
     Serve(Box<ServeArgs>),
+    /// Write a run's recorded requests to a HAR 1.2 file. Sends nothing.
+    ExportHar(har::ExportArgs),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -136,6 +142,12 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+
+    /// HAR 1.2 file with requests someone made, such as an export from the
+    /// browser's developer tools. In-scope ones show the run where to look;
+    /// sessions and passwords in them are removed. Repeat for more files.
+    #[arg(long = "har")]
+    har: Vec<PathBuf>,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -304,6 +316,7 @@ async fn main() -> Result<()> {
         Command::Run(args) => run(*args).await,
         Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => retest(*args).await,
+        Command::ExportHar(args) => har::export(&args),
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
@@ -344,6 +357,13 @@ async fn run(args: RunArgs) -> Result<()> {
     let target = args.target.trim().to_ascii_lowercase();
     let run_id = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let out_dir = args.out.join(format!("{run_id}-{target}"));
+
+    // A damaged file is reported before anything starts.
+    let captures = args
+        .har
+        .iter()
+        .map(|p| har::read(p))
+        .collect::<Result<Vec<_>>>()?;
 
     let Services {
         llm,
@@ -390,6 +410,9 @@ async fn run(args: RunArgs) -> Result<()> {
         events::Events::none(),
     )
     .await?;
+    for (path, c) in args.har.iter().zip(captures) {
+        tracing::info!("{}: {}", path.display(), har::import(&run, c));
+    }
     drive(run).await
 }
 

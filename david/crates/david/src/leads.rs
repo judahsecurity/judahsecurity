@@ -52,11 +52,6 @@ static FETCHES: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)^(?:.*_)?(?:url|uri|redirect|redirect_to|next|return|return_to|returnurl|dest|destination|callback|webhook|feed|image_url|domain)$",
     )
 });
-static AI: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?i)/(?:v\d/)?(?:chat/completions|messages|completions|embeddings)$|/mcp(?:/|$)|/(?:chatbot|copilot|assistant|llm|rag)(?:/|$)|/ask$|/api/chat(?:/|$)",
-    )
-});
 static SESSION_COOKIE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)sess|sid$|token|auth|jwt|remember"));
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
@@ -72,6 +67,9 @@ enum Kind {
     Redirect,
     Reflection,
     ObjectFlow,
+    Workflow,
+    MassAssignment,
+    Race,
     AccessGap,
     StackTrace,
     SourceMap,
@@ -93,6 +91,9 @@ impl Kind {
             Self::Redirect => "redirect",
             Self::Reflection => "reflection",
             Self::ObjectFlow => "object_flow",
+            Self::Workflow => "workflow",
+            Self::MassAssignment => "mass_assignment",
+            Self::Race => "race",
             Self::AccessGap => "access_gap",
             Self::StackTrace => "stack_trace",
             Self::SourceMap => "source_map",
@@ -132,6 +133,7 @@ pub struct Leads {
     made: Vec<Made>,
     by_value: HashMap<String, usize>,
     flows: BTreeMap<(usize, Route, String), Flow>,
+    states: crate::states::States,
 }
 
 /// A path with its ids replaced, so `/orders/7` and `/orders/8` are one route.
@@ -228,6 +230,12 @@ impl Leads {
     fn catch_up(run: &Run) -> std::sync::MutexGuard<'_, Self> {
         let mut l = run.leads.lock().expect("leads poisoned");
         let from = l.read;
+        // What source maps held is kept with the run and not in the traffic.
+        if from == 0 {
+            for u in crate::sources::all(run) {
+                l.take_sources(&u);
+            }
+        }
         run.ledger.each_from(from, |ex| l.take(ex));
         l
     }
@@ -242,6 +250,27 @@ impl Leads {
                 self.found.insert((kind, text), vec![request.into()]);
             }
         }
+    }
+
+    /// Notes the keys in original source files. Returns where they are.
+    pub fn take_sources(&mut self, u: &crate::sources::Unpacked) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in &u.files {
+            let Some(m) = SECRET.find(&f.text) else {
+                continue;
+            };
+            let line = f.text[..m.start()].matches('\n').count() + 1;
+            let start: String = m.as_str().chars().take(8).collect();
+            let text = format!(
+                "source file {} line {line} contains what looks like a key, starting {start}",
+                f.name
+            );
+            if !self.found.contains_key(&(Kind::Secret, text.clone())) {
+                self.note(Kind::Secret, text, u.request.as_deref().unwrap_or(&u.map));
+            }
+            out.push(format!("{}:{line}", f.name));
+        }
+        out
     }
 
     fn take(&mut self, ex: &Exchange) {
@@ -346,12 +375,42 @@ impl Leads {
                 self.note(Kind::WeakToken, format!("{at} issues a JWT that {w}"), id);
             }
         }
-        if AI.is_match(&route.2) && !matches!(status, 404 | 405) {
-            self.note(
-                Kind::AiSurface,
-                format!("{at} looks like a language-model or tool endpoint: test prompt injection and what its tools reach"),
-                id,
-            );
+
+        // ---- rules of the business, and models ----
+        let doc = |t: &str| {
+            matches!(t.trim_start().as_bytes().first(), Some(b'{' | b'['))
+                .then(|| serde_json::from_str::<Value>(t).ok())
+                .flatten()
+        };
+        let asked = ex
+            .replay
+            .as_ref()
+            .and_then(|r| r.body.as_deref())
+            .and_then(doc);
+        let told = doc(body);
+        let request_head = ex.request_raw.split("\n\n").next().unwrap_or_default();
+        let notes = self.states.take(&crate::states::Seen {
+            id,
+            route: &route,
+            path: url.path(),
+            party: ex.party(),
+            worked: (200..300).contains(&status),
+            missing: matches!(status, 404 | 405),
+            sent: asked.as_ref(),
+            sent_names: sent.iter().map(|(n, _)| n.as_str()).collect(),
+            head: &ex.response_head,
+            request_head,
+            answer: told.as_ref(),
+            body,
+        });
+        for n in notes {
+            use crate::states::Note;
+            let (kind, text) = match n {
+                Note::MassAssignment(t) => (Kind::MassAssignment, t),
+                Note::Race(t) => (Kind::Race, t),
+                Note::SetsState(t) => (Kind::Workflow, t),
+            };
+            self.note(kind, text, id);
         }
 
         // ---- what was sent against what came back ----
@@ -465,6 +524,13 @@ impl Leads {
             .iter()
             .map(|((k, t), ids)| (*k, format!("{t} ({})", ids.join(", "))))
             .collect();
+        for (kind, lines) in [
+            (Kind::AiSurface, self.states.ai_lines()),
+            (Kind::Workflow, self.states.workflow_lines()),
+            (Kind::CrossAccount, self.states.shared()),
+        ] {
+            out.extend(lines.into_iter().map(|t| (kind, t)));
+        }
         let everyone: Vec<&str> = accounts
             .iter()
             .map(String::as_str)
@@ -666,7 +732,11 @@ pub fn search(run: &Run, i: SearchTrafficInput) -> Result<String, String> {
         }
         total += 1;
         if hits.len() < MATCHES_MAX {
-            let by = ex.intent.map(|n| format!(" by n{n}")).unwrap_or_default();
+            let by = match (&ex.imported, ex.intent) {
+                (Some(_), _) => " (imported)".to_string(),
+                (None, Some(n)) => format!(" by n{n}"),
+                (None, None) => String::new(),
+            };
             hits.push(format!(
                 "{} {} {} -> {} as {}{by}, {} bytes{found}",
                 ex.id,
@@ -726,6 +796,7 @@ mod tests {
             callback: None,
             received: None,
             test: None,
+            imported: None,
             at: chrono::Utc::now(),
         }
     }
@@ -852,6 +923,151 @@ mod tests {
             assert!(l.contains(want), "{want}\n{l}");
         }
         assert_eq!(l.lines().count(), 6, "{l}");
+    }
+
+    fn with_body(mut e: Exchange, body: &str) -> Exchange {
+        e.replay = Some(david_core::Replayable::new(vec![], Some(body.as_bytes())));
+        e
+    }
+
+    #[test]
+    fn rules_of_the_business_are_read_from_traffic() {
+        let json = "content-type: application/json";
+        let e = |n, who, m, u: &str, b: &str| ex(n, Some(who), m, u, 200, json, b);
+        let all = [
+            with_body(
+                e(
+                    1,
+                    "alice",
+                    "POST",
+                    "/orders",
+                    r#"{"id":71,"status":"draft","total":9}"#,
+                ),
+                r#"{"item":"chair"}"#,
+            ),
+            e(
+                2,
+                "alice",
+                "POST",
+                "/orders/71/approve",
+                r#"{"message":"done"}"#,
+            ),
+            e(
+                3,
+                "alice",
+                "GET",
+                "/orders/71",
+                r#"{"order":{"id":71,"status":"approved"}}"#,
+            ),
+            e(
+                4,
+                "alice",
+                "POST",
+                "/orders/71/pay",
+                r#"{"id":71,"status":"paid"}"#,
+            ),
+            e(
+                5,
+                "bob",
+                "POST",
+                "/orders/71/pay",
+                r#"{"id":71,"status":"paid"}"#,
+            ),
+            with_body(
+                e(
+                    6,
+                    "alice",
+                    "PATCH",
+                    "/tickets/5",
+                    r#"{"id":5,"state":"closed"}"#,
+                ),
+                r#"{"state":"closed"}"#,
+            ),
+            with_body(
+                e(7, "alice", "POST", "/cart", r#"{"status":"success"}"#),
+                r#"{"coupon":"SAVE"}"#,
+            ),
+        ];
+        let has = |all: &[Exchange], want: &str, yes: bool| {
+            let l = leads(all, &["alice", "bob"]).join("\n");
+            assert_eq!(l.contains(want), yes, "{want}\n{l}");
+        };
+        for want in [
+            "[workflow] /orders goes draft -> approved (POST /orders/{id}/approve, r2) -> paid \
+             (POST /orders/{id}/pay, r4): send the second",
+            "[workflow] PATCH /tickets/{id} lets the client name the new state",
+            "[mass_assignment] POST /orders answers with total, which",
+            "[race] POST /cart moves something limited (it takes coupon)",
+            "[cross_account] alice and bob all changed /orders/71",
+        ] {
+            has(&all, want, true);
+        }
+        has(&all, "success", false);
+        // Another order went there at once.
+        let mut more = all.to_vec();
+        more.push(e(
+            8,
+            "alice",
+            "GET",
+            "/orders",
+            r#"[{"id":72,"status":"draft"}]"#,
+        ));
+        more.push(e(
+            9,
+            "alice",
+            "POST",
+            "/orders/72/pay",
+            r#"{"id":72,"status":"paid"}"#,
+        ));
+        has(
+            &more,
+            "one went draft -> paid at once (POST /orders/{id}/pay, r9)",
+            true,
+        );
+    }
+
+    #[test]
+    fn model_endpoints_are_told_by_what_they_say() {
+        let json = "content-type: application/json";
+        let weak = ex(1, None, "GET", "/documents", 200, json, "[]");
+        assert!(
+            !leads(std::slice::from_ref(&weak), &[])
+                .join("")
+                .contains("ai_surface")
+        );
+        let chat = with_body(
+            ex(
+                2,
+                None,
+                "POST",
+                "/support/talk",
+                200,
+                "content-type: text/event-stream",
+                "data: {\"model\":\"small-1\",\"choices\":[{\"delta\":{}}]}\n\ndata: [DONE]\n",
+            ),
+            r#"{"messages":[{"role":"user","content":"hi"}],"tools":[{"function":{"name":"find_order"}}]}"#,
+        );
+        let tools = with_body(
+            ex(
+                3,
+                None,
+                "POST",
+                "/rpc",
+                200,
+                json,
+                r#"{"result":{"tools":[{"name":"read_file"}]}}"#,
+            ),
+            r#"{"jsonrpc":"2.0","method":"tools/list"}"#,
+        );
+        let l = leads(&[weak, chat, tools], &[]).join("\n");
+        for want in [
+            "[ai_surface] GET /documents is rag by its path only (r1)",
+            "POST /support/talk is agent_tools and llm_chat, model small-1, tools find_order, \
+             streams (r2)",
+            "POST /rpc is mcp_server, tools read_file (r3)",
+        ] {
+            assert!(l.contains(want), "{want}\n{l}");
+        }
     }
 
     #[test]
