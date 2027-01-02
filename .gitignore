@@ -116,6 +116,7 @@ backups/
 
 # Local Prowl lab runs (harness/scripts/prowl_lab_scan.sh)
 /runs/
+/harness/runs/
 
 # TypeScript incremental build cache
 *.tsbuildinfo

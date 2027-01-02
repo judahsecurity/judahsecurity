@@ -480,6 +480,42 @@ JSON list (`title`, optional `url`, `vulnerability_class`, `verified`) and pass
 is by vulnerability class first. Update the file when a run shows the exact
 location.
 
+## David on a shop with planted bugs
+
+A quick check of any build of David: how many of five planted bugs does it prove,
+and does it raise false alarms on a patched copy? It needs no Docker. The shop is
+`local_harness/benchmark/planted_shop.py`; the bugs are an IDOR, an unsigned JWT
+that is accepted, template injection, a padding oracle and XSLT injection.
+
+```bash
+cd david && cargo build --release && cd ../harness
+export ANTHROPIC_API_KEY=...
+python -m local_harness.benchmark.david_planted_shop --out-dir runs/shop-before
+```
+
+To judge a change, run the other build into its own `--out-dir` and compare:
+
+```bash
+python -m local_harness.benchmark.david_planted_shop --out-dir runs/shop-before --report --compare runs/shop-after
+```
+
+- **Model.** For DeepSeek set `DAVID_LLM_CONFIG`, `DAVID_MODEL` and
+  `DAVID_DECISION_MODEL`. Other `DAVID_*` settings are ignored; give options for
+  `david run` after `--`, and they are saved with the results.
+- **Cost.** Runs use real model tokens. No new run starts once `--max-usd`
+  (default 25) is spent, so the total can pass it by the runs in progress: one,
+  or as many as `--parallel` allows. `--dry-run` prints the plan, and the same
+  command again continues an unfinished set.
+- **Runs.** The default is three against each shop, the least a comparison needs.
+  A difference counts only at p at most 0.10, which three runs reach only when
+  they hardly overlap.
+- **Isolation.** The shop listens on 127.0.0.1 and David may send read-only
+  requests to that address only, on any port: use a machine or container with
+  nothing sensitive listening. Nothing is sent to Judah.
+- **Limits.** Five bugs on one small site say little about David in general. Use
+  the Juice Shop baseline below for that. David runs without its sandbox here,
+  because the sandbox cannot reach the shop.
+
 ## David baseline (Juice Shop)
 
 Runs David several times, each against a fresh Juice Shop container with no
