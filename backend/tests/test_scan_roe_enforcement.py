@@ -110,7 +110,7 @@ def test_saved_scan_checks_targets_held_in_config(use_roe):
 
 # --- routes ---------------------------------------------------------------
 
-USER = SimpleNamespace(is_superuser=False, organization_id=1, username="a", email="a@example.com")
+USER = SimpleNamespace(is_superuser=False, is_active=True, organization_id=1, username="a", email="a@example.com")
 
 
 def refused(call):
