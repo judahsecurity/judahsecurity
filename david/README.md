@@ -48,8 +48,8 @@ API that Aegis Vanguard uses.
   planner has seen every completion without queuing anything new. Intents still
   queued when the planner concludes are recorded as skipped.
 - **Workers.** A worker gets one intent and a snapshot of the graph. It has
-  `http_request`, `race_requests`, `read_response`, `list_endpoints`,
-  `sweep_endpoints`, `list_inputs`, `sweep_inputs`, `map_javascript`, `fingerprint_api`, `check_jwt`, `check_graphql`, `discover_paths`, `test_delay`,
+  `http_request`, `race_requests`, `confirm_race`, `read_response`, `list_endpoints`,
+  `sweep_endpoints`, `list_inputs`, `sweep_inputs`, `map_javascript`, `fingerprint_api`, `check_jwt`, `check_graphql`, `check_oidc`, `discover_paths`, `test_delay`,
   `test_injection`, `test_smuggling`, `try_values`, `probe_body`,
   `try_variants`, `raw_request`, `test_hosts`, `test_refused_path`, `dns_lookup`, `search_graph`, `graph_detail`, `read_playbook`, `record_fact`, `record_dead_end`, `record_finding` and
   `finish_intent`, and runs until it finishes or hits its turn or token cap.
@@ -114,9 +114,19 @@ verdict and why) is kept with the finding. Repeats pass the same scope check,
 pacing and recording as any request, and one that changes data also needs the
 write policy and the host's write lock.
 
-Some real vulnerabilities cannot be confirmed this way: a race, a one-time
-coupon, a missing header, a blind bug that shows only in timing. They are
-reported as unverified with the reason, so a person can judge them.
+A race is proved by a test of its own, `confirm_race`. Code sends the copies
+one after another, which shows how many the server lets through, and then at
+the same moment. At least two races must let more through than that limit, which
+must hold every time in turn. Every round needs something unused: requests that
+make or reset it, or 8 unused values, half for the test and half for the proof.
+Recording the finding runs the test again, and so does a retest, unless the
+values are spent. Losing every race says "cannot tell", never "fixed". Code
+counts the answers that say a request worked; whether the state changed as often
+is for the worker to read back.
+
+Some real vulnerabilities cannot be confirmed this way: a one-time coupon with
+no second one, or a missing header. They are reported as unverified with the
+reason, so a person can judge them.
 
 ## How a run is steered
 
@@ -142,6 +152,12 @@ The model decides what to try. Code decides what it may not forget or claim:
 - **Advice.** Inputs that change nothing, hosts and tools that stopped working,
   hosts that take most requests for few results.
 - **Playbooks.** 25 short notes in `crates/david/playbooks`, one per class.
+  `--playbooks-dir` (or `DAVID_PLAYBOOKS_DIR`, for `serve` too) adds `.md` files
+  of your own, 8,000 bytes each at most. One named after a class David has notes
+  on, such as `sqli.md`, replaces them; any other, such as `payments.md`, is
+  offered to workers by its name and first line. They are instructions to the
+  model, so use only files you trust. They are not saved with a run: give the
+  folder again to `resume`.
 
 ### Possible honeypots
 
@@ -204,7 +220,7 @@ nobody noticed is not in it.
 | Traffic governor | Per host: a token bucket, a cap on requests in flight, jitter, and backoff on 429/503 that honours `Retry-After`; a host that asks for a long pause is left alone and the worker is told to move on. `--noise quiet`, `balanced` (default) or `aggressive`. An identical GET or HEAD within `--get-cache-secs` (default 15) is answered from the earlier response, which keeps its request id; requests with different headers, such as another user's token, are always sent. The report lists requests and throttles per host. |
 | JavaScript map | `map_javascript` reads an app's scripts, including the ones loaded only when needed (webpack, Vite, Next.js), and lists requests with methods and parameters, GraphQL operations, WebSockets, client-side routes, base URLs and exposed source maps, each with the id of the request that shows it. It only downloads scripts and their declared source maps, through the same scope check, pacing and ledger; the code is read, never run. Up to 100 files of 16 MB a call. A test account's session goes only to the hosts named in the call. |
 | API fingerprint | `fingerprint_api` reads the run's own recorded traffic, from every worker, tool and browser run, and sends nothing. It lists products and versions with the header, cookie name or error text that shows each, API styles, sign-in schemes, error shapes, path prefixes that may be different backends, endpoints with the status each account got, OpenAPI operations nobody has requested, and what is still unknown. Text that a request itself contained does not count as a sign. |
-| Race tests | `race_requests` sends 2 to 20 copies: every copy is primed, then the ends are released together, in one packet over HTTP/2 where an https server takes it, else as last bytes over HTTP/1.1. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
+| Race tests | `race_requests` (and `confirm_race`, 2 to 10 copies) sends 2 to 20 copies: every copy is primed, then the ends are released together, in one packet over HTTP/2 where an https server takes it, else as last bytes over HTTP/1.1. Each copy is recorded with its own request id. A state-changing race needs write permission and the host's lock, like any write. Race connections go directly to the target, not through an HTTP proxy. |
 | Repeated work | The planner cannot queue an intent while the same work is queued or running, or repeat a disproved idea without new evidence. Intents take turns changing state on a host: a turn covers a write and the look at its result, and a steady writer gives way after four. Others wait in order (`--lease-wait-secs`, default 180). |
 | Budgets | Run and per-intent caps on tokens and turns. A reserve is kept so the planner can always write its conclusion. |
 | Loop guard | The same failing call is refused after 2 tries, the same call after 4, and 6 failures in a row end the intent. |
@@ -485,13 +501,23 @@ code, so the model does not judge pages by eye:
 
 Methods that can change data need the same approval and turn as any other write.
 
-Three more checks compare answers in code or work through a fixed list. What they
+Four more checks compare answers in code or work through a fixed list. What they
 report names the requests to cite; "not shown" covers only what they try:
 
 - `check_jwt` sends a request without its token, with a signature of zeros, with
   `alg: none`, and signed with a well-known secret if the real token uses one
   (found without a request). Not covered: RS256 to HS256, and the `kid`, `jku`
   and `jwk` fields.
+- `check_oidc` reads an OpenID Connect or OAuth provider's metadata and keys:
+  unsigned tokens, the implicit flow, missing or plain PKCE, short, private or
+  shared keys. Given a login request that works, it changes one thing at a time:
+  eight kinds of redirect address, no PKCE, plain PKCE, `response_type=token`.
+  Each answer is compared with the unchanged request and with one for a client
+  that does not exist; if that one is answered the same, it says CANNOT TELL.
+  With `redeem` and leave to write it also uses a code twice, without its
+  verifier, with a wrong one and for another address. It reports leads, which
+  the worker proves as usual. A provider out of scope is not touched, redirects
+  are not followed, and clients that need a secret are not exchanged.
 - `check_graphql` tries introspection and lists the operations, then field-name
   hints, several operations in one request and form posts. It sends queries only,
   and with writes denied or listed, only as GET.

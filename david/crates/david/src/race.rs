@@ -22,12 +22,17 @@ use tokio::time::Instant;
 
 use crate::h2::{Conn, DATA, END_HEADERS, END_STREAM, HEADERS, Header, PING, encode, frame};
 use crate::net::BODY_STORE_MAX;
+use david_core::race::Raced;
+
+use crate::identities::scrub;
+use crate::prove::{Sender, settle_identity};
 use crate::tools::HttpVersion;
 use crate::wire::{USER_AGENT, address, authority, connect, target};
 
 pub const MAX_COPIES: usize = 20;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[derive(Clone)]
 pub struct RaceSpec {
     pub method: String,
     pub url: url::Url,
@@ -193,9 +198,44 @@ fn blank(spec: &RaceSpec, intent: Option<usize>, request_raw: &str) -> Exchange 
         timed: None,
         probe: None,
         desync: None,
+        race: None,
         received: None,
         at: Utc::now(),
     }
+}
+
+/// Sends the copies as a test account and records each one. `mark` is noted on
+/// them if they are part of a race test.
+pub async fn burst(
+    s: &Sender<'_>,
+    spec: &RaceSpec,
+    identity: Option<&str>,
+    mark: Option<&Raced>,
+) -> Result<RaceOutcome, String> {
+    // One ticket for the burst: it waits out any backoff on the host. The
+    // burst itself is the point of the test, so it is not spread out.
+    let gov = s.net.governor();
+    let _ticket = gov.acquire(&spec.host).await?;
+    let identity = s.identities.resolve_name(identity)?;
+    let mut spec = spec.clone();
+    if let Some(id) = &identity {
+        id.apply(&mut spec.headers);
+    }
+    let mut out = race(&spec, s.net.allow_internal(), s.intent).await?;
+    gov.note_burst(&spec.host, out.exchanges.len().saturating_sub(1) as u64);
+    let secrets = s.identities.secrets();
+    for ex in &mut out.exchanges {
+        ex.request_raw = scrub(&ex.request_raw, &secrets);
+        ex.response_head = scrub(&ex.response_head, &secrets);
+        ex.response_body = scrub(&ex.response_body, &secrets);
+        if let Some(id) = &identity {
+            settle_identity(s.identities, id, ex);
+        }
+        gov.record(&spec.host, ex.status, None);
+        ex.race = mark.cloned().map(Box::new);
+        ex.id = s.ledger.record(ex.clone());
+    }
+    Ok(out)
 }
 
 /// Sends the copies and says how. HTTP/2 is used where the server takes it.

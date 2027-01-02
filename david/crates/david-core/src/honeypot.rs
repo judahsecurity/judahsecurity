@@ -238,6 +238,7 @@ mod tests {
             timed: None,
             probe: None,
             desync: None,
+            race: None,
             id: String::new(),
             intent: None,
             method: "GET".into(),

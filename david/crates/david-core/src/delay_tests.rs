@@ -35,6 +35,7 @@ fn ex(url: &str, seconds: u32, status: Option<u16>, ms: u64) -> Exchange {
         timed: Some(t),
         probe: None,
         desync: None,
+        race: None,
         at: Utc::now(),
     }
 }

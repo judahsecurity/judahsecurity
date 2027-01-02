@@ -34,6 +34,7 @@ fn answer(status: u16, body: &str) -> Exchange {
         timed: None,
         probe: None,
         desync: None,
+        race: None,
         at: Utc::now(),
     }
 }

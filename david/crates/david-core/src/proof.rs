@@ -156,8 +156,8 @@ fn same_request(a: &Exchange, b: &Exchange) -> bool {
         && a.visit.as_ref().map(|v| &v.recipe) == b.visit.as_ref().map(|v| &v.recipe)
 }
 
-const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, or it was \
-                              not recorded exactly as sent)";
+const NOT_REPEATABLE: &str = "cannot be sent again on its own (it was part of a race, which \
+                              confirm_race can prove, or it was not recorded exactly as sent)";
 
 impl Plan {
     /// The check for a finding of this vulnerability class.
@@ -566,6 +566,7 @@ mod tests {
             timed: None,
             probe: None,
             desync: None,
+            race: None,
             received: None,
             at: Utc::now(),
         }

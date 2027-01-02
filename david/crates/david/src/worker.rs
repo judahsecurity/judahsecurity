@@ -758,6 +758,8 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     if matches!(
         call.name.as_str(),
         "race_requests"
+            | "confirm_race"
+            | "check_oidc"
             | "compare_identities"
             | "run_command"
             | "open_in_browser"
@@ -840,6 +842,18 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
         "test_refused_path" => {
             let i = input!(TestRefusedPathInput);
             let r = crate::raw::test_refused_path(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "confirm_race" => {
+            let i = input!(ConfirmRaceInput);
+            let r = crate::confirm::confirm_race(run, intent, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "check_oidc" => {
+            let i = input!(CheckOidcInput);
+            let r = crate::checks::oidc::check(run, intent, i).await;
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
@@ -1894,7 +1908,7 @@ async fn race_requests(
     }
     let headers = i.headers.into_iter().map(|h| (h.name, h.value)).collect();
     let crate::forms::Built {
-        mut headers,
+        headers,
         body,
         files,
     } = crate::forms::request(headers, i.body, &i.form)?;
@@ -1914,14 +1928,6 @@ async fn race_requests(
         };
         approve_write(run, intent, &write, what).await?;
     }
-    // One ticket for the burst: it waits out any backoff on the host. The
-    // burst itself is the point of the test, so it is not spread out.
-    let _ticket = run.net.governor().acquire(&host).await?;
-    let identity = run.identities.resolve_name(i.as_identity.as_deref())?;
-    if let Some(id) = &identity {
-        id.apply(&mut headers);
-    }
-    let secrets = run.identities.secrets();
     let spec = crate::race::RaceSpec {
         method: i.method,
         url,
@@ -1931,29 +1937,19 @@ async fn race_requests(
         copies: i.copies,
         http: i.http,
     };
-    let out = crate::race::race(&spec, run.net.allow_internal(), Some(intent)).await?;
-    let gov = run.net.governor();
-    gov.note_burst(&host, out.exchanges.len().saturating_sub(1) as u64);
+    let as_identity = i.as_identity.as_deref();
+    let out = crate::race::burst(&run.sender(intent), &spec, as_identity, None).await?;
+    run.graph
+        .lock()
+        .expect("graph poisoned")
+        .touch_asset(&host, Some(intent));
 
-    // Record every copy, then group identical outcomes.
+    // Group identical outcomes.
     let mut groups: Vec<(Option<u16>, String, Vec<String>)> = Vec::new();
     let mut previews: Vec<(String, String)> = Vec::new();
-    for mut ex in out.exchanges {
-        if !secrets.is_empty() {
-            ex.request_raw = crate::identities::scrub(&ex.request_raw, &secrets);
-            ex.response_head = crate::identities::scrub(&ex.response_head, &secrets);
-            ex.response_body = crate::identities::scrub(&ex.response_body, &secrets);
-        }
-        if let Some(id) = &identity {
-            settle_identity(&run.identities, id, &mut ex);
-        }
-        gov.record(&host, ex.status, None);
-        run.graph
-            .lock()
-            .expect("graph poisoned")
-            .touch_asset(&host, Some(intent));
+    for ex in out.exchanges {
         let key = ex.error.clone().unwrap_or_else(|| ex.response_body.clone());
-        let id = run.ledger.record(ex.clone());
+        let id = ex.id.clone();
         match groups
             .iter_mut()
             .find(|(st, k, _)| *st == ex.status && *k == key)
@@ -2084,7 +2080,13 @@ async fn prove(
     )?;
     // A repeat that changes data needs the same leave as the first time.
     for ex in plan.requests().into_iter().filter(|e| changes_data(e)) {
-        acquire_mutation_lease(run, intent, &ex.host).await?;
+        let mut hosts = vec![ex.host.clone()];
+        if let Some(r) = &ex.race {
+            hosts = crate::confirm::written_hosts(&run.net, &r.race)?;
+        }
+        for host in &hosts {
+            acquire_mutation_lease(run, intent, host).await?;
+        }
         let what = format!(
             "worker n{intent}: repeat {} {} {}",
             ex.id,
@@ -2371,6 +2373,7 @@ async fn second_look(
             || ex.timed.is_some()
             || ex.probe.is_some()
             || ex.desync.is_some()
+            || ex.race.is_some()
         {
             return None;
         }

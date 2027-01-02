@@ -208,6 +208,7 @@ pub async fn send(
         timed: None,
         probe: None,
         desync: None,
+        race: None,
         at,
     };
     if let Some(id) = &identity {

@@ -174,6 +174,13 @@ async fn check(
         Ok(p) => p,
         Err(why) => return Receipt::inconclusive(why),
     };
+    if let AnyPlan::Race(p) = &plan
+        && !p.race.values.is_empty()
+    {
+        return Receipt::inconclusive(
+            "the unused values this race was confirmed with are spent, so nothing was sent",
+        );
+    }
     // Without every account the answer is known to be unclear, so nothing is sent.
     for ex in plan.requests() {
         if let Err(e) = sender.identities.resolve_name(ex.identity.as_deref()) {

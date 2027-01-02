@@ -387,6 +387,19 @@ impl Reader {
                 self.lead(4, "info-disclosure", &place(""), why, id());
             }
         }
+        let asks = |u: &url::Url| {
+            let has = |n: &str| u.query_pairs().any(|(k, _)| k == n);
+            has("client_id") && has("response_type")
+        };
+        let sent_on = header("location").and_then(|l| url.join(l).ok());
+        if asks(&url)
+            || sent_on.is_some_and(|u| asks(&u))
+            || (status < 300 && body.contains("\"authorization_endpoint\""))
+        {
+            let why = "takes part in an OAuth or OpenID Connect login. check_oidc looks at the \
+                       provider, if that is in scope";
+            self.lead(3, "oauth", &place(""), why.into(), id());
+        }
         for (name, value) in &params {
             self.param(
                 ex,
@@ -786,6 +799,27 @@ mod tests {
         assert_eq!(read(&[ok.clone(), bad.clone()], 0), ["injection /i id"]);
         assert!(read(&[bad], 0).is_empty(), "it may always fail");
         assert!(read(&[ok], 0).is_empty());
+    }
+
+    #[test]
+    fn a_login_at_a_provider_is_seen_from_either_side() {
+        let all = [
+            ex(
+                "r1",
+                &format!("{H}/auth?client_id=a&response_type=code"),
+                200,
+                "",
+                "",
+            ),
+            ex("r2", &format!("{H}/search?client_id=a"), 200, "", ""),
+            Exchange {
+                response_head: "HTTP/1.1 302 Found\nLocation: /auth?client_id=a&response_type=code"
+                    .into(),
+                ..ex("r3", &format!("{H}/login"), 302, "", "")
+            },
+        ];
+        let got = read(&all, 0);
+        assert_eq!(got, ["oauth /auth -", "oauth /login -"]);
     }
 
     #[test]

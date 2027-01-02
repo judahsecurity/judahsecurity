@@ -1311,6 +1311,7 @@ mod tests {
             timed: None,
             probe: None,
             desync: None,
+            race: None,
             received: None,
             at: chrono::Utc::now(),
         }

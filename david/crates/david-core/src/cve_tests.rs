@@ -27,6 +27,7 @@ fn ex(url: &str, status: u16, head: &str, body: &str) -> Exchange {
         timed: None,
         probe: None,
         desync: None,
+        race: None,
         received: None,
         at: chrono::Utc::now(),
     }

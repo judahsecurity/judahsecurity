@@ -100,6 +100,13 @@ const CLASSES: &[&[&str]] = &[
         "bfla",
     ],
     &["jwt", "json web token", "jwt alg"],
+    &[
+        "oauth",
+        "oidc",
+        "openid connect",
+        "oauth misconfiguration",
+        "oidc misconfiguration",
+    ],
     &["cors", "cors misconfiguration"],
     &["race", "race condition", "toctou"],
     &["deserialization", "insecure deserialization"],

@@ -601,6 +601,8 @@ services:
       # turns it off. NVD_API_KEY (optional) raises NVD's request limit.
       - DAVID_CVE_URL=${DAVID_CVE_URL:-}
       - NVD_API_KEY=${NVD_API_KEY:-}
+      # Optional folder of your own playbooks; mount it into the container too.
+      - DAVID_PLAYBOOKS_DIR=${DAVID_PLAYBOOKS_DIR:-}
       # CLI mode only: report findings straight to the ingest API.
       - JUDAH_API_URL=${DAVID_JUDAH_API_URL:-http://backend:8000}
       - JUDAH_API_KEY=${DAVID_JUDAH_API_KEY:-}

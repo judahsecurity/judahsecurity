@@ -4334,6 +4334,8 @@ mod login_tests;
 
 #[path = "provider_tests.rs"]
 mod provider_tests;
+#[path = "race_tests.rs"]
+mod race_tests;
 #[path = "raw_tests.rs"]
 mod raw_tests;
 #[path = "sweep_inputs_tests.rs"]

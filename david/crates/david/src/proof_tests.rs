@@ -198,6 +198,38 @@ async fn saved_run(name: &str) -> (PathBuf, Mode, Arc<Mutex<Vec<(String, String)
     (dir, mode, seen)
 }
 
+/// Runs one worker, saves the run, and returns what the worker was told.
+pub(super) async fn saved_by(
+    name: &str,
+    steps: Vec<Reply>,
+    writes: WritePolicy,
+) -> (PathBuf, Arc<Run>, Vec<String>) {
+    let dir = fresh_dir(name);
+    let mock = MockHttpClient::new();
+    let planner = vec![
+        dispatch("p1", "Test it", "127.0.0.1"),
+        reply(end_turn("p2", "ok")),
+        reply(tool_use("p3", "prove_goal", json!({ "summary": "done" }))),
+    ];
+    script(&mock, planner, steps);
+    let params = params(name, &dir, writes);
+    let none = crate::events::Events::none();
+    let run = build_run(params, llm(&mock), None, dry(), none)
+        .await
+        .unwrap();
+    run_to_end(&run).await;
+    crate::engine::write_artifacts(&run).await.unwrap();
+    let seen = requests_of(&mock, "You are a worker");
+    (dir, run, seen.iter().map(Value::to_string).collect())
+}
+
+/// Retests a run that has one finding.
+pub(super) async fn retest_all(dir: &std::path::Path) -> david_core::Receipt {
+    let mut done = retest(request(dir, &[])).await.unwrap();
+    assert_eq!(done.len(), 1);
+    done.remove(0).1
+}
+
 fn request(dir: &std::path::Path, findings: &[&str]) -> Request {
     Request {
         dir: dir.into(),

@@ -6,6 +6,7 @@
 pub mod graphql;
 pub mod jwt;
 pub mod known;
+pub mod oidc;
 pub mod paths;
 
 use std::sync::Arc;
