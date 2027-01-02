@@ -53,8 +53,8 @@ RUN chmod +x /usr/local/bin/fetch-verified
 ARG TARGETARCH
 RUN if [ "$TARGETARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; fi && \
     echo "Building for architecture: $PD_ARCH" && \
-    # Nuclei v3.7.0
-    fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.7.0/nuclei_3.7.0_linux_${PD_ARCH}.zip" nuclei.zip && \
+    # Nuclei v3.12.0 (older engines trust the template signing key exposed in Jan 2027)
+    fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.12.0/nuclei_3.12.0_linux_${PD_ARCH}.zip" nuclei.zip && \
     unzip -o -q nuclei.zip -d /tools && rm nuclei.zip && \
     # Subfinder v2.12.0
     fetch-verified "https://github.com/projectdiscovery/subfinder/releases/download/v2.12.0/subfinder_2.12.0_linux_${PD_ARCH}.zip" subfinder.zip && \
@@ -344,8 +344,18 @@ RUN useradd -m -s /bin/bash scanner \
     && chown -R scanner:scanner /app \
     && chown -R scanner:scanner /opt/EyeWitness
 
-# Update Nuclei templates
-RUN nuclei -update-templates || true
+# Nuclei templates at a fixed commit, v10.5.7 (git checks the content against it).
+# Never v10.5.6: that release carried credential-stealing templates in
+# code/probes/. Owned by the runtime user so `nuclei -update-templates` works.
+ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates
+ARG NUCLEI_TEMPLATES_COMMIT=65c4044bb04335e6f8cb56f1285d7acf62c27776
+RUN git init -q /opt/nuclei-templates \
+    && git -C /opt/nuclei-templates fetch -q --depth 1 \
+       https://github.com/projectdiscovery/nuclei-templates.git ${NUCLEI_TEMPLATES_COMMIT} \
+    && git -C /opt/nuclei-templates checkout -q FETCH_HEAD \
+    && rm -rf /opt/nuclei-templates/.git \
+    && test ! -e /opt/nuclei-templates/code/probes \
+    && chown -R scanner:scanner /opt/nuclei-templates
 
 # Create directories for scan outputs and screenshots
 RUN mkdir -p /app/scans /app/templates /app/data/screenshots \

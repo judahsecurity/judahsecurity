@@ -1904,6 +1904,11 @@ class MCPServer:
     
     async def _execute_nuclei(self, args: str) -> Dict[str, Any]:
         """Execute Nuclei scanner."""
+        from app.services.nuclei_template_parser_service import blocked_templates_reason
+        blocked = blocked_templates_reason()
+        if blocked:
+            logger.error(blocked)
+            return {"success": False, "output": "", "error": blocked, "exit_code": -1}
         cmd = ["nuclei"] + self._parse_args(args)
         return await self._run_command(cmd, timeout=600)
 

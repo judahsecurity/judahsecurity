@@ -256,7 +256,6 @@ SQS_QUEUE_URL=${SQS_URL}
 AWS_REGION=${AWS_REGION_VAL}
 
 # Scanner Configuration
-NUCLEI_TEMPLATES_PATH=/root/nuclei-templates
 SCAN_OUTPUT_DIR=/app/scans
 
 # Rate Limiting
@@ -354,7 +353,6 @@ services:
       AWS_REGION: ${AWS_REGION:-us-east-1}
     volumes:
       - scan_data:/app/scans
-      - nuclei_templates:/root/nuclei-templates
     ports:
       - "8000:8000"
     depends_on:
@@ -418,7 +416,6 @@ services:
       AWS_REGION: ${AWS_REGION:-us-east-1}
     volumes:
       - scan_data:/app/scans
-      - nuclei_templates:/root/nuclei-templates
     depends_on:
       db:
         condition: service_healthy
@@ -440,8 +437,6 @@ volumes:
   redis_data:
     driver: local
   scan_data:
-    driver: local
-  nuclei_templates:
     driver: local
   nginx_logs:
     driver: local
@@ -747,7 +742,7 @@ initialize_database() {
 
 update_nuclei_templates() {
     log "Updating Nuclei templates..."
-    docker compose -f docker-compose.prod.yml exec -T backend nuclei -update-templates || true
+    docker compose -f docker-compose.prod.yml exec -T -u appuser backend nuclei -update-templates || true
     log "Nuclei templates updated"
 }
 

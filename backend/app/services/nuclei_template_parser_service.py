@@ -460,7 +460,8 @@ def resolve_official_templates_path() -> str:
     older/other setups use ~/.config/nuclei/nuclei-templates or
     ~/.local/nuclei-templates. We check, in order:
       1. settings.NUCLEI_OFFICIAL_TEMPLATES_PATH
-      2. env NUCLEI_TEMPLATES_PATH
+      2. env NUCLEI_TEMPLATES_DIR (read by nuclei itself; set in our images),
+         then env NUCLEI_TEMPLATES_PATH
       3. common on-disk locations (including container/root paths)
     We first return the highest-priority candidate that actually *contains*
     templates; otherwise the first that exists as a directory; otherwise the
@@ -476,12 +477,15 @@ def resolve_official_templates_path() -> str:
     except Exception:
         pass
 
-    env_path = os.environ.get("NUCLEI_TEMPLATES_PATH", "")
-    if env_path:
-        candidates.append(env_path)
+    for var in ("NUCLEI_TEMPLATES_DIR", "NUCLEI_TEMPLATES_PATH"):
+        env_path = os.environ.get(var, "")
+        if env_path:
+            candidates.append(env_path)
 
     home = os.path.expanduser("~")
     candidates.extend([
+        # Nuclei v3.12+ default install location.
+        os.path.join(home, ".local", "share", "nuclei", "nuclei-templates"),
         # Nuclei v3.7+ default install location.
         os.path.join(home, "nuclei-templates"),
         os.path.join(home, ".config", "nuclei", "nuclei-templates"),
@@ -505,6 +509,50 @@ def resolve_official_templates_path() -> str:
             continue
 
     return NucleiTemplateParser.DEFAULT_TEMPLATES_PATH
+
+
+# Official template releases that must never run. v10.5.6 (1 Jan 2027) shipped
+# signed credential-stealing templates under code/probes/, a directory no clean
+# release has. Updating the templates does not reliably delete it.
+BLOCKED_TEMPLATE_VERSIONS = frozenset({"10.5.6"})
+
+
+def installed_templates_version(templates_dir: str) -> Optional[str]:
+    """Version nuclei recorded for templates_dir (what `nuclei -tv` shows), if any."""
+    home = os.path.expanduser("~")
+    state_home = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state")
+    for path in (
+        os.path.join(state_home, "nuclei", "templates.json"),  # Nuclei v3.12+
+        os.path.join(home, ".config", "nuclei", ".templates-config.json"),
+    ):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                state = json.load(fh)
+            # A state file left over from another directory says nothing about this one.
+            recorded_dir = state.get("nuclei-templates-directory") or ""
+            version = state.get("nuclei-templates-version") or ""
+            if version and os.path.realpath(recorded_dir) == os.path.realpath(templates_dir):
+                return version.lstrip("v")
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def blocked_templates_reason(templates_dir: Optional[str] = None) -> Optional[str]:
+    """Why the installed official templates must not run, or None if they may."""
+    templates_dir = templates_dir or resolve_official_templates_path()
+    version = installed_templates_version(templates_dir)
+    probes = os.path.join(templates_dir, "code", "probes")
+    if os.path.exists(probes):
+        found = f"{probes} exists"
+    elif version in BLOCKED_TEMPLATE_VERSIONS:
+        found = f"{templates_dir} is v{version}"
+    else:
+        return None
+    return (
+        f"Nuclei blocked: compromised nuclei-templates v10.5.6 detected ({found}). "
+        "Delete code/probes, run 'nuclei -update-templates' and confirm with 'nuclei -tv'."
+    )
 
 
 def get_template_parser(templates_path: Optional[str] = None) -> NucleiTemplateParser:

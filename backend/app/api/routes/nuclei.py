@@ -67,10 +67,18 @@ async def get_nuclei_status():
             timeout=10
         )
         version = result.stdout.strip() or result.stderr.strip()
+        from app.services.nuclei_template_parser_service import (
+            blocked_templates_reason,
+            installed_templates_version,
+            resolve_official_templates_path,
+        )
+        templates_dir = resolve_official_templates_path()
         return {
             "installed": True,
             "path": nuclei_path,
-            "version": version
+            "version": version,
+            "templates_version": installed_templates_version(templates_dir),
+            "templates_blocked": blocked_templates_reason(templates_dir),
         }
     except Exception as e:
         return {

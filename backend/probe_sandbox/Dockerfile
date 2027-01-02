@@ -41,7 +41,7 @@ RUN ARCH=$(dpkg --print-architecture) \
     && rm -f /tmp/ffuf.tgz
 RUN ARCH=$(dpkg --print-architecture) \
     && case "$ARCH" in arm64) PD_ARCH=arm64 ;; *) PD_ARCH=amd64 ;; esac \
-    && fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.7.0/nuclei_3.7.0_linux_${PD_ARCH}.zip" /tmp/nuclei.zip \
+    && fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.12.0/nuclei_3.12.0_linux_${PD_ARCH}.zip" /tmp/nuclei.zip \
     && unzip -o -q /tmp/nuclei.zip nuclei -d /usr/local/bin && rm -f /tmp/nuclei.zip \
     && fetch-verified "https://github.com/projectdiscovery/httpx/releases/download/v1.8.1/httpx_1.8.1_linux_${PD_ARCH}.zip" /tmp/httpx.zip \
     && unzip -o -q /tmp/httpx.zip httpx -d /usr/local/bin && rm -f /tmp/httpx.zip \
@@ -49,9 +49,9 @@ RUN ARCH=$(dpkg --print-architecture) \
     && unzip -o -q /tmp/katana.zip katana -d /usr/local/bin && rm -f /tmp/katana.zip \
     && fetch-verified "https://github.com/projectdiscovery/naabu/releases/download/v2.4.0/naabu_2.4.0_linux_${PD_ARCH}.zip" /tmp/naabu.zip \
     && unzip -o -q /tmp/naabu.zip naabu -d /usr/local/bin && rm -f /tmp/naabu.zip
-# Nuclei templates at a fixed commit (git checks the content against it). The
+# Nuclei templates at a fixed commit, v10.5.7 (git checks the content against it). The
 # sandbox has no route to GitHub, so nuclei runs with -ud here and -duc.
-ARG NUCLEI_TEMPLATES_COMMIT=e7a2f7f0267cc447568b0463bf398a85685e6793
+ARG NUCLEI_TEMPLATES_COMMIT=65c4044bb04335e6f8cb56f1285d7acf62c27776
 RUN git init -q /opt/nuclei-templates \
     && git -C /opt/nuclei-templates fetch -q --depth 1 \
        https://github.com/projectdiscovery/nuclei-templates.git ${NUCLEI_TEMPLATES_COMMIT} \
