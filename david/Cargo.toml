@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/david-core", "crates/david-judah", "crates/david"]
+members = ["crates/david-core", "crates/david-judah", "crates/david", "crates/david-browser"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,10 +12,15 @@ publish = false
 anthropic = { version = "0.3", features = ["schemars"] }
 anyhow = "1"
 axum = "0.8"
+aws-lc-rs = "1"
 base64 = "0.23"
+bytes = "1"
+http-body = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 rand = "0.10"
+libc = "0.2"
+loona-hpack = "0.4.3"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "gzip"] }
 rustls = "0.23"
@@ -28,5 +33,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+david-browser = { path = "crates/david-browser" }
 david-core = { path = "crates/david-core" }
 david-judah = { path = "crates/david-judah" }

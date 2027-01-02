@@ -67,6 +67,8 @@ MAX_SCRIPT_BYTES = 200_000
 RUNNER_RETRY_DELAY = float(os.environ.get("PROBE_RUNNER_RETRY_DELAY", "3"))
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
+# A person may drive David's browser for this long (one job).
+MAX_LIVE_TIMEOUT = 900.0
 MAX_HEAD_BYTES = 64 * 1024
 MAX_MESSAGE_BODY = 32 * 1024 * 1024       # relayed in full up to this size
 MAX_RECORDED_BODY = 256 * 1024             # stored per request or response body
@@ -169,7 +171,11 @@ def parse_method_policy(raw) -> dict | None:
     return {"post_paths": paths("approved_post_paths"),
             "delete_paths": paths("approved_delete_paths"),
             # POST/PUT/PATCH anywhere in scope; DELETE still only to delete_paths.
-            "allow_writes": bool(raw.get("allow_writes"))}
+            "allow_writes": bool(raw.get("allow_writes")),
+            # DELETE anywhere in scope too. David sends it for a run whose
+            # operator allowed every method; Prowl never does, so its deletes
+            # keep needing a person's approval.
+            "allow_deletes": raw.get("allow_writes") is True and raw.get("allow_deletes") is True}
 
 
 def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool, str]:
@@ -181,7 +187,7 @@ def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool,
     if method in ("GET", "HEAD"):
         return True, ""
     if method == "DELETE":
-        if path in policy["delete_paths"]:
+        if policy.get("allow_deletes") or path in policy["delete_paths"]:
             return True, ""
         return False, f"DELETE {path} needs operator approval (request_delete_approval)"
     if policy.get("allow_writes"):
@@ -912,6 +918,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
 
+    def __getattr__(self, name: str):
+        # Any other method (TRACE, PROPFIND, a made-up one) goes the same way,
+        # as it already does over HTTPS. The method policy still decides.
+        if re.fullmatch(r"do_[A-Z][A-Z0-9_-]{0,31}", name):
+            return self._forward
+        raise AttributeError(name)
+
     def _exchange(self, job, entry, scheme, host, port, addresses, method, target, request, wfile) -> None:
         ok, why = method_allowed(job.get("policy"), method, target)
         if not ok:
@@ -1197,12 +1210,16 @@ class RelayHandler(BaseHTTPRequestHandler):
             # Callers that need exact scope matching (David) check for
             # "scope_rules" before sending a job: an older relay ignores the
             # field and would match every allowed host's subdomains.
-            self._json(200, {"ok": True, "features": ["scope_rules"]})
+            # "browser_steps": jobs for the david-browser program;
+            # "browser_session": those jobs can start signed in;
+            # "browser_live": a person can drive one, through /live.
+            self._json(200, {"ok": True, "features": ["scope_rules", "browser_steps", "browser_session",
+                                                      "browser_live"]})
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path != "/run":
+        if self.path not in ("/run", "/live"):
             self._json(404, {"error": "not found"})
             return
         supplied = self.headers.get("Authorization", "")
@@ -1210,6 +1227,17 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorized"})
             return
         length = int(self.headers.get("Content-Length") or 0)
+        if self.path == "/live":
+            if length <= 0 or length > 64 * 1024:
+                self._json(413, {"error": "bad request size"})
+                return
+            code, body = _live_on_runner(self.rfile.read(length))
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # Room for the script plus a full replay cache (base64 grows it 4/3).
         if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000 + MAX_REPLAY_BYTES * 3 // 2:
             self._json(413, {"error": "bad request size"})
@@ -1217,7 +1245,16 @@ class RelayHandler(BaseHTTPRequestHandler):
         try:
             req = json.loads(self.rfile.read(length))
             command = str(req.get("command") or "")
-            script = "" if command else str(req["script"])
+            # Steps for the david-browser program, which checks them itself.
+            steps = None if command else req.get("browser_steps")
+            if steps is not None and not isinstance(steps, list):
+                raise ValueError("browser_steps must be a list")
+            session = req.get("browser_session") if steps is not None else None
+            if session is not None and not isinstance(session, dict):
+                raise ValueError("browser_session must be an object")
+            # A person drives this one; the runner checks the id.
+            live = str(req.get("browser_live") or "") if steps is not None else ""
+            script = "" if command or steps is not None else str(req["script"])
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
@@ -1225,7 +1262,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
             scanner = bool(req.get("scanner")) and bool(command)
-            per_job = MAX_SCANNER_REQUESTS if scanner else MAX_REQUESTS_PER_JOB
+            per_job = MAX_SCANNER_REQUESTS if scanner or live else MAX_REQUESTS_PER_JOB
             max_requests = req.get("max_requests")
             max_requests = (per_job if max_requests is None
                             else max(0, min(int(max_requests), per_job)))
@@ -1235,14 +1272,15 @@ class RelayHandler(BaseHTTPRequestHandler):
                 raise ValueError("invalid workspace")
             pacer = parse_pacing(req.get("egress_pacing"))
             replay = parse_replay_cache(req.get("replay_cache"))
-            browser = bool(req.get("browser")) and not command
-            ceiling = (MAX_SCANNER_TIMEOUT if scanner
+            browser = (bool(req.get("browser")) or steps is not None) and not command
+            ceiling = (MAX_LIVE_TIMEOUT if live else MAX_SCANNER_TIMEOUT if scanner
                        else MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT)
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
-        if not allowed or len(script.encode()) > MAX_SCRIPT_BYTES or len(command.encode()) > 8000:
+        if not allowed or len(script.encode()) > MAX_SCRIPT_BYTES or len(command.encode()) > 8000 \
+                or (steps is not None and len(json.dumps([steps, session])) > MAX_SCRIPT_BYTES):
             self._json(400, {"error": "scope and a bounded script are required"})
             return
         token = secrets.token_urlsafe(24)
@@ -1257,7 +1295,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
-                workspace=workspace, browser=browser, scanner=scanner,
+                workspace=workspace, browser=browser, scanner=scanner, browser_steps=steps,
+                browser_session=session, browser_live=live,
             ), job)
         finally:
             with _jobs_lock:
@@ -1295,11 +1334,17 @@ def run_with_crash_retry(run, job: dict) -> dict:
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
-                   browser: bool = False, scanner: bool = False) -> dict:
+                   browser: bool = False, scanner: bool = False,
+                   browser_steps: list | None = None,
+                   browser_session: dict | None = None, browser_live: str = "") -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
                           "workspace": workspace, "browser": browser,
-                          "scanner": scanner}).encode()
+                          "scanner": scanner,
+                          **({"browser_steps": browser_steps} if browser_steps is not None else {}),
+                          **({"browser_session": browser_session} if browser_session is not None else {}),
+                          **({"browser_live": browser_live} if browser_live else {}),
+                          }).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
@@ -1317,6 +1362,23 @@ def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                          "the runner may have run out of memory"}
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return {"ok": False, "error": f"runner failed: {type(exc).__name__}"}
+
+
+def _live_on_runner(body: bytes) -> tuple:
+    """Passes what a person does in a live browser on to the runner, and the
+    picture back. (status, JSON bytes)"""
+    request = urllib.request.Request(
+        f"{RUNNER_URL}/live", data=body, method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=35) as response:
+            return response.status, response.read(8 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(4096)
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        return 502, json.dumps({"error": f"runner failed: {type(exc).__name__}"}).encode()
 
 
 def main() -> None:

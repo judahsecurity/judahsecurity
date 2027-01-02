@@ -5,26 +5,45 @@
 //! findings back. Findings are confirmed only when their quotes appear in the
 //! recorded traffic they cite, and are reported to Judah as they appear.
 
+mod approach;
 mod browser;
 mod callbacks;
 mod checkpoint;
+mod checks;
+mod coverage;
+mod cves;
 mod decide;
+mod delay;
+mod discoveries;
 #[cfg(test)]
 mod e2e_tests;
 mod endpoints;
 mod engine;
 mod events;
+mod fingerprint;
 mod forms;
 mod governor;
+mod h2;
 mod identities;
+mod inject;
+mod inputs;
+mod inventory;
+mod jsmap;
+mod leads;
 mod llm;
+mod logins;
 mod mapper;
+mod memory;
 mod net;
 mod planner;
+mod playbooks;
 mod pricing;
 mod prompts;
 mod prove;
+mod provider;
 mod race;
+mod raw;
+mod report;
 mod retest;
 mod run;
 mod sandbox;
@@ -32,8 +51,15 @@ mod scheduler;
 mod server;
 mod sessions;
 mod setup;
+mod smuggle;
+mod steer;
 mod sweep;
+mod sweep_inputs;
+mod takeover;
 mod tools;
+mod translate;
+mod variants;
+mod wire;
 mod worker;
 
 use std::path::PathBuf;
@@ -106,6 +132,8 @@ struct ServeArgs {
     no_decision_model: bool,
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
+    #[command(flatten)]
+    cves: cves::CveArgs,
 }
 
 #[derive(Parser)]
@@ -125,6 +153,10 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// JSON file with what is already known about in-scope hosts. Without it
+    /// the run is black box.
+    #[arg(long)]
+    inventory: Option<PathBuf>,
 
     #[command(flatten)]
     services: ServiceArgs,
@@ -137,6 +169,10 @@ struct RunArgs {
     /// What workers may do with POST, PUT, PATCH, DELETE and other methods.
     #[arg(long, value_enum, default_value_t = WritePolicy::Ask)]
     writes: WritePolicy,
+    /// A request `--writes listed` lets out, such as "POST /login" or
+    /// "DELETE api.example.com/items/*". Repeat it for more.
+    #[arg(long = "permit-write", value_name = "METHOD PATH")]
+    permitted_writes: Vec<String>,
     /// Workers running at the same time.
     #[arg(long, default_value_t = 2)]
     max_workers: usize,
@@ -157,6 +193,10 @@ struct RunArgs {
     /// instead of being sent again. 0 turns this off.
     #[arg(long, default_value_t = 15)]
     get_cache_secs: u64,
+    /// Do not let code start the first tests on new inputs by itself. Always
+    /// off with --noise quiet. Workers can still sweep.
+    #[arg(long)]
+    no_input_sweep: bool,
     /// Allow requests to loopback, private and link-local addresses (for lab targets).
     #[arg(long)]
     allow_internal: bool,
@@ -183,7 +223,8 @@ struct ServiceArgs {
     model: String,
     /// JSON file listing model profiles to rotate and fail over between:
     /// {"profiles": [{"name": "a", "api_key_env": "ANTHROPIC_KEY_A",
-    /// "base_url": null, "workspace_id": null, "model": null}, ...]}.
+    /// "base_url": null, "workspace_id": null, "model": null}, ...]}. "kind"
+    /// is "claude" (default), "openai" or "ollama"; see the README.
     /// Without it, one profile from ANTHROPIC_API_KEY or `ant auth login`.
     #[arg(long, env = "DAVID_LLM_CONFIG")]
     llm_config: Option<String>,
@@ -209,6 +250,9 @@ struct ServiceArgs {
 
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
+
+    #[command(flatten)]
+    cves: cves::CveArgs,
 
     #[command(flatten)]
     judah: JudahArgs,
@@ -320,6 +364,7 @@ async fn main() -> Result<()> {
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
                     callbacks,
+                    cves: args.cves.source()?,
                 },
             )
             .await
@@ -340,8 +385,18 @@ async fn run(args: RunArgs) -> Result<()> {
         judah,
         sandbox,
         callbacks,
+        cves,
         identities,
     } = connect(args.services, &out_dir).await?;
+
+    let inventory = match &args.inventory {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading the inventory {}", path.display()))?;
+            Some(serde_json::from_str(&text).context("the inventory is not valid")?)
+        }
+        None => None,
+    };
 
     let run = setup::build_run(
         setup::RunParams {
@@ -351,7 +406,10 @@ async fn run(args: RunArgs) -> Result<()> {
             exclude: args.exclude,
             authorized_by: args.authorized_by,
             goal: args.goal,
+            inventory,
+            memory: Vec::new(),
             writes: args.writes,
+            permitted_writes: args.permitted_writes,
             noise: args.noise,
             allow_internal: args.allow_internal,
             max_workers: args.max_workers,
@@ -359,6 +417,7 @@ async fn run(args: RunArgs) -> Result<()> {
             planner_debounce: Duration::from_millis(args.planner_debounce_ms),
             lease_wait: Duration::from_secs(args.lease_wait_secs),
             get_cache_ttl: Duration::from_secs(args.get_cache_secs),
+            sweep_inputs: !args.no_input_sweep && args.noise != NoiseProfile::Quiet,
             planner_effort,
             worker_effort,
             limits: BudgetLimits {
@@ -371,6 +430,7 @@ async fn run(args: RunArgs) -> Result<()> {
             out_dir: out_dir.clone(),
             sandbox,
             callbacks,
+            cves,
             identities,
         },
         llm,
@@ -393,6 +453,7 @@ async fn resume(args: ResumeArgs) -> Result<()> {
         &args.resumed_by,
         services.sandbox,
         services.callbacks,
+        services.cves,
         services.identities,
         services.llm,
         services.decider,
@@ -408,6 +469,7 @@ struct Services {
     judah: JudahClient,
     sandbox: Option<sandbox::SandboxClient>,
     callbacks: Option<Arc<callbacks::CallbackServer>>,
+    cves: Option<Arc<cves::CveSource>>,
     identities: identities::Identities,
 }
 
@@ -423,6 +485,7 @@ async fn connect(args: ServiceArgs, out_dir: &std::path::Path) -> Result<Service
         judah,
         sandbox: sandbox::SandboxClient::optional(args.sandbox_url, args.sandbox_token)?,
         callbacks: args.callbacks.start().await?,
+        cves: args.cves.source()?,
         identities: load_identities(args.identities)?,
     })
 }

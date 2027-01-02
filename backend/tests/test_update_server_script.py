@@ -101,6 +101,19 @@ def test_claude_key_keeps_the_default_model_unless_deepseek_is_the_provider(serv
     assert env["DAVID_LLM_CONFIG"] == "/etc/david/deepseek.json"
 
 
+def test_openai_key_alone_or_as_the_provider_starts_david_on_openai(server):
+    _, env, calls, _ = server("DOMAIN=asm.example.com\nOPENAI_API_KEY=o\n")
+    assert env["DAVID_LLM_CONFIG"] == "/etc/david/openai.json"
+    assert env["DAVID_MODEL"] == "gpt-6.2-sol"
+    assert env["DAVID_DECISION_MODEL"] == "gpt-6-luna"
+    assert "--profile david up" in calls
+    both = "DOMAIN=asm.example.com\nANTHROPIC_API_KEY=a\nOPENAI_API_KEY=o\n"
+    _, env, _, _ = server(both)
+    assert "DAVID_LLM_CONFIG" not in env
+    _, env, _, _ = server(both + "DEEPSEEK_API_KEY=d\nAI_PROVIDER=openai\n")
+    assert env["DAVID_LLM_CONFIG"] == "/etc/david/openai.json"
+
+
 @pytest.mark.parametrize("extra", ["", "DEEPSEEK_API_KEY=d\nDAVID_ENABLED=false\n"])
 def test_david_stays_off_without_a_key_or_when_disabled(server, extra):
     done, env, calls, _ = server("DOMAIN=asm.example.com\n" + extra)

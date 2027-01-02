@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import agent as agent_routes
 from app.api.routes import david as david_routes
-from app.services import david_bridge
+from app.services import david_bridge, david_inventory
 from app.services.agent.run_control import clear_stop, unregister_run
 
 
@@ -82,6 +82,38 @@ async def test_start_reports_service_refusals_and_forgets_the_run():
     with pytest.raises(david_bridge.DavidError, match="writes"):
         await david_bridge.start(session_id="s4", organization_id=1, user_id=1,
                                  authorized_by="u", target="a.com", goal="g", writes="ask")
+
+
+@pytest.mark.asyncio
+async def test_start_forwards_the_permitted_writes():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202, json={"status": "started"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await david_bridge.start(
+            session_id="s5", organization_id=3, user_id=7, authorized_by="u",
+            target="a.example.com", goal="g", writes="listed",
+            permitted_writes=[" POST /login ", ""], client=client,
+        )
+    assert seen["body"]["writes"] == "listed"
+    assert seen["body"]["permitted_writes"] == ["POST /login"]
+
+
+@pytest.mark.parametrize("writes, permitted", [
+    ("listed", None), ("listed", [" "]), ("listed", "POST /login"), ("listed", [1]),
+    ("listed", ["POST /a"] * 51), ("deny", ["POST /login"]), ("allow", ["POST /login"]),
+    (["listed"], ["POST /login"]),
+])
+def test_unclear_write_settings_are_refused(writes, permitted):
+    with pytest.raises(david_bridge.DavidError):
+        david_bridge.clean_writes(writes, permitted)
+
+
+def test_writes_are_off_by_default():
+    assert david_bridge.clean_writes(None, None) == ("deny", [])
 
 
 def test_not_enabled_without_settings(monkeypatch):
@@ -181,8 +213,9 @@ def test_callback_route_returns_404_for_bad_token_and_forwards_good_ones(monkeyp
     assert sent == [("route-1", {"type": "thinking", "thought": "hi"})]
 
 
+@pytest.mark.parametrize("engagement", [None, "blackbox", "pentest"])
 @pytest.mark.asyncio
-async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
+async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch, engagement):
     session_id = str(uuid4())
     started = asyncio.Event()
     calls = {}
@@ -237,6 +270,13 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
     async def send(sid, msg):
         messages.append(msg)
 
+    known = {"hosts": [{"host": "app.example.com", "endpoints": [], "findings": [{"id": 1}]}]}
+
+    def fake_load(*args):
+        calls["load"] = args
+        return known
+
+    monkeypatch.setattr(david_inventory, "load", fake_load)
     monkeypatch.setattr(david_bridge, "start", fake_start)
     monkeypatch.setattr(david_bridge, "steer", fake_steer)
     monkeypatch.setattr(david_bridge, "stop", fake_stop)
@@ -267,7 +307,9 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
     socket = FakeSocket([
         {"type": "init", "token": "t"},
         {"type": "query", "question": "Find auth bugs", "mode": "david",
-         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "allow",
+         "target": "https://app.example.com/", "scope": ["api.example.com"], "writes": "listed",
+         "permitted_writes": ["POST /login"],
+         **({"engagement": engagement} if engagement else {}),
          "identities": [{"name": "Alice", "headers": {"Authorization": "Bearer secret-alice-123"},
                          "markers": ["alice@example.com"]}]},
         steer_once_started,
@@ -279,8 +321,14 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         assert start["organization_id"] == 3 and start["user_id"] == 7
         assert start["target"] == "https://app.example.com/"
         assert start["scope"] == ["api.example.com"]
-        assert start["writes"] == "allow"
+        assert start["writes"] == "listed" and start["permitted_writes"] == ["POST /login"]
         assert start["goal"] == "Find auth bugs"
+        said = " ".join(str(m.get("thought")) for m in messages)
+        if engagement == "pentest":
+            assert calls["load"] == (3, "https://app.example.com/", ["api.example.com"])
+            assert start["inventory"] == known and "1 earlier finding(s)" in said
+        else:
+            assert "load" not in calls and start["inventory"] is None and "Black box" in said
         assert start["identities"] == [{
             "name": "alice", "headers": {"Authorization": "Bearer secret-alice-123"},
             "cookies": {}, "notes": "", "markers": ["alice@example.com"],
@@ -294,6 +342,95 @@ async def test_websocket_query_runs_david_and_saves_the_answer(monkeypatch):
         roles = [args[4] for args, _ in saved]
         assert roles == ["user", "agent"]
         assert all(kwargs.get("mode") == "david" for _, kwargs in saved)
+    finally:
+        unregister_run(session_id)
+        clear_stop(session_id)
+
+
+@pytest.mark.asyncio
+async def test_websocket_stop_saves_and_shows_the_partial_report(monkeypatch):
+    session_id = str(uuid4())
+    started = asyncio.Event()
+    saved, messages = [], []
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return None
+
+        def close(self):
+            pass
+
+    async def fake_start(**kwargs):
+        run = _register(session_id=kwargs["session_id"], org=kwargs["organization_id"])
+        started.set()
+        return run
+
+    async def fake_stop(_sid):
+        return True
+
+    async def not_resumable(_sid):
+        return []
+
+    async def send(_sid, msg):
+        messages.append(msg)
+
+    async def stop_once_started():
+        await started.wait()
+        await asyncio.sleep(0.05)
+        return {"type": "stop"}
+
+    async def report_then_disconnect():
+        # The report comes after the stop was already shown.
+        run = david_bridge._runs[session_id]
+        await david_bridge.handle_events(session_id, run.token, [
+            {"type": "done", "answer": "Partial coverage.", "stopped": True},
+        ], send)
+        for _ in range(200):
+            if any(m.get("type") == "david_resumable" for m in messages):
+                break
+            await asyncio.sleep(0.01)
+        raise WebSocketDisconnect()
+
+    class FakeSocket:
+        script = [
+            {"type": "init", "token": "t"},
+            {"type": "query", "question": "Find bugs", "mode": "david", "target": "app.example.com"},
+            stop_once_started,
+            report_then_disconnect,
+        ]
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive_json(self):
+            item = self.script.pop(0)
+            return await item() if callable(item) else item
+
+    monkeypatch.setattr(david_bridge, "start", fake_start)
+    monkeypatch.setattr(david_bridge, "stop", fake_stop)
+    monkeypatch.setattr(david_bridge, "resumable", not_resumable)
+    monkeypatch.setattr(agent_routes.ws_manager, "send_message", send)
+    monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
+    monkeypatch.setattr(
+        agent_routes, "_authenticate_ws_token",
+        lambda _token: (SimpleNamespace(id=7, email="analyst@example.com"), 3),
+    )
+    monkeypatch.setattr(agent_routes, "_check_pilot_session", lambda *_args: None)
+    monkeypatch.setattr(agent_routes, "_save_conversation", lambda *args, **kwargs: saved.append(args))
+    try:
+        await agent_routes.agent_websocket(FakeSocket(), session_id)
+        kinds = [m.get("type") for m in messages]
+        assert kinds.index("cancelled") < kinds.index("response") < kinds.index("david_resumable")
+        assert [a[4:6] for a in saved] == [("user", "Find bugs"), ("agent", "Partial coverage.")]
     finally:
         unregister_run(session_id)
         clear_stop(session_id)
@@ -338,6 +475,13 @@ async def test_websocket_refuses_david_without_target_or_config(monkeypatch):
     assert any(m.get("message") == "David needs a target host" for m in messages)
 
     messages.clear()
+    await agent_routes.agent_websocket(
+        FakeSocket([{"type": "init", "token": "t"}, {**query, "target": "a.com", "engagement": "greybox"}]),
+        str(uuid4()),
+    )
+    assert any("engagement must be" in str(m.get("message")) for m in messages)
+
+    messages.clear()
     monkeypatch.setattr(david_bridge.settings, "DAVID_SERVICE_URL", "")
     await agent_routes.agent_websocket(
         FakeSocket([{"type": "init", "token": "t"}, {**query, "target": "a.com"}]), str(uuid4())
@@ -351,13 +495,30 @@ def test_identities_are_validated():
     ])
     assert ok == [{"name": "bob", "headers": {}, "cookies": {"sid": "bob-session"},
                    "notes": "normal user", "markers": ["bob@x.com"]}]
+    spa = {"name": "a", "headers": {"Authorization": "x"}, "local_storage": {"token": "t=1"}}
+    assert david_bridge.clean_identities([spa])[0]["local_storage"] == {"token": "t=1"}
     assert david_bridge.clean_identities(None) == []
+    login = {"username": " a@x.com ", "password": " p;w ", "url": "https://x.com/login"}
+    assert david_bridge.clean_identities([{"name": "a", "login": login}]) == [
+        {"name": "a", "headers": {}, "cookies": {}, "notes": "", "markers": [],
+         "login": {**login, "username": "a@x.com"}}]
+    del login["url"]
+    assert "url" not in david_bridge.clean_identities([{"name": "a", "login": login}])[0]["login"]
+    by_hand = {"username": "a@x.com", "url": "https://x.com/login"}
+    assert david_bridge.clean_identities([{"name": "a", "login": by_hand}])[0]["login"] == by_hand
     for bad in (
+        [{"name": "a", "login": "alice"}],
+        [{"name": "a", "login": {"username": "a"}}],
+        [{"name": "a", "login": {"password": "p", "url": "https://x.com/"}}],
+        [{"name": "a", "login": {"username": "a", "password": "env:HOME"}}],
+        [{"name": "a", "login": {"username": "a", "password": 5}}],
+        [{"name": "a", "login": {"username": "a", "password": "p", "url": "file:///etc/passwd"}}],
         "alice",
         [{"name": "anonymous", "headers": {"A": "b"}}],
         [{"name": "a"}],
         [{"name": "a", "headers": {"Authorization": "env:HOME"}}],
         [{"name": "a", "headers": {"Authorization": 5}}],
+        [{"name": "a", "headers": {"A": "b"}, "local_storage": {"t": "env:HOME"}}],
         [{"name": f"u{i}", "headers": {"A": "b"}} for i in range(11)],
     ):
         with pytest.raises(david_bridge.DavidError):
@@ -469,6 +630,45 @@ async def test_wait_does_not_hang_on_a_run_that_ended_without_an_answer(david_se
 
 
 @pytest.mark.asyncio
+async def test_a_run_at_its_time_limit_still_reports(david_service, monkeypatch):
+    run = _register(session_id="r6")
+
+    async def stop(sid):
+        await david_bridge.handle_events(sid, run.token, [
+            {"type": "done", "answer": "**Coverage** (1 demonstrated)", "stopped": True},
+        ], _nothing)
+        return True
+
+    monkeypatch.setattr(david_bridge, "stop", stop)
+    done = await david_bridge.wait("r6", timeout_s=0.05)
+    assert "report is partial" in done["answer"] and "**Coverage** (1 demonstrated)" in done["answer"]
+    assert david_bridge.response_payload(done)["current_phase"] == "stopped"
+    assert not david_bridge.is_active("r6")
+
+
+@pytest.mark.asyncio
+async def test_a_time_limit_without_a_report_says_so(david_service, monkeypatch):
+    _register(session_id="r7")
+    david_service.status = {"status": "running"}
+
+    async def stop(_sid):
+        return False
+
+    monkeypatch.setattr(david_bridge, "stop", stop)
+    monkeypatch.setattr(david_bridge, "STOP_REPORT_S", 0.05)
+    with pytest.raises(david_bridge.DavidError, match="sent no report"):
+        await david_bridge.wait("r7", timeout_s=0.05)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_run_whose_event_was_lost_is_read_from_david(david_service):
+    _register(session_id="r8")
+    david_service.status = {"status": "stopped", "done": {"answer": "Partial"}}
+    assert (await david_bridge.stopped_report("r8", 5))["answer"] == "Partial"
+    assert not david_bridge.is_active("r8")
+
+
+@pytest.mark.asyncio
 async def test_a_refused_resume_leaves_the_earlier_run_in_place(david_service):
     earlier = _register(session_id="r4")
     david_service.resume = 409
@@ -559,3 +759,41 @@ async def test_websocket_resume(monkeypatch, david_service, conv, allowed):
     finally:
         unregister_run(session_id)
         clear_stop(session_id)
+
+
+@pytest.mark.asyncio
+async def test_only_the_user_of_a_run_drives_its_browser(monkeypatch):
+    sent = []
+
+    def handler(request: httpx.Request):
+        sent.append((request.url.path, json.loads(request.content)))
+        if sent[-1][1]["action"] == "close":
+            return httpx.Response(409, json={"error": "the site stored no session"})
+        return httpx.Response(200, json={"state": "open", "frame": "/9j/"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(david_bridge.httpx, "AsyncClient",
+                        lambda **_k: real(transport=httpx.MockTransport(handler)))
+    run = david_bridge.DavidRun(session_id="b1", organization_id=1, user_id=7, token="t" * 20)
+    monkeypatch.setitem(david_bridge._runs, "b1", run)
+
+    async def ask(user=7, session="b1", **request):
+        return await david_bridge.browser(session, user, f"user {user}", request)
+
+    # The page cannot say who it is, nor add fields of its own.
+    await ask(action="open", identity="alice", url="https://x.com/login", by="someone", live="x")
+    assert sent == [("/v1/runs/b1/browser", {
+        "action": "open", "identity": "alice", "by": "user 7", "url": "https://x.com/login"})]
+    inputs = [{"do": "text", "text": "hunter2"}]
+    assert (await ask(action="act", inputs=inputs))["frame"] == "/9j/"
+    assert sent[1][1] == {"action": "act", "inputs": inputs}
+    with pytest.raises(david_bridge.DavidError, match="no session"):
+        await ask(action="close", keep=True)
+    for bad in ({"user": 8, "action": "status"}, {"session": "b2", "action": "status"},
+                {"action": "eval"}, {"action": "act", "inputs": [{}] * 201}):
+        with pytest.raises(david_bridge.DavidError):
+            await ask(**bad)
+    run.finished.set()
+    with pytest.raises(david_bridge.DavidError):
+        await ask(action="status")
+    assert len(sent) == 3

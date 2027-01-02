@@ -1,6 +1,7 @@
 # probe-egress (relay + recording scope proxy) and probe-runner (script and
 # shell executor). Build context: backend/. Neither image gets backend code,
-# secrets or volumes.
+# secrets or volumes. probe-runner also needs the build context "david" (david/,
+# set in docker-compose.yml) for David's browser program.
 FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
@@ -11,6 +12,13 @@ FROM base AS egress
 RUN pip install --no-cache-dir cryptography==51.0.0 \
     && useradd --system --no-create-home --uid 10001 egress
 CMD ["python", "-I", "/app/egress.py"]
+
+# --- david-browser: Rust, from david/crates/david-browser ----------------
+FROM rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS browser-build
+WORKDIR /src
+COPY --from=david Cargo.toml Cargo.lock ./
+COPY --from=david crates ./crates
+RUN cargo build --release --locked -p david-browser
 
 # --- probe-runner: the toolbox model-written commands run in --------------
 FROM base AS runner
@@ -66,5 +74,7 @@ RUN pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
         || echo "WARNING: Playwright Chromium download failed; prowl_browser uses /usr/bin/chromium") \
     && mkdir -p /opt/pw-browsers && chmod -R a+rX /opt/pw-browsers
 RUN test -x /usr/bin/chromium
+# Runs David's browser steps in that Chromium.
+COPY --from=browser-build /src/target/release/david-browser /usr/local/bin/david-browser
 COPY probe_sandbox/prowl_browser.py /usr/local/lib/python3.11/site-packages/prowl_browser.py
 CMD ["python", "-I", "/app/runner.py"]

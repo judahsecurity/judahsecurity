@@ -7,8 +7,8 @@ use std::time::Duration;
 use anthropic::types::beta::messages::BetaEffortLevel;
 use anyhow::{Result, bail};
 use david_core::{
-    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases, Scope,
-    TrafficLedger,
+    Boundary, Budget, BudgetLimits, ExplorationGraph, Finding, IntentStatus, MutationLeases,
+    PermittedWrites, Scope, TrafficLedger,
 };
 use david_judah::JudahClient;
 
@@ -31,7 +31,16 @@ pub struct RunParams {
     pub exclude: Vec<String>,
     pub authorized_by: String,
     pub goal: Option<String>,
+    /// What Judah knew when the run started. `None` for a black-box run.
+    #[serde(default)]
+    pub inventory: Option<crate::inventory::Inventory>,
+    /// What earlier runs learned about the hosts, from Judah's asset graph.
+    #[serde(default)]
+    pub memory: Vec<crate::memory::HostMemory>,
     pub writes: WritePolicy,
+    /// For [`WritePolicy::Listed`], such as `POST /login`.
+    #[serde(default)]
+    pub permitted_writes: Vec<String>,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
     pub max_workers: usize,
@@ -39,6 +48,10 @@ pub struct RunParams {
     pub planner_debounce: Duration,
     pub lease_wait: Duration,
     pub get_cache_ttl: Duration,
+    /// Code starts the first tests on new inputs by itself. Off for runs saved
+    /// before there was a choice.
+    #[serde(default)]
+    pub sweep_inputs: bool,
     pub planner_effort: BetaEffortLevel,
     pub worker_effort: BetaEffortLevel,
     pub limits: BudgetLimits,
@@ -48,21 +61,37 @@ pub struct RunParams {
     pub sandbox: Option<crate::sandbox::SandboxClient>,
     #[serde(skip)]
     pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    #[serde(skip)]
+    pub cves: Option<Arc<crate::cves::CveSource>>,
     /// The session values are never saved; a resume has to supply them again.
     #[serde(skip)]
     pub identities: crate::identities::Identities,
 }
 
+impl RunParams {
+    /// The write policy with its list. A list that is empty, or that the policy
+    /// would not use, is refused: the run would not do what was asked.
+    pub fn approver(&self) -> Result<Approver> {
+        let list = PermittedWrites::parse(&self.permitted_writes, &self.target)
+            .map_err(anyhow::Error::msg)?;
+        match (self.writes, list.is_empty()) {
+            (WritePolicy::Listed, true) => bail!("list at least one permitted write"),
+            (WritePolicy::Listed, false) | (_, true) => Ok(Approver::new(self.writes, list)),
+            (_, false) => bail!("permitted writes are used only when writes are set to listed"),
+        }
+    }
+}
+
 /// Validates the parameters and assembles a new run. `out_dir` is created.
 pub async fn build_run(
-    p: RunParams,
+    mut p: RunParams,
     llm: Llm,
     decider: Option<Decider>,
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
     let scope = check(&p)?;
-    let checkpoint = Checkpoint::create(&p)?;
+    let mut endpoints = crate::endpoints::EndpointMap::default();
     let goal = p
         .goal
         .clone()
@@ -75,13 +104,19 @@ pub async fn build_run(
         });
     let mut graph = ExplorationGraph::new(&goal);
     graph.discover_asset(&p.target.trim().to_ascii_lowercase());
+    p.inventory = p.inventory.take().map(|i| {
+        let mut known = i.checked(&scope);
+        known.seed(&mut graph, &mut endpoints, &scope);
+        known
+    });
+    let checkpoint = Checkpoint::create(&p)?;
     let start = Start {
         boundary: Boundary::new(),
         sandbox_nonce: format!("{:016x}", rand::random::<u64>()),
         budget: Budget::new(p.limits),
         ledger: TrafficLedger::journaled(Vec::new(), checkpoint.journal()),
         graph,
-        endpoints: Default::default(),
+        endpoints,
         findings: Vec::new(),
         outbox: Vec::new(),
         leases: MutationLeases::default(),
@@ -99,6 +134,7 @@ pub fn resume_run(
     resumed_by: &str,
     sandbox: Option<crate::sandbox::SandboxClient>,
     callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
+    cves: Option<Arc<crate::cves::CveSource>>,
     identities: Identities,
     llm: Llm,
     decider: Option<Decider>,
@@ -112,6 +148,7 @@ pub fn resume_run(
     let mut p = state.params;
     p.sandbox = sandbox;
     p.callbacks = callbacks;
+    p.cves = cves;
     // The run's plan and findings refer to these accounts, so it goes on with
     // the same ones: not without them, and not with others added.
     let (mut need, mut have) = (state.identities, identities.configured());
@@ -130,6 +167,7 @@ pub fn resume_run(
         );
     }
     identities.restore(state.saved_identities);
+    identities.restore_sign_ins(state.sign_ins);
     p.identities = identities;
     let scope = check(&p)?;
     checkpoint
@@ -207,6 +245,12 @@ fn check(p: &RunParams) -> Result<Arc<Scope>> {
             scope.describe()
         );
     }
+    let list =
+        PermittedWrites::parse(&p.permitted_writes, &p.target).map_err(anyhow::Error::msg)?;
+    if let Some(host) = list.hosts().find(|h| !scope.allows(h)) {
+        bail!("permitted write on {host}, which is not inside the scope");
+    }
+    p.approver()?;
     Ok(scope)
 }
 
@@ -221,6 +265,7 @@ fn assemble(
     judah: JudahClient,
     events: Events,
 ) -> Result<Arc<Run>> {
+    let approver = p.approver()?;
     let control = Control::with_events(events);
     *control.steering.lock().expect("steering poisoned") = start.steering;
     Ok(Arc::new(Run {
@@ -235,32 +280,42 @@ fn assemble(
         callbacks: crate::callbacks::Callbacks::new(p.callbacks.as_ref(), &scope, &start.ledger),
         ledger: start.ledger,
         endpoints: Mutex::new(start.endpoints),
+        honeypots: Default::default(),
         findings: Mutex::new(start.findings),
         outbox: Mutex::new(start.outbox),
         intent_ready: tokio::sync::Notify::new(),
         leases: Mutex::new(start.leases),
         lease_released: tokio::sync::Notify::new(),
         get_cache: Mutex::new(Default::default()),
+        trouble: Default::default(),
+        js_files: Default::default(),
         net: Net::new(scope.clone(), p.allow_internal, p.noise.limits())?,
         llm,
         decider,
         sandbox: p.sandbox,
         identities: p.identities,
+        inventory: p.inventory,
+        memory: crate::memory::Memory::new(p.memory),
+        cves: p.cves,
+        exposures: Default::default(),
         sandbox_nonce: start.sandbox_nonce,
         judah,
-        approver: Approver::new(p.writes),
+        approver,
         cfg: RunConfig {
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,
             lease_wait: p.lease_wait,
+            tool_time: Duration::from_secs(crate::run::TOOL_TIME_SECS),
             get_cache_ttl: p.get_cache_ttl,
+            sweep_inputs: p.sweep_inputs,
             planner_effort: p.planner_effort,
             worker_effort: p.worker_effort,
             out_dir: p.out_dir,
         },
         checkpoint: Some(checkpoint),
         control,
+        takeovers: Default::default(),
         scope,
     }))
 }
@@ -268,6 +323,7 @@ fn assemble(
 /// The run's answer for the page: the planner's conclusion, the findings and
 /// what it cost.
 pub fn final_answer(run: &Run) -> String {
+    let honeypots = run.honeypot_lines();
     let g = run.graph.lock().expect("graph poisoned");
     let mut s = String::new();
     if run.control.stopping() {
@@ -278,6 +334,7 @@ pub fn final_answer(run: &Run) -> String {
             .as_deref()
             .unwrap_or("The planner did not write a conclusion."),
     );
+    let coverage = crate::report::coverage(run, &g);
     let mut findings = run.findings.lock().expect("findings poisoned").clone();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     s.push_str(&format!("\n\n**Findings ({})**\n", findings.len()));
@@ -294,6 +351,12 @@ pub fn final_answer(run: &Run) -> String {
             f.request_ids.join(", ")
         ));
     }
+    if let Some(hosts) = honeypots {
+        s.push_str(&format!(
+            "\n\n**Possible honeypots** (findings on these hosts may be bait)\n{hosts}"
+        ));
+    }
+    s.push_str(&format!("\n\n{}", crate::report::for_page(&coverage)));
     let cost = run.llm.costs.lock().expect("costs poisoned").total_usd();
     s.push_str(&format!(
         "\n\n{} requests sent; {}; model cost {}.",
@@ -310,6 +373,7 @@ pub fn write_policy(s: &str) -> Option<WritePolicy> {
     match s.trim().to_ascii_lowercase().as_str() {
         "deny" => Some(WritePolicy::Deny),
         "allow" => Some(WritePolicy::Allow),
+        "listed" => Some(WritePolicy::Listed),
         "ask" => Some(WritePolicy::Ask),
         _ => None,
     }
