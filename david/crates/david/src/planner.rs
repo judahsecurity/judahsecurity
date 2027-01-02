@@ -34,6 +34,7 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         .expect("graph poisoned")
         .objectives
         .is_empty();
+    let examined = crate::coverage::for_planner(run);
     let late = run.callbacks.as_ref().map(|c| {
         c.news(&run.ledger, &run.identities, |intent| {
             let g = run.graph.lock().expect("graph poisoned");
@@ -72,6 +73,9 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
         s.push_str(&g.overview());
         if let Some(endpoints) = endpoints {
             s.push_str(&format!("\n\n{endpoints}"));
+        }
+        if let Some(x) = examined {
+            s.push_str(&format!("\n\n{x}"));
         }
         if let Some(leads) = leads {
             s.push_str(&format!("\n\n{leads}"));
@@ -185,6 +189,36 @@ pub async fn round(run: &Arc<Run>, number: u32) -> Result<RoundResult> {
                                     Err(e) => (e, false),
                                 }
                             }
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "open_hypothesis" => match call.parse_input::<OpenHypothesisInput>() {
+                            Ok(i) => match crate::hypotheses::open(run, i) {
+                                Ok(s) => (s, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "settle_hypothesis" => match call.parse_input::<SettleHypothesisInput>() {
+                            Ok(i) => match crate::hypotheses::settle(run, None, i) {
+                                Ok(s) => (s, true),
+                                Err(e) => (e, false),
+                            },
+                            Err(e) => (format!("invalid input: {e}"), false),
+                        },
+                        "search_transcripts" => {
+                            match call.parse_input::<SearchTranscriptsInput>() {
+                                Ok(i) => match crate::transcripts::search(run, i).await {
+                                    Ok(s) => (s, true),
+                                    Err(e) => (e, false),
+                                },
+                                Err(e) => (format!("invalid input: {e}"), false),
+                            }
+                        }
+                        "cve_lookup" => match call.parse_input::<CveLookupInput>() {
+                            Ok(i) => match crate::cve::lookup(run, &i.cve_id).await {
+                                Ok(s) => (s, true),
+                                Err(e) => (e, false),
+                            },
                             Err(e) => (format!("invalid input: {e}"), false),
                         },
                         "settle_objective" => match call.parse_input::<SettleObjectiveInput>() {
@@ -306,7 +340,7 @@ fn direct(run: &Run, i: DirectWorkerInput) -> Result<String, String> {
     }
 }
 
-async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
+pub async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     let host = match i
         .host
         .as_deref()
@@ -320,6 +354,12 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         None => None,
     };
     run.identities.resolve_name(i.identity.as_deref())?;
+    let follow = {
+        let g = run.graph.lock().expect("graph poisoned");
+        let id = i.hypothesis.as_deref().filter(|h| !h.trim().is_empty());
+        id.map(|h| crate::hypotheses::to_follow(&g, h))
+            .transpose()?
+    };
     let target = Target::new(
         i.vuln_class.as_deref(),
         host.as_deref(),
@@ -334,7 +374,8 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
     if let Some(decider) = &run.decider {
         let candidates = {
             let g = run.graph.lock().expect("graph poisoned");
-            if g.in_flight_duplicate(&target, &i.title).is_some() {
+            // Another angle on one hypothesis looks like the same work, and is meant to.
+            if follow.is_some() || g.in_flight_duplicate(&target, &i.title).is_some() {
                 Vec::new()
             } else {
                 g.in_flight_borderline(&target, &i.title, BORDERLINE_MIN)
@@ -370,7 +411,19 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         ));
     }
 
-    if let Some(dup) = g.in_flight_duplicate(&target, &i.title) {
+    let another_angle = |g: &david_core::ExplorationGraph, dup: david_core::NodeId| {
+        follow.is_some_and(|h| {
+            g.hypotheses[h].intents.contains(&dup)
+                && g.node(dup).is_some_and(|n| {
+                    david_core::dedup::title_similarity(&n.title, &i.title)
+                        < david_core::dedup::SIMILAR_TITLE
+                })
+        })
+    };
+    if let Some(dup) = g
+        .in_flight_duplicate(&target, &i.title)
+        .filter(|d| !another_angle(&g, *d))
+    {
         let status = g
             .node(dup)
             .and_then(|n| n.status)
@@ -393,6 +446,9 @@ async fn dispatch(run: &Run, i: DispatchIntentInput) -> Result<String, String> {
         .add_intent(i.from_node, &i.title, &i.rationale, host)
         .ok_or("could not add intent")?;
     g.set_target(id, target);
+    if let Some(h) = follow {
+        g.hypotheses[h].intents.push(id);
+    }
     let note = match reopened {
         Some(d) => {
             g.dead_ends.mark_reopened(d, id);

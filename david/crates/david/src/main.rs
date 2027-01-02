@@ -8,8 +8,11 @@
 mod apidoc;
 mod body;
 mod browser;
+mod bundle;
 mod callbacks;
 mod checkpoint;
+mod coverage;
+mod cve;
 mod decide;
 mod diff;
 #[cfg(test)]
@@ -22,6 +25,7 @@ mod forms;
 mod governor;
 mod graphql;
 mod har;
+mod hypotheses;
 mod identities;
 mod jwt;
 mod leads;
@@ -30,6 +34,7 @@ mod logins;
 mod mapper;
 mod matrix;
 mod measure;
+mod modes;
 mod net;
 mod operator;
 mod planner;
@@ -52,6 +57,7 @@ mod sources;
 mod states;
 mod sweep;
 mod tools;
+mod transcripts;
 mod worker;
 
 use std::path::PathBuf;
@@ -87,6 +93,9 @@ enum Command {
     Serve(Box<ServeArgs>),
     /// Write a run's recorded requests to a HAR 1.2 file. Sends nothing.
     ExportHar(har::ExportArgs),
+    /// Write findings as files others can check, with a script that sends the
+    /// proof again. Sends nothing.
+    Bundle(bundle::BundleArgs),
     /// Check a scope against hosts or URLs without sending anything.
     CheckScope {
         #[arg(long = "scope", required = true)]
@@ -124,6 +133,9 @@ struct ServeArgs {
     decision_model: String,
     #[arg(long)]
     no_decision_model: bool,
+    /// Do not look up CVE records on the internet.
+    #[arg(long, env = "DAVID_NO_CVE_LOOKUP")]
+    no_cve_lookup: bool,
     #[command(flatten)]
     callbacks: callbacks::CallbackArgs,
 }
@@ -145,6 +157,17 @@ struct RunArgs {
     /// What the engagement should establish.
     #[arg(long)]
     goal: Option<String>,
+    /// standard, coverage (examine every endpoint for what applies to it) or
+    /// lab (a target of your own that nobody else uses).
+    #[arg(long, value_enum, default_value_t = modes::Mode::Standard)]
+    mode: modes::Mode,
+    /// A ready-made goal with its objectives. --goal replaces the goal, --objective
+    /// adds to the list.
+    #[arg(long, value_enum)]
+    template: Option<modes::Template>,
+    /// Do not look up CVE records on the internet.
+    #[arg(long)]
+    no_cve_lookup: bool,
     /// Something the run has to settle, such as "can a customer read another
     /// customer's invoice?". It is settled by evidence or with a reason.
     /// Repeat for more.
@@ -339,6 +362,7 @@ async fn main() -> Result<()> {
         Command::Resume(args) => resume(*args).await,
         Command::Retest(args) => retest(*args).await,
         Command::ExportHar(args) => har::export(&args),
+        Command::Bundle(args) => bundle::bundle(&args),
         Command::Serve(args) => {
             let args = *args;
             let llm_config = args.llm_config.filter(|s| !s.trim().is_empty());
@@ -363,6 +387,7 @@ async fn main() -> Result<()> {
                     max_runs: args.max_runs.max(1),
                     llm: factory,
                     decision_model: (!args.no_decision_model).then_some(args.decision_model),
+                    cve_lookup: !args.no_cve_lookup,
                     planner_debounce: Duration::from_millis(1500),
                     sandbox,
                     callbacks,
@@ -414,6 +439,9 @@ async fn run(args: RunArgs) -> Result<()> {
             exclude: args.exclude,
             authorized_by: args.authorized_by,
             goal: args.goal,
+            mode: args.mode,
+            template: args.template,
+            cve_lookup: !args.no_cve_lookup,
             objectives: args.objectives,
             constraints: args.constraints,
             writes: args.writes,

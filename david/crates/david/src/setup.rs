@@ -37,6 +37,14 @@ pub struct RunParams {
     /// Rules for this engagement beyond scope and write policy.
     #[serde(default)]
     pub constraints: Vec<String>,
+    #[serde(default)]
+    pub mode: crate::modes::Mode,
+    /// A ready-made goal; its objectives come after the given ones.
+    #[serde(default)]
+    pub template: Option<crate::modes::Template>,
+    /// Look up CVE records on the internet. Only the id is sent.
+    #[serde(default = "yes")]
+    pub cve_lookup: bool,
     pub writes: WritePolicy,
     pub noise: NoiseProfile,
     pub allow_internal: bool,
@@ -59,6 +67,10 @@ pub struct RunParams {
     pub identities: crate::identities::Identities,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// Validates the parameters and assembles a new run. `out_dir` is created.
 pub async fn build_run(
     p: RunParams,
@@ -73,6 +85,10 @@ pub async fn build_run(
         .goal
         .clone()
         .filter(|g| !g.trim().is_empty())
+        .or_else(|| {
+            p.template
+                .map(|t| t.goal(&p.target.trim().to_ascii_lowercase()))
+        })
         .unwrap_or_else(|| {
             format!(
                 "Find and prove exploitable vulnerabilities on {} and the rest of the scope.",
@@ -84,6 +100,12 @@ pub async fn build_run(
     graph.objectives = p
         .objectives
         .iter()
+        .map(String::as_str)
+        .chain(
+            p.template
+                .iter()
+                .flat_map(|t| t.objectives().iter().copied()),
+        )
         .map(|o| david_core::Objective {
             text: o.trim().to_string(),
             ..Default::default()
@@ -280,6 +302,8 @@ fn assemble(
         approver: Approver::new(p.writes),
         cfg: RunConfig {
             constraints: p.constraints,
+            mode: p.mode,
+            cve_source: p.cve_lookup.then(|| crate::cve::SOURCE.to_string()),
             max_workers: p.max_workers,
             max_planner_rounds: p.max_planner_rounds,
             planner_debounce: p.planner_debounce,

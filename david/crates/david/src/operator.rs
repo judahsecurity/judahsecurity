@@ -256,6 +256,7 @@ pub fn for_planner(run: &Run) -> String {
             s.push_str(&format!("{}. {} [{state}]\n", n + 1, o.text));
         }
     }
+    s.push_str(&crate::hypotheses::for_planner(&g));
     drop(g);
     let q = run.control.questions.lock().expect("questions poisoned");
     if !q.is_empty() {
@@ -277,8 +278,13 @@ pub fn for_planner(run: &Run) -> String {
 
 /// What code can tell is still open.
 fn gaps(run: &Run) -> Vec<String> {
+    let lab = run.cfg.mode == crate::modes::Mode::Lab;
     let mut out = Vec::new();
-    let untouched = crate::mapper::untouched(run);
+    let untouched = if lab {
+        Vec::new()
+    } else {
+        crate::mapper::untouched(run)
+    };
     if !untouched.is_empty() {
         let shown: Vec<&str> = untouched.iter().take(20).map(String::as_str).collect();
         out.push(format!(
@@ -287,17 +293,19 @@ fn gaps(run: &Run) -> Vec<String> {
             run.boundary.wrap("endpoints", &shown.join("\n"))
         ));
     }
+    out.extend(crate::coverage::gap(run));
     let g = run.graph.lock().expect("graph poisoned");
     for (n, o) in g.objectives.iter().enumerate() {
         if o.met.is_none() {
             out.push(format!("objective {} is open: {}", n + 1, o.text));
         }
     }
+    out.extend(crate::hypotheses::open_ones(&g));
     let busy = g.count_status(IntentStatus::Queued) + g.count_status(IntentStatus::Running);
     if busy > 0 {
         out.push(format!("{busy} intent(s) are queued or running"));
     }
-    for (host, c) in &g.assets {
+    for (host, c) in g.assets.iter().filter(|_| !lab) {
         if c.requests == 0 {
             out.push(format!("{host} is in scope and nothing was sent to it"));
         }

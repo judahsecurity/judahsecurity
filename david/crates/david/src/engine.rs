@@ -130,7 +130,7 @@ pub async fn execute(run: Arc<Run>) -> Result<()> {
                 sched.on_event(Instant::now());
                 checkpoint::save(&run).await;
                 if let Some(intent) = ended {
-                    checkpoint::forget_worker(&run, intent).await;
+                    checkpoint::retire_worker(&run, intent).await;
                 }
             }
             res = async { planner.as_mut().expect("guarded").await }, if planner.is_some() => {
@@ -352,6 +352,23 @@ pub async fn write_artifacts(run: &Run) -> Result<()> {
             f.reproduction,
         ));
     }
+    if !graph.hypotheses.is_empty() {
+        md.push_str("## Hypotheses\n\n");
+        for h in &graph.hypotheses {
+            md.push_str(&format!(
+                "- {}: {}{}\n",
+                h.statement,
+                h.verdict.map_or("not settled", |v| v.as_str()),
+                if h.why.is_empty() {
+                    String::new()
+                } else {
+                    format!(". {} ({})", h.why, h.evidence.join(", "))
+                }
+            ));
+        }
+        md.push('\n');
+    }
+    md.push_str(&crate::coverage::report(run));
     md.push_str("## Model usage\n\n");
     {
         let costs = run.llm.costs.lock().expect("costs poisoned");

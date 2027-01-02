@@ -51,6 +51,7 @@ pub struct ServiceConfig {
     pub max_runs: usize,
     pub llm: LlmFactory,
     pub decision_model: Option<String>,
+    pub cve_lookup: bool,
     /// Shortens timings for tests.
     pub planner_debounce: Duration,
     pub sandbox: Option<crate::sandbox::SandboxClient>,
@@ -167,6 +168,12 @@ pub struct StartRun {
     pub exclude: Vec<String>,
     #[serde(default)]
     pub goal: Option<String>,
+    /// "standard" (default), "coverage" or "lab".
+    #[serde(default)]
+    pub mode: crate::modes::Mode,
+    /// A ready-made goal: web, api, auth, jwt, recon, graphql or logic.
+    #[serde(default)]
+    pub template: Option<crate::modes::Template>,
     #[serde(default)]
     pub objectives: Vec<String>,
     #[serde(default)]
@@ -257,6 +264,9 @@ async fn start_run(
         exclude: req.exclude,
         authorized_by: req.authorized_by,
         goal: req.goal,
+        mode: req.mode,
+        template: req.template,
+        cve_lookup: state.0.cfg.cve_lookup,
         objectives: req.objectives,
         constraints: req.constraints,
         writes,

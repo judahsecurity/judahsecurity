@@ -18,6 +18,7 @@ pub struct PromptContext<'a> {
     pub identities: Option<String>,
     /// Rules of the operator for this engagement.
     pub constraints: &'a [String],
+    pub mode: crate::modes::Mode,
 }
 
 fn rules(c: &PromptContext<'_>) -> String {
@@ -64,10 +65,15 @@ with the reason in left_open for the rest.
 not met with what was tried. Plan for them first.
 - ask_operator asks the person running this engagement what only they can decide. The answer \
 comes with a later round; plan on meanwhile.
+- open_hypothesis writes down an idea that testing can decide, such as how a filter or a job works, \
+when more hangs on it than one test. Name it in dispatch_intent. If its intents end without \
+deciding it, send up to three at once from different angles (the protocol, the identity and the \
+logic, the input itself), or drop it with settle_hypothesis.
 - direct_worker tells a running worker something another one found that changes its task, or \
 stops an intent that is no longer worth its cost. Use it rarely: a worker knows its own task best.
 - search_graph and graph_detail read history the overview shows only in summary: older intents \
-and their outcomes, older facts in full.
+and their outcomes, older facts in full. search_transcripts finds what a worker saw and did not \
+record. cve_lookup reads one CVE record.
 - list_endpoints shows every endpoint named in the site's own code. Each round lists those never \
 requested: they are surface nobody has looked at. Early in the \
 run, once endpoints are known, dispatch one intent that sweeps them with sweep_endpoints, as \
@@ -83,7 +89,7 @@ a matching intent is refused unless reopen_reason explains what changed and new_
 request or fact ids the dead end did not. A dead end covers only what it names; other \
 parameters, methods and accounts on the same endpoint remain open.
 
-{rules}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
+{mode}{rules}{accounts}Dispatch only where there is an uncovered direction. Most rounds after the first dispatch one or \
 two intents or none; repeating a direction that an earlier intent already covered wastes budget. \
 Prefer untested assets and follow-ups that facts make promising. When nothing promising is left, \
 or the budget is in its reserve, call prove_goal.
@@ -96,6 +102,7 @@ Write policy for workers: {writes}.
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        mode = c.mode.for_planner(),
         rules = rules(c),
         accounts = if c.accounts {
             let list = match &c.identities {
@@ -162,7 +169,7 @@ further or what something means. Prefer going on with what does not depend on th
 Turns are limited. When requests do not depend on each other's answers, send them as several \
 tool calls in one turn, and record results in the same turn as your next step.
 
-{rules}{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
+{mode}{rules}{sandbox}{callbacks}{accounts}Responses are shown in part; every request is recorded in full. Use read_response to page \
 through or search a response instead of sending the request again, and search_graph or \
 graph_detail to look up what other workers learned. When you request a page, David reads its \
 scripts in full; list_endpoints then shows the endpoints, methods and parameters in them. Older tool results in this conversation \
@@ -174,7 +181,10 @@ authentication scheme, a parameter that reflects input). Facts are what the plan
 next intents from, so make the title specific.
 - record_dead_end when your testing disproves an idea, citing the requests that tested it. \
 Name exactly the class, endpoint and parameter you covered; the record closes only that, and \
-saves every later worker from repeating it.
+saves every later worker from repeating it. Requests that were all refused or sent to the login \
+disprove nothing but access.
+- record_coverage when you examined endpoints for a weakness and there is nothing to find or it \
+does not apply, citing the requests. One call may settle several endpoints.
 - record_finding only for a vulnerability you demonstrated. Cite the request ids (r1, r2, ...) \
 whose responses prove it and quote short strings copied exactly from those responses. Also give \
 control_request_id: a harmless version of the same request, such as a normal value in the same \
@@ -199,6 +209,7 @@ A missing header or a version banner is info or low unless you show how it is ex
         scope = c.scope,
         writes = c.writes_policy,
         boundary = c.boundary_rule,
+        mode = c.mode.for_worker(),
         rules = rules(c),
         accounts = if c.accounts {
             let list = match &c.identities {

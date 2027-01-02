@@ -89,6 +89,70 @@ pub struct Objective {
     pub evidence: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Found,
+    Clean,
+    NotApplicable,
+    /// Looked at, and not decided.
+    Open,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Found => "found",
+            Outcome::Clean => "clean",
+            Outcome::NotApplicable => "not applicable",
+            Outcome::Open => "still open",
+        }
+    }
+}
+
+/// One weakness examined at the endpoints the cited requests went to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Examined {
+    pub class: String,
+    pub outcome: Outcome,
+    pub evidence: Vec<String>,
+    pub note: String,
+    pub intent: NodeId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Judgement {
+    Supported,
+    Refuted,
+    /// Given up without being decided.
+    Dropped,
+}
+
+impl Judgement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Judgement::Supported => "supported",
+            Judgement::Refuted => "refuted",
+            Judgement::Dropped => "dropped",
+        }
+    }
+}
+
+/// An idea that testing can show or rule out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hypothesis {
+    pub statement: String,
+    /// What would decide it.
+    pub test: String,
+    /// `None` while it is open.
+    pub verdict: Option<Judgement>,
+    pub why: String,
+    pub evidence: Vec<String>,
+    /// Intents that follow it.
+    pub intents: Vec<NodeId>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExplorationGraph {
     pub nodes: Vec<Node>,
@@ -101,6 +165,11 @@ pub struct ExplorationGraph {
     /// What the operator wants settled, next to the goal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objectives: Vec<Objective>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hypotheses: Vec<Hypothesis>,
+    /// What workers examined without a finding or a dead end to show for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examined: Vec<Examined>,
     /// Ideas a worker disproved with evidence.
     #[serde(default)]
     pub dead_ends: DeadEnds,
@@ -115,6 +184,8 @@ impl ExplorationGraph {
             plan: String::new(),
             goal_proved: None,
             objectives: Vec::new(),
+            hypotheses: Vec::new(),
+            examined: Vec::new(),
             dead_ends: DeadEnds::default(),
         };
         g.push(NodeKind::Goal, goal, "", None, None);

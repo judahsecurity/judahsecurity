@@ -119,6 +119,9 @@ pub const LEASE_WAIT_SECS: u64 = 180;
 
 pub struct RunConfig {
     pub max_workers: usize,
+    pub mode: crate::modes::Mode,
+    /// Where CVE records are read from; `None` turns lookups off.
+    pub cve_source: Option<String>,
     /// Rules of the operator that no tool enforces, for every prompt.
     pub constraints: Vec<String>,
     pub max_planner_rounds: u32,
@@ -301,6 +304,7 @@ impl Run {
             calculation: crate::browser::calculation(&self.id).0,
             accounts: self.accounts(),
             constraints: &self.cfg.constraints,
+            mode: self.cfg.mode,
             identities: Some(self.identities.describe()).filter(|d| !d.is_empty()),
         }
     }

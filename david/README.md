@@ -226,8 +226,8 @@ Ctrl-C:
 - Finished runs cannot be resumed, nor can a run another process still holds.
   Each resume is listed in `report.md`.
 
-Progress is in the run's directory: `state.json`, `traffic.jsonl` and
-`workers/`. These files hold target data and session tokens; they are readable
+Progress is in the run's directory: `state.json`, `traffic.jsonl`, `workers/` and
+`transcripts/` (conversations of workers that ended, for searching). These files hold target data and session tokens; they are readable
 by David's user only. The backend's callback token and model keys are never in
 them. Neither are the sessions of test accounts you gave: such a run needs the same
 `--identities` (or the **Test accounts** box) to resume, with sessions that still
@@ -293,6 +293,42 @@ say is a lead: a finding still has to cite requests David sent.
 
 The service takes `objectives` and `constraints` in `POST /v1/runs`; the /agent page
 has no fields for them yet.
+
+### Modes and ready-made goals
+
+- `--mode standard` (default) follows what is promising.
+- `--mode coverage` also wants every endpoint examined for what applies to it. What
+  applies is read from how the endpoint looks (an id, an address, a file name, any
+  parameter), so a full table does not mean there is nothing to find. Expect a longer
+  and dearer run.
+- `--mode lab` is for a target of your own that nobody else uses, such as a CTF box:
+  straight for the goal, several workers may change the host at once, and nothing asks
+  for coverage. Scope, write policy and pacing stay.
+- `--template web|api|auth|jwt|recon|graphql|logic` sets a goal and objectives.
+  `--goal` replaces the goal, `--objective` adds to the list.
+
+Every report shows endpoints by weakness: found, nothing found, does not apply, not
+examined. "Nothing found" has to cite requests that got past the login or filter.
+
+Workers can read public CVE records (`cve_lookup`). Only the CVE id is sent, to
+raw.githubusercontent.com; `--no-cve-lookup` turns it off.
+
+The service takes `mode` and `template` in `POST /v1/runs`.
+
+### Handing a finding on
+
+```
+david bundle david-runs/<run> --out proofs [--finding n4]
+```
+
+writes `finding.md`, `proof.json` and `repro.py` for each confirmed finding. The
+script needs only Python 3, sends the control and the proof, and ends with 0 if it
+still happens, 1 if it does not, and 2 if that cannot be told, for example because a
+session expired. `--base-url` checks another copy of the application, and requests that
+change data need `--allow-writes`. Sessions are left out: the page names the environment
+variables to set. Secrets under a name David does not know stay, so read the files before
+you hand them on. What was shown in a browser, by a callback or by a test of several
+requests has no script; `david retest` checks those.
 
 ### Retesting findings
 

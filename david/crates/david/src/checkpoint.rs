@@ -7,6 +7,8 @@
 //! - `traffic.jsonl`: every exchange, appended as it is recorded.
 //! - `workers/n<intent>.json`: the conversation of each running worker. Replaced
 //!   as a whole.
+//! - `transcripts/n<intent>.json`: the conversation of a worker that ended, for
+//!   searching.
 //! - `run.lock`: locked while a process is running the run.
 //!
 //! **Order.** A crash can fall between any two writes, so they are ordered to
@@ -44,7 +46,9 @@ use crate::setup::RunParams;
 const VERSION: u32 = 1;
 const STATE: &str = "state.json";
 const TRAFFIC: &str = "traffic.jsonl";
-const WORKERS: &str = "workers";
+pub const WORKERS: &str = "workers";
+/// Conversations of workers that ended.
+pub const TRANSCRIPTS: &str = "transcripts";
 const LOCK: &str = "run.lock";
 /// How long a resume waits for the last writes of the run's previous owner.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -407,6 +411,10 @@ impl Checkpoint {
         })
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Whether every exchange so far is in the traffic log.
     pub fn intact(&self) -> bool {
         !self.broken.load(Ordering::Relaxed)
@@ -521,10 +529,16 @@ pub async fn save_worker(run: &Arc<Run>, intent: NodeId, worker: WorkerState) {
     .await;
 }
 
-/// Removes the conversation of a worker whose outcome is saved.
-pub async fn forget_worker(run: &Arc<Run>, intent: NodeId) {
+/// Puts away the conversation of a worker whose outcome is saved: it is not
+/// resumed any more, only searched.
+pub async fn retire_worker(run: &Arc<Run>, intent: NodeId) {
     write(run, move |_, cp| {
-        match std::fs::remove_file(worker_path(&cp.dir, intent)) {
+        let done = cp.dir.join(TRANSCRIPTS);
+        std::fs::create_dir_all(&done)?;
+        match std::fs::rename(
+            worker_path(&cp.dir, intent),
+            done.join(format!("n{intent}.json")),
+        ) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }

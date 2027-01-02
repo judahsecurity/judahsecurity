@@ -13,6 +13,9 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         exclude: vec![],
         authorized_by: "unit test".into(),
         goal: Some("Test the shop".into()),
+        mode: Default::default(),
+        template: None,
+        cve_lookup: false,
         objectives: Vec::new(),
         constraints: Vec::new(),
         writes,
@@ -31,6 +34,19 @@ pub(super) fn params(id: &str, dir: &std::path::Path, writes: WritePolicy) -> Ru
         callbacks: None,
         identities: Default::default(),
     }
+}
+
+/// A new run nobody plans for, kept in its directory.
+pub(super) async fn built(p: RunParams) -> Arc<Run> {
+    build_run(
+        p,
+        llm(&MockHttpClient::new()),
+        None,
+        dry(),
+        Default::default(),
+    )
+    .await
+    .unwrap()
 }
 
 pub(super) fn llm(mock: &MockHttpClient) -> Llm {

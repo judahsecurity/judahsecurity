@@ -36,7 +36,7 @@ pub struct Request {
     pub callbacks: Option<Arc<crate::callbacks::CallbackServer>>,
 }
 
-fn node_id(text: &str) -> Result<NodeId> {
+pub fn node_id(text: &str) -> Result<NodeId> {
     let t = text.trim();
     t.strip_prefix('n')
         .unwrap_or(t)

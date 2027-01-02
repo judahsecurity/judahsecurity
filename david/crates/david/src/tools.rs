@@ -682,6 +682,16 @@ pub fn worker_tools(sandbox: bool, accounts: bool, callbacks: bool) -> Vec<BetaT
              requests covered is closed: other parameters, methods and accounts stay open.",
         ),
         BetaTool::for_type::<AskOperatorInput>("ask_operator").description(ASK_OPERATOR),
+        BetaTool::for_type::<RecordCoverageInput>("record_coverage").description(
+            "Record that you examined endpoints for one weakness and found nothing, that it does \
+             not apply to them, or that it stays open. Only what the cited requests reached is \
+             settled. For one idea disproved on one parameter, use record_dead_end.",
+        ),
+        BetaTool::for_type::<SettleHypothesisInput>("settle_hypothesis")
+            .description(SETTLE_HYPOTHESIS),
+        BetaTool::for_type::<SearchTranscriptsInput>("search_transcripts")
+            .description(SEARCH_TRANSCRIPTS),
+        BetaTool::for_type::<CveLookupInput>("cve_lookup").description(CVE_LOOKUP),
         BetaTool::for_type::<FinishIntentInput>("finish_intent")
             .description("End this intent with a summary for the planner."),
     ];
@@ -770,6 +780,10 @@ pub struct DispatchIntentInput {
     /// Only to retry a dead end: what changed since it was disproved.
     #[serde(default)]
     pub reopen_reason: Option<String>,
+    /// The hypothesis this follows, such as h1. Up to 3 intents may follow one at once, each from
+    /// another angle; settling it ends the others.
+    #[serde(default)]
+    pub hypothesis: Option<String>,
     /// Only to retry a dead end: request ids (r12) or fact ids (n7) the dead end did not cite.
     #[serde(default)]
     pub new_evidence: Vec<String>,
@@ -780,6 +794,64 @@ pub struct UpdatePlanInput {
     /// Your full notes; they replace the previous ones.
     pub notes: String,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordCoverageInput {
+    /// One weakness, such as sqli, xss, idor, access-control, ssrf, open-redirect or lfi.
+    pub vuln_class: String,
+    /// clean (tested, nothing found), not_applicable, or open (looked at, not decided).
+    pub result: String,
+    /// The requests that examined it. They may have gone to several endpoints: each one they
+    /// reached is settled.
+    pub request_ids: Vec<String>,
+    /// What was tried, or why it does not apply.
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchTranscriptsInput {
+    /// Words as they stood in what a worker said, sent or got back.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only the worker of this intent. Without query: a list of what it said and did.
+    #[serde(default)]
+    pub intent: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CveLookupInput {
+    /// One id, such as CVE-2021-41773.
+    pub cve_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OpenHypothesisInput {
+    /// A statement that can turn out wrong, such as "the export job fetches the logo URL itself".
+    pub statement: String,
+    /// The observation that would decide it.
+    pub test: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettleHypothesisInput {
+    /// Such as h1.
+    pub hypothesis: String,
+    /// supported, refuted, or dropped (given up without being decided).
+    pub verdict: String,
+    /// Requests (r12) or confirmed findings (n7) that decide it. Not needed for dropped.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    pub why: String,
+}
+
+const SEARCH_TRANSCRIPTS: &str = "Search what all workers of this run said, sent and got back, \
+    also those that ended. For details nobody recorded as a fact. search_graph is the first place \
+    to look.";
+const CVE_LOOKUP: &str = "Read one record of the public CVE list: affected versions, severity, \
+    whether it is exploited, references. Only the id is sent. A matching version is a lead and no \
+    finding.";
+const SETTLE_HYPOTHESIS: &str = "Settle a hypothesis with the requests or findings that decide it. \
+    Other intents on it end.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SettleObjectiveInput {
@@ -854,6 +926,15 @@ pub fn planner_tools(objectives: bool) -> Vec<BetaTool> {
              test it, or give the reason in left_open.",
         ),
         BetaTool::for_type::<AskOperatorInput>("ask_operator").description(ASK_OPERATOR),
+        BetaTool::for_type::<OpenHypothesisInput>("open_hypothesis").description(
+            "Write down an idea worth deciding, and what would decide it. It stays in every round \
+             until it is settled.",
+        ),
+        BetaTool::for_type::<SettleHypothesisInput>("settle_hypothesis")
+            .description(SETTLE_HYPOTHESIS),
+        BetaTool::for_type::<SearchTranscriptsInput>("search_transcripts")
+            .description(SEARCH_TRANSCRIPTS),
+        BetaTool::for_type::<CveLookupInput>("cve_lookup").description(CVE_LOOKUP),
     ];
     if objectives {
         tools.push(

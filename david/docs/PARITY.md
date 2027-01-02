@@ -68,12 +68,12 @@ sections below.
 |---|---|
 | `steer_work`, `kill_work` | **done**: `direct_worker`, at the worker's next turn |
 | Goals with `goal_met`, constraints | **done** on the command line and in the service API: `--objective`, met only with a confirmed finding or answered requests (code checks that they exist, not that they show it), and `prove_goal` is refused while one is open; `--constraint` is stated in every prompt and not enforced by code. No fields for either on the /agent page; `operator.rs` |
-| Hypotheses, tournaments, negation audit | partial: plan notes and dead ends |
+| Hypotheses, tournaments, negation audit | **done**: `open_hypothesis`, `settle_hypothesis`; up to 3 workers follow one from different angles and end when it is settled; the planner starts that, not a rule. Code refuses a negative claim resting on refused requests, on a single request for an injection, or on requests without the parameter named; `hypotheses.rs`, `coverage.rs` |
 | `ask_operator` | **done**: shown on the page among the thoughts, or in the terminal; answered with a steer `q1: ...`; a worker can wait up to 10 minutes; `operator.rs` |
-| Coverage ledger and gate before concluding | partial: the first `prove_goal` is refused while known endpoints or hosts were never requested, objectives are open or work is running; what stays open needs a reason, which goes into the report. No record of which risk class was examined where |
-| Search over worker transcripts | missing |
+| Coverage ledger and gate before concluding | **done**: endpoints by weakness, settled by findings, dead ends and `record_coverage` with the requests that went there; shown each round and in the report. The first `prove_goal` is refused while something known is open; in `--mode coverage` that includes every open pair. Seven weaknesses are expected from how an endpoint looks; others are recorded, and not asked for |
+| Search over worker transcripts | **done**: `search_transcripts`, also for workers that ended; `transcripts.rs` |
 | Pivots and network access through a compromised host | missing |
-| CTF and coverage modes, objective templates | missing |
+| CTF and coverage modes, objective templates | **done** on the command line and in the service API: `--mode coverage`, `--mode lab`, `--template` with 7 goals (a retest is `david retest`). No fields on the /agent page; `modes.rs` |
 
 ### Running tools, knowledge and output
 
@@ -82,8 +82,8 @@ sections below.
 | Sandboxed commands | **done**: `run_command` |
 | Persistent Python and shells | missing: each command starts fresh, files stay |
 | Custom tools, MCP servers, skills | missing |
-| `cve_lookup`, `knowledge_lookup`, web search | missing |
-| Proof bundles, clean-room retest | partial: proof check, receipts and `david retest`; no bundle to hand over |
+| `cve_lookup`, `knowledge_lookup`, web search | partial: `cve_lookup`, from the CVE program's own repository, sends the id only; no knowledge pack, no web search |
+| Proof bundles, clean-room retest | **done**: `david bundle` writes a finding, its requests and a `repro.py` that decides by David's rule, without sessions. Findings shown by a browser, a callback or a test of several requests have no script. `david retest` repeats all of them without a model; `bundle.rs` |
 | Providers other than Anthropic | missing |
 | Notifications, chat bridge, MCP server of its own | missing in David |
 
@@ -95,7 +95,7 @@ sections below.
 | Refuse duplicate in-flight intents | Repeated work | **done**: fingerprint (class, host, endpoint with ids collapsed, parameter), else strict title similarity on the same host; `dedup.rs`, `planner.rs` |
 | One state-changing worker per host at a time (mutation lease) | Workers clashing | **done**: lease taken for a non-read request and held through the worker's next turn; a steady writer gives way after four turns; waiters queue in order and give up after `--lease-wait-secs` |
 | Registry of disproved ideas; reopen only with new evidence | Retrying dead ends | **done**: `record_dead_end` needs a fingerprintable claim and responses from that host; reopening needs a reason and request or fact ids the dead end did not cite |
-| Audit of overbroad negative claims | Closing areas that were not really tested | partial: a dead end without class, host and endpoint is refused, and closes only its own fingerprint |
+| Audit of overbroad negative claims | Closing areas that were not really tested | **done**: a dead end without class, host and endpoint is refused, closes only its own fingerprint, and has to rest on requests that got past the login or filter |
 | Coverage frontier and discovery gate | Testing blind, missed surface | partial: endpoints are read from pages, scripts (in full, with the scripts they load) and API descriptions, and from the requests pages make in the browser, and matched with the recorded traffic, so the planner sees each round what was never requested; one tool call sweeps the untouched read endpoints and shows the planner what answered; the first `prove_goal` is refused while some were never requested; `endpoints.rs`, `mapper.rs`, `sweep.rs` |
 
 ## Context and tokens
@@ -106,11 +106,11 @@ sections below.
 | Digests of old graph sections | Growing planner input | **done**: the overview keeps live work, findings and dead ends in full and collapses history to one-line summaries, then counts (bounded under 25k chars for a 200-intent, 600-fact run); `search_graph` and `graph_detail` read it back. Deterministic, no model call. |
 | Spill large tool output to a file, recall on demand | Context size | **done**: responses are shown as a 4,000-byte preview; the full response stays in the ledger and `read_response` pages through or searches it |
 | Worker transcript compaction | Context size | **done** (clearing, not summarizing): server-side `clear_tool_uses_20250919` past 60k input tokens keeps the newest 6 tool results, never clears records; compatible with preserved thinking because the API does the edit |
-| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 35 tools, all loaded; they are in the cached prefix |
+| Tool schemas loaded on demand, ranked by relevance | Prompt size | missing: workers have up to 39 tools, all loaded; they are in the cached prefix |
 | Small model for closed yes/no decisions | Big-model calls | **done**: Claude Haiku 5.5 (`--decision-model`) settles borderline duplicate intents and duplicate findings that the deterministic rules cannot; structured output, low effort; falls back to "not the same" on any failure; tokens charged at its relative price |
 | Layered budgets with a wrap-up reserve | Runaway cost | **done** |
 | Cost per model in dollars | Knowing what a run cost | **done**: list-price table, usage and cost per model in the report |
-| Workers reuse each other's results | Re-discovery | partial: any worker can search the graph, search all recorded traffic and read any response; no search over raw worker transcripts |
+| Workers reuse each other's results | Re-discovery | **done**: any worker can search the graph, all recorded traffic and what other workers said and saw, and read any response |
 
 ## Loop health
 

@@ -215,13 +215,14 @@ pub async fn run_intent(
     let brief = {
         let g = run.graph.lock().expect("graph poisoned");
         let mut brief = format!(
-            "Your intent [n{intent}]: {title}\nRationale: {rationale}\nHost: {}\n{}\n\
+            "Your intent [n{intent}]: {title}\nRationale: {rationale}\nHost: {}\n{}{}\n\
              What the engagement knows so far:\n{}",
             asset.as_deref().unwrap_or("(any in scope)"),
             acting_as
                 .as_deref()
                 .map(|a| format!("Act as identity: {a} (pass as_identity on your requests)\n"))
                 .unwrap_or_default(),
+            crate::hypotheses::for_worker(&g, intent),
             g.overview()
         );
         let saved = run.identities.describe_saved();
@@ -516,6 +517,10 @@ pub async fn acquire_mutation_lease(
     intent: NodeId,
     host: &str,
 ) -> Result<(), String> {
+    // Nobody else uses a lab, and there speed counts for more than order.
+    if run.cfg.mode == crate::modes::Mode::Lab {
+        return Ok(());
+    }
     let gave_way = run
         .leases
         .lock()
@@ -793,6 +798,30 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
             let ok = r.is_ok();
             (r.unwrap_or_else(|e| e), ok, Step::Continue)
         }
+        "record_coverage" => {
+            let i = input!(crate::tools::RecordCoverageInput);
+            let r = crate::coverage::record(run, intent, i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "settle_hypothesis" => {
+            let i = input!(crate::tools::SettleHypothesisInput);
+            let r = crate::hypotheses::settle(run, Some(intent), i);
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "search_transcripts" => {
+            let i = input!(crate::tools::SearchTranscriptsInput);
+            let r = crate::transcripts::search(run, i).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
+        "cve_lookup" => {
+            let i = input!(crate::tools::CveLookupInput);
+            let r = crate::cve::lookup(run, &i.cve_id).await;
+            let ok = r.is_ok();
+            (r.unwrap_or_else(|e| e), ok, Step::Continue)
+        }
         "traffic_leads" => {
             let i = input!(crate::tools::TrafficLeadsInput);
             (crate::leads::list(run, i), true, Step::Continue)
@@ -932,7 +961,7 @@ async fn dispatch(run: &Arc<Run>, intent: NodeId, call: &BetaToolUseBlock) -> (S
     }
 }
 
-async fn http_request(
+pub async fn http_request(
     run: &Arc<Run>,
     intent: NodeId,
     mut i: HttpRequestInput,
@@ -2077,6 +2106,16 @@ fn record_dead_end(run: &Run, intent: NodeId, i: RecordDeadEndInput) -> (String,
         &i.claim,
     )
     .with_identity(i.identity.as_deref());
+    if target.fingerprint().is_some()
+        && let Err(e) = crate::coverage::audit(
+            run,
+            target.class.as_deref(),
+            i.parameter.as_deref(),
+            &i.request_ids,
+        )
+    {
+        return (format!("not recorded: {e}"), false, Step::Continue);
+    }
     let evidence_ok = |id: &str, host: &str| {
         run.ledger
             .get(id)

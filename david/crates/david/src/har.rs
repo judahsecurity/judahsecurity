@@ -273,6 +273,47 @@ fn hide(entries: &mut [Entry]) {
     }
 }
 
+/// A request without its sessions and passwords.
+pub struct CleanRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// A run's requests and answers, with the sessions and passwords taken out.
+pub struct Cleaned {
+    requests: std::collections::HashMap<String, CleanRequest>,
+    secrets: Vec<(String, String)>,
+}
+
+impl Cleaned {
+    pub fn new(all: &[Exchange]) -> Self {
+        let (ids, mut entries): (Vec<String>, Vec<Entry>) = all
+            .iter()
+            .filter_map(|e| Some((e.id.clone(), from_exchange(e)?)))
+            .unzip();
+        let secrets = secrets(&entries);
+        hide(&mut entries);
+        let requests = entries.into_iter().map(|e| CleanRequest {
+            url: e.url.to_string(),
+            headers: e.headers,
+            body: e.body,
+        });
+        Self {
+            requests: ids.into_iter().zip(requests).collect(),
+            secrets,
+        }
+    }
+
+    pub fn request(&self, id: &str) -> Option<&CleanRequest> {
+        self.requests.get(id)
+    }
+
+    pub fn text(&self, t: &str) -> String {
+        scrub(t, &self.secrets)
+    }
+}
+
 // ---------- import ----------
 
 pub struct Capture {
