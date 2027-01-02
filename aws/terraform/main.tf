@@ -927,7 +927,7 @@ resource "aws_launch_template" "scanner" {
     export PATH=$PATH:$GOPATH/bin
     
     # Install ProjectDiscovery tools
-    go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+    go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.12.0
     go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
     go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest
     go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest

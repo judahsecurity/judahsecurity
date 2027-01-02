@@ -183,7 +183,7 @@ case "${1:-help}" in
         
     update-nuclei)
         log "Updating Nuclei templates..."
-        docker compose -f $COMPOSE_FILE exec backend nuclei -update-templates
+        docker compose -f $COMPOSE_FILE exec -u appuser backend nuclei -update-templates
         docker compose -f $COMPOSE_FILE exec scanner nuclei -update-templates
         log "Nuclei templates updated"
         ;;

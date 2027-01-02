@@ -378,6 +378,13 @@ class NucleiService:
         """
         result = NucleiScanResult(success=False)
         start_time = datetime.utcnow()
+
+        from app.services.nuclei_template_parser_service import blocked_templates_reason
+        blocked = blocked_templates_reason()
+        if blocked:
+            logger.error(blocked)
+            result.errors.append(blocked)
+            return result
         
         # Track original target count
         original_count = len(targets)

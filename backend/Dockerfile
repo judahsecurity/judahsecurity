@@ -35,9 +35,9 @@ ARG TARGETARCH=amd64
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; fi && \
     # Each tool is downloaded independently so a single failure doesn't abort the build
-    (fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.3.7/nuclei_3.3.7_linux_${PD_ARCH}.zip" "nuclei_3.3.7_linux_${PD_ARCH}.zip" && \
-     unzip -o -q "nuclei_3.3.7_linux_${PD_ARCH}.zip" -d /tools && \
-     rm -f "nuclei_3.3.7_linux_${PD_ARCH}.zip") || echo "nuclei download skipped" && \
+    (fetch-verified "https://github.com/projectdiscovery/nuclei/releases/download/v3.12.0/nuclei_3.12.0_linux_${PD_ARCH}.zip" "nuclei_3.12.0_linux_${PD_ARCH}.zip" && \
+     unzip -o -q "nuclei_3.12.0_linux_${PD_ARCH}.zip" -d /tools && \
+     rm -f "nuclei_3.12.0_linux_${PD_ARCH}.zip") || echo "nuclei download skipped" && \
     (fetch-verified "https://github.com/projectdiscovery/subfinder/releases/download/v2.6.7/subfinder_2.6.7_linux_${PD_ARCH}.zip" "subfinder_2.6.7_linux_${PD_ARCH}.zip" && \
      unzip -o -q "subfinder_2.6.7_linux_${PD_ARCH}.zip" -d /tools && \
      rm -f "subfinder_2.6.7_linux_${PD_ARCH}.zip") || echo "subfinder download skipped" && \
@@ -337,8 +337,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends ruby ruby-dev b
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* || echo "WPScan installation skipped"
 
-# Update nuclei templates
-RUN nuclei -update-templates || true
+# Nuclei templates at a fixed commit, v10.5.7 (git checks the content against it).
+# Never v10.5.6: that release carried credential-stealing templates in
+# code/probes/. Owned by the runtime user so `nuclei -update-templates` works.
+ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates
+ARG NUCLEI_TEMPLATES_COMMIT=65c4044bb04335e6f8cb56f1285d7acf62c27776
+RUN git init -q /opt/nuclei-templates \
+    && git -C /opt/nuclei-templates fetch -q --depth 1 \
+       https://github.com/projectdiscovery/nuclei-templates.git ${NUCLEI_TEMPLATES_COMMIT} \
+    && git -C /opt/nuclei-templates checkout -q FETCH_HEAD \
+    && rm -rf /opt/nuclei-templates/.git \
+    && test ! -e /opt/nuclei-templates/code/probes
 
 # Copy application code LAST (changes most frequently)
 COPY . .
@@ -378,6 +387,7 @@ RUN adduser --disabled-password --gecos '' appuser \
     && chown -R appuser:appuser /app/data \
     && chown -R appuser:appuser /opt/EyeWitness \
     && chown -R appuser:appuser /opt/bbot-home \
+    && chown -R appuser:appuser /opt/nuclei-templates \
     && chmod +x /app/docker-entrypoint.py
 
 # Stay root so the entrypoint can chown named volumes (they mount as root:root),
